@@ -45,10 +45,12 @@ class EngineInfo(BaseModel):
     path: str | None = None
     version: str = "unknown"
     available: bool = False
-    hint: str = ""  # why unavailable / how to fix
+    hint: str = ""  # why unavailable / how to fix, or a warning of an available one
     data_dir: str | None = None  # gromacs: <prefix>/share/gromacs/top (force fields)
     #: the subcommands it offers, for a program that is many (mimicpy)
     subcommands: list[str] = []
+    #: gromacs: the MPI library its build names ("MPI", "thread_mpi", "none"); "" unread
+    mpi_library: str = ""
 
 
 def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
@@ -78,9 +80,19 @@ def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
         candidate = Path(pm.group(1)) / "share" / "gromacs" / "top"
         if candidate.is_dir():
             data_dir = str(candidate)
-    return EngineInfo(
-        name="gromacs", path=path, version=version, available=True, data_dir=data_dir
-    )
+    mm = re.search(r"MPI library:\s*(\S+)", text)
+    mpi_library = mm.group(1) if mm else ""
+    hint = ""
+    if (mpi_library in ("thread_mpi", "none") and config.backend == "slurm"
+            and config.compute.billing()[1].cores_per_node > 1):
+        # srun starts one process per task; only a build linked to the MPI library makes
+        # them the ranks of one run
+        hint = (f"'{config.gromacs_bin}' is built without an MPI library (MPI library: "
+                f"{mpi_library}): a job step of several tasks starts that many separate "
+                "copies of one run, which overwrite each other's files until the walltime "
+                "— set gromacs_bin to the MPI build (gmx_mpi)")
+    return EngineInfo(name="gromacs", path=path, version=version, available=True,
+                      data_dir=data_dir, mpi_library=mpi_library, hint=hint)
 
 
 def find_cpmd(config: MyrmidonConfig) -> EngineInfo:

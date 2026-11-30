@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from myrmidon.config import MyrmidonConfig
+from myrmidon.config import ComputeDefaults, MyrmidonConfig
 from myrmidon.engines import discovery
 from myrmidon.engines.process import Completed
 
@@ -51,3 +51,27 @@ def test_mimicpy_lists_the_subcommands_its_help_names(monkeypatch, stdout, code,
 
     fitting = {"json2h5", "fmcheck", "fm", "compare-top", "fitlj"}
     assert (info.available, sorted(fitting & set(info.subcommands))) == found
+
+
+# (the MPI library `gmx --version` names, the backend, the cores of a node) -> (the library
+# read, whether the available engine carries a warning): a build without an MPI library,
+# started as several tasks of one scheduler job step, runs that many copies of one run
+@pytest.mark.parametrize("library,backend,cores,found", [
+    ("thread_mpi", "slurm", 128, ("thread_mpi", True)),
+    ("none", "slurm", 128, ("none", True)),
+    ("MPI", "slurm", 128, ("MPI", False)),
+    ("MPI (GPU-aware: CUDA)", "slurm", 128, ("MPI", False)),
+    ("thread_mpi", "local", 128, ("thread_mpi", False)),
+    ("thread_mpi", "slurm", 1, ("thread_mpi", False)),
+])
+def test_gromacs_without_an_mpi_library_is_warned_of_where_jobs_start_several_tasks(
+        monkeypatch, library, backend, cores, found):
+    said = f"GROMACS version:    2024.3\nPrecision:          mixed\nMPI library:        {library}\n"
+    monkeypatch.setattr(discovery, "_which", lambda b: f"/opt/{b}")
+    monkeypatch.setattr(discovery.process, "run",
+                        lambda ctx, engine, argv, **kw: Completed(argv, 0, said))
+
+    info = discovery.find_gromacs(MyrmidonConfig(
+        backend=backend, compute=ComputeDefaults(cores_per_node=cores)))
+
+    assert (info.available, info.mpi_library, bool(info.hint)) == (True, *found)
