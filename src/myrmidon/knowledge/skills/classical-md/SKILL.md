@@ -3,10 +3,13 @@ name: classical-md
 description: >-
   Take a structure or prepared coordinates to a solvated, neutralised, minimised and
   equilibrated system with GROMACS, run or extend classical production MD, and report what
-  the engine measured. Use to set up, prepare, solvate, minimise, equilibrate, run or extend
-  MD of a protein, a protein–ligand complex, a nucleic acid, a bilayer or a small molecule.
-  Not for a QM region (qmmm-simulation), analysis of runs already held
-  (trajectory-analysis), an input audit or a failed run (troubleshooting).
+  the engine measured. Use to curate a deposit (chains, gaps, mutations, protonation, metals,
+  waters), parametrize a known, novel or docked ligand, several poses or cofactor copies, and
+  set up, equilibrate, run or extend MD of a protein, a protein–ligand complex, a
+  metalloprotein, a nucleic acid, a bilayer or a small molecule, or refine a model against a
+  cryo-EM map; or to pick frames to start other runs from. Not for a QM region
+  (qmmm-simulation), analysis of runs already held (trajectory-analysis), an input audit or
+  a failed run (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

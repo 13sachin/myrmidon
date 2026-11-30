@@ -3,10 +3,11 @@ name: troubleshooting
 description: >-
   Audit a run-parameter file without running it (a GROMACS .mdp or a CPMD input: findings,
   what the engine assumes for each key left unset, where each value came from, documented
-  alternatives), or say why a run died, stopped early, hung, drifted or produced impossible
-  numbers and what changes before it is resubmitted or continued. Use for "is this input
-  right?", "what does this option do?", "which thermostat?", "why did my job fail?". Not for
-  building and running a system (classical-md) or a QM/MM preflight (qmmm-simulation).
+  alternatives, pseudopotentials and cutoff), or say why a run died, stopped early, hung,
+  drifted or produced impossible numbers, or why a structure or system build was refused, and
+  what changes before it is resubmitted or continued. Use for "is this input right?", "what
+  does this option do?", "which thermostat?", "why did my job fail?". Not for building and
+  running a system (classical-md) or a QM/MM preflight (qmmm-simulation).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

@@ -16,35 +16,37 @@
                  ├─ the connection to it fails ───────────► 502 UPSTREAM_ERROR
                  └─ streamed back ──► the reservation settled to the usage the endpoint said
 
-The key never enters the sandbox; the session token is worth nothing off this host or after
-the session. A client sends the token the way its endpoint's dialect carries a key
-(``Authorization: Bearer`` for OpenAI chat completions, ``x-api-key`` for Anthropic messages),
-and the relay puts the endpoint's key in its place. Every request is counted, the client's
-and any the shell sends, against the session's ceiling (``[session] max_tokens``); the tokens
-an endpoint did not read from its prompt cache, which are what a session costs, are counted
-against their own (``max_uncached_tokens``). A model that has lost its way spends tokens
-without passing either soon, so the relay also reads the active study before each of the
-model's turns (``Relay.circuit``): turns that leave its ledger where it was
-(``max_stall_turns``, not counted while a job of the study is queued or running), and
-refusals with one error code since the study last advanced (``max_repeated_refusals``), stop
-the session for the person. Only the person raises a ceiling or closes a circuit: a ``POST
-/_ceiling`` carrying the person's secret, never the session token. A ``POST
+The key never enters the sandbox; the session token is worth nothing off this host or after the
+session. A client sends the token the way its endpoint's dialect carries a key (``Authorization:
+Bearer`` for OpenAI chat completions, ``x-api-key`` for Anthropic messages), and the relay puts
+the endpoint's key in its place. Every request is counted, the client's and any the shell sends,
+against the session's ceiling (``[session] max_tokens``); the tokens an endpoint did not read
+from its prompt cache, which are what a session costs, are counted against their own
+(``max_uncached_tokens``). A model that has lost its way spends tokens without passing either
+soon, so the relay also reads the active study before each of the model's turns
+(``Relay.circuit``): turns that leave its ledger where it was (``max_stall_turns``, not counted
+while a job of the study is queued or running), and turns refused with one error code since the
+study last advanced (``max_repeated_refusals``), stop the session for the person. A refusal is
+counted once per turn: calls made in parallel within a turn, and a step's refusal that the call
+which ran it repeats, are one refusal. Only the person raises a ceiling or closes a circuit: a
+``POST /_ceiling`` carrying the person's secret, never the session token. A ``POST
 /_myrmidon/observation`` with the session token writes what the confined client captured of a
 model delivery into ``<study>/observations/``, for a study under the studies root, which the
-sandbox mounts read-only. A request's output is
-capped to what the ceiling leaves before it is forwarded, and requests in flight hold their
-reservations, so concurrent requests cannot pass the ceiling together. A request's reservation
-is settled however it ends: an endpoint that stalls is cut off at the upstream timeout, and a
-client that hangs up mid-answer closes the upstream stream at the next chunk.
+sandbox mounts read-only. A request's output is capped to what the ceiling leaves before it is
+forwarded, and requests in flight hold their reservations, so concurrent requests cannot pass
+the ceiling together. A request's reservation is settled however it ends: an endpoint that
+stalls is cut off at the upstream timeout, and a client that hangs up mid-answer closes the
+upstream stream at the next chunk.
 
     python -m myrmidon.server.relay     (its settings as one JSON line on stdin)
 
-prints ``{"port": …, "endpoints": [{name, api, models, context_window, vision}]}`` once it
-listens, and serves until the process that started it has exited.
+prints ``{"port": …, "endpoints": [{name, api, models, context_window, max_output_tokens,
+vision}]}`` once it listens, and serves until the process that started it has exited.
 """
 
 from __future__ import annotations
 
+import bisect
 import contextlib
 import hashlib
 import hmac
@@ -151,12 +153,14 @@ class Relay:
     max_repeated_refusals: int = 4
     #: the study watched and the place of the event that last advanced it, with the requests
     #: forwarded since; the study and ledger length the person last resumed at; the ledger
-    #: last read, by its path, size and modification time
+    #: last read, by its path, size and modification time; the study and its ledger's length
+    #: at each turn the relay saw, which bound the events each turn's calls wrote
     _lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
     _advanced: tuple[Path, int] | None = field(default=None, repr=False)
     _turns: int = field(default=0, repr=False)
     _resumed: tuple[Path, int] | None = field(default=None, repr=False)
     _read: tuple = field(default=(), repr=False)
+    _marks: tuple[Path | None, list[int]] = field(default=(None, []), repr=False)
 
     def record(self) -> None:
         if self.usage is None:
@@ -174,7 +178,9 @@ class Relay:
         ledger as (tool, whether it advanced the study, the error code of a refusal or "");
         None when no study is active or what names it cannot be read. A study advances by a
         call that succeeded and is no look: a preview, a poll that saw a job change state and
-        a session's start are recorded under other kinds, a job's collection as a call."""
+        a session's start are recorded under other kinds, a job's collection as a call. A
+        step's refusal that the next event, another tool's, refuses with again is the call
+        that ran the step repeating it, and carries no code of its own."""
         from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceLedger
         from myrmidon.core.studies import active_workspace_path
 
@@ -186,10 +192,17 @@ class Relay:
             stat = ledger.stat()
             key = (ledger, stat.st_size, stat.st_mtime_ns)
             if self._read[:1] != (key,):
-                self._read = (key, [
-                    (ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
-                     ev.error.code if ev.error is not None and not ev.ok else "")
-                    for ev in ProvenanceLedger(ledger).events()])
+                events = list(ProvenanceLedger(ledger).events())
+                codes = [ev.error.code if ev.error is not None and not ev.ok else ""
+                         for ev in events]
+                rows, echoed = [], False
+                for n, ev in enumerate(events):
+                    inner = (not echoed and bool(codes[n]) and n + 1 < len(events)
+                             and codes[n + 1] == codes[n] and events[n + 1].tool != ev.tool)
+                    rows.append((ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
+                                 "" if inner else codes[n]))
+                    echoed = inner
+                self._read = (key, rows)
             return study, self._read[1]
         except Exception:  # noqa: BLE001 — files other processes write: unread, never fatal
             return None
@@ -205,17 +218,26 @@ class Relay:
             if read is None:
                 return None
             study, events = read
+            if self._marks[0] != study:
+                self._marks = (study, [])
+            marks = self._marks[1]
+            if not marks or marks[-1] != len(events):
+                marks.append(len(events))
             last = max((n for n, (_, advanced, _) in enumerate(events) if advanced), default=-1)
             if self._advanced != (study, last):
                 self._advanced, self._turns = (study, last), 0
             since = last + 1
             if self._resumed is not None and self._resumed[0] == study:
                 since = max(since, self._resumed[1])
-            refused = Counter(code for _, _, code in events[since:] if code).most_common(1)
+            # a turn's calls lie between two marks; events before the first were written
+            # before the relay saw a turn, and each is its own
+            refused = Counter(code for code, _ in {
+                (code, bisect.bisect_right(marks, n) or -n - 1)
+                for n, (_, _, code) in enumerate(events) if n >= since and code}).most_common(1)
             if refused and refused[0][1] >= self.max_repeated_refusals:
                 code, count = refused[0]
                 return REPEATED_REFUSAL_CIRCUIT_OPEN, (
-                    f"study {study.name}: {count} calls were refused with {code} since the "
+                    f"study {study.name}: {count} turns were refused with {code} since the "
                     f"study last advanced (max_repeated_refusals = "
                     f"{self.max_repeated_refusals}). Tell the researcher what is refused and "
                     "why; the person resumes the session with /tokens")
@@ -567,7 +589,8 @@ def main() -> int:
     server = relay.serve()
     os.environ.update({ep.key_env: keys[n] for n, ep in endpoints.items() if keys[n]})
     listed = [{"name": n, "api": ep.api, "context_window": ep.context_window,
-               "vision": ep.vision, "models": cached_models(ep)}
+               "max_output_tokens": ep.max_output_tokens, "vision": ep.vision,
+               "models": cached_models(ep)}
               for n, ep in sorted(endpoints.items())]
     sys.stdout.write(json.dumps({"port": server.server_address[1], "endpoints": listed}) + "\n")
     sys.stdout.flush()

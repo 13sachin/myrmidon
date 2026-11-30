@@ -3,9 +3,10 @@ name: trajectory-analysis
 description: >-
   Measure classical or QM/MM runs the study already holds and compare them: equilibration
   and effective sample size, pose and pocket RMSD, contacts and hydrogen bonds, radial
-  distributions, electronic series, a classical against a coupled description. Also use to
-  choose which measurements and outputs a question needs before its stages run. Not for
-  running new stages (classical-md, qmmm-simulation) or a failed run (troubleshooting).
+  distributions, metal coordination, bilayer and polyanion properties, electronic series, a
+  classical against a coupled description, independent frames. Also use to choose which
+  measurements and outputs a question needs before its stages run. Not for running new
+  stages (classical-md, qmmm-simulation) or a failed run (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

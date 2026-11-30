@@ -320,11 +320,27 @@ test("Pi captures a request retried with the same messages once, until a compact
 
 test("Pi registers each relay endpoint in the dialect it speaks", async (t) => {
   relayed(t, [{ name: "messages", api: "anthropic-messages", models: ["m1"] },
-    { name: "completions", models: ["m2"] }]);
+    { name: "completions", models: ["m2"], max_output_tokens: 65_536 }]);
   const env = await setup(t);
-  assert.deepEqual([...env.providers].map(([name, provider]) => [name, provider.api]),
-    [["messages", "anthropic-messages"], ["completions", "openai-completions"]]);
+  assert.deepEqual([...env.providers].map(([name, provider]) => [name, provider.api, provider.models[0].maxTokens]),
+    [["messages", "anthropic-messages", 32_768], ["completions", "openai-completions", 65_536]]);
 });
+
+// (a result's findings, the fields its delivery left out): whether its evidence is retained
+for (const [findings, omitted, retained] of [
+  [[{ id: "RUNS_IN_SESSION", severity: "info" }], [], false],
+  [[{ id: "RUNS_IN_SESSION", severity: "info" }, { id: "UNREAD_ROW", severity: "warn" }], [], true],
+  [[{ id: "RUNS_IN_SESSION", severity: "info" }], ["rows"], true],
+]) {
+  test(`Pi retains evidence of ${JSON.stringify(findings)} omitting ${omitted}: ${retained}`, async (t) => {
+    const env = await setup(t);
+    await env.resume();
+    const detail = { path: "observations/run.json", sha256: "d".repeat(64), omitted_fields: omitted };
+    await env.emit("tool_result", { toolName: "mcp__myrmidon__stage_run", input: { stage: "em" },
+      toolCallId: "run", isError: false, content: [], structuredContent: { ok: true, findings, detail } });
+    assert.equal(Boolean(await context(env)), retained);
+  });
+}
 
 test("Pi resumes a stopped session at the relay with the person's secret", async (t) => {
   relayed(t, []);

@@ -4,10 +4,11 @@ description: >-
   Turn a QM/MM question into a study and check it before any coupled core-hour: the quantum
   region and its boundary, the functional and pseudopotentials, charge, multiplicity and
   vacuum from the partition, then wavefunction optimisation, an NVE check, heating and
-  coupled production, or another QM stage. Use for a solvated solute, a ligand in a protein
-  or a prepared covalent region, or to ask whether a QM/MM input is right. Not for the
-  classical box (classical-md), analysis of runs held (trajectory-analysis), a failed run
-  (troubleshooting).
+  coupled production, or another QM stage. Use for a solvated solute, a ligand or reaction
+  intermediate in a protein, a prepared covalent region, a metal or open-shell centre, a
+  polyanion or QM solvent, frames sampled for coupled runs, or to ask whether a QM/MM input
+  is right. Not for the classical box (classical-md), analysis of runs held
+  (trajectory-analysis), a failed run (troubleshooting).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

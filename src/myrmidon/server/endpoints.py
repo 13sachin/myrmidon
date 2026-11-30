@@ -57,6 +57,9 @@ class Endpoint(BaseModel):
     # the context its models serve, in tokens, when it differs from what a client assumes:
     # a client registering the endpoint's models gives them this
     context_window: int | None = Field(default=None, gt=0)
+    # the output a client lets one of its models' answers run to, in tokens, when it differs
+    # from the client's own: a long call's arguments cut off mid-answer are no call
+    max_output_tokens: int | None = Field(default=None, gt=0)
     # whether its models read images; a client registers a text-only endpoint's models so
     # that it never sends one a figure
     vision: bool = True
@@ -203,11 +206,10 @@ def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = N
     path = path or endpoints_path()
     current = load_endpoints(path)
     existing = current.get(name)
-    kept = existing.context_window if existing is not None else None  # set by hand
-    payload: dict = {"name": name, "api_base": api_base, "key_env": key_env,
-                     "context_window": kept}
-    if existing is not None:
-        payload["vision"] = existing.vision
+    payload: dict = {"name": name, "api_base": api_base, "key_env": key_env}
+    if existing is not None:  # set by hand
+        payload.update(context_window=existing.context_window, vision=existing.vision,
+                       max_output_tokens=existing.max_output_tokens)
         if existing.api != dialect(existing.api_base):  # stated by hand
             payload["api"] = existing.api
     endpoint = Endpoint.model_validate(payload)
@@ -222,6 +224,8 @@ def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = N
             f'key_env = "{ep.key_env}"\n'
             + (f'api = "{ep.api}"\n' if ep.api != dialect(ep.api_base) else "")
             + (f"context_window = {ep.context_window}\n" if ep.context_window else "")
+            + (f"max_output_tokens = {ep.max_output_tokens}\n" if ep.max_output_tokens
+               else "")
             + ("vision = false\n" if not ep.vision else "")
         )
     path.parent.mkdir(parents=True, exist_ok=True)

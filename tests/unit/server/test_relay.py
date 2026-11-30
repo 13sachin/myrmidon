@@ -415,6 +415,11 @@ REFUSALS = [
     ([REFUSED] * 2 + [("stage_run", "gate_refused", "NO_MANDATE")] * 2, 200, 200),
     ([REFUSED] * 3 + [("study_open", "call", "")], 429, 200),  # a look advances nothing
     ([REFUSED] * 3 + [("protocol_write", "call", "")], 200, 200),
+    # a step's refusal that the call which ran it repeats is one refusal
+    ([("inputset_apply", "gate_refused", "INVALID_PARAMS"),
+      ("stage_prepare", "call", "INVALID_PARAMS")] * 2, 200, 200),
+    ([("inputset_apply", "gate_refused", "INVALID_PARAMS"),
+      ("stage_prepare", "call", "INVALID_PARAMS")] * 3, 429, 200),
 ]
 
 
@@ -429,6 +434,27 @@ def test_a_refusal_repeated_since_the_study_advanced_stops_the_session(
     record(REFUSED)
     assert (met.status_code, _error(met) or REPEATED_REFUSAL_CIRCUIT_OPEN,
             _ask(base).status_code) == (status, REPEATED_REFUSAL_CIRCUIT_OPEN, after)
+
+
+# (the refusals each turn's calls write, three turns refused with one code allowed): what
+# the request after each turn meets
+TURNS = [
+    ([[REFUSED] * 3], [200]),  # calls made in parallel within one turn
+    ([[REFUSED] * 2, [REFUSED, REFUSED], [REFUSED]], [200, 200, 429]),
+    ([[REFUSED], [("stage_run", "gate_refused", "NO_MANDATE")], [REFUSED]], [200, 200, 200]),
+]
+
+
+@pytest.mark.parametrize("turns,statuses", TURNS)
+def test_a_refusal_counts_once_in_each_turn(relay, study, turns, statuses):
+    root, record = study
+    _, base = relay(Endpoint(), studies_root=root, max_repeated_refusals=3)
+    _ask(base)
+    met = []
+    for calls in turns:
+        record(*calls)
+        met.append(_ask(base).status_code)
+    assert met == statuses
 
 
 # (the active-study pointer, a file of the study and the bytes it gains): what cannot be read

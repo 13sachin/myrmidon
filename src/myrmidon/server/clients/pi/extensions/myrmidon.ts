@@ -52,6 +52,7 @@ interface RelayView {
     name: string;
     api?: "openai-completions" | "anthropic-messages";
     context_window?: number | null;
+    max_output_tokens?: number | null;
     vision?: boolean;
     models: string[];
   }[];
@@ -236,7 +237,7 @@ interface ModelObservation {
   provenance_id?: string;
   data?: { workspace?: unknown };
   inputs?: { path: string; sha256: string }[];
-  findings?: { id: string }[];
+  findings?: { id: string; severity?: string }[];
   error?: { code?: string };
   detail?: EvidenceReference;
 }
@@ -329,7 +330,7 @@ export default function (pi: ExtensionAPI) {
         reasoning: false,
         input: ep.vision === false ? ["text"] : ["text", "image"],
         contextWindow: ep.context_window ?? 128_000,
-        maxTokens: 16_384,
+        maxTokens: ep.max_output_tokens ?? 32_768,
         cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
       })),
     });
@@ -488,10 +489,13 @@ export default function (pi: ExtensionAPI) {
           }
         }
       }
-      const ids = (result.findings ?? []).map((finding) => finding.id).filter(Boolean);
+      const ids = (result.findings ?? [])
+        .filter((finding) => finding.severity !== "info")
+        .map((finding) => finding.id)
+        .filter(Boolean);
       if (result.error?.code) ids.push(result.error.code);
       const detail = result.detail;
-      if (detail?.path && detail.sha256) {
+      if (detail?.path && detail.sha256 && (ids.length || detail.omitted_fields?.length)) {
         change.add = { tool: event.toolName, identity, finding_ids: ids, detail };
         entries.set(detail.path, change.add);
       }

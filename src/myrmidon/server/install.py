@@ -490,18 +490,23 @@ def pi_extension_path() -> Path:
 
 
 def merge_pi_settings(path: Path, extension: Path) -> str:
-    """Name the harness's extension in the project's `.pi/settings.json`, keeping
-    everything the user has there. Pi loads it once the project is trusted, the same
-    gesture that admits `.pi/mcp.json`. Returns "created" | "updated" | "unchanged"."""
+    """Name the harness's extension in the project's `.pi/settings.json` and omit Pi's
+    direct file-editing tools (`edit`, `write`, which the sandbox refuses in favour of
+    `file_write`), keeping everything the user already has there. Pi loads it once the
+    project is trusted, the same gesture that admits `.pi/mcp.json`. Returns
+    "created" | "updated" | "unchanged"."""
     data: dict = {}
     if path.exists() and path.read_text().strip():
         data = json.loads(path.read_text())
         if not isinstance(data, dict):
             raise ValueError(f"{path} is not a JSON object")
+    before = json.dumps(data, sort_keys=True)
     extensions = data.setdefault("extensions", [])
-    if str(extension) in extensions:
+    if str(extension) not in extensions:
+        extensions.append(str(extension))
+    data.setdefault("defaultTools", ["-edit", "-write"])
+    if json.dumps(data, sort_keys=True) == before:
         return "unchanged"
-    extensions.append(str(extension))
     existed = path.exists()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(data, indent=2) + "\n")

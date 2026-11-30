@@ -5,9 +5,10 @@ description: >-
   design and check a reference dataset, isolate the fitted molecule, fit charges, then bonded
   terms, then short-range repulsion only when residuals ask for it, judge each revision by
   force closure and held-out error, and compare parent and fitted classical replicas with the
-  reference ensemble. Use for any non-reactive molecule, residue, cofactor or ion. Not for
-  running the reference (qmmm-simulation), the classical box (classical-md), or analysis
-  alone (trajectory-analysis).
+  reference ensemble. Use for any non-reactive molecule, residue, cofactor, metal centre or
+  ion, across a covalent boundary or in a membrane or polyanion. Not for running the
+  reference (qmmm-simulation), the classical box (classical-md), or analysis alone
+  (trajectory-analysis).
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:

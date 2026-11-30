@@ -29,6 +29,29 @@ def test_pi_server_entry_supplies_its_measured_transport_limit():
     assert '--delivery-limit' not in install.client_entry(client('hermes'))['args']
 
 
+# (the project's Pi settings before, what writing them does, what they hold after): the
+# extension named once, and Pi's own file writers, which the sandbox refuses, left off unless
+# the person chose the tools
+PI_SETTINGS = [
+    (None, "created", {"extensions": ["ext"], "defaultTools": ["-edit", "-write"]}),
+    ({"defaultTools": ["read", "bash"]}, "updated",
+     {"extensions": ["ext"], "defaultTools": ["read", "bash"]}),
+    ({"extensions": ["ext"], "defaultTools": ["-edit", "-write"]}, "unchanged",
+     {"extensions": ["ext"], "defaultTools": ["-edit", "-write"]}),
+]
+
+
+@pytest.mark.parametrize("before,written,after", PI_SETTINGS)
+def test_pi_settings_name_the_extension_and_leave_off_the_file_writers(tmp_path, before,
+                                                                         written, after):
+    path = tmp_path / ".pi" / "settings.json"
+    if before is not None:
+        path.parent.mkdir()
+        path.write_text(json.dumps(before))
+    assert (install.merge_pi_settings(path, Path("ext")), json.loads(path.read_text())) == (
+        written, after)
+
+
 @pytest.fixture
 def hermes_home(tmp_path, monkeypatch):
     """A Hermes profile of its own, under a home of its own, with no real endpoints."""
