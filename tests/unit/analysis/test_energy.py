@@ -99,6 +99,11 @@ def test_the_density_fitting_energy_is_read_by_the_label_the_release_gives_it(
      {"coulomb_sr": ["Coul-SR:Protein-LIG"], "lj_sr": ["LJ-SR:Protein-LIG"],
       "": ["Coul-SR:Protein-LIG", "LJ-SR:Protein-LIG"]},
      {"coulomb_sr": 10.0, "lj_sr": 20.0, "": 30.0}),
+    # the solvent grompp groups as rest is not summed with the pair the run named
+    (("Protein", "LIG", "rest"), "",
+     {"coulomb_sr": ["Coul-SR:Protein-LIG"], "lj_sr": ["LJ-SR:Protein-LIG"],
+      "": ["Coul-SR:Protein-LIG", "LJ-SR:Protein-LIG"]},
+     {"coulomb_sr": 10.0, "lj_sr": 20.0, "": 30.0}),
     # a group whose own name holds a hyphen pairs with itself as any other does
     (("Protein", "non-Water", "SOL"), "",
      {"coulomb_sr": ["Coul-SR:Protein-non-Water", "Coul-SR:Protein-SOL",

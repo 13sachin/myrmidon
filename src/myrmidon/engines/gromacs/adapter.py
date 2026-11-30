@@ -119,7 +119,9 @@ def interaction_terms(offered: list[str]) -> dict[str, dict[str, str]]:
     """The short-range pair terms between two different energy groups among the labels an
     energy file offers: pair -> {component: term}. A pair of one group with itself
     (``Protein-Protein``, whose two halves about the middle hyphen are equal) is within a
-    group, so no interaction between two."""
+    group, so no interaction between two. grompp adds ``rest``, the atoms in no named group
+    (the solvent of a solvated run), so its pairs are kept only when the run named one
+    group: ``energygrps = Protein LIG`` measures Protein-LIG, not the hydration of each."""
     pairs: dict[str, dict[str, str]] = {}
     for term in offered:
         found = _PAIR_TERM.fullmatch(term)
@@ -129,7 +131,9 @@ def interaction_terms(offered: list[str]) -> dict[str, dict[str, str]]:
         half = len(pair) // 2
         if not (len(pair) % 2 and pair[half] == "-" and pair[:half] == pair[half + 1:]):
             pairs.setdefault(pair, {})[component] = term
-    return pairs
+    named = {pair: p for pair, p in pairs.items()
+             if not (pair.startswith("rest-") or pair.endswith("-rest"))}
+    return named or pairs
 
 
 def _interaction_energy(ctx, params) -> EnergyTerms:
