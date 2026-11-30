@@ -2,9 +2,13 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from functools import partial
 from pathlib import Path
 
+from myrmidon.analysis.energy import EnergyTerms, energy_sums, energy_term
+from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs import (
     build,
     layout,
@@ -29,6 +33,7 @@ from myrmidon.engines.gromacs.common import (
 )
 from myrmidon.engines.gromacs.partner import PARTNER
 from myrmidon.engines.gromacs.partner import seed_findings as partner_seed_findings
+from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import EngineAdapter, InputCheck, ObservableReader
 from myrmidon.execution.collect import collector, progress
@@ -74,10 +79,6 @@ def _run_log(record) -> Path | None:
 
 def _energy_reader(term: str, unit: str) -> ObservableReader:
     """A quantity a classical run's energy file states under the label ``term``."""
-    from functools import partial
-
-    from myrmidon.analysis.energy import energy_term
-
     return ObservableReader(reads="energy", term=term, unit=unit, drift_per="ns",
                             series=partial(energy_term, term=term))
 
@@ -95,6 +96,78 @@ OBSERVABLE_READERS = {
     "conserved_energy": _energy_reader("Conserved-En.", "kJ/mol"),
 }
 
+
+#: the density-guided energy's label in gmx energy's menu: "Dens. fitting" from GROMACS 2022,
+#: "Density fitting" before it
+DENSITY_FITTING_TERMS = ("Dens.-fitting", "Density-fitting")
+#: a short-range energy between two energy groups, as the energy file labels it
+#: (``Coul-SR:<group>-<group>``): the component, then the pair
+_PAIR_TERM = re.compile(r"(Coul|LJ)-SR:(.+)")
+
+
+def _density_fitting(ctx, params) -> EnergyTerms:
+    """The density-guided energy of the run a measuring call names, under the label the
+    release that wrote its energy file gives it."""
+    term = DENSITY_FITTING_TERMS[0]
+    if not params._series:
+        offered = energy_terms(ctx, resolve_in_ws(ctx, params.energy_file)).value
+        term = next((t for t in DENSITY_FITTING_TERMS if t in offered), term)
+    return energy_term(ctx, params, term)
+
+
+def interaction_terms(offered: list[str]) -> dict[str, dict[str, str]]:
+    """The short-range pair terms between two different energy groups among the labels an
+    energy file offers: pair -> {component: term}. A pair of one group with itself
+    (``Protein-Protein``, whose two halves about the middle hyphen are equal) is within a
+    group, so no interaction between two."""
+    pairs: dict[str, dict[str, str]] = {}
+    for term in offered:
+        found = _PAIR_TERM.fullmatch(term)
+        if found is None:
+            continue
+        component, pair = found.groups()
+        half = len(pair) // 2
+        if not (len(pair) % 2 and pair[half] == "-" and pair[:half] == pair[half + 1:]):
+            pairs.setdefault(pair, {})[component] = term
+    return pairs
+
+
+def _interaction_energy(ctx, params) -> EnergyTerms:
+    """The short-range Coulomb and Lennard-Jones energies between the energy groups of the
+    run a measuring call names, each summed over the pairs of different groups, and their
+    sum; with more than one pair, each pair's sum beside them. A run written with no
+    energy groups holds no pair term: refused, naming the stage option that writes them."""
+    offered = energy_terms(ctx, resolve_in_ws(ctx, params.energy_file))
+    pairs = interaction_terms(offered.value)
+    notes = offered.findings(params.energy_file)
+    if not pairs:
+        why = ("the energy file holds no short-range energy between two energy groups: set "
+               "energygrps on the stage, or evaluate its trajectory again (mdrun -rerun) "
+               "with energygrps set")
+        return EnergyTerms(ok=False, code="ENERGY_GROUPS_ABSENT", summary=why,
+                           available_terms=offered.value, notes=[
+                               Finding(id="ENERGY_GROUPS_ABSENT", message=why), *notes])
+    sums = {"coulomb_sr": [p["Coul"] for p in pairs.values() if "Coul" in p],
+            "lj_sr": [p["LJ"] for p in pairs.values() if "LJ" in p],
+            "": [term for p in pairs.values() for term in p.values()]}
+    if len(pairs) > 1:
+        sums |= {f"interaction_energy {pair}": list(p.values()) for pair, p in pairs.items()}
+    found = energy_sums(ctx, params, sums)
+    found.notes = [*notes, *found.notes]
+    return found
+
+
+#: what a classical run's energy file states only when the stage asks for it: the
+#: density-guided energy of a density-guided stage, the energies between its energy groups
+OPTIONAL_READERS = {
+    "density_fitting": ObservableReader(
+        reads="energy", term=DENSITY_FITTING_TERMS[0], unit="kJ/mol", drift_per="ns",
+        series=_density_fitting),
+    "interaction_energy": ObservableReader(
+        reads="energy", term="Coul-SR + LJ-SR between energy groups", unit="kJ/mol",
+        drift_per="ns", series=_interaction_energy),
+}
+
 ADAPTER = EngineAdapter(
     name="gromacs",
     partner=PARTNER,
@@ -103,7 +176,7 @@ ADAPTER = EngineAdapter(
     stored_time_suffixes=(".trr", ".xtc"),
     run_input_kinds=("tpr", "mdp"),
     pace_readers={"gromacs": pace.job_pace},
-    observable_reader=OBSERVABLE_READERS.get,
+    observable_reader=(OBSERVABLE_READERS | OPTIONAL_READERS).get,
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
     stage_index=system.stage_index,
