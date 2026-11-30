@@ -28,6 +28,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import re
 import socket
 import subprocess
 import sys
@@ -42,7 +43,7 @@ import numpy as np
 
 from myrmidon.analysis.viz.backend import MAX_SERIAL, VizRenderError
 from myrmidon.analysis.viz.camera import CameraPose
-from myrmidon.analysis.viz.scene import AtomVectorManifest, SceneRevision
+from myrmidon.analysis.viz.scene import AtomVectorManifest, SceneRevision, VolumeOverlay
 from myrmidon.core.tool import ToolContext
 from myrmidon.errors import MyrmidonError
 
@@ -251,6 +252,7 @@ def _pid_alive(pid: int) -> bool:
 
 #: asked before each view; refused by ChimeraX 1.12 offscreen, whose view stays perspective
 ORTHOGRAPHIC = "camera ortho"
+_SHOWN_LEVEL = re.compile(r"\bshown at level ([+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?)")
 #: run by ChimeraX (``open`` of a Python file): the models named get the bond table's bonds
 BONDS_SCRIPT = """\
 import json
@@ -322,6 +324,42 @@ def scene_commands(scene: SceneRevision, held: SceneRevision | None) -> list[str
     return commands
 
 
+def _transform_pose(pose: CameraPose, matrix: np.ndarray | None) -> CameraPose:
+    if matrix is None:
+        return pose
+    rot, shift = matrix[:, :3], matrix[:, 3]
+    center = rot @ np.asarray(pose.center, dtype=float) + shift
+    axes = np.asarray(pose.rotation, dtype=float) @ rot.T
+    return pose.model_copy(update={
+        "center": tuple(float(v) for v in center),
+        "rotation": tuple(tuple(float(v) for v in row) for row in axes),
+    })
+
+
+def volume_commands(grid: str, volume: VolumeOverlay, *, zone_target: str = "") -> list[str]:
+    """The commands that place, contour, style and zone ``volume`` opened as ``grid``."""
+    commands: list[str] = []
+    if volume.density_shift_nm is not None:
+        dx, dy, dz = (10.0 * v for v in volume.density_shift_nm)
+        commands.append(
+            f"view matrix models {grid},1,0,0,{dx:.6f},0,1,0,{dy:.6f},0,0,1,{dz:.6f}"
+        )
+    values = ([volume.contour_level] if volume.contour_level is not None
+              else list(volume.isovalues))
+    levels = "".join(f" level {v:g}" for v in values)
+    if volume.density_style == "surface":
+        commands.append(f"volume {grid} step 1{levels} style surface color cornflowerblue "
+                        "subdivideSurface true transparency 0.65")
+    else:
+        commands.append(f"volume {grid} step 1{levels} style mesh color steelblue "
+                        "subdivideSurface true transparency 0.35")
+    if volume.density_zone_angstrom is not None and zone_target:
+        commands.append(
+            f"volume zone {grid} nearAtoms {zone_target} range {volume.density_zone_angstrom:g}"
+        )
+    return commands
+
+
 def vector_arrows(scene: SceneRevision, root: Path) -> str:
     """The scene's atom vectors as BILD arrows, each from its atom in the first model."""
     from myrmidon.analysis.trajectory import universe
@@ -360,25 +398,67 @@ class ChimeraXBackend:
         return [str(m["spec"]) for entry in listed for m in (entry if isinstance(entry, list)
                                                              else []) if "spec" in m]
 
-    def _opened(self, session, path: Path) -> str:
-        """The id ChimeraX gave the model it opened from ``path``."""
+    def _open_model(self, session, path: Path) -> tuple[str, CommandResult]:
+        """The top-level id ChimeraX gave the model opened from ``path``, with its log."""
         before = set(self._model_ids(session))
-        self._do(session, f'open "{path}"')
+        opened = self._do(session, f'open "{path}"')
         new = [m for m in self._model_ids(session) if m not in before]
         if not new:
             raise VizRenderError(f"ChimeraX lists no model for {path.name}")
-        return new[0]
+        top = [m for m in new if "." not in m]
+        return (top or new)[0], opened
 
-    def _arrows(self, session, scene: SceneRevision, root: Path, stem: Path) -> str:
+    def _opened(self, session, path: Path) -> str:
+        """The id ChimeraX gave the model it opened from ``path``."""
+        return self._open_model(session, path)[0]
+
+    def _model_matrix(self, session, model_id: str) -> np.ndarray | None:
+        notes = self._do(session, "view matrix").text()
+        found = re.search(
+            rf"(?:^|,|\s){re.escape(model_id)},((?:[-+\d.eE]+,){{11}}[-+\d.eE]+)(?=,|\s|$)",
+            notes,
+        )
+        if found is None:
+            return None
+        return np.array([float(v) for v in found.group(1).split(",")]).reshape(3, 4)
+
+    def _arrows(self, session, scene: SceneRevision, root: Path, stem: Path):
         arrows = stem.with_name(stem.name + ".vectors.bild")
         arrows.write_text(vector_arrows(scene, root))
-        return self._opened(session, arrows)
+        return scene.vectors.model_copy(update={"id": self._opened(session, arrows)})
 
-    def _grid(self, session, scene: SceneRevision, root: Path, stem: Path) -> str:
-        grid = self._opened(session, root / scene.volume.path)
-        levels = " ".join(f"level {v:g}" for v in scene.volume.isovalues)
-        self._do(session, f"volume {grid} style mesh {levels} transparency 0.5")
-        return grid
+    def _grid(self, session, scene: SceneRevision, root: Path, stem: Path) -> VolumeOverlay:
+        grid, opened = self._open_model(session, root / scene.volume.path)
+        level = scene.volume.contour_level
+        if level is None and not scene.volume.isovalues:
+            shown = _SHOWN_LEVEL.search(opened.text())
+            if shown is not None:
+                level = float(shown.group(1))
+        zone_target = ("vizfocus" if scene.spans.get("focus")
+                       else (scene.models[0].id if scene.models else ""))
+        for command in volume_commands(grid, scene.volume, zone_target=zone_target):
+            self._do(session, command)
+        return scene.volume.model_copy(update={"id": grid, "contour_level": level})
+
+    def _align_to_reference(self, session, scene: SceneRevision, root: Path) -> SceneRevision:
+        ref_id = self._opened(session, root / scene.reference_structure)
+        try:
+            first = scene.models[0].id
+            if scene.alignment == "kabsch":
+                if not session.run(f"matchmaker {first} to {ref_id}").ok:
+                    return scene.model_copy(update={"alignment": "none"})
+                matrix = self._model_matrix(session, first)
+                if matrix is not None and len(scene.models) > 1:
+                    flat = ",".join(f"{v:.6f}" for v in matrix.ravel())
+                    for model in scene.models[1:]:
+                        self._do(session, f"view matrix models {model.id},{flat}")
+                return scene
+            ids = ",".join(m.id.lstrip("#") for m in scene.models)
+            if not session.run(f"matchmaker #{ids} to {ref_id}").ok:
+                return scene.model_copy(update={"alignment": "none"})
+            return scene.model_copy(update={"alignment": "matchmaker"})
+        finally:
+            self._do(session, f"close {ref_id}")
 
     def _synced(self, ctx, scene: SceneRevision) -> SceneRevision:
         """The session brought from the revision it holds (none of this scene: it is opened
@@ -396,7 +476,9 @@ class ChimeraXBackend:
             scene = scene.model_copy(update={"models": [
                 m.model_copy(update={"id": self._opened(session, root / m.path)})
                 for m in scene.models]})
-            if scene.alignment == "matchmaker" and not session.run(
+            if scene.reference_structure:
+                scene = self._align_to_reference(session, scene, root)
+            elif scene.alignment == "matchmaker" and not session.run(
                     f"matchmaker #{','.join(m.id.lstrip('#') for m in scene.models[1:])} "
                     f"to {scene.models[0].id}").ok:
                 scene = scene.model_copy(update={"alignment": "none"})
@@ -415,14 +497,17 @@ class ChimeraXBackend:
             new, old = getattr(scene, kind), getattr(held, kind, None)
             if new is None:
                 continue
-            if old is not None and new.model_copy(update={"id": old.id}) == old:
+            same_updates = {"id": old.id} if old is not None else {}
+            if (kind == "volume" and old is not None and new.contour_level is None
+                    and not new.isovalues):
+                same_updates["contour_level"] = old.contour_level
+            if old is not None and new.model_copy(update=same_updates) == old:
                 # still the one the session holds, under the id it gave it
                 scene = scene.model_copy(update={kind: old})
                 continue
             if old is not None and old.id:  # the one it replaces leaves the session
                 self._do(session, f"close {old.id}")
-            scene = scene.model_copy(update={kind: new.model_copy(update={
-                "id": opened(session, scene, root, stem)})})
+            scene = scene.model_copy(update={kind: opened(session, scene, root, stem)})
         self._held = scene
         return scene
 
@@ -431,15 +516,21 @@ class ChimeraXBackend:
         session = self._session(ctx)
         scene = self._synced(ctx, scene)
         focus = scene.spans.get("focus")
+        moved = (self._model_matrix(session, scene.models[0].id)
+                 if scene.reference_structure and scene.alignment != "none" and scene.models
+                 else None)
         images = []
         for pose in scene.poses or [None]:
             image = stem.with_name(stem.name + (f".{pose.name}" if pose else "") + ".png")
             if pose is not None:
+                placed = _transform_pose(pose, moved)
                 ask, *rest = camera_commands(
-                    pose, "vizfocus" if focus and pose.name != "overview" else "")
+                    placed, "vizfocus" if focus and pose.name != "overview" else "")
                 session.run(ask)
                 for command in rest:
                     self._do(session, command)
+            elif not scene.commands:
+                self._do(session, "view")
             self._do(session, f'save "{image}" width {width} height {height} supersample '
                      f"{supersample}" + (" transparentBackground true" if transparent else ""))
             if not image.is_file():

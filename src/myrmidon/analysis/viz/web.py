@@ -111,7 +111,11 @@ def scene_data(scene: SceneRevision, root: Path) -> dict:
 def write_interactive_scene(scene: SceneRevision, root: Path, out_dir: Path) -> list[Path]:
     """The scene as files a researcher opens without the harness, in ``out_dir``: the page,
     and the script that builds the scene in VMD and in ChimeraX (models under ``root``)."""
-    from myrmidon.analysis.viz.chimerax import camera_commands, scene_commands
+    from myrmidon.analysis.viz.chimerax import (
+        camera_commands,
+        scene_commands,
+        volume_commands,
+    )
     from myrmidon.analysis.viz.scene import AtomVectorManifest
     from myrmidon.analysis.viz.vmd import compile_tcl
 
@@ -130,8 +134,23 @@ def write_interactive_scene(scene: SceneRevision, root: Path, out_dir: Path) -> 
     fresh = scene.model_copy(update={"models": [
         m.model_copy(update={"id": f"#{n}"}) for n, m in enumerate(scene.models, 1)]})
     front = next((p for p in scene.poses if p.name == "front"), None)
+    next_id = f"#{len(fresh.models) + 1}"
+    ref_lines: list[str] = []
+    if fresh.reference_structure:
+        ids = ",".join(m.id.lstrip("#") for m in fresh.models)
+        ref_lines = [f'open "{root / fresh.reference_structure}"',
+                     f"matchmaker #{ids} to {next_id}", f"close {next_id}"]
+    vol_lines: list[str] = []
+    if fresh.volume is not None:
+        zone_target = ("vizfocus" if fresh.spans.get("focus")
+                       else (fresh.models[0].id if fresh.models else ""))
+        vol_lines = [f'open "{root / fresh.volume.path}"',
+                     *volume_commands(next_id, fresh.volume, zone_target=zone_target)]
     cxc = stem.with_name(stem.name + ".scene.cxc")
     cxc.write_text("\n".join([*(f'open "{root / m.path}"' for m in fresh.models),
+                              *ref_lines,
                               *scene_commands(fresh, None),
-                              *(camera_commands(front, "") if front else [])]) + "\n")
+                              *vol_lines,
+                              *(camera_commands(front, "vizfocus" if fresh.spans.get("focus")
+                                                else "") if front else ["view"])]) + "\n")
     return [page, tcl, cxc]

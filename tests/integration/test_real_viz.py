@@ -7,10 +7,12 @@ POV-Ray, and by ChimeraX where it is installed. No simulation engine runs.
 import hashlib
 import json
 import shutil
+import struct
 from pathlib import Path
 
 import numpy as np
 import pytest
+from PIL import Image
 
 from myrmidon.analysis.viz.composite import INLINE_BYTE_CAP, PanelManifest
 from myrmidon.config import MyrmidonConfig
@@ -18,6 +20,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Component, Correspondence, Manifest, TemplateAtom
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY, ToolContext
+from myrmidon.engines import process
 from myrmidon.engines.discovery import EngineInfo, discover
 from myrmidon.server.mcp_server import build_backend
 
@@ -158,5 +161,150 @@ def test_chimerax_draws_the_deposit_and_reports_the_ids_it_gave(study):
         assert (opened.backend, [m["id"].startswith("#") for m in scene["models"]],
                 (study.workspace.root / opened.image).stat().st_size <= INLINE_BYTE_CAP) == (
             "chimerax", [True], True)
+    finally:
+        REGISTRY.call("viz_command", study, {"close_session": True})
+
+
+def _write_mrc(path: Path, grid: np.ndarray, origin_angstrom: tuple[float, float, float]) -> None:
+    """Write a minimal valid 3D float32 MRC2014 density map at 1 Å voxel spacing."""
+    nz, ny, nx = grid.shape
+    data = np.asarray(grid, dtype="<f4")
+    header = bytearray(1024)
+    struct.pack_into(
+        "<10i6f3i3f2i", header, 0,
+        nx, ny, nz, 2, 0, 0, 0, nx, ny, nz,
+        float(nx), float(ny), float(nz), 90.0, 90.0, 90.0, 1, 2, 3,
+        float(data.min()), float(data.max()), float(data.mean()), 1, 0,
+    )
+    struct.pack_into("<3f", header, 196, *origin_angstrom)
+    header[208:212] = b"MAP "
+    header[212:216] = b"\x44\x44\x00\x00"
+    struct.pack_into("<f", header, 216, float(data.std()))
+    path.write_bytes(bytes(header) + data.tobytes(order="C"))
+
+
+def _helix_ligand_pdb(offset: tuple[float, float, float]) -> str:
+    ox, oy, oz = offset
+    resnames = ["ALA", "GLU", "LEU", "LYS", "ALA", "GLN", "LEU", "ARG", "ALA", "GLU", "LEU", "LYS"]
+    lines: list[str] = []
+    serial = 1
+    for idx, res in enumerate(resnames, 1):
+        ang = np.deg2rad(idx * 100.0)
+        ca = np.array([2.3 * np.cos(ang), 2.3 * np.sin(ang), idx * 1.5])
+        for name, delta, elem in (
+            ("N", (-0.6, -0.5, -0.5), "N"),
+            ("CA", (0.0, 0.0, 0.0), "C"),
+            ("C", (0.6, 0.5, 0.5), "C"),
+            ("O", (0.6, 0.5, 1.7), "O"),
+        ):
+            pos = ca + np.asarray(delta) + np.array([ox, oy, oz])
+            lines.append(
+                f"ATOM  {serial:5d}  {name:<3s} {res} A{idx:4d}    "
+                f"{pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}  1.00  0.00           {elem}"
+            )
+            serial += 1
+    for name, raw, elem in (("C1", (6.0, 8.0, 9.0), "C"), ("O1", (7.2, 8.0, 9.0), "O")):
+        pos = np.asarray(raw) + np.array([ox, oy, oz])
+        lines.append(
+            f"HETATM{serial:5d}  {name:<3s} LIG A  99    "
+            f"{pos[0]:8.3f}{pos[1]:8.3f}{pos[2]:8.3f}  1.00  0.00           {elem}"
+        )
+        serial += 1
+    lines.append(f"CONECT{serial - 2:5d}{serial - 1:5d}")
+    lines.append("END")
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.chimerax
+@pytest.mark.parametrize(
+    ("extra_params", "expected_vol_id"),
+    [
+        (
+            {
+                "structures": ["01_input/box_start.pdb", "01_input/box_end.pdb"],
+                "density_style": "mesh",
+                "density_shift_nm": [-9.0, -18.0, -27.0],
+            },
+            "#3",
+        ),
+        (
+            {
+                "structure": "01_input/box_start.pdb",
+                "reference_structure": "01_input/map_ref.pdb",
+                "density_style": "surface",
+            },
+            "#2",
+        ),
+    ],
+)
+def test_chimerax_renders_mrc_density_mesh_and_surface_with_shift_and_zone(
+    study, tmp_path, extra_params, expected_vol_id,
+):
+    inp = study.workspace.stage("input")
+    (inp / "box_start.pdb").write_text(_helix_ligand_pdb((10.0, 20.0, 30.0)))
+    (inp / "box_end.pdb").write_text(_helix_ligand_pdb((10.2, 20.0, 30.0)))
+    (inp / "map_ref.pdb").write_text(_helix_ligand_pdb((100.0, 200.0, 300.0)))
+
+    ext_maps = tmp_path / "external_maps"
+    ext_maps.mkdir()
+    study.config.sandbox.read = [str(ext_maps)]
+    z, y, x = np.mgrid[0:24, 0:24, 0:24].astype(np.float32)
+    # Primary Gaussian envelope at map-frame ligand (106, 208, 309) + distant blob cropped by zone
+    rho = (
+        3.0 * np.exp(-((x - 6.0) ** 2 + (y - 8.0) ** 2 + (z - 9.0) ** 2) / 8.0)
+        + 3.0 * np.exp(-((x - 20.0) ** 2 + (y - 20.0) ** 2 + (z - 20.0) ** 2) / 6.0)
+    )
+    mrc_path = ext_maps / "pocket.mrc"
+    _write_mrc(mrc_path, rho, origin_angstrom=(100.0, 200.0, 300.0))
+    mrc_sha = hashlib.sha256(mrc_path.read_bytes()).hexdigest()
+
+    call_args = {
+        **extra_params,
+        "density_map": str(mrc_path),
+        "contour_level": 1.47,
+        "density_zone_angstrom": 5.0,
+        "interactive_html": True,
+    }
+    try:
+        opened = REGISTRY.call("viz_open", study, call_args)
+        assert opened.ok, opened.summary
+        viz_dir = study.workspace.stage("viz")
+        panel_png = next(p for p in viz_dir.glob("scene_001.r0*.png")
+                         if not p.name.endswith(".sheet.png"))
+        arr = np.asarray(Image.open(panel_png).convert("RGB"))
+        blue_pixels = int((arr[:, :, 2].astype(int) - arr[:, :, 0].astype(int) > 20).sum())
+
+        cxc = next(viz_dir.glob("*.scene.cxc"))
+        cxc_png = tmp_path / "standalone_cxc.png"
+        cxc_check = tmp_path / "verify.cxc"
+        cxc_check.write_text(cxc.read_text() + f'save "{cxc_png}" width 400 height 300\nexit\n')
+        batch = process.run(
+            None, "chimerax",
+            [study.engines["chimerax"].path, "--nogui", "--offscreen", str(cxc_check)],
+            timeout=120,
+        )
+        assert (
+            opened.backend,
+            opened.volume["id"],
+            opened.volume["contour_level"],
+            opened.volume["density_style"],
+            opened.volume["density_zone_angstrom"],
+            dict((a.role, a.sha256) for a in opened.inputs)["density_map"],
+            (study.workspace.root / opened.image).stat().st_size <= INLINE_BYTE_CAP,
+            blue_pixels > 50,
+            batch.returncode,
+            cxc_png.is_file() and cxc_png.stat().st_size > 1000,
+        ) == (
+            "chimerax",
+            expected_vol_id,
+            1.47,
+            extra_params["density_style"],
+            5.0,
+            mrc_sha,
+            True,
+            True,
+            0,
+            True,
+        )
     finally:
         REGISTRY.call("viz_command", study, {"close_session": True})

@@ -250,18 +250,30 @@ class _Session:
     """Lists the models opened so far under the ids it was told to give them; a ``save``
     writes the image it names."""
 
-    def __init__(self, ids):
+    def __init__(self, ids, *, open_notes: dict[str, str] | None = None,
+                 matrices: str = ""):
         self.ids, self.opened, self.commands = list(ids), [], []
+        self.open_notes = open_notes or {}
+        self.matrices = matrices
 
     def run(self, command: str, timeout: float = 120) -> CommandResult:
         self.commands.append(command)
         words = shlex.split(command)
+        notes: list[str] = []
         if words[0] == "open":
-            self.opened.append(self.ids.pop(0))
-        if words[0] == "save":
+            spec = self.ids.pop(0)
+            self.opened.append(spec)
+            note = self.open_notes.get(Path(words[1]).name, "")
+            if note:
+                notes.append(note)
+        elif words[0] == "close" and len(words) == 2 and words[1] in self.opened:
+            self.opened.remove(words[1])
+        elif words[0] == "save":
             Path(words[1]).write_bytes(b"image")
+        elif command == "view matrix" and self.matrices:
+            notes.append(self.matrices)
         listed = [[{"spec": spec} for spec in self.opened]] if command == "info models" else []
-        return CommandResult(command, True, None, [], [], listed)
+        return CommandResult(command, True, None, notes, [], listed)
 
 
 def test_chimerax_parses_returned_model_ids_and_camera(ws_ctx, monkeypatch):
@@ -445,3 +457,156 @@ def test_viz_open_focus_and_expected_revision(ws_ctx, engine, nvt_system, tmp_pa
                                          ("trajectory", "02_nvt/nvt.xtc")]},
         ["bonds", "panel", "panel_manifest", "scene", "snapshot", "structure"],
         "VIZ_SCENE_REVISION_STALE", 0, (True, 1, True))
+
+
+@pytest.mark.parametrize(
+    ("extra_req", "use_external_map", "open_notes", "expected_vol_id", "expected_level",
+     "expected_cmds"),
+    [
+        (
+            {"structures": ["01_input/a.pdb", "01_input/b.pdb"], "contour_level": 1.47,
+             "density_style": "mesh", "density_shift_nm": [-1.5, 2.0, -0.25],
+             "density_zone_angstrom": 5.0},
+            False,
+            {},
+            "#9",
+            1.47,
+            {
+                "view matrix models #9,1,0,0,-15.000000,0,1,0,20.000000,0,0,1,-2.500000",
+                "volume #9 step 1 level 1.47 style mesh color steelblue "
+                "subdivideSurface true transparency 0.35",
+                "volume zone #9 nearAtoms #4 range 5",
+            },
+        ),
+        (
+            {"structure": "01_input/a.pdb", "reference_structure": "01_input/ref.pdb",
+             "contour_level": None, "density_style": "surface",
+             "density_zone_angstrom": 4.5},
+            True,
+            {"ext_map.mrc": "Opened ext_map.mrc as #9, shown at level 1.83, step 1\n"},
+            "#9",
+            1.83,
+            {
+                "matchmaker #4 to #7",
+                "close #7",
+                "volume #9 step 1 style surface color cornflowerblue "
+                "subdivideSurface true transparency 0.65",
+                "volume zone #9 nearAtoms #4 range 4.5",
+            },
+        ),
+    ],
+)
+def test_viz_open_density_map_commands_and_scene_state(
+    ws_ctx, monkeypatch, tmp_path, extra_req, use_external_map, open_notes,
+    expected_vol_id, expected_level, expected_cmds,
+):
+    from myrmidon.core.observation import model_view
+
+    ws = ws_ctx.workspace
+    inp = ws.stage("input")
+    for name in ("a.pdb", "b.pdb", "ref.pdb"):
+        (inp / name).write_text(POCKET_ATOMS)
+    ext_dir = tmp_path / "allowed_maps"
+    ext_dir.mkdir()
+    ws_ctx.config.sandbox.read = [str(ext_dir)]
+    map_file = (ext_dir / "ext_map.mrc") if use_external_map else (inp / "local.mrc")
+    map_bytes = b"MRC_SYNTHETIC_BYTES"
+    map_file.write_bytes(map_bytes)
+    map_sha = hashlib.sha256(map_bytes).hexdigest()
+
+    tile = tmp_path / "tile.png"
+    Image.fromarray(np.full((54, 72, 3), 220, dtype=np.uint8)).save(tile)
+    ws_ctx.engines["chimerax"] = EngineInfo(name="chimerax", path="chimerax", available=True)
+    session = _Session(
+        ["#4", "#7", "#9"],
+        open_notes=open_notes,
+        matrices="view matrix models #4,1,0,0,10,0,1,0,20,0,0,1,30\n",
+    )
+
+    orig_run = session.run
+
+    def _run_png(command: str, timeout: float = 120) -> CommandResult:
+        res = orig_run(command, timeout=timeout)
+        words = shlex.split(command)
+        if words[0] == "save":
+            Path(words[1]).write_bytes(tile.read_bytes())
+        return res
+
+    session.run = _run_png
+    monkeypatch.setattr(VizSession, "ensure", classmethod(lambda cls, b, d: (session, True)))
+
+    density_arg = str(map_file) if use_external_map else "01_input/local.mrc"
+    opened = open_viz(ws_ctx, VizOpenRequest(density_map=density_arg, **extra_req))
+    persisted = latest_scene(ws.stage("viz"))
+    view_data = model_view(opened)["data"]
+
+    expected_path = str(map_file.resolve()) if use_external_map else "01_input/local.mrc"
+    expected_shift = (list(extra_req["density_shift_nm"])
+                      if "density_shift_nm" in extra_req else None)
+    assert (
+        opened.ok,
+        opened.volume["id"],
+        opened.volume["path"],
+        opened.volume["sha256"],
+        opened.volume["contour_level"],
+        opened.volume["density_style"],
+        opened.volume["density_shift_nm"],
+        opened.volume["density_zone_angstrom"],
+        view_data["volume"]["id"],
+        view_data["volume"]["contour_level"],
+        persisted.volume.id,
+        persisted.volume.contour_level,
+        dict((a.role, (a.path, a.sha256)) for a in opened.inputs)["density_map"],
+        expected_cmds <= set(session.commands),
+    ) == (
+        True,
+        expected_vol_id,
+        expected_path,
+        map_sha,
+        expected_level,
+        extra_req["density_style"],
+        expected_shift,
+        extra_req["density_zone_angstrom"],
+        expected_vol_id,
+        expected_level,
+        expected_vol_id,
+        expected_level,
+        (expected_path, map_sha),
+        True,
+    )
+
+
+@pytest.mark.parametrize(
+    ("engines", "density_arg", "expected_code"),
+    [
+        (
+            {"vmd": EngineInfo(name="vmd", path="vmd", available=True)},
+            "01_input/map.mrc",
+            "VIZ_VOLUME_UNSUPPORTED",
+        ),
+        (
+            {"chimerax": EngineInfo(name="chimerax", path="chimerax", available=True)},
+            "01_input/missing.mrc",
+            "INPUT_MISSING_DENSITY_MAP",
+        ),
+        (
+            {"chimerax": EngineInfo(name="chimerax", path="chimerax", available=True)},
+            "outside",
+            "ACCESS_OUTSIDE_SESSION",
+        ),
+    ],
+)
+def test_viz_open_density_map_refusals(ws_ctx, tmp_path, engines, density_arg, expected_code):
+    inp = ws_ctx.workspace.stage("input")
+    (inp / "a.pdb").write_text(POCKET_ATOMS)
+    (inp / "map.mrc").write_bytes(b"MRC")
+    outside = tmp_path / "secret.mrc"
+    outside.write_bytes(b"MRC")
+    ws_ctx.engines.clear()
+    ws_ctx.engines.update(
+        viz=EngineInfo(name="viz", available=True),
+        **engines,
+    )
+    target = str(outside) if density_arg == "outside" else density_arg
+    obs = open_viz(ws_ctx, VizOpenRequest(structure="01_input/a.pdb", density_map=target))
+    assert (obs.ok, obs.error.code) == (False, expected_code)

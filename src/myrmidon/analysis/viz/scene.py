@@ -86,14 +86,21 @@ class VectorOverlay(BaseModel):
     angstrom_per_unit: float = 1.0
 
 
+DensityStyle = Literal["mesh", "surface"]
+
+
 class VolumeOverlay(BaseModel):
-    """A volumetric grid drawn as transparent surfaces at ``isovalues``; ``id`` as an atom
-    vector overlay's."""
+    """A volumetric grid or experimental density map as the viewer holds it; ``id`` is the
+    model id the renderer assigned it, "" where stateless."""
 
     id: str = ""
     path: str
     sha256: str
+    contour_level: float | None = None
     isovalues: list[float] = Field(default_factory=list)
+    density_style: DensityStyle = "mesh"
+    density_shift_nm: tuple[float, float, float] | None = None
+    density_zone_angstrom: float | None = None
 
 
 class SceneRevision(BaseModel):
@@ -103,6 +110,8 @@ class SceneRevision(BaseModel):
     backend: str
     n_atoms: int = 0
     models: list[ModelEntry] = Field(default_factory=list)
+    #: optional structure whose coordinate frame the scene's models were superposed onto
+    reference_structure: str = ""
     #: how the models were superposed: by the harness on a selection, by the viewer, not at all
     alignment: Literal["kabsch", "matchmaker", "none"] = "none"
     #: the selections the scene was built on -> their 1-based atom spans

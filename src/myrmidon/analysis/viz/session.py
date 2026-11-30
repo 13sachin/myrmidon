@@ -15,10 +15,10 @@ without one (observable_measure, script_run).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.analysis.selection import FILTERS
 from myrmidon.analysis.viz.backend import VizRenderError, select_backend
@@ -26,6 +26,7 @@ from myrmidon.analysis.viz.camera import CameraPose, auto_frame_camera
 from myrmidon.analysis.viz.composite import stitch_contact_sheet
 from myrmidon.analysis.viz.export import SceneExportError, export_scene_frames, selection_spans
 from myrmidon.analysis.viz.scene import (
+    DensityStyle,
     ModelEntry,
     SceneRevision,
     VectorOverlay,
@@ -38,10 +39,11 @@ from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding
-from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.inputs import require_input, resolve_in_ws
 
 #: a draft tile, in pixels
 DRAFT = (720, 540)
+_DENSITY_MAP_SUFFIXES = {".mrc", ".ccp4", ".map"}
 
 
 def _no_renderer(ctx: ToolContext) -> Observation:
@@ -125,6 +127,9 @@ class VizOpenRequest(BaseModel):
     compare_stage: str = Field(default="", description="a second stage whose frames are "
                                "superposed on the first's for comparison")
     compare_run: str = Field(default="", description="an earlier run of compare_stage")
+    reference_structure: str = Field(
+        default="", description="optional structure (.pdb/.cif/.gro) whose coordinate frame "
+        "the scene's models are superposed onto (e.g. a deposit in the cryo-EM map frame)")
     align_on: str = Field(default="", description="a selection the protocol names "
                           "(a component, group or named selection): every frame is fitted "
                           "on its atoms to the first")
@@ -133,12 +138,35 @@ class VizOpenRequest(BaseModel):
                        "around it as sticks, what stands in front of it ghosted")
     shell_angstrom: float = Field(default=4.5, gt=0, description="how near a residue is "
                                   "to the focus to be drawn around it")
+    density_map: str = Field(
+        default="", description="volumetric density map (.mrc/.ccp4/.map) overlaid on the "
+        "scene in ChimeraX")
+    contour_level: float | None = Field(
+        default=None, description="explicit volume contour isovalue; unset uses ChimeraX's "
+        "initial contour level")
+    density_style: DensityStyle = Field(
+        default="mesh", description="volume rendering style: wireframe 'mesh' or "
+        "semi-transparent 'surface'")
+    density_shift_nm: Annotated[list[float], Field(min_length=3, max_length=3)] | None = Field(
+        default=None, description="3-vector [dx, dy, dz] in nm translating the density map "
+        "by (10*dx, 10*dy, 10*dz) Å into the structure's frame (negate GROMACS "
+        "density-guided-simulation-shift-vector)")
+    density_zone_angstrom: float | None = Field(
+        default=None, gt=0, description="crop density map within this radius (Å) around "
+        "focus (or the first model when focus is unset) via ChimeraX volume zone")
     views: Literal["single", "tri"] = Field(
         default="tri", description="with focus: tri draws overview, front and a side turned "
         "90 degrees on one sheet; single the front alone")
     interactive_html: bool = Field(default=False, description="also write a self-contained "
                                    "page that turns the focus in a browser, offline, and "
                                    "the scene as scripts for each viewer")
+
+    @field_validator("density_shift_nm")
+    @classmethod
+    def _finite_shift(cls, value: list[float] | None) -> list[float] | None:
+        if value is not None and not np.isfinite(value).all():
+            raise ValueError("density_shift_nm values must be finite numbers")
+        return value
 
 
 @recorded("viz_open", counts_as_work=False, requires={"viz"})
@@ -151,8 +179,27 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
     if not (named or params.stage or params.run):
         return failed("VIZ_NOTHING_TO_OPEN", "name a structure, structures, or a stage",
                       "set structure, structures or stage")
+    density_path: Path | None = None
+    if params.density_map:
+        density_path, missing = require_input(ctx, "density_map", params.density_map)
+        if missing is not None:
+            return refused([missing])
+    reference_path: Path | None = None
+    if params.reference_structure:
+        reference_path, missing = require_input(
+            ctx, "reference_structure", params.reference_structure
+        )
+        if missing is not None:
+            return refused([missing])
     if select_backend(ctx) is None:  # said before any frame is written
         return _no_renderer(ctx)
+    if density_path is not None and not getattr(ctx.engines.get("chimerax"), "available", False):
+        return failed(
+            "VIZ_VOLUME_UNSUPPORTED",
+            f"density_map ({density_path.name}) requires ChimeraX, which is not available on "
+            "this machine",
+            "install ChimeraX or set chimerax_bin in the myrmidon config",
+        )
     try:
         export = export_scene_frames(
             ctx, stage=params.stage, run=params.run, frames=params.frames,
@@ -167,17 +214,41 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
         return failed("VIZ_RENDERER_UNAVAILABLE", str(exc), "observable_measure and "
                       "script_run measure the same coordinates without a renderer",
                       artifacts=export.written)
+    if density_path is not None and backend.name != "chimerax":
+        return failed(
+            "VIZ_VOLUME_UNSUPPORTED",
+            f"density_map ({density_path.name}) requires ChimeraX, and the selected backend "
+            f"is {backend.name}",
+            "open a structure within ChimeraX's atom serial limit or configure ChimeraX",
+            artifacts=export.written,
+        )
     models = [ModelEntry(id="", path=f.path, sha256=sha256_cached(ws.resolve(f.path)),
                          ensemble=f.ensemble, source=f.source, frame=f.frame,
                          time_ps=f.time_ps) for f in export.frames]
     # frames no selection fitted are the viewer's to superpose, where it can
-    asked = ("matchmaker" if export.alignment == "none" and len(models) > 1
+    asked = ("matchmaker" if export.alignment == "none"
+             and (reference_path is not None or len(models) > 1)
              and backend.name == "chimerax" else export.alignment)
+    volume = (
+        VolumeOverlay(
+            path=ws.relpath(density_path),
+            sha256=sha256_cached(density_path),
+            contour_level=params.contour_level,
+            isovalues=[params.contour_level] if params.contour_level is not None else [],
+            density_style=params.density_style,
+            density_shift_nm=(tuple(float(v) for v in params.density_shift_nm)
+                              if params.density_shift_nm is not None else None),
+            density_zone_angstrom=params.density_zone_angstrom,
+        )
+        if density_path is not None else None
+    )
     focus = export.spans.get("focus")
     scene = SceneRevision(
         scene_id=new_scene_id(ws.stage("viz")), backend=backend.name, n_atoms=export.n_atoms,
-        models=models, alignment=asked, spans=export.spans, bonds=export.bonds,
-        shell_angstrom=params.shell_angstrom,
+        models=models,
+        reference_structure=ws.relpath(reference_path) if reference_path is not None else "",
+        alignment=asked, spans=export.spans, bonds=export.bonds,
+        shell_angstrom=params.shell_angstrom, volume=volume,
         poses=_poses(ws.root, models[0], focus, params.shell_angstrom, params.views)
         if focus else [])
     try:
@@ -189,24 +260,40 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
     notes = [Finding(id="VIZ_NOT_SUPERPOSED", message="the models are shown as their files "
                      "place them: the viewer could not superpose them", suggestion="set "
                      "align_on to a selection the frames share")] \
-        if scene.alignment != asked else []
+        if scene.alignment != asked or (reference_path is not None
+                                        and backend.name != "chimerax") else []
     if params.interactive_html:
         from myrmidon.analysis.viz.web import write_interactive_scene
 
         made += [ArtifactRef.from_path(p, "interactive_scene", root=ws.root)
                  for p in write_interactive_scene(scene, ws.root, ws.stage("viz"))]
+    inputs = [
+        *export.read,
+        *([ArtifactRef.from_path(reference_path, "reference_structure", root=ws.root)]
+          if reference_path is not None else []),
+        *([ArtifactRef.from_path(density_path, "density_map", root=ws.root)]
+          if density_path is not None else []),
+    ]
     front = next((p for p in scene.poses if p.name == "front"), None)
+    vol_note = ""
+    if scene.volume is not None:
+        lvl = (f" level {scene.volume.contour_level:g}"
+               if scene.volume.contour_level is not None else "")
+        vol_note = f", volume {scene.volume.id} ({scene.volume.density_style}{lvl})"
     return Observation(
         ok=True,
         summary=f"Scene {scene.scene_id} revision 0 ({backend.name}): {len(models)} model(s) "
-        f"of {export.n_atoms} atoms, alignment {scene.alignment}"
+        f"of {export.n_atoms} atoms, alignment {scene.alignment}{vol_note}"
         + (f", {front.foreground_atoms} heavy atom(s) in front of the focus against "
            f"{front.behind_atoms} behind" if front else "") + f". Sheet at {image}.",
         scene_id=scene.scene_id, revision=scene.revision, backend=backend.name,
         verified=scene.verified, alignment=scene.alignment, n_models=len(models),
         n_atoms=export.n_atoms, spans=scene.spans, frames=[f.model_dump() for f in export.frames],
-        transformations=export.transformations, image=image, inputs=export.read,
-        findings=notes, artifacts=[*export.written, *made])
+        transformations=export.transformations, image=image, inputs=inputs,
+        findings=notes, artifacts=[*export.written, *made],
+        **({"volume": scene.volume.model_dump(mode="json")} if scene.volume is not None else {}),
+        **({"reference_structure": scene.reference_structure}
+           if scene.reference_structure else {}))
 
 
 class VizCommandRequest(BaseModel):
@@ -282,6 +369,13 @@ def run_viz_command(ctx: ToolContext, params: VizCommandRequest) -> Observation:
         changes["vectors"] = VectorOverlay(path=ws.relpath(path), sha256=sha256_cached(path))
     if params.volume:
         grid = resolve_in_ws(ctx, params.volume)
+        if grid.suffix.lower() in _DENSITY_MAP_SUFFIXES and backend.name != "chimerax":
+            return failed(
+                "VIZ_VOLUME_UNSUPPORTED",
+                f"volume ({grid.name}) requires ChimeraX, and the scene's backend is "
+                f"{backend.name}",
+                "install ChimeraX or set chimerax_bin in the myrmidon config",
+            )
         changes["volume"] = VolumeOverlay(path=ws.relpath(grid), sha256=sha256_cached(grid),
                                           isovalues=params.isovalues)
     try:
@@ -319,4 +413,5 @@ def run_viz_command(ctx: ToolContext, params: VizCommandRequest) -> Observation:
         + ("" if scene.verified else " (unverified: raw commands shaped it)")
         + f": {ran} command(s) ran; " + ("figure" if figure else "sheet") + f" at {image}",
         scene_id=scene.scene_id, revision=scene.revision, backend=backend.name,
-        verified=scene.verified, executed=params.commands[:ran], image=image, artifacts=made)
+        verified=scene.verified, executed=params.commands[:ran], image=image, artifacts=made,
+        **({"volume": scene.volume.model_dump(mode="json")} if scene.volume is not None else {}))
