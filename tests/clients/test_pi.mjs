@@ -290,21 +290,25 @@ test("Pi closes the descriptor that carried the session's secret once it has rea
   assert.throws(() => fs.fstatSync(Number(process.env.MYRMIDON_PERSON_FD)), { code: "EBADF" });
 });
 
-test("Pi deduplicates identical delivery captures on retries and writes changed turns", async (t) => {
+test("Pi captures a request retried with the same messages once, until a compaction", async (t) => {
   const env = await setup(t);
   await env.resume();
   const messages = [{ role: "user", content: "first turn" }];
-  for (let i = 0; i < 4; i++) {
-    await env.emit("before_provider_request", { payload: { messages } });
+  const longer = [...messages, { role: "assistant", content: "reply" }];
+  const captured = [];
+  for (const sent of [messages, messages, longer, messages, messages]) {
+    await env.emit("before_provider_request", { payload: { messages: sent } });
+    captured.push(env.captures().length);
   }
-  assert.equal(env.captures().length, 1);
-  await env.emit("before_provider_request", {
-    payload: { messages: [...messages, { role: "assistant", content: "reply" }] },
-  });
-  assert.equal(env.captures().length, 2);
+  await env.emit("session_compact", { reason: "threshold", willRetry: false });
+  for (const sent of [messages, messages]) {
+    await env.emit("before_provider_request", { payload: { messages: sent } });
+    captured.push(env.captures().length);
+  }
+  assert.deepEqual(captured, [1, 1, 2, 3, 3, 4, 5]);
 });
 
-test("Pi registers endpoint API dialect from relay view and posts ceiling raises", async (t) => {
+test("Pi registers each endpoint in its dialect and /tokens resumes the session at the relay", async (t) => {
   const http = await import("node:http");
   const ceilingCalls = [];
   const relayServer = http.createServer((req, res) => {
@@ -346,14 +350,14 @@ test("Pi registers endpoint API dialect from relay view and posts ceiling raises
   assert.equal(providers.get("anth").api, "anthropic-messages");
   assert.equal(providers.get("oai").api, "openai-completions");
   const uiCtx = { hasUI: true, ui: { notify: (msg, level) => notices.push({ msg, level }) } };
-  await commands.get("tokens").handler("uncached 8000000", uiCtx);
-  await commands.get("tokens").handler("30000000 8000000", uiCtx);
-  await commands.get("tokens").handler("reset", uiCtx);
+  for (const args of ["30000000 8000000", "30000000", "", "uncached 8000000", "1 2 3"]) {
+    await commands.get("tokens").handler(args, uiCtx);
+  }
   assert.deepEqual(ceilingCalls.map((c) => c.body), [
-    { max_uncached_tokens: 8_000_000 },
     { max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 },
+    { max_tokens: 30_000_000 },
     {},
   ]);
+  assert.deepEqual(notices.map((n) => n.level), ["info", "info", "info", "warning", "warning"]);
   assert.ok(ceilingCalls.every((c) => c.person === "the-session-secret"));
 });
-

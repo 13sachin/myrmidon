@@ -302,7 +302,9 @@ export default function (pi: ExtensionAPI) {
     recheck?: { tool_call_id: string; source_event?: string; identity: string } };
   const retained = new Map<string, Map<string, Retained>>();
   const indexes = new Map<string, { signature: string; reference: EvidenceReference }>();
-  const deliveries = new Map<string, string>();
+  // the study and digest of the messages last captured: a request retried with the same
+  // messages is one delivery, written once
+  let lastDelivery: { study: string; digest: string } | undefined;
   let lastCompaction: { reason: string; willRetry: boolean } | undefined;
   // a ready mandate the researcher has yet to be asked about, once the model's turn ends;
   // and whether the approval dialog is open now, so /approve does not open a second
@@ -356,7 +358,7 @@ export default function (pi: ExtensionAPI) {
     lastCompaction = undefined;
     retained.clear();
     indexes.clear();
-    deliveries.clear();
+    lastDelivery = undefined;
     // Custom session entries survive client compaction without becoming model messages.
     // Replay only the selected branch, so a fork cannot inherit later resolutions.
     for (const entry of ctx.sessionManager.getBranch()) {
@@ -407,12 +409,15 @@ export default function (pi: ExtensionAPI) {
     const messages = Array.isArray(payload.messages) ? payload.messages : payload.input;
     if (!Array.isArray(messages)) return undefined;
     const digest = createHash("sha256").update(stableJson(messages)).digest("hex");
-    if (deliveries.get(activeStudy) === digest) return undefined;
+    // after a compaction every request is kept: its capture says what the compaction left
+    if (!lastCompaction && lastDelivery?.study === activeStudy && lastDelivery.digest === digest) {
+      return undefined;
+    }
     try {
       await writeObservation(activeStudy, 'delivery-pi', { boundary: "pi.before_provider_request",
         captured_at: new Date().toISOString(), compaction: lastCompaction,
         request_messages: messages });
-      deliveries.set(activeStudy, digest);
+      lastDelivery = { study: activeStudy, digest };
     } catch (error) {
       console.warn(`Model delivery capture failed: ${String(error)}`);
       if (ctx.hasUI) ctx.ui.notify(`Model delivery capture failed: ${String(error)}`, "warning");
@@ -422,7 +427,6 @@ export default function (pi: ExtensionAPI) {
 
   pi.on('session_compact', async (event) => {
     lastCompaction = { reason: event.reason, willRetry: event.willRetry };
-    deliveries.clear();
     snapshot = undefined;
   });
 
@@ -542,41 +546,21 @@ export default function (pi: ExtensionAPI) {
     },
   });
   pi.registerCommand("tokens", {
-    description: "raise this session's model-token ceiling or reset its circuit breaker: /tokens [N [UNCACHED_N]] | /tokens uncached N",
+    description: "resume a session the relay stopped, raising its model-token ceiling to N and "
+      + "its uncached-token ceiling to UNCACHED_N when given: /tokens [N [UNCACHED_N]]",
     handler: async (args, ctx) => {
-      if (!relay || !SECRET) {
-        ctx.ui.notify("usage: /tokens [N [UNCACHED_N]] | /tokens uncached N, in a session `myrmidon` started", "warning");
+      const limits = args.trim().split(/\s+/).filter(Boolean).map(Number);
+      if (!relay || !SECRET || limits.length > 2 || limits.some((n) => !Number.isInteger(n) || n <= 0)) {
+        ctx.ui.notify("usage: /tokens [N [UNCACHED_N]], in a session `myrmidon` started (the relay's ceilings)", "warning");
         return;
       }
-      const parts = args.trim().split(/\s+/).filter(Boolean);
-      let payload: Record<string, number> = {};
-      if (parts.length === 0 || (parts.length === 1 && parts[0] === "reset")) {
-        payload = {};
-      } else if (parts.length === 2 && parts[0] === "uncached") {
-        const uncached = Number(parts[1]);
-        if (!Number.isInteger(uncached) || uncached <= 0) {
-          ctx.ui.notify("usage: /tokens [N [UNCACHED_N]] | /tokens uncached N | /tokens reset", "warning");
-          return;
-        }
-        payload = { max_uncached_tokens: uncached };
-      } else if (parts.length === 1 || parts.length === 2) {
-        const nums = parts.map(Number);
-        if (nums.some((n) => !Number.isInteger(n) || n <= 0)) {
-          ctx.ui.notify("usage: /tokens [N [UNCACHED_N]] | /tokens uncached N | /tokens reset", "warning");
-          return;
-        }
-        payload = parts.length === 1 ? { max_tokens: nums[0] }
-          : { max_tokens: nums[0], max_uncached_tokens: nums[1] };
-      } else {
-        ctx.ui.notify("usage: /tokens [N [UNCACHED_N]] | /tokens uncached N | /tokens reset", "warning");
-        return;
-      }
+      const [max_tokens, max_uncached_tokens] = limits;
       const answer = await fetch(`${relay.base}/_ceiling`, { method: "POST",
         headers: { "Content-Type": "application/json", "X-Myrmidon-Person": SECRET },
-        body: JSON.stringify(payload) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
-      const uncachedNote = answer.max_uncached_tokens ? ` (${answer.max_uncached_tokens} uncached)` : "";
-      ctx.ui.notify(answer.max_tokens ? `the session's token ceiling is ${answer.max_tokens}${uncachedNote}`
-        : `the ceiling was not raised: ${JSON.stringify(answer).slice(0, 300)}`, answer.max_tokens ? "info" : "warning");
+        body: JSON.stringify({ max_tokens, max_uncached_tokens }) }).then((r) => r.json()).catch((e) => ({ error: String(e) }));
+      ctx.ui.notify(answer.max_tokens
+        ? `the session's token ceiling is ${answer.max_tokens}, ${answer.max_uncached_tokens} of them uncached; the relay's circuits are closed`
+        : `the session was not resumed: ${JSON.stringify(answer).slice(0, 300)}`, answer.max_tokens ? "info" : "warning");
     },
   });
   pi.registerCommand("approve", {
