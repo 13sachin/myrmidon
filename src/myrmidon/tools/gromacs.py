@@ -32,8 +32,11 @@ from myrmidon.engines.gromacs.restraints import GenrestrRequest, genrestr
 class ComplexParams(ComplexRequest):
     structure: str = Field(description="the polymer's coordinates (.gro), gmx_pdb2gmx's")
     topology: str = Field(description="the polymer's topology (.top), gmx_pdb2gmx's")
-    ligand_structure: str | None = Field(default=None, description="one ligand's coordinates "
-                                         "(.gro), ligand_parametrize's, in the polymer's frame")
+    ligand_structure: str | None = Field(
+        default=None, description="one ligand's coordinates in the polymer's frame: "
+        "ligand_parametrize's .gro, or another pose of that molecule (.pdb in Å or .gro in "
+        "nm, atoms in any order) with ligand_parametrize's .itp, laid on its atoms so both "
+        "poses share one set of charges")
     ligand_itp: str | None = Field(default=None, description="its .itp, ligand_parametrize's")
     ligand_restraints: str | None = Field(
         default=None, description="its [ position_restraints ] (.itp), numbered within it: "

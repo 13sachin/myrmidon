@@ -9,7 +9,9 @@ splits each component's atom types from its molecule, keeps one row per atom-typ
 (two components of one family define the same types with the same numbers; a name with two
 parameter sets is refused), checks that each component was built for the force field's
 combination rule and fudge factors, places each where grompp reads it, and appends the
-components' coordinates after the host's."""
+components' coordinates after the host's. Coordinates that are another pose of a molecule
+parametrised here are first laid on its .itp's atoms (engines/gromacs/ligand.py ``posed``),
+so two poses of one ligand run on the same atom types and charges."""
 
 from __future__ import annotations
 
@@ -24,7 +26,7 @@ from pydantic import BaseModel, Field, model_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.observation import Observation, refused
-from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.tool import Refused, ToolContext, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import read_gro_info, stage_topology
 from myrmidon.engines.gromacs.itp import (
@@ -33,6 +35,7 @@ from myrmidon.engines.gromacs.itp import (
     molecule_layout,
     parse_itp_atoms,
 )
+from myrmidon.engines.gromacs.ligand import parametrised_beside, posed
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.structure import gro
@@ -66,6 +69,10 @@ class Placed:
     define: str | None
     #: whether its [ defaults ] were compared with the force field's
     convention_checked: bool
+    #: the pose its coordinates were laid on its parametrised atoms from, and the hydrogens
+    #: placed on it (engines/gromacs/ligand.py ``posed``); None for coordinates used as given
+    posed_from: str | None = None
+    hydrogens_placed: int | None = None
 
 
 @dataclass
@@ -78,6 +85,8 @@ class Assembly:
     net_charge: float | None
     unresolved: list[str] = field(default_factory=list)
     includes: list[Path] = field(default_factory=list)
+    #: each pose's coordinates as written in its molecule's atom order
+    posed: list[Path] = field(default_factory=list)
 
 
 @dataclass
@@ -98,7 +107,8 @@ class Refusal:
             "COMPLEX_DEFAULTS_MISMATCH": "Parametrize the component under the host force "
             "field's nonbonded convention before assembling it.",
             "COMPLEX_LIGAND_ATOM_ORDER": "Give coordinates and itp from the same "
-            "parametrization, with atoms in matching order.",
+            "parametrization, with atoms in matching order; or another pose of that molecule "
+            "(.pdb or .gro) with the .itp ligand_parametrize wrote, left in its directory.",
             "COMPLEX_RESTRAINTS_OUT_OF_RANGE": "Give restraints numbered within the "
             "component's own atoms, or omit restraints if none are intended.",
             "COMPLEX_NO_FORCEFIELD_INCLUDE": "Give a host topology including the "
@@ -217,6 +227,7 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     blocks: list[tuple[str, str, str | None, str]] = []
     placed: list[Placed] = []
     coords: list[tuple[str, list[str]]] = []
+    posed_files: list[Path] = []
 
     for c in components:
         itp_text = c.itp.read_text(errors="replace")
@@ -268,12 +279,29 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 f"{' '.join(ff_defaults[:5])}: {molecule} was parametrised for another "
                 "combination rule or 1-4 scaling, and one topology has one", [c.label])])
         coordinates = gro.read(c.structure)
+        itp_names = [a["name"] for a in itp_atoms]
+        structure, hydrogens_placed = c.structure, None
+        if ((isinstance(coordinates, gro.GroUnread) or list(coordinates.names) != itp_names)
+                and parametrised_beside(c.itp) is not None):
+            # another pose of the molecule this .itp parametrises: laid on its atoms
+            structure = stage / f"{molecule}_pose.gro"
+            try:
+                hydrogens_placed = posed(c.structure, c.itp, structure)
+            except Refused as exc:  # No data lost: the reason is the refusal's finding
+                return Refusal(f"{c.label}'s pose is not laid on its .itp's atoms", [itp_block(
+                    "COMPLEX_LIGAND_ATOM_ORDER", f"{c.structure.name} ({c.label}) is not "
+                    f"another pose of the molecule {c.itp.name} parametrises: "
+                    f"{exc.findings[0].message} ({exc.findings[0].id})", [c.label])])
+            except gro.GroNotWritten as exc:  # No data lost: the reason is the refusal's finding
+                return Refusal(f"{c.label}'s pose was not written", [itp_block(exc.code,
+                                                                                str(exc))])
+            coordinates = gro.read(structure)
+            posed_files.append(structure)
         if isinstance(coordinates, gro.GroUnread):
             return Refusal(f"{c.label}'s coordinates are unread", [itp_block(
                 "READER_DATA_UNREAD", f"{c.structure.name} ({c.label}): {coordinates.reason}",
                 [c.label])])
         gro_names = list(coordinates.names)
-        itp_names = [a["name"] for a in itp_atoms]
         if gro_names != itp_names:
             pairs = enumerate(zip(gro_names, itp_names, strict=False))
             first = next((i for i, (a, b) in pairs if a != b),
@@ -306,8 +334,10 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
         blocks.append((molecule, f"{molecule}.itp", posre, define))
         placed.append(Placed(molecule, coordinates.n_atoms, len(restrained),
                              define if restrained else None,
-                             own is not None and ff_defaults is not None))
-        coords.append((molecule, c.structure))
+                             own is not None and ff_defaults is not None,
+                             c.structure.name if hydrogens_placed is not None else None,
+                             hydrogens_placed))
+        coords.append((molecule, structure))
 
     types_itp = None
     if type_rows:
@@ -347,7 +377,8 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 for path in (molecule, restraints) if path]
     if types_itp:
         includes.append(stage / types_itp)
-    return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes)
+    return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes,
+                    posed_files)
 
 
 class ComplexRequest(BaseModel):
@@ -358,8 +389,10 @@ class ComplexRequest(BaseModel):
     ligands: list[ComponentFiles] = Field(
         default_factory=list, description="the components, in order; or one through the "
         "ligand_* parameters")
-    ligand_structure: str | None = Field(default=None, description="one ligand's coordinates "
-                                         "(.gro) in the polymer's frame")
+    ligand_structure: str | None = Field(
+        default=None, description="one ligand's coordinates in the polymer's frame: the .gro "
+        "its .itp was written with, or another pose of that molecule (.pdb in Å or .gro in "
+        "nm, atoms in any order), laid on the .itp's atoms and charges")
     ligand_itp: str | None = Field(default=None, description="its topology (.itp)")
     ligand_restraints: str | None = Field(
         default=None, description="its [ position_restraints ] (.itp), numbered within it; "
@@ -429,10 +462,15 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
         + " + ".join(f"{c.atoms} {c.molecule} atoms" for c in made.placed)
         + f" = {n_atoms}; net charge {charge}"
         + "".join(f"; {c.restrained} {c.molecule} atoms restrained under -D{c.define}"
-                  if c.define else f"; {c.molecule} unrestrained" for c in made.placed),
+                  if c.define else f"; {c.molecule} unrestrained" for c in made.placed)
+        + "".join(f"; {c.molecule} laid on its parametrised atoms from the pose "
+                  f"{c.posed_from}, {c.hydrogens_placed} hydrogens placed"
+                  for c in made.placed if c.posed_from),
         artifacts=[ArtifactRef.from_path(made.gro, "structure", root=root),
                    ArtifactRef.from_path(made.top, "topology", root=root),
-                   *(ArtifactRef.from_path(path, "itp", root=root) for path in made.includes)],
+                   *(ArtifactRef.from_path(path, "itp", root=root) for path in made.includes),
+                   *(ArtifactRef.from_path(path, "structure", root=root)
+                     for path in made.posed)],
         n_atoms=n_atoms,
         box_nm=box_nm,
         net_charge=made.net_charge,

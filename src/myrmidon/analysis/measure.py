@@ -226,7 +226,7 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
             cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
-    manifest = _manifest(ctx, spec, params) if stated else None
+    manifest = _manifest(ctx, spec, params, observable.over) if stated else None
     sides = sides_of(ctx, spec, manifest, observable)
     ws = ctx.workspace
     resolved = (resolve_deliverable(spec, params.deliverable, found, sides, manifest, ws=ws)
@@ -264,6 +264,13 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
                                         or k not in params.model_fields_set})
     out._request = request
     said += [Finding(id="OBSERVABLE_NOTE", message=m) for m in resolved.notes]
+    pinned = spec.system.manifest if spec is not None else None
+    if manifest is not None and pinned is not None and manifest.digest != pinned.digest:
+        said.append(Finding(
+            id="OBSERVABLE_NOTE", message=f"{params.deliverable or params.property}: its "
+            "subsystems are the atoms of the system its run input was compiled on (manifest "
+            f"{manifest.digest[:12]}), another system of the study than the protocol's "
+            f"({pinned.digest[:12]})"))
     if not observable.over and resolved.reader is not None:
         # files named without a stage: the reader of the file named
         named = next((r for r, f in _NAMED_FILE.items() if getattr(params, f)), None)
@@ -293,39 +300,66 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
     return out
 
 
-def _manifest(ctx: ToolContext, spec, params: MeasurementSpec):
-    """The manifest an Observable's subsystems are read in: the protocol's; with no protocol,
-    the one the system files the call names publish."""
+def _manifest(ctx: ToolContext, spec, params: MeasurementSpec, over: str = ""):
+    """The manifest an Observable's subsystems are read in: the one the run input measured
+    (the structure named, else the one the latest collected run of stage ``over`` ran on) was
+    compiled on, where its compile verified its atoms against a manifest the study holds, so
+    a study of several systems measures each run in its own; else the protocol's; with no
+    protocol, the one the system files the call names publish."""
+    from myrmidon.core.manifest import read_manifest
     from myrmidon.engines.facts import system_manifest
 
-    if spec is not None:
-        return protocol_manifest(ctx, spec)
-    files = {kind: resolve_in_ws(ctx, path) for kind, path in
-             (("topology", params.topology), ("structure", params.structure)) if path}
-    return system_manifest(ctx, files)
+    if spec is None:
+        files = {kind: resolve_in_ws(ctx, path) for kind, path in
+                 (("topology", params.topology), ("structure", params.structure)) if path}
+        return system_manifest(ctx, files)
+    run_input = params.structure
+    if not run_input and over:
+        try:
+            ran_on = StageRun.of(ctx.workspace, over).file("run_input")
+        except StageRunError:
+            ran_on = None
+        run_input = ran_on.path if ran_on is not None else None
+    record = _compile_record(ctx, run_input)
+    if record.get("layout") == "verified" and record.get("manifest"):
+        own = read_manifest(Path(ctx.workspace.root) / "system"
+                            / f"{record['manifest']}.system.json")
+        if own is not None and own.digest == record["manifest"]:
+            return own
+    return protocol_manifest(ctx, spec)
+
+
+def _compile_record(ctx: ToolContext, run_input: str | None) -> dict:
+    """What the compile of a run input wrote beside it (``<run input>.myrmidon.json``) of
+    the manifest its atoms were held to; empty when it wrote none."""
+    import json
+
+    if not run_input:
+        return {}
+    path = ctx.workspace.resolve(run_input)
+    try:
+        held = json.loads(path.with_name(path.name + ".myrmidon.json").read_text())
+    except (OSError, ValueError):
+        return {}
+    return held if isinstance(held, dict) and "layout" in held else {}
 
 
 def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, list[Finding]]:
     """Why the atoms of a run input are not the manifest's a deliverable's sides resolved
     in; "" when the record its compile wrote beside it says they are, or none was written
     and the counts agree."""
-    import json
-
     if not run_input or manifest is None:
         return "", []
-    path = ctx.workspace.resolve(run_input)
-    record = path.with_name(path.name + ".myrmidon.json")
-    try:
-        held = json.loads(record.read_text())
-    except (OSError, ValueError):
-        held = None
-    if held is not None and "layout" in held:
+    held = _compile_record(ctx, run_input)
+    if held:
         if held.get("layout") != "verified" or held.get("manifest") != manifest.digest:
             return (f"{run_input} was not compiled on the system the protocol's selections "
-                    "were resolved in: its atoms are not known to be theirs"), []
+                    "were resolved in, nor on another whose manifest the study holds: its "
+                    "atoms are not known to be theirs"), []
         return "", []
     from myrmidon.engines.structure.prepare import atom_count
 
+    path = ctx.workspace.resolve(run_input)
     reading = atom_count(path)
     if reading.unread:
         return "", reading.findings(str(path))
