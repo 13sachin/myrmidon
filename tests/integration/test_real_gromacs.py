@@ -307,3 +307,101 @@ def test_a_system_built_in_one_call_compiles(real_ctx, approve_mandate, system):
         restrained = call(ctx, "stage_prepare", stage=stage, structure=built.structure)
         record = json.loads(ws.resolve(restrained.files["tpr"] + ".myrmidon.json").read_text())
         assert (record["layout"], record["restraints"]) == ("verified", "exact"), record
+
+
+def test_a_second_pose_is_built_on_the_first_poses_parameters(real_ctx):
+    """Two poses of one ligand in one study: the second, given as its heavy atoms in a .pdb,
+    is built on the .itp the first was parametrised to, lies where it was given up to the
+    translation the build publishes, and a stage naming its topology compiles on it."""
+    import MDAnalysis as mda
+    import numpy as np
+
+    from myrmidon.core.manifest import read_manifest
+    from myrmidon.engines.gromacs.itp import parse_itp_atoms
+
+    ctx = real_ctx
+    if not ctx.engines.get("acpype") or not ctx.engines["acpype"].available:
+        pytest.skip("acpype is not here")
+    call(ctx, "study_create", name="two-poses", description="integration test")
+    ws = ctx.workspace
+    fetched = ws.stage("fetch") / "deposit.pdb"
+    shutil.copy(LIGAND, fetched)
+    sel = call(ctx, "structure_select", structure=ws.relpath(fetched), chains=["A"],
+               ligand="JZ4")
+    par = call(ctx, "ligand_parametrize", structure=sel.artifacts[1].path, net_charge=0,
+               smiles="CCCc1ccccc1O", atom_types="gaff2", charge_method="bcc")
+    made = {a.role: a.path for a in par.artifacts}
+
+    # the second pose: the deposited heavy atoms turned 20° about z through their centroid
+    # and moved 0.5 Å along x, written in Å without hydrogens
+    rows = [ln for ln in LIGAND.read_text().splitlines()
+            if ln.startswith("HETATM") and ln[17:20] == "JZ4"]
+    deposited = np.array([[float(ln[30 + 8 * k:38 + 8 * k]) for k in range(3)] for ln in rows])
+    turn = np.radians(20.0)
+    about_z = np.array([[np.cos(turn), -np.sin(turn), 0.0],
+                        [np.sin(turn), np.cos(turn), 0.0], [0.0, 0.0, 1.0]])
+    centre = deposited.mean(axis=0)
+    given = np.round((deposited - centre) @ about_z.T + centre + [0.5, 0.0, 0.0], 3)
+    pose = ws.stage("fetch") / "pose_b.pdb"
+    pose.write_text("".join(f"{ln[:30]}{x:8.3f}{y:8.3f}{z:8.3f}{ln[54:]}\n"
+                            for ln, (x, y, z) in zip(rows, given, strict=True)) + "END\n")
+
+    common = {"structure": sel.artifacts[0].path, "forcefield": "amber99sb-ildn",
+              "water": "tip3p", "box_type": "dodecahedron", "distance_nm": 1.0,
+              "ignore_hydrogens": True}
+    first = call(ctx, "system_build", **common, ligands=[{
+        "structure": made["structure"], "itp": made["itp"],
+        "restraints": made["position_restraints"]}])
+    second = call(ctx, "system_build", **common, ligands=[{
+        "structure": ws.relpath(pose), "itp": made["itp"],
+        "restraints": made["position_restraints"]}])
+    placed = second.components[0]
+    assert (placed["posed_from"], placed["hydrogens_placed"]) == ("pose_b.pdb", 12)
+
+    # each build moved its solute by the vector it publishes: a protein atom, input to boxed
+    ca = mda.Universe(str(ws.resolve(sel.artifacts[0].path))).select_atoms("name CA")[0]
+    boxed = {}
+    for name, built in (("first", first), ("second", second)):
+        boxed[name] = mda.Universe(str(ws.resolve(built.structure)))
+        there = boxed[name].select_atoms(f"name CA and resid {ca.resid}")[0]
+        assert built.map_shift_vector_nm == [-x for x in built.box_translation_nm]
+        assert (there.position - ca.position) / 10.0 == pytest.approx(
+            built.box_translation_nm, abs=2e-3)
+
+    # the second pose's atoms are the .itp's, in its order, where the pose put them
+    itp = parse_itp_atoms(ws.resolve(made["itp"]).read_text()).value["JZ4"]
+    heavy = {name: u.select_atoms("resname JZ4 and not name H*") for name, u in boxed.items()}
+    assert list(boxed["second"].select_atoms("resname JZ4").names) == [a["name"] for a in itp]
+    assert list(heavy["second"].names) == [ln[12:16].strip() for ln in rows]
+    input_frame = {name: heavy[name].positions / 10.0 - built.box_translation_nm
+                   for name, built in (("first", first), ("second", second))}
+    assert input_frame["second"] == pytest.approx(given / 10.0, abs=2e-3)
+    assert np.linalg.norm(input_frame["second"] - input_frame["first"], axis=1).min() > 0.01
+
+    # one protocol over both systems: a stage on the second names that system's topology,
+    # is compiled on its structure and held to its manifest, its restraints on its own atoms
+    em = {"kind": "energy_minimization", "steps": 100}
+    call(ctx, "protocol_write",
+         system_files=[{"path": getattr(built, kind), "kind": kind}
+                       for built in (first, second) for kind in ("structure", "topology")],
+         stages=[{"name": "em", **em},
+                 {"name": "em_second", "parameters_from": second.topology, **em},
+                 {"name": "held_second", "parameters_from": second.topology,
+                  "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+                  "steps": 10, "restraints": ["protein", "ligand"]}])
+    solute_heavy = len(boxed["second"].select_atoms("not resname SOL and not name H*"))
+    for stage, built, restrained, on in (
+            ("em", first, 0, {}), ("em_second", second, 0, {}),
+            ("held_second", second, solute_heavy, {"structure": second.structure})):
+        prepared = call(ctx, "stage_prepare", stage=stage, **on)
+        tpr = prepared.files["tpr"]
+        assert built.structure in {i.path for i in prepared.inputs}
+        assert_the_manifest_is_the_run_inputs(ctx, built.structure, built.topology, tpr)
+        record = json.loads(ws.resolve(tpr + ".myrmidon.json").read_text())
+        held = read_manifest(ws.root / "system" / f"{record['manifest']}.system.json")
+        assert (held.n_atoms, record["layout"], record["restraints"],
+                record["restrained_atoms"]) == (built.n_atoms, "verified", "exact", restrained)
+        ligand = mda.Universe(str(ws.resolve(tpr))).select_atoms("resname JZ4")
+        assert list(ligand.names) == [a["name"] for a in itp]
+        assert list(ligand.charges) == pytest.approx([a["charge"] for a in itp], abs=1e-4)
+    assert first.n_atoms != second.n_atoms  # so each stage's manifest is its own system's
