@@ -117,18 +117,24 @@ def test_a_study_opened_again_observes_an_ended_job_without_collecting_or_bookin
     def never(*args, **kwargs):
         raise AssertionError("opening a study submits nothing")
 
-    monkeypatch.setattr(ws_ctx.backend, "poll",
-                        lambda *a, **k: JobStatus(state=JobState.COMPLETED, exit_code=0))
     monkeypatch.setattr(ws_ctx.backend, "submit", never)
-    for idx in range(2):
+    recorded = []
+    # each opening meets the job as the scheduler then has it: an opening is recorded when it
+    # follows another event or saw the job change state, never as a repeat of the one before
+    for polled in (JobState.RUNNING, JobState.RUNNING, JobState.COMPLETED, JobState.COMPLETED):
+        monkeypatch.setattr(ws_ctx.backend, "poll",
+                            lambda *a, polled=polled, **k: JobStatus(state=polled, exit_code=0))
         ws_ctx.workspace = None
         opened = open_study(ws_ctx, StudyOpenRequest(path=str(ws.root)))
-        seen = store.get(job)
-        assert (opened.ok, opened.record, seen.state, seen.meta["refresh_status"],
-                bool(seen.meta.get("collected"))) == (True, idx == 0, JobState.COMPLETED,
-                                                      "observed", False)
+        recorded.append((opened.ok, opened.record))
+    seen = store.get(job)
+    assert (recorded, seen.state, seen.meta["refresh_status"],
+            bool(seen.meta.get("collected"))) == (
+        [(True, True), (True, False), (True, True), (True, False)], JobState.COMPLETED,
+        "observed", False)
     assert ([ev.tool for ev in ws.ledger.events()],
             [ev for ev in ws.ledger.events()
              if f"collects:{submission.event_id}" in ev.knowledge_refs],
             approvals(ws), len(store.list())) == (
-        ["study_create", "mandate_approve", "script_run", "study_open"], [], signed, 1)
+        ["study_create", "mandate_approve", "script_run", "study_open", "study_open"], [],
+        signed, 1)
