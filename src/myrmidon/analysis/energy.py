@@ -27,6 +27,8 @@ class EnergyTerms(Extracted):
     available_terms: list[str] = Field(default_factory=list)
     #: the unit the series file states on its value axis, "" where it states none
     file_unit: str = ""
+    #: for quantities that are sums of the file's terms: each one's terms ("" the quantity)
+    summed_terms: dict[str, list[str]] = Field(default_factory=dict)
 
 
 def write_series_table(path: Path, time_ps: list[float], series: dict[str, list[float]],
@@ -67,6 +69,39 @@ def energy_term(ctx: ToolContext, params, term: str) -> EnergyTerms:
                            details={"term": term, "offers": offers})] if offers else [])
     return _term(ctx, held.series, held.unit, held.path, term, command,
                  [u.finding(ctx.workspace.relpath(held.path)) for u in held.unread])
+
+
+def energy_sums(ctx: ToolContext, params, sums: dict[str, list[str]]) -> EnergyTerms:
+    """Each named sum of terms (the engine's labels; "" names the quantity itself) of the
+    energy file a measuring call names, as one series: the terms read together by the
+    engine, added frame by frame. The file recorded is the one the engine wrote the terms
+    into; ``summed_terms`` says which of them each series adds."""
+    source = resolve_in_ws(ctx, params.energy_file)
+    terms = list(dict.fromkeys(term for held in sums.values() for term in held))
+    held = adapter_owning(source).energy_series(ctx, source, terms, ctx.workspace.stage("analysis"))
+    command = list(held.proc.args)
+    unread = ([u.finding(ctx.workspace.relpath(held.path)) for u in held.unread]
+              if held.path is not None else [])
+    lacking = [term for term in terms if term not in held.series]
+    if held.path is None or lacking:
+        return EnergyTerms(ok=False, summary="the energy file's series could not be read "
+                           f"(exit {held.proc.returncode})"
+                           + (f": no series of {', '.join(lacking)}" if lacking else ""),
+                           command=command, log_tail=tail(held.proc.stderr), notes=unread)
+    time_ps = held.series[terms[0]].time_ps
+    if not time_ps:
+        return EnergyTerms(ok=False, summary="no data rows in "
+                           f"{ctx.workspace.relpath(held.path)}", command=command, notes=unread)
+    series = {name: Series(time_ps=time_ps, values=[
+        sum(row) for row in zip(*(held.series[t].values for t in parts), strict=True)])
+        for name, parts in sums.items()}
+    span = time_ps[-1] - time_ps[0]
+    return EnergyTerms(
+        summary=f"{len(terms)} terms over {span:.1f} ps, {len(time_ps)} values",
+        command=command,
+        artifacts=[ArtifactRef.from_path(held.path, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(held.path), frames=len(time_ps), series=series,
+        time_span_ps=span, file_unit=held.unit, summed_terms=sums, notes=unread)
 
 
 def _term(ctx: ToolContext, found: dict[str, Series], unit: str, path: Path, term: str,

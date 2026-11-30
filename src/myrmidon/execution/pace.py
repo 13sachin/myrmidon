@@ -50,6 +50,10 @@ class Pace(BaseModel):
     functional: str | None = None
     n_electrons: int | None = None
     qm_box_volume_bohr3: float | None = None
+    #: how many times slower than without it the measured run went for per-step work its
+    #: stage turned on, as its engine takes it (1: none): ``ns_per_day`` × this is the rate
+    #: another run is sized from, so a run with such work never prices one without
+    slowdown: float = Field(default=1.0, ge=1.0)
     where: str = ""  # the study and the run it was measured on
     findings: list[Finding] = Field(default_factory=list)
 
@@ -139,8 +143,11 @@ def pace_for(paces: list[Pace], rate: str, cores: int, *, booking: bool = False
              ) -> tuple[Pace | None, float]:
     """The measurement for a run on ``cores``: one on as many cores first, else the
     nearest, and the factor its rate scales by to that many — linear in cores for a price;
-    for a booking, never faster than measured, since runs do not scale perfectly."""
+    for a booking, never faster than measured, since runs do not scale perfectly. A run
+    measured without extra per-step work is taken before one whose rate is corrected for
+    it by its engine's estimate."""
     found = [p for p in paces if getattr(p, rate)]
+    found = [p for p in found if p.slowdown == 1] or found
     same = next((p for p in found if p.cores == cores), None)
     if same is not None or not found:
         return same, 1.0
@@ -157,9 +164,11 @@ def walltime(*, ns: float, atoms: int | None, cores: int, paces: list[Pace], com
     plausibly goes, so a floor."""
     pace, factor = pace_for(paces, "ns_per_day", cores, booking=booking)
     if pace is not None and atoms:
-        rate = pace.ns_per_day * pace.atoms / atoms * factor
+        rate = pace.ns_per_day * pace.slowdown * pace.atoms / atoms * factor
         why = (f"{ns:g} ns at {rate:.3g} ns/day: measured {pace.ns_per_day:g} ns/day on "
-               f"{pace.atoms} atoms and {pace.cores} core(s) ({pace.where}), scaled to "
+               f"{pace.atoms} atoms and {pace.cores} core(s) ({pace.where})"
+               + (f", × {pace.slowdown:.3g} without the per-step work that run carried"
+                  if pace.slowdown != 1 else "") + ", scaled to "
                f"{atoms} atoms" + (f" and {cores} cores" if factor != 1 else ""))
         measured = True
     else:

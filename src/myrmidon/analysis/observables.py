@@ -94,6 +94,11 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _engine("total_energy", "potential plus kinetic energy"),
     _engine("conserved_energy", "the quantity the integrator conserves, thermostat and "
             "barostat work included"),
+    _engine("density_fitting", "energy of the density-guided forces that bias the fitted "
+            "atoms toward a reference density"),
+    _engine("interaction_energy", "short-range Coulomb and Lennard-Jones energy between "
+            "the stage's energy groups, summed over the pairs of two different groups, "
+            "with its two parts (coulomb_sr, lj_sr); no long-range electrostatics"),
     _extractor("rmsd", "RMSD of the target after superposing align_to", "rmsd", "Å",
                takes=_FIT),
     _extractor("rmsf", "per-atom fluctuation of the target after superposing align_to",
@@ -135,7 +140,9 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
 GROUPS: dict[str, tuple[str, ...]] = {
     "of the whole system over a stage": ("temperature", "pressure", "density", "volume",
                                          "potential_energy", "kinetic_energy",
-                                         "total_energy", "conserved_energy"),
+                                         "total_energy", "conserved_energy",
+                                         "density_fitting"),
+    "between the energy groups of a stage": ("interaction_energy",),
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf",
