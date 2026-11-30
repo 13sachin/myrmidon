@@ -10,8 +10,8 @@ from myrmidon.execution.pace import Pace, booked_minutes
 
 #: the plain steps one evaluation of the density-guided forces costs on a CPU node of many
 #: MPI ranks, where spreading the atoms onto the density grid is gathered across the ranks:
-#: a run evaluating them every second step went 25 times slower than without them. A prior
-#: only: a measured density-guided run's pace carries its own slowdown, which cancels it.
+#: sized so that an evaluation every second step costs 25 times a plain run. A prior only:
+#: a measured density-guided run's pace carries its own slowdown, which corrects it.
 DENSITY_GUIDED_STEPS = 48.0
 #: the density-guided parameters as a run's log and a run input's dump state them
 _GUIDED_BLOCK = re.compile(r"^[ \t]*density-guided-simulation:[ \t]*\n((?:[ \t]+\S+[ \t]*=.*\n?)+)",
@@ -22,15 +22,12 @@ def density_guided_slowdown(values) -> float:
     """How many times slower a run of these mdp values (keys as ``mdp.parse_mdp`` spells
     them) goes for its density-guided forces: one evaluation, ``DENSITY_GUIDED_STEPS``
     plain steps' worth, every ``density-guided-simulation-nst`` steps — every step where
-    the stage names no interval, GROMACS's default. 1 for a run without them."""
+    the stage names no interval, GROMACS's default. 1 for a run without them. The values
+    are a deck's grompp compiled, or a log's: the interval is an integer."""
     active = str(values.get("density_guided_simulation_active", "no")).strip().lower()
     if active not in ("yes", "true", "on", "1"):
         return 1.0
-    try:
-        every = max(int(values.get("density_guided_simulation_nst", 1)), 1)
-    except ValueError:
-        # No data lost: an interval that is no integer is sized as every step, the slowest.
-        every = 1
+    every = max(int(values.get("density_guided_simulation_nst", 1)), 1)
     return 1.0 + DENSITY_GUIDED_STEPS / every
 
 
@@ -52,10 +49,12 @@ def size_walltime(ctx, stage, inputs: dict[str, Path], layout, cores: int,
 
     minutes, why = run.size_walltime(ctx, stage, inputs, layout, cores, extend_ps, continuing,
                                      frames)
+    if not minutes:  # no run input compiled: nothing to size
+        return minutes, why
     deck = inputs.get("mdp")
     slowdown = (density_guided_slowdown(mdp.parse_mdp_file(deck))
                 if deck is not None and deck.is_file() else 1.0)
-    if not minutes or slowdown == 1.0:
+    if slowdown == 1.0:
         return minutes, why
     return (booked_minutes(minutes * slowdown, 0),
             f"{why}; × {slowdown:.3g} for the density-guided forces its mdp turns on")
