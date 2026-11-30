@@ -51,9 +51,9 @@ class Endpoint(BaseModel):
     name: str = ""
     api_base: str = Field(description="the server's base URL")
     key_env: str = Field(description="the environment variable that holds its key")
-    # the wire protocol: OpenAI chat completions or Anthropic messages (which carries
-    # ephemeral prompt-cache breakpoints); inferred from api.anthropic.com unless stated
-    api: Literal["openai-completions", "anthropic-messages"] = "openai-completions"
+    # the dialect it speaks: OpenAI chat completions, or Anthropic messages, whose requests
+    # mark what the endpoint caches of a prompt. Unstated, it is the host's (``dialect``)
+    api: Literal["openai-completions", "anthropic-messages"]
     # the context its models serve, in tokens, when it differs from what a client assumes:
     # a client registering the endpoint's models gives them this
     context_window: int | None = Field(default=None, gt=0)
@@ -75,13 +75,12 @@ class Endpoint(BaseModel):
             raise ValueError(f"key_env names an environment variable, not a key: {v!r}")
         return v
 
-    @model_validator(mode="after")
-    def _infer_api(self) -> Endpoint:
-        if "api" not in self.model_fields_set and (
-            urlsplit(self.api_base).hostname == "api.anthropic.com"
-        ):
-            self.api = "anthropic-messages"
-        return self
+    @model_validator(mode="before")
+    @classmethod
+    def _unstated_api(cls, data):
+        if isinstance(data, dict) and data.get("api") is None:
+            return {**data, "api": dialect(str(data.get("api_base", "")))}
+        return data
 
     def key(self) -> str:
         value = os.environ.get(self.key_env)
@@ -97,12 +96,14 @@ class Endpoint(BaseModel):
 
     def record(self) -> dict:
         """What a run may record about it: never the key, nor its variable's value."""
-        return {
-            "name": self.name,
-            "api_base": self.api_base,
-            "key_env": self.key_env,
-            "api": self.api,
-        }
+        return {"name": self.name, "api_base": self.api_base, "key_env": self.key_env}
+
+
+def dialect(api_base: str) -> str:
+    """The dialect an endpoint speaks when its entry states none: Anthropic's own host
+    speaks Anthropic messages, any other OpenAI chat completions."""
+    host = urlsplit(api_base).hostname
+    return "anthropic-messages" if host == "api.anthropic.com" else "openai-completions"
 
 
 def endpoints_path() -> Path:
@@ -207,7 +208,7 @@ def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = N
                      "context_window": kept}
     if existing is not None:
         payload["vision"] = existing.vision
-        if "api" in existing.model_fields_set:
+        if existing.api != dialect(existing.api_base):  # stated by hand
             payload["api"] = existing.api
     endpoint = Endpoint.model_validate(payload)
     if existing is not None and existing == endpoint:
@@ -219,7 +220,7 @@ def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = N
         lines.append(
             f'\n[endpoints.{ep_name}]\napi_base = "{ep.api_base}"\n'
             f'key_env = "{ep.key_env}"\n'
-            + (f'api = "{ep.api}"\n' if "api" in ep.model_fields_set else "")
+            + (f'api = "{ep.api}"\n' if ep.api != dialect(ep.api_base) else "")
             + (f"context_window = {ep.context_window}\n" if ep.context_window else "")
             + ("vision = false\n" if not ep.vision else "")
         )
