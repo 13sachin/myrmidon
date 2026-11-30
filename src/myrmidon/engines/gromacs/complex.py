@@ -41,7 +41,7 @@ from myrmidon.engines.gromacs.itp import (
     molecule_layout,
     parse_itp_atoms,
 )
-from myrmidon.engines.gromacs.ligand import parametrised_beside, posed
+from myrmidon.engines.gromacs.ligand import heavy_by_molecule, parametrised_beside, posed
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.structure import gro
@@ -226,17 +226,9 @@ def _same_type(a: list[str], b: list[str]) -> bool:
 
 
 def _heavy(text: str) -> dict[str, list[bool]]:
-    """Whether each atom of each moleculetype is heavy: by its mass, else its type, as
-    ``ligand.heavy_atoms`` reads them."""
-    out: dict[str, list[bool]] = {}
-    for mol, section, f in itp_rows(text):
-        if section == "atoms" and mol is not None and len(f) >= 7 and f[0].isdigit():
-            try:
-                light = float(f[7]) < 1.5 if len(f) > 7 else f[1].lower().startswith("h")
-            except ValueError:  # No data lost: the type names a hydrogen as well as a mass
-                light = f[1].lower().startswith("h")
-            out.setdefault(mol, []).append(not light)
-    return out
+    """Whether each atom of each moleculetype is heavy (``ligand.heavy_by_molecule``)."""
+    return {mol: [heavy for _, heavy in atoms]
+            for mol, atoms in heavy_by_molecule(text).value.items()}
 
 
 def _host_heavy(host_gro: Path | None, host_text: str) -> tuple[np.ndarray, list[str]]:

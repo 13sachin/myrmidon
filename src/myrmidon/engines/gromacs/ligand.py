@@ -80,10 +80,11 @@ def residue_name(path: Path) -> str | None:
     return atoms[0].resname if atoms else None
 
 
-def heavy_atoms(itp_text: str) -> Reading[list[int]]:
-    """Heavy atom numbers from explicit masses, or GAFF types where mass is absent."""
-    read = Reading([])
-    for _, section, f in itp_rows(itp_text):
+def heavy_by_molecule(itp_text: str) -> Reading[dict[str | None, list[tuple[int, bool]]]]:
+    """Each moleculetype's atoms as (number, whether heavy): by explicit mass, or by GAFF
+    type where mass is absent."""
+    read = Reading({})
+    for mol, section, f in itp_rows(itp_text):
         if section != "atoms":
             continue
         if len(f) < 7:
@@ -95,9 +96,15 @@ def heavy_atoms(itp_text: str) -> Reading[list[int]]:
         except ValueError:
             read.skip("atoms", " ".join(f), "invalid atom number or mass")
             continue
-        if not light:
-            read.value.append(number)
+        read.value.setdefault(mol, []).append((number, not light))
     return read
+
+
+def heavy_atoms(itp_text: str) -> Reading[list[int]]:
+    """Heavy atom numbers (``heavy_by_molecule``)."""
+    read = heavy_by_molecule(itp_text)
+    return Reading([n for atoms in read.value.values() for n, heavy in atoms if heavy],
+                   read.unread)
 
 
 def restrained_atoms(text: str) -> Reading[list[int]]:

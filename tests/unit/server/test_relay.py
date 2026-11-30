@@ -442,6 +442,8 @@ TURNS = [
     ([[REFUSED] * 3], [200]),  # calls made in parallel within one turn
     ([[REFUSED] * 2, [REFUSED, REFUSED], [REFUSED]], [200, 200, 429]),
     ([[REFUSED], [("stage_run", "gate_refused", "NO_MANDATE")], [REFUSED]], [200, 200, 200]),
+    # one code from other tools in successive turns: each turn's own refusal
+    ([[REFUSED], [("stage_prepare", "call", "INVALID_PARAMS")], [REFUSED]], [200, 200, 429]),
 ]
 
 

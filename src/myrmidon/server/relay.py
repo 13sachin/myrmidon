@@ -178,9 +178,7 @@ class Relay:
         ledger as (tool, whether it advanced the study, the error code of a refusal or "");
         None when no study is active or what names it cannot be read. A study advances by a
         call that succeeded and is no look: a preview, a poll that saw a job change state and
-        a session's start are recorded under other kinds, a job's collection as a call. A
-        step's refusal that the next event, another tool's, refuses with again is the call
-        that ran the step repeating it, and carries no code of its own."""
+        a session's start are recorded under other kinds, a job's collection as a call."""
         from myrmidon.core.provenance import LEDGER_FILENAME, ProvenanceLedger
         from myrmidon.core.studies import active_workspace_path
 
@@ -192,17 +190,10 @@ class Relay:
             stat = ledger.stat()
             key = (ledger, stat.st_size, stat.st_mtime_ns)
             if self._read[:1] != (key,):
-                events = list(ProvenanceLedger(ledger).events())
-                codes = [ev.error.code if ev.error is not None and not ev.ok else ""
-                         for ev in events]
-                rows, echoed = [], False
-                for n, ev in enumerate(events):
-                    inner = (not echoed and bool(codes[n]) and n + 1 < len(events)
-                             and codes[n + 1] == codes[n] and events[n + 1].tool != ev.tool)
-                    rows.append((ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
-                                 "" if inner else codes[n]))
-                    echoed = inner
-                self._read = (key, rows)
+                self._read = (key, [
+                    (ev.tool, ev.ok and ev.kind == "call" and ev.tool not in _LOOKS,
+                     ev.error.code if ev.error is not None and not ev.ok else "")
+                    for ev in ProvenanceLedger(ledger).events()])
             return study, self._read[1]
         except Exception:  # noqa: BLE001 — files other processes write: unread, never fatal
             return None
@@ -229,11 +220,20 @@ class Relay:
             since = last + 1
             if self._resumed is not None and self._resumed[0] == study:
                 since = max(since, self._resumed[1])
-            # a turn's calls lie between two marks; events before the first were written
-            # before the relay saw a turn, and each is its own
+            # a turn's calls lie between two marks. Events before the first were written
+            # before the relay saw a turn: each is its own, but for a step's refusal that
+            # the next event, another tool's, repeats, the call that ran the step
+            turns = [bisect.bisect_right(marks, n) or -n - 1 for n in range(len(events))]
+            echoed = False
+            for n in range(len(events) - 1):
+                (tool, _, code), (after, _, again) = events[n], events[n + 1]
+                echoed = (not echoed and turns[n] < 0 and turns[n + 1] < 0 and bool(code)
+                          and code == again and tool != after)
+                if echoed:
+                    turns[n] = turns[n + 1]
             refused = Counter(code for code, _ in {
-                (code, bisect.bisect_right(marks, n) or -n - 1)
-                for n, (_, _, code) in enumerate(events) if n >= since and code}).most_common(1)
+                (code, turns[n]) for n, (_, _, code) in enumerate(events)
+                if n >= since and code}).most_common(1)
             if refused and refused[0][1] >= self.max_repeated_refusals:
                 code, count = refused[0]
                 return REPEATED_REFUSAL_CIRCUIT_OPEN, (

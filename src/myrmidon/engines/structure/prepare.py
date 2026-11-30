@@ -1266,9 +1266,13 @@ def save_residue_map(workspace_root: Path, res_map: dict[int, str],
 def residue_map_file(workspace_root: Path | None, beside: Path | None = None) -> Path | None:
     """The residue map that labels a system: the one beside its file (``beside``), which a
     selection wrote or a build carried, else the study's last; None when neither is."""
-    if beside is not None and _beside(beside).is_file() and \
-            '"residue_map"' in _beside(beside).read_text(errors="replace"):
-        return _beside(beside)
+    if beside is not None and _beside(beside).is_file():
+        try:
+            held = json.loads(_beside(beside).read_text())
+        except (OSError, ValueError):  # No data lost: another writer's sidecar holds no map
+            held = None
+        if isinstance(held, dict) and "residue_map" in held:
+            return _beside(beside)
     if workspace_root is not None and (workspace_root / RESIDUE_MAP_FILE).is_file():
         return workspace_root / RESIDUE_MAP_FILE
     return None
@@ -1276,14 +1280,15 @@ def residue_map_file(workspace_root: Path | None, beside: Path | None = None) ->
 
 def carry_residue_map(sources: list[Path | None], targets: list[Path]) -> None:
     """The residue map beside the first of ``sources`` that has one of its own, written
-    beside each of ``targets``: a system built from a selection keeps that selection's
-    labels."""
-    for source in filter(None, sources):
-        found = residue_map_file(None, source)
+    beside each of ``targets``, and none beside them when no source has one: a system built
+    from a selection keeps that selection's labels, and a rebuild never keeps another's."""
+    found = next((f for s in filter(None, sources)
+                  if (f := residue_map_file(None, s)) is not None), None)
+    for target in targets:
         if found is not None:
-            for target in targets:
-                _beside(target).write_text(found.read_text())
-            return
+            _beside(target).write_text(found.read_text())
+        elif residue_map_file(None, target) is not None:
+            _beside(target).unlink()
 
 
 def load_residue_map(workspace_root: Path | None,
