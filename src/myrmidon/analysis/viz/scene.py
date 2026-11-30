@@ -86,14 +86,22 @@ class VectorOverlay(BaseModel):
     angstrom_per_unit: float = 1.0
 
 
+DensityStyle = Literal["mesh", "surface"]
+
+
 class VolumeOverlay(BaseModel):
-    """A volumetric grid drawn as transparent surfaces at ``isovalues``; ``id`` as an atom
-    vector overlay's."""
+    """A volumetric grid or density map drawn at ``isovalues`` (a density map's contour
+    level: the one asked, else the one the viewer chose), as a mesh or a see-through
+    surface, moved by ``density_shift_nm`` and shown only within ``density_zone_angstrom``
+    of the focus; ``id`` as an atom vector overlay's."""
 
     id: str = ""
     path: str
     sha256: str
     isovalues: list[float] = Field(default_factory=list)
+    density_style: DensityStyle = "mesh"
+    density_shift_nm: tuple[float, float, float] | None = None
+    density_zone_angstrom: float | None = None
 
 
 class SceneRevision(BaseModel):

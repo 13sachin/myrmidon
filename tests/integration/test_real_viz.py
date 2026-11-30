@@ -6,7 +6,9 @@ POV-Ray, and by ChimeraX where it is installed. No simulation engine runs.
 
 import hashlib
 import json
+import re
 import shutil
+import struct
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +20,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Component, Correspondence, Manifest, TemplateAtom
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.tool import REGISTRY, ToolContext
+from myrmidon.engines import process
 from myrmidon.engines.discovery import EngineInfo, discover
 from myrmidon.server.mcp_server import build_backend
 
@@ -158,5 +161,84 @@ def test_chimerax_draws_the_deposit_and_reports_the_ids_it_gave(study):
         assert (opened.backend, [m["id"].startswith("#") for m in scene["models"]],
                 (study.workspace.root / opened.image).stat().st_size <= INLINE_BYTE_CAP) == (
             "chimerax", [True], True)
+    finally:
+        REGISTRY.call("viz_command", study, {"close_session": True})
+
+
+def _write_mrc(path: Path, grid: np.ndarray, origin_angstrom: np.ndarray) -> None:
+    """``grid[z, y, x]`` as an MRC2014 map of 1 Å voxels whose first lies at
+    ``origin_angstrom``; written here because no library the harness depends on places a
+    map at an origin off its grid."""
+    nz, ny, nx = grid.shape
+    data = np.asarray(grid, dtype="<f4")
+    header = bytearray(1024)
+    struct.pack_into(
+        "<10i6f3i3f2i", header, 0, nx, ny, nz, 2, 0, 0, 0, nx, ny, nz,
+        float(nx), float(ny), float(nz), 90.0, 90.0, 90.0, 1, 2, 3,
+        float(data.min()), float(data.max()), float(data.mean()), 1, 0)
+    struct.pack_into("<3f", header, 196, *origin_angstrom)
+    header[208:216] = b"MAP \x44\x44\x00\x00"
+    path.write_bytes(bytes(header) + data.tobytes())
+
+
+#: the translation, in nm, that boxed the deposit: its atoms lie this far from the map's frame
+BOXED_BY_NM = np.array([0.9, -0.7, 0.8])
+
+
+@pytest.mark.chimerax
+@pytest.mark.parametrize(("style", "level", "shift_nm", "density_at_atom"), [
+    # the map moved as the atoms were: its peak, of height 3, lies on the atom it was cut for
+    ("surface", 1.5, BOXED_BY_NM, 3.0),
+    # moved the other way it lies 28 Å from the atom, which sees none of it
+    ("mesh", None, -BOXED_BY_NM, 0.0),
+])
+def test_chimerax_lays_a_shifted_density_map_over_the_boxed_atoms(
+        study, tmp_path, style, level, shift_nm, density_at_atom):
+    """A map whose one Gaussian peak lies where the ligand's C1 was before the structure was
+    boxed, drawn over the boxed structure opened twice. ChimeraX, asked for the map's value
+    at C1, finds the peak there when the map is shifted by the boxing translation and
+    nothing when by its negative; it holds the map under the id the scene records, and its
+    own script of the scene runs in a ChimeraX started for it."""
+    from myrmidon.analysis.viz.chimerax import VizSession
+
+    inp = study.workspace.stage("input")
+    for name in ("boxed.pdb", "boxed_again.pdb"):
+        shutil.copy(DEPOSIT, inp / name)
+    atom = mda.Universe(str(DEPOSIT)).select_atoms("resname BEN and name C1").positions[0]
+    z, y, x = np.mgrid[0:48, 0:48, 0:48]
+    peak = 3.0 * np.exp(-((x - 24) ** 2 + (y - 24) ** 2 + (z - 24) ** 2) / 8.0)
+    maps = tmp_path / "maps"  # outside the study, under a root the session may read
+    maps.mkdir()
+    study.config.sandbox.read = [str(maps)]
+    _write_mrc(maps / "peak.mrc", peak, atom - 10.0 * BOXED_BY_NM - 24.0)
+    try:
+        opened = REGISTRY.call("viz_open", study, {
+            "structures": ["01_input/boxed.pdb", "01_input/boxed_again.pdb"],
+            "density_map": str(maps / "peak.mrc"), "contour_level": level,
+            "density_style": style, "density_shift_nm": list(shift_nm),
+            "density_zone_angstrom": 6.0, "interactive_html": True})
+        assert opened.ok, opened.summary
+        scene = json.loads(next(study.workspace.stage("viz").glob("*.scene.json")).read_text())
+        session = VizSession.attach(study.workspace.state_dir)
+        volumes = [m["spec"] for m in session.run("info models").json_values[0]
+                   if m["class"] == "Volume"]
+        measured = session.run(f"measure mapvalues {volumes[0]} atoms "
+                               f"{scene['models'][0]['id']}:BEN@C1 attribute density").text()
+        script = tmp_path / "scene.cxc"
+        script.write_text(next(study.workspace.stage("viz").glob("*.scene.cxc")).read_text()
+                          + f'save "{tmp_path / "script.png"}"\nexit\n')
+        ran = process.run(None, "chimerax", [study.engines["chimerax"].path, "--nogui",
+                                             "--offscreen", str(script)], timeout=300)
+
+        assert (opened.backend, volumes, scene["volume"]["density_style"],
+                scene["volume"]["density_shift_nm"], scene["volume"]["density_zone_angstrom"],
+                [0.0 < v < 3.0 for v in scene["volume"]["isovalues"]],
+                float(re.search(r"mean (\S+),", measured).group(1)),
+                {a.role: a.sha256 for a in opened.inputs}["density_map"],
+                0 < (study.workspace.root / opened.image).stat().st_size <= INLINE_BYTE_CAP,
+                ran.returncode, (tmp_path / "script.png").stat().st_size > 0) == (
+            "chimerax", [scene["volume"]["id"]], style, list(shift_nm), 6.0, [True],
+            pytest.approx(density_at_atom, abs=0.01),
+            hashlib.sha256((maps / "peak.mrc").read_bytes()).hexdigest(), True, 0, True)
     finally:
         REGISTRY.call("viz_command", study, {"close_session": True})

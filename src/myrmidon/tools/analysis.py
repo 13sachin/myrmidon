@@ -114,8 +114,8 @@ class VizOpenParams(VizOpenRequest):
     open_viz,
     description="Build and draw a scene: structure files, or frames of a stage's run (and "
     "of a run to compare). focus and align_on are selections the protocol names; with focus "
-    "the sheet shows overview, front and side. Returns the scene's revision, its atom spans "
-    "and one image.",
+    "the sheet shows overview, front and side; density_map lays a map over it. Returns the "
+    "scene's revision, its atom spans and one image.",
     tags={"viz"},
 )
 def viz_open(ctx: ToolContext, params: VizOpenParams) -> Observation:

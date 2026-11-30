@@ -3,6 +3,7 @@ draws it, ``viz_command`` changes the latest revision and draws it again.
 
     viz_open ──► export (analysis/viz/export.py): frames written, selections as atom spans
              ──► camera (camera.py): the focus framed, what stands in front of it named
+             ──► a density map (ChimeraX): contoured, translated into the scene's frame
              ──► revision 0 ──► backend (backend.py) ──► one sheet of its views
     viz_command ──► the latest revision, unless expected_revision names another (refused)
                 ──► typed changes (preset, QM atoms, vectors, volume), then raw commands
@@ -15,17 +16,18 @@ without one (observable_measure, script_run).
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Literal
+from typing import Annotated, Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.selection import FILTERS
-from myrmidon.analysis.viz.backend import VizRenderError, select_backend
+from myrmidon.analysis.viz.backend import MAX_SERIAL, VizRenderError, select_backend
 from myrmidon.analysis.viz.camera import CameraPose, auto_frame_camera
 from myrmidon.analysis.viz.composite import stitch_contact_sheet
 from myrmidon.analysis.viz.export import SceneExportError, export_scene_frames, selection_spans
 from myrmidon.analysis.viz.scene import (
+    DensityStyle,
     ModelEntry,
     SceneRevision,
     VectorOverlay,
@@ -38,7 +40,7 @@ from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.validation import Finding
-from myrmidon.engines.inputs import resolve_in_ws
+from myrmidon.engines.inputs import require_input, resolve_in_ws
 
 #: a draft tile, in pixels
 DRAFT = (720, 540)
@@ -133,6 +135,23 @@ class VizOpenRequest(BaseModel):
                        "around it as sticks, what stands in front of it ghosted")
     shell_angstrom: float = Field(default=4.5, gt=0, description="how near a residue is "
                                   "to the focus to be drawn around it")
+    density_map: str = Field(
+        default="", description="a density map (.mrc/.ccp4/.map) drawn over the scene, in "
+        "the study or under a read root; ChimeraX only")
+    contour_level: float | None = Field(
+        default=None, description="the map value its contour is drawn at; unset: the level "
+        "ChimeraX chooses, which the scene then records")
+    density_style: DensityStyle = Field(
+        default="mesh", description="the contour as a wire mesh, or as a see-through "
+        "surface; the atoms inside stay visible through either")
+    density_shift_nm: Annotated[list[float], Field(min_length=3, max_length=3)] | None = Field(
+        default=None, description="the translation [x, y, z] in nm applied to the density "
+        "map for display: pass system_build's box_translation_nm (the negative of its "
+        "map_shift_vector_nm) to lay a map in the input structure's frame over the boxed "
+        "simulation coordinates")
+    density_zone_angstrom: float | None = Field(
+        default=None, gt=0, description="show the map only within this distance of the "
+        "focus (of the first model, with no focus), so density in front does not hide it")
     views: Literal["single", "tri"] = Field(
         default="tri", description="with focus: tri draws overview, front and a side turned "
         "90 degrees on one sheet; single the front alone")
@@ -145,12 +164,20 @@ class VizOpenRequest(BaseModel):
 def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
     """A scene built from structure files or frames of a stage's run — atoms named by the
     protocol's selections, frames fitted on ``align_on``, bonds the topology's — and drawn:
-    revision 0, with one sheet of its views."""
+    revision 0, with one sheet of its views. A density map is drawn over it translated by
+    ``density_shift_nm``: system_build's box_translation_nm (the negative of its
+    map_shift_vector_nm) lays a map in the input structure's frame over the boxed
+    coordinates."""
     ws = ctx.workspace
     named = ([params.structure] if params.structure else []) + params.structures
     if not (named or params.stage or params.run):
         return failed("VIZ_NOTHING_TO_OPEN", "name a structure, structures, or a stage",
                       "set structure, structures or stage")
+    density_path: Path | None = None
+    if params.density_map:
+        density_path, missing = require_input(ctx, "density_map", params.density_map)
+        if missing is not None:
+            return refused([missing])
     if select_backend(ctx) is None:  # said before any frame is written
         return _no_renderer(ctx)
     try:
@@ -167,17 +194,28 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
         return failed("VIZ_RENDERER_UNAVAILABLE", str(exc), "observable_measure and "
                       "script_run measure the same coordinates without a renderer",
                       artifacts=export.written)
+    if density_path is not None and backend.name != "chimerax":
+        return failed(
+            "VIZ_VOLUME_UNSUPPORTED", f"{backend.name} draws this scene, and a density map "
+            "is contoured, shifted and zoned by ChimeraX alone", "open the scene without "
+            "density_map, or where ChimeraX is found and the system is within the "
+            f"{MAX_SERIAL} atoms it reads by serial", artifacts=export.written)
     models = [ModelEntry(id="", path=f.path, sha256=sha256_cached(ws.resolve(f.path)),
                          ensemble=f.ensemble, source=f.source, frame=f.frame,
                          time_ps=f.time_ps) for f in export.frames]
     # frames no selection fitted are the viewer's to superpose, where it can
     asked = ("matchmaker" if export.alignment == "none" and len(models) > 1
              and backend.name == "chimerax" else export.alignment)
+    volume = VolumeOverlay(
+        path=ws.relpath(density_path), sha256=sha256_cached(density_path),
+        isovalues=[] if params.contour_level is None else [params.contour_level],
+        density_style=params.density_style, density_shift_nm=params.density_shift_nm,
+        density_zone_angstrom=params.density_zone_angstrom) if density_path else None
     focus = export.spans.get("focus")
     scene = SceneRevision(
         scene_id=new_scene_id(ws.stage("viz")), backend=backend.name, n_atoms=export.n_atoms,
         models=models, alignment=asked, spans=export.spans, bonds=export.bonds,
-        shell_angstrom=params.shell_angstrom,
+        shell_angstrom=params.shell_angstrom, volume=volume,
         poses=_poses(ws.root, models[0], focus, params.shell_angstrom, params.views)
         if focus else [])
     try:
@@ -195,18 +233,24 @@ def open_viz(ctx: ToolContext, params: VizOpenRequest) -> Observation:
 
         made += [ArtifactRef.from_path(p, "interactive_scene", root=ws.root)
                  for p in write_interactive_scene(scene, ws.root, ws.stage("viz"))]
+    inputs = [*export.read, *([ArtifactRef.from_path(density_path, "density_map", root=ws.root)]
+                              if density_path else [])]
     front = next((p for p in scene.poses if p.name == "front"), None)
+    held = scene.volume
+    vol_note = (f", density map {held.id} as {held.density_style} at level "
+                f"{', '.join(f'{v:g}' for v in held.isovalues) or 'of its own'}") if held else ""
     return Observation(
         ok=True,
         summary=f"Scene {scene.scene_id} revision 0 ({backend.name}): {len(models)} model(s) "
-        f"of {export.n_atoms} atoms, alignment {scene.alignment}"
+        f"of {export.n_atoms} atoms, alignment {scene.alignment}{vol_note}"
         + (f", {front.foreground_atoms} heavy atom(s) in front of the focus against "
            f"{front.behind_atoms} behind" if front else "") + f". Sheet at {image}.",
         scene_id=scene.scene_id, revision=scene.revision, backend=backend.name,
         verified=scene.verified, alignment=scene.alignment, n_models=len(models),
         n_atoms=export.n_atoms, spans=scene.spans, frames=[f.model_dump() for f in export.frames],
-        transformations=export.transformations, image=image, inputs=export.read,
-        findings=notes, artifacts=[*export.written, *made])
+        transformations=export.transformations, image=image, inputs=inputs,
+        findings=notes, artifacts=[*export.written, *made],
+        **({"volume": held.model_dump(mode="json")} if held else {}))
 
 
 class VizCommandRequest(BaseModel):

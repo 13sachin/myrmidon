@@ -111,7 +111,11 @@ def scene_data(scene: SceneRevision, root: Path) -> dict:
 def write_interactive_scene(scene: SceneRevision, root: Path, out_dir: Path) -> list[Path]:
     """The scene as files a researcher opens without the harness, in ``out_dir``: the page,
     and the script that builds the scene in VMD and in ChimeraX (models under ``root``)."""
-    from myrmidon.analysis.viz.chimerax import camera_commands, scene_commands
+    from myrmidon.analysis.viz.chimerax import (
+        camera_commands,
+        scene_commands,
+        volume_commands,
+    )
     from myrmidon.analysis.viz.scene import AtomVectorManifest
     from myrmidon.analysis.viz.vmd import compile_tcl
 
@@ -121,8 +125,11 @@ def write_interactive_scene(scene: SceneRevision, root: Path, out_dir: Path) -> 
     page.write_text(PAGE.replace("__TITLE__", title).replace(
         "__DATA__", json.dumps(scene_data(scene, root), separators=(",", ":"))))
     tcl = stem.with_name(stem.name + ".scene.tcl")
+    held = scene.volume
     tcl.write_text(compile_tcl(
-        scene, root, [], width=800, height=600, renderer="POV3",
+        # VMD's script moves no volume: a shifted map is left out of it, not drawn elsewhere
+        scene.model_copy(update={"volume": None}) if held and held.density_shift_nm else scene,
+        root, [], width=800, height=600, renderer="POV3",
         bonds=json.loads((root / scene.bonds).read_text()) if scene.bonds else None,
         vectors=AtomVectorManifest.model_validate_json(
             (root / scene.vectors.path).read_text()) if scene.vectors else None))
@@ -130,8 +137,12 @@ def write_interactive_scene(scene: SceneRevision, root: Path, out_dir: Path) -> 
     fresh = scene.model_copy(update={"models": [
         m.model_copy(update={"id": f"#{n}"}) for n, m in enumerate(scene.models, 1)]})
     front = next((p for p in scene.poses if p.name == "front"), None)
+    grid = f"#{len(fresh.models) + 1}"  # the next id of a session that opened only the models
     cxc = stem.with_name(stem.name + ".scene.cxc")
     cxc.write_text("\n".join([*(f'open "{root / m.path}"' for m in fresh.models),
                               *scene_commands(fresh, None),
+                              *([f'open "{root / held.path}"', *volume_commands(
+                                  grid, held, "vizfocus" if fresh.spans.get("focus")
+                                  else "#1")] if held else []),
                               *(camera_commands(front, "") if front else [])]) + "\n")
     return [page, tcl, cxc]
