@@ -1,8 +1,16 @@
 """Unread log evidence accompanies unavailable rates."""
 
+from pathlib import Path
+from types import SimpleNamespace
+
 import pytest
 
-from myrmidon.engines.gromacs.pace import gromacs_pace, stopped_pace
+from myrmidon.engines.gromacs.pace import (
+    density_guided_slowdown,
+    gromacs_pace,
+    size_walltime,
+    stopped_pace,
+)
 from myrmidon.execution.backend import Resources
 
 
@@ -73,3 +81,61 @@ def test_classical_averages_without_performance_have_no_rate(tmp_path):
             f"{'Temperature':>15}\n{'bad':>15}\n\n")
     pace, _ = gromacs_pace(_log(tmp_path, text), Resources(), "here")
     assert pace is None
+
+
+#: the parameters a recorded mdrun log states (gromacs/README.md), its density-guided block
+#: among them, switched off
+LOGGED = (Path(__file__).parents[3] / "fixtures" / "gromacs"
+          / "mdrun_npt_input_parameters.log").read_text()
+
+
+def _guided(said: str, active: str, nst: int) -> str:
+    """Recorded parameters with their density-guided forces ``active`` every ``nst`` steps."""
+    said = said.replace(f"{'active':<27}= false", f"{'active':<27}= {active}")
+    return said.replace(f"{'nst':<27}= 1\n", f"{'nst':<27}= {nst}\n")
+
+
+# (the stage's mdp values) -> how many times slower its density-guided forces make it: one
+# evaluation every nst steps, every step where the stage names no interval (the engine's default)
+@pytest.mark.parametrize("values,slowdown", [
+    ({}, 1.0),
+    ({"density_guided_simulation_active": "no", "density_guided_simulation_nst": "1"}, 1.0),
+    ({"density_guided_simulation_active": "yes"}, 49.0),
+    ({"density_guided_simulation_active": "true", "density_guided_simulation_nst": "2"}, 25.0),
+    ({"density_guided_simulation_active": "Yes", "density_guided_simulation_nst": "10"}, 5.8),
+    ({"density_guided_simulation_active": "yes", "density_guided_simulation_nst": "20"}, 3.4),
+])
+def test_density_guided_forces_slow_a_run_by_their_cost_over_their_interval(values, slowdown):
+    assert density_guided_slowdown(values) == pytest.approx(slowdown)
+
+
+# (what a completed run's log states of its density-guided forces) -> the slowdown its pace
+# is recorded with
+@pytest.mark.parametrize("active,nst,slowdown", [
+    ("false", 1, 1.0),
+    ("true", 2, 25.0),
+    ("true", 10, 5.8),
+])
+def test_a_measured_pace_carries_the_slowdown_its_log_states(tmp_path, active, nst, slowdown):
+    log = _log(tmp_path, _guided(LOGGED, active, nst)
+               + "\nThere are: 1000 Atoms\nPerformance:        4.000        6.000\n")
+    pace, _ = gromacs_pace(log, Resources(ntasks=8), "here")
+    assert (pace.ns_per_day, pace.slowdown) == pytest.approx((4.0, slowdown))
+
+
+# (the stage's mdp, the minutes its run input is sized at without the guidance) -> the
+# minutes booked
+@pytest.mark.parametrize("mdp,plain,booked", [
+    ("integrator = md\n", 30, 30),
+    ("density-guided-simulation-active = yes\ndensity-guided-simulation-nst = 10\n", 30, 175),
+    ("density-guided-simulation-active = yes\n", None, None),
+])
+def test_a_density_guided_stage_is_booked_longer_by_its_slowdown(
+        tmp_path, monkeypatch, mdp, plain, booked):
+    from myrmidon.engines.gromacs import run
+
+    monkeypatch.setattr(run, "size_walltime", lambda *args: (plain, "sized"))
+    (tmp_path / "md.mdp").write_text(mdp)
+    minutes, _ = size_walltime(
+        None, SimpleNamespace(name="md"), {"mdp": tmp_path / "md.mdp"}, None, 8)
+    assert minutes == booked
