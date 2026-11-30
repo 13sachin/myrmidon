@@ -777,12 +777,42 @@ def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence
     )
 
 
-def _starting_structure(ctx: ToolContext, spec, stage) -> tuple[str | None, str]:
+def _own_system(ctx: ToolContext, spec, stage) -> dict[str, str]:
+    """The files of the system a stage runs on where it is another than the protocol's first:
+    the topology its ``parameters_from`` names among the protocol's system files, with the
+    structure and the index the recorded call that built that topology wrote with it. Empty
+    for the protocol's own system, and for parameters no recorded call wrote a structure with
+    (a force-matched revision's are the protocol's system's atoms). The call is the latest
+    that wrote the topology's bytes at the path the stage names: two poses of one ligand in
+    one host have topologies of the same bytes, each at its own path beside its own
+    structure."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.lineage import lineage
+
+    named = stage.parameters_from
+    if (not named or spec.stage(named) is not None
+            or named == system_file(ctx, spec, "topology")):
+        return {}
+    topology = ctx.workspace.resolve(named)
+    if not topology.is_file():
+        return {}
+    wrote = next((ev for ev in reversed(lineage(ctx.workspace).writers.get(
+        sha256_cached(topology), [])) if any(out.path == named for out in ev.outputs)), None)
+    with_it: dict[str, str] = {}
+    for out in wrote.outputs if wrote is not None else ():
+        if out.role in ("structure", "index") and (ctx.workspace.root / out.path).is_file():
+            with_it.setdefault(out.role, out.path)
+    return {"topology": named, **with_it} if "structure" in with_it else {}
+
+
+def _starting_structure(ctx: ToolContext, spec, stage, own: dict[str, str]
+                        ) -> tuple[str | None, str]:
     """(the structure a stage's run input is compiled against, why when there is none yet): the
-    one the run it starts from left; the first stage's, the system's. A stage extending itself
-    starts from what the stage before it left. A coupled stage continuing a coupled one takes its
-    coordinates from the restart, so it compiles against what the first of them did: the last
-    classical structure before the chain."""
+    one the run it starts from left; the first stage's, the system's, and so the first stage's
+    on another system the study built (``own``, :func:`_own_system`), that system's. A stage
+    extending itself starts from what the stage before it left. A coupled stage continuing a
+    coupled one takes its coordinates from the restart, so it compiles against what the first
+    of them did: the last classical structure before the chain."""
     seen: set[str] = {stage.name}
     names = [s.name for s in spec.stages]
     begins = spec.starts_from(stage)
@@ -795,8 +825,8 @@ def _starting_structure(ctx: ToolContext, spec, stage) -> tuple[str | None, str]
             break
         seen.add(begins.name)
         begins = spec.starts_from(begins)
-    if begins is None:
-        return system_file(ctx, spec, "structure"), ""
+    if begins is None or (own and begins.parameters_from != stage.parameters_from):
+        return own.get("structure") or system_file(ctx, spec, "structure"), ""
     try:
         left = StageRun.of(ctx.workspace, begins.name).file("structure")
     except StageRunError:
@@ -875,7 +905,8 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     unread = seed_deck_findings(stage, {rendered_files()[t.renders][0] for t in templates})
     if unread:
         return _refused(unread[0].message, unread[0].id, unread, unread[0].suggestion or "")
-    structure, later = _starting_structure(ctx, spec, stage)
+    own = _own_system(ctx, spec, stage)
+    structure, later = _starting_structure(ctx, spec, stage, own)
     structure = params.structure or structure
     topology, waits = ((params.topology, "") if params.topology
                        else stage_parameters(ctx.workspace, spec, stage))
@@ -904,7 +935,9 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     if stopping:
         return _refused(stopping[0].message, stopping[0].id, stopping,
                         stopping[0].suggestion or "", artifacts=partition_artifacts)
-    index = params.index or system_file(ctx, spec, "index", stage.name)
+    own = own if topology == stage.parameters_from else {}
+    index = params.index or (own.get("index") if own
+                             else system_file(ctx, spec, "index", stage.name))
     stage_dir = ctx.workspace.stage(stage.name)
     derived_index = None
     index_sources = []
@@ -955,7 +988,8 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
                             "protocol_write it again")
                             for r in broken], files=prepared,
                         artifacts=partition_artifacts)
-    held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology)
+    held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology,
+                                              own)
     findings += held.get("findings", []) if held else []
     if refusal is not None:
         refusal.artifacts += partition_artifacts
@@ -1009,18 +1043,28 @@ def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> l
 
 
 def _held_system(ctx: ToolContext, spec, stage, params, stage_dir: Path,
-                 topology: str | None) -> tuple[dict | None, str | None, Observation | None]:
+                 topology: str | None, own: dict[str, str] | None = None
+                 ) -> tuple[dict | None, str | None, Observation | None]:
     """(what the stage's run input is held to — the system's manifest, and the atoms its
     restraints hold, None when a define of the caller's own replaces them —, the topology it
     is compiled from, why the stage cannot be): the switches the manifest verified for its
     restraints, and where none holds an atom asked, a topology derived beside the stage that
     includes rows generated for it. A finding of the manifest that stops a run of the
-    system (a molecule of several pieces) stops the stage."""
+    system (a molecule of several pieces) stops the stage. A stage on another system the
+    study built (``own``, :func:`_own_system`) is held to the manifest of that system's
+    files, kept under the study's ``system/`` by its digest so what its run leaves is
+    measured in it."""
     from myrmidon.analysis.selection import SelectionFinding, protocol_manifest, stage_restraints
-    from myrmidon.engines.facts import data_dir_of
+    from myrmidon.core.simulation import pin_manifest
+    from myrmidon.engines.facts import data_dir_of, system_manifest
     from myrmidon.knowledge.catalog import canonical
 
     manifest = protocol_manifest(ctx, spec)
+    if own:
+        built = system_manifest(ctx, {k: resolve_in_ws(ctx, v) for k, v in own.items()})
+        if built is not None and built.status == "resolved":
+            pin_manifest(ctx.workspace, built)
+            manifest = built
     stopping = [f for f in (manifest.findings if manifest is not None else [])
                 if isinstance(f, Finding) and f.severity == "block"]
     if stopping:

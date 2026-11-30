@@ -1112,3 +1112,102 @@ def test_an_input_set_that_renders_no_file_is_resolved_with_each_values_origin(w
     assert (resolved.ok, resolved.values["padding_nm"], resolved.origin["selections"],
             resolved.origin["padding_nm"], event.tool, event.outputs) == (
         True, 0.4, "user", "user", "inputset_apply", [])
+
+
+def _second_complex(ctx, built: bool, stage: str = "other") -> dict[str, str]:
+    """A second system in the study, the complex with another ligand, in ``stage``: written
+    by a recorded build (``built``), or files no recorded call wrote. Its topology is the
+    same bytes in every stage; its structure is that stage's own."""
+    from tests.conftest import ACETONE, COMPLEX_GRO, COMPLEX_TOP, complex_manifest, planted_system
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.manifest import Manifest
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    shutil.copytree(ACETONE / "amber03.ff", ws.stage(stage) / "amber03.ff")
+    manifest = Manifest.model_validate_json(
+        complex_manifest().model_dump_json().replace("JZ4", "LIG"))
+    files = planted_system(ctx, manifest, COMPLEX_TOP.replace("JZ4", "LIG"),
+                           COMPLEX_GRO.replace("JZ4", "LIG").replace("complex", stage, 1),
+                           stage=stage)
+    if built:
+        ws.ledger.append(ProvenanceEvent(tool="system_build", outputs=[
+            ArtifactRef.from_path(ws.resolve(files[kind]), kind, root=ws.root)
+            for kind in ("structure", "topology")]))
+    return files
+
+
+# (whether a recorded build wrote the second system, why its stage is refused): a stage on
+# the topology of another system the study built is compiled on that system's structure and
+# held to that system's manifest, kept in the study for its measurements; a topology of
+# other atoms that no recorded call built is not the protocol's system; a later build of
+# another pose, whose topology is the same bytes at another path, is not the stage's system
+@pytest.mark.parametrize("built,later,refused", [
+    (True, [], None), (False, [], "RUN_INPUT_LAYOUT"), (True, ["another_pose"], None)])
+def test_a_stage_on_another_built_system_is_held_to_that_systems_manifest(
+        ws_ctx, complex_system, built, later, refused):
+    import json
+
+    from tests.conftest import GROMACS_FIXTURES, compiles, write_study
+
+    from myrmidon.core.manifest import read_manifest
+    from myrmidon.engines.facts import manifest_location
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    ws = ws_ctx.workspace
+    other = _second_complex(ws_ctx, built)
+    for stage in later:
+        _second_complex(ws_ctx, True, stage)
+    own = read_manifest(manifest_location(ws, ws.resolve(other["topology"])))
+    em = {"kind": "energy_minimization"}
+    assert write_study(ws_ctx, {
+        "system_files": [{"path": system[kind], "kind": kind}
+                         for system in (complex_system, other)
+                         for kind in ("structure", "topology")],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": "em", **em},
+                   {"name": "em_other", "parameters_from": other["topology"], **em}]}).ok
+    preprocessed = ws.root / "other.pp.top"
+    preprocessed.write_text(
+        (GROMACS_FIXTURES / "grompp_pp_complex_none.top").read_text().replace("JZ4", "LIG"))
+    compiles(ws_ctx.process, preprocessed)
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(
+        stage="em_other", **({} if built else {"structure": other["structure"]})))
+    record = json.loads(sorted(ws.stage("em_other").glob("*.tpr.myrmidon.json"))[-1].read_text())
+    assert (prepared.error.code if prepared.error else None, record["manifest"] == own.digest,
+            (ws.root / "system" / f"{own.digest}.system.json").is_file(),
+            other["structure"] in {i.path for i in prepared.inputs} or not built) == (
+        refused, built, built, True)
+
+
+# (the system whose topology the second stage names, the structure it is compiled against):
+# the first stage on another built system starts from that system's structure; a stage that
+# names the protocol's own topology still starts from what the stage before it leaves, none
+# while that stage has not run
+@pytest.mark.parametrize("names,starts_on", [("other", "other"), ("first", None)])
+def test_a_stage_naming_the_protocols_own_topology_still_starts_from_the_run_before(
+        ws_ctx, complex_system, names, starts_on):
+    from tests.conftest import write_study
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.prepare import _own_system, _starting_structure
+
+    ws = ws_ctx.workspace
+    systems = {"first": complex_system, "other": _second_complex(ws_ctx, True)}
+    ws.ledger.append(ProvenanceEvent(tool="system_build", outputs=[
+        ArtifactRef.from_path(ws.resolve(complex_system[kind]), kind, root=ws.root)
+        for kind in ("structure", "topology")]))
+    em = {"kind": "energy_minimization"}
+    assert write_study(ws_ctx, {
+        "system_files": [{"path": system[kind], "kind": kind} for system in systems.values()
+                         for kind in ("structure", "topology")],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": "em", **em},
+                   {"name": "next", "parameters_from": systems[names]["topology"], **em}]}).ok
+    spec = read_protocol(ws)
+    stage = spec.stage("next")
+    assert _starting_structure(ws_ctx, spec, stage, _own_system(ws_ctx, spec, stage))[0] == (
+        systems[starts_on]["structure"] if starts_on else None)

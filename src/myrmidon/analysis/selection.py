@@ -492,11 +492,17 @@ def protocol_selection(ctx, spec, reference: str | int | SelectionDefinition,
     """The atoms a reference the protocol makes denotes: the selection it pins, verified
     against its pin; for a schema 2 mandate's stages, its subsystem read through the
     manifest its system files publish now. Never re-evaluated from a definition once
-    pinned."""
+    pinned, except in a ``manifest`` other than the one the protocol pins — another system
+    of the study, where the pinned atoms are not its atoms — in which the reference is
+    resolved as the protocol defines it."""
     from myrmidon.core.simulation import pinned_selection
 
     ws = ctx.workspace
     key = selection_key(reference)
+    pin = spec.system.manifest
+    if manifest is not None and pin is not None and manifest.digest != pin.digest:
+        # another system of the study: what the protocol defines, read in that manifest
+        return resolve(manifest, reference, spec.system.selections, ws)
     if spec.system.resolved or spec.system.manifest is not None:
         found = pinned_selection(ws, spec, key)
         if found is not None:

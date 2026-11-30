@@ -264,3 +264,72 @@ def test_adhoc_pair_distance_resolves_named_atoms_on_manifest(ws_ctx, pair, ordi
     obs = execute_measurement(ws_ctx, params)
     assert (params.pairs, obs.result.quantities[0].statistics["mean"]) == (
         {"p": ordinals}, pytest.approx(distance, abs=1e-3))
+
+
+def _files_named(ctx):
+    return {"structure": "other/md.tpr", "trajectory": "other/md.xtc"}
+
+
+def _stage_ran(ctx):
+    """The stage's run, submitted on the run input and collected."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    (ws.root / "other/md.xtc").write_text("frames")
+    submitted = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "md"}, knowledge_refs=["stage:md"],
+        inputs=[ArtifactRef.from_path(ws.root / "other/md.tpr", "tpr", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(
+        tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+        outputs=[ArtifactRef.from_path(ws.root / "other/md.xtc", "trajectory", root=ws.root)]))
+    return {"stage": "md"}
+
+
+# (the manifests the study holds beside its protocol's, the layout the run input's
+# compile verified, how the call names the run, the manifest the ligand is resolved in, why
+# the call is refused): a run input compiled on another system the study recorded is
+# measured in that system's own manifest, named as a file or as the stage that ran on it;
+# one whose manifest the study does not hold, or whose atoms its compile did not verify, is
+# none of the study's systems
+OTHER_SYSTEM = [
+    (["its own"], "verified", _files_named, "its own", None),
+    (["its own"], "verified", _stage_ran, "its own", None),
+    ([], "verified", _files_named, "the protocol's", "MEASURE_STRUCTURE_NOT_THE_SYSTEMS"),
+    (["its own"], "differs", _files_named, "the protocol's",
+     "MEASURE_STRUCTURE_NOT_THE_SYSTEMS"),
+]
+
+
+@pytest.mark.parametrize("held,layout,named,resolved_in,refused", OTHER_SYSTEM)
+def test_a_run_input_is_measured_in_the_system_it_was_compiled_on(ws_ctx, held, layout, named,
+                                                                  resolved_in, refused):
+    """A study whose protocol pins the protein-ligand complex, and a run input compiled on a
+    second system (the four atoms, all of them its ligand)."""
+    from tests.conftest import four_atoms_manifest, planted_complex, write_study
+
+    from myrmidon.core.simulation import pin_manifest, read_protocol
+
+    files = planted_complex(ws_ctx)
+    assert write_study(ws_ctx, {
+        "system_files": [{"path": path, "kind": kind} for kind, path in files.items()],
+        "hamiltonian": {"mm": "amber"}, "stages": [
+            {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+             "temperature_k": 300, "duration_ps": 100}]}).ok
+    other = four_atoms_manifest().sealed()
+    run_input = ws_ctx.workspace.root / "other" / "md.tpr"
+    run_input.parent.mkdir()
+    run_input.write_text("run input")
+    for name in held:
+        pin_manifest(ws_ctx.workspace, {"its own": other}[name])
+    run_input.with_name("md.tpr.myrmidon.json").write_text(json.dumps(
+        {"layout": layout, "manifest": other.digest}))
+    params = resolve_measurement(ws_ctx, MeasurementSpec(
+        property="radius_of_gyration", target="ligand", atoms="all", **named(ws_ctx)))
+    # the ligand: all four atoms of the second system, the last two of the protocol's
+    resolved = {"its own": (other.digest, "index 0:3"),
+                "the protocol's": (read_protocol(ws_ctx.workspace).system.manifest.digest,
+                                   "index 2:3")}
+    assert (params._refusal.code if params._refusal else None,
+            (params._selections["ligand"]["manifest"], params.selection)) == (
+        refused, resolved[resolved_in])
