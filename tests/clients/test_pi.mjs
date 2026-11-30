@@ -44,10 +44,14 @@ async function setup(t) {
   const { default: register } = await import("../../src/myrmidon/server/clients/pi/extensions/myrmidon.ts");
   const hooks = new Map();
   const sessionEntries = [];
+  const commands = new Map();
+  const providers = new Map();
   const load = () => register({
     on: (name, handler) => hooks.set(name, handler),
     appendEntry: (customType, data) => sessionEntries.push({ type: "custom", customType, data }),
-    registerCommand() {}, registerProvider() {}, sendMessage() {},
+    registerCommand: (name, command) => commands.set(name, command),
+    registerProvider: (name, provider) => providers.set(name, provider),
+    sendMessage() {},
   });
   load();
   const ctx = { cwd: root, hasUI: false,
@@ -60,7 +64,13 @@ async function setup(t) {
     .filter((name) => name.startsWith("delivery-pi-"))
     .map((name) => JSON.parse(readFileSync(join(root, "observations", name), "utf8")));
   return { root, calls, hooks, ctx, sessionEntries, emit, resume, reload, captures,
-    setState: (value) => { state = value; } };
+    commands, providers, setState: (value) => { state = value; } };
+}
+
+// the session's relay as the launcher names it to the client, for one test
+function relayed(t, endpoints) {
+  process.env.MYRMIDON_RELAY = JSON.stringify({ base: "http://relay.invalid", token: "session-token", endpoints });
+  t.after(() => { delete process.env.MYRMIDON_RELAY; });
 }
 
 async function seedEvidence(env) {
@@ -308,56 +318,29 @@ test("Pi captures a request retried with the same messages once, until a compact
   assert.deepEqual(captured, [1, 1, 2, 3, 3, 4, 5]);
 });
 
-test("Pi registers each endpoint in its dialect and /tokens resumes the session at the relay", async (t) => {
-  const http = await import("node:http");
-  const ceilingCalls = [];
-  const relayServer = http.createServer((req, res) => {
-    let body = "";
-    req.on("data", (chunk) => { body += chunk.toString("utf8"); });
-    req.on("end", () => {
-      ceilingCalls.push({ url: req.url, person: req.headers["x-myrmidon-person"], body: JSON.parse(body || "{}") });
-      res.writeHead(200, { "Content-Type": "application/json" });
-      res.end(JSON.stringify({ max_tokens: 20_000_000, max_uncached_tokens: 8_000_000 }));
-    });
+test("Pi registers each relay endpoint in the dialect it speaks", async (t) => {
+  relayed(t, [{ name: "messages", api: "anthropic-messages", models: ["m1"] },
+    { name: "completions", models: ["m2"] }]);
+  const env = await setup(t);
+  assert.deepEqual([...env.providers].map(([name, provider]) => [name, provider.api]),
+    [["messages", "anthropic-messages"], ["completions", "openai-completions"]]);
+});
+
+test("Pi resumes a stopped session at the relay with the person's secret", async (t) => {
+  relayed(t, []);
+  const env = await setup(t);
+  const sent = [];
+  t.mock.method(globalThis, "fetch", async (url, request) => {
+    sent.push([url, request.headers["X-Myrmidon-Person"], JSON.parse(request.body)]);
+    return { json: async () => ({ max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 }) };
   });
-  await new Promise((resolve) => relayServer.listen(0, "127.0.0.1", resolve));
-  t.after(() => relayServer.close());
-  const relayBase = `http://127.0.0.1:${relayServer.address().port}`;
-  const prevRelay = process.env.MYRMIDON_RELAY;
-  process.env.MYRMIDON_RELAY = JSON.stringify({
-    base: relayBase,
-    token: "relay-tok",
-    endpoints: [
-      { name: "anth", api: "anthropic-messages", models: ["claude-sonnet-4-5"] },
-      { name: "oai", models: ["gpt-5"] },
-    ],
-  });
-  t.after(() => {
-    if (prevRelay === undefined) delete process.env.MYRMIDON_RELAY;
-    else process.env.MYRMIDON_RELAY = prevRelay;
-  });
-  const { default: register } = await import("../../src/myrmidon/server/clients/pi/extensions/myrmidon.ts");
-  const providers = new Map();
-  const commands = new Map();
-  const notices = [];
-  register({
-    on() {},
-    appendEntry() {},
-    sendMessage() {},
-    registerProvider: (name, cfg) => providers.set(name, cfg),
-    registerCommand: (name, cmd) => commands.set(name, cmd),
-  });
-  assert.equal(providers.get("anth").api, "anthropic-messages");
-  assert.equal(providers.get("oai").api, "openai-completions");
-  const uiCtx = { hasUI: true, ui: { notify: (msg, level) => notices.push({ msg, level }) } };
+  const levels = [];
+  const ctx = { ...env.ctx, ui: { notify: (_message, level) => levels.push(level) } };
   for (const args of ["30000000 8000000", "30000000", "", "uncached 8000000", "1 2 3"]) {
-    await commands.get("tokens").handler(args, uiCtx);
+    await env.commands.get("tokens").handler(args, ctx);
   }
-  assert.deepEqual(ceilingCalls.map((c) => c.body), [
-    { max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 },
-    { max_tokens: 30_000_000 },
-    {},
-  ]);
-  assert.deepEqual(notices.map((n) => n.level), ["info", "info", "info", "warning", "warning"]);
-  assert.ok(ceilingCalls.every((c) => c.person === "the-session-secret"));
+  const posted = (body) => ["http://relay.invalid/_ceiling", "the-session-secret", body];
+  assert.deepEqual(sent, [posted({ max_tokens: 30_000_000, max_uncached_tokens: 8_000_000 }),
+    posted({ max_tokens: 30_000_000 }), posted({})]);
+  assert.deepEqual(levels, ["info", "info", "info", "warning", "warning"]);
 });
