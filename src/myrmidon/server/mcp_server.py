@@ -182,41 +182,35 @@ class _RegistryServer(MCPServer):
     def __init__(self, name: str, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
                  session: Session):
         super().__init__(name)
-        self._myrmidon = (ctx, delivery_budget, session, {})
+        self._ctx, self._budget, self._session = ctx, delivery_budget, session
+        self._specs: dict[str, ToolSpec] = {}
 
     def register(self, spec: ToolSpec) -> None:
-        ctx, budget, session, specs = self._myrmidon
-        specs[spec.name] = spec
-        self.add_tool(_make_handler(spec, ctx, budget, session), name=spec.name,
+        self._specs[spec.name] = spec
+        self.add_tool(_make_handler(spec), name=spec.name,
                       description=spec.description, structured_output=False)
 
     async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
-        ctx, budget, session, specs = self._myrmidon
-        if name not in specs:
+        if name not in self._specs:
             return await super().call_tool(name, arguments, context)
         import anyio
         from mcp.types import CallToolResult
 
         blocks = await anyio.to_thread.run_sync(
-            delivered_call, specs[name], ctx, dict(arguments or {}), budget, session)
+            delivered_call, self._specs[name], self._ctx, dict(arguments or {}), self._budget,
+            self._session)
         return CallToolResult(content=blocks, is_error=False)
 
 
-def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
-                  session: Session):
+def _make_handler(spec: ToolSpec):
     """A handler whose signature is the params model's fields, one keyword argument
     each, carrying the field's type, default and description; the SDK reads the
-    signature to build the tool's input schema."""
+    signature to build the tool's input schema. The server's own ``call_tool`` runs the
+    call, so the handler itself is never called."""
     model = spec.params_model
-    defaults = {name: field.get_default(call_default_factory=True)
-                for name, field in model.model_fields.items() if not field.is_required()}
 
-    def handler(**kwargs) -> str | list[TextContent | ImageContent]:
-        # the SDK passes every field, its default included: what the call left at its
-        # default is passed as left out, so a tool can tell what the call stated
-        stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
-        blocks = delivered_call(spec, ctx, stated, delivery_budget, session)
-        return blocks if len(blocks) > 1 else blocks[0].text
+    def handler(**kwargs) -> str:
+        raise RuntimeError(f"{spec.name} is called through the server's call_tool")
 
     parameters = []
     for name, field in model.model_fields.items():

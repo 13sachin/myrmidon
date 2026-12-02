@@ -171,7 +171,7 @@ def test_mcp_shortening_keeps_reader_availability_distinct(ws_ctx, monkeypatch, 
 
 @pytest.fixture
 def figured(ws_ctx, monkeypatch):
-    """A tool whose result carries a 2 kB PNG figure of the study, the handler serving it."""
+    """A tool whose result carries a 2 kB PNG figure of the study, delivered within a budget."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.tool import REGISTRY
     from myrmidon.server import mcp_server
@@ -182,21 +182,21 @@ def figured(ws_ctx, monkeypatch):
         ArtifactRef.from_path(figure, "figure", root=ws_ctx.workspace.root)])
     monkeypatch.setattr(REGISTRY, "call", lambda name, ctx, params: obs)
 
-    def handler(budget):
-        return mcp_server._make_handler(REGISTRY.get("file_check"), ws_ctx, budget,
-                                        mcp_server.Session())
-    return handler
+    def delivered(budget):
+        return mcp_server.delivered_call(REGISTRY.get("file_check"), ws_ctx, {"path": "x"},
+                                         budget, mcp_server.Session())
+    return delivered
 
 
-def test_mcp_handler_attaches_png_artifacts_within_budget(figured):
-    result = figured(DeliveryBudget(limit=20_000, unit="characters"))(path="x")
+def test_mcp_delivery_attaches_png_artifacts_within_budget(figured):
+    result = figured(DeliveryBudget(limit=20_000, unit="characters"))
     assert [part.type for part in result] == ["text", "image"]
 
 
-def test_mcp_handler_omits_inline_image_when_budget_is_tight(figured):
-    result = figured(DeliveryBudget(limit=1_500, unit="bytes"))(path="x")
-    assert (isinstance(result, str), json.loads(result)["artifacts"][0]["role"]) == (
-        True, "figure")
+def test_mcp_delivery_omits_inline_image_when_budget_is_tight(figured):
+    result = figured(DeliveryBudget(limit=1_500, unit="bytes"))
+    assert ([part.type for part in result], json.loads(result[0].text)["artifacts"][0]["role"]
+            ) == (["text"], "figure")
 
 
 def test_image_omission_records_retrieval_reference(ws_ctx, monkeypatch):
@@ -217,8 +217,8 @@ def test_image_omission_records_retrieval_reference(ws_ctx, monkeypatch):
             ("figure.png", "figure"))])
     monkeypatch.setattr(REGISTRY, "call", lambda name, ctx, params: obs)
 
-    text, *images = mcp_server._make_handler(REGISTRY.get("file_check"), ws_ctx, None,
-                                             mcp_server.Session())(path="x")
+    text, *images = mcp_server.delivered_call(REGISTRY.get("file_check"), ws_ctx, {"path": "x"},
+                                              None, mcp_server.Session())
 
     assert ([part.type for part in images], json.loads(text.text)["images"]) == (["image"], {
         "panels_rendered": 2, "images_sent": 1, "images_omitted": [{

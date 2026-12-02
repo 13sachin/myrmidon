@@ -442,7 +442,7 @@ def test_the_published_schema_admits_the_spellings_the_registry_reads(tool, args
     from myrmidon.server.mcp_server import _make_handler
 
     myrmidon.tools.register_all()
-    model = func_metadata(_make_handler(REGISTRY.get(tool), None, None, None)).arg_model
+    model = func_metadata(_make_handler(REGISTRY.get(tool))).arg_model
     model.model_validate(args)
     if tool == "mandate_write":
         array = model.model_json_schema()["properties"]["questions"]["anyOf"][0]
