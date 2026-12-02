@@ -426,3 +426,82 @@ def test_a_topology_changed_since_its_fit_stands_on_no_revision(ws_ctx):
             fit_chain(ws, "fit/fit_001.r0.top")] == ["fit_001.r0", "d"]
     (ws.root / "fit" / "fit_001.r0.top").write_text("; edited by hand\n")
     assert fit_chain(ws, "fit/fit_001.r0.top") == []
+
+
+def _claimed_study(ws, effective_samples: float, finding: str | None):
+    """A study whose protocol names two deliverables over its production stage, one of them
+    measured from ``effective_samples`` uncorrelated samples; its production run inspected
+    with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
+    researcher's decision citing that inspection ('accepted'), or with nothing found."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.evidence import Basis, Reference, StudyDecision
+    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.validation import Theirs
+
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [{"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "steps": 10}],
+        "observables": {"rmsd": {"property": "rmsd", "over": "production"},
+                        "never": {"property": "rmsd", "over": "production"}}}))
+    m = Measurement.of(Observable(property="rmsd", over="production"), deliverable="rmsd",
+                       quantities=[Quantity(name="rmsd", unit="Å", statistics={
+                           "mean": 1.5, "effective_samples": effective_samples})])
+    ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
+                                     result=m))
+    if finding is None:
+        return
+    (ws.root / "production.inspect.json").write_text("{}")
+    inspected = ProvenanceEvent(tool="stage_inspect", params={"stage": "production"},
+                                outputs=[ArtifactRef.from_path(ws.root / "production.inspect.json",
+                                                               "inspection", ws.root)],
+                                findings=[Theirs(id="QM_SUBSYSTEM_UNTHERMALISED",
+                                                 message="T(QM) below its target")])
+    ws.ledger.append(inspected)
+    if finding == "accepted":
+        ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
+            category="protocol", subject="production", choice="sample as it stands",
+            by="researcher", said="the QM temperature is close enough",
+            basis=Basis(says="T(QM) within the spread we accept", references=[
+                Reference(kind="event", ref=inspected.event_id, claim="the inspection")]))))
+
+
+# (the claim, the effective samples its deliverable was measured from, the production run's
+# finding, what the gate refuses it with: (id, reason))
+CLAIMS = [
+    ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, None, []),
+    ({"status": "inconclusive", "deliverables": ["rmsf"]}, 42.0, None,
+     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown")]),
+    ({"status": "supported", "deliverables": ["never"]}, 42.0, None,
+     [("CLAIM_OVERSTATES_EVIDENCE", "unmeasured")]),
+    ({"status": "refuted", "deliverables": []}, 42.0, None,
+     [("CLAIM_OVERSTATES_EVIDENCE", "no_deliverable")]),
+    ({"status": "supported", "deliverables": ["rmsd"]}, 4.2, None,
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")]),
+    ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, "open",
+     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
+    ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, "accepted", []),
+    ({"status": "under_sampled", "deliverables": ["rmsd"]}, 4.2, "open", []),
+]
+
+
+@pytest.mark.parametrize("claim,effective_samples,finding,refused", CLAIMS)
+def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes(
+        ws_ctx, claim, effective_samples, finding, refused):
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    _claimed_study(ws_ctx.workspace, effective_samples, finding)
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest(
+        claims=[{"claim": "the ligand stays bound", **claim}]))
+    assert [(f.id, f.severity, f.needs, f.details["reason"]) for f in found] == [
+        (code, "block", ["claims"], reason) for code, reason in refused]
+
+
+def test_the_reports_record_states_its_claims(ws_ctx):
+    _claimed_study(ws_ctx.workspace, 42.0, None)
+    claim = {"claim": "the ligand stays bound", "status": "supported",
+             "deliverables": ["rmsd"], "caveats": ["one replica"]}
+    assert REGISTRY.call("study_report", ws_ctx, {"claims": [claim]}).ok
+    record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
+    assert record["claims"] == [claim]
