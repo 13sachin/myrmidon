@@ -36,3 +36,21 @@ def test_every_engine_check_carries_a_source():
             [c.id for c in checks if c.sha256 and hashlib.sha256(
                 (root / c.sources[0]).read_bytes()).hexdigest() != c.sha256]) == (
         True, True, [], [])
+
+
+# (a layout's ranks: its main program's, one partner's, several coupled programs'; threads
+# per rank; the cores it books, or None when it states both a partner and several)
+@pytest.mark.parametrize("ntasks, partner, coupled, threads, cores", [
+    (4, 0, (), 2, 8),
+    (4, 2, (), 2, 12),
+    (4, 0, (2, 1), 2, 14),
+    (4, 2, (1,), 1, None),
+])
+def test_a_layout_books_every_coupled_programs_ranks(ntasks, partner, coupled, threads,
+                                                     cores):
+    from contextlib import nullcontext
+
+    from myrmidon.engines.registry import Layout
+
+    with nullcontext() if cores else pytest.raises(ValueError):
+        assert Layout(ntasks, threads, partner, coupled_ntasks=coupled).cores == cores

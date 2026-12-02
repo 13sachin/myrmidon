@@ -1,5 +1,6 @@
 id: mimic
 kind: coupling
+driver: cpmd
 title: MiMiC electrostatic QM/MM coupling
 applicability: How the QM region feels the MM charges in a MiMiC run, for any QM method and
   force field it couples.

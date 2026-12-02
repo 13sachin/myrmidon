@@ -6,6 +6,7 @@ import json
 from collections.abc import Mapping
 from pathlib import Path
 
+from myrmidon.core.contracts import canonical, declare_alias
 from myrmidon.engines.mimic import (
     batch,
     cpmd_deck,
@@ -43,11 +44,15 @@ from myrmidon.execution.collect import collector
 
 collector("mimic_scan")(batch.collect_scan)
 collector(force_matching.JOB_KIND)(force_matching.collect_fit)
+# the QM program's input as engine-blind code names it is, here, CPMD's
+declare_alias("qm_input", "cpmd_input")
 
 
 def _system_facts(files: Mapping[str, Path], _data_dir: Path | None,
                   rules: set[str] | None) -> Reading[dict]:
-    return system.system_facts(files.get("cpmd_input"), rules)
+    return system.system_facts(
+        next((path for kind, path in files.items() if canonical(kind) == "cpmd_input"), None),
+        rules)
 
 
 def _input_findings(ctx, named: str, path: Path, tpr: str | None, rules=()) -> InputCheck | None:

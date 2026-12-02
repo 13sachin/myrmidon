@@ -100,10 +100,15 @@ TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
     ("task", [TPR], {"regime": "qmmm"}, False),
     ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}], {}, False),
     ("single_point_calculation", [TPR], {"temperature_k": 300}, False),
+    ("task", [TPR, {**DECK, "role": "qm_input", "destination": "a.inp"}], {"regime": "qmmm"},
+     True),
+    ("task", [{**DECK, "role": "qm_input", "destination": "a.inp"},
+              {**DECK, "role": "cpmd_input", "destination": "b.inp"}], {"regime": "qmmm"},
+     False),
 ], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
         "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed",
         "coupled_regime_without_a_cpmd_input", "classical_regime_with_a_cpmd_input",
-        "a_term_its_files_state"])
+        "a_term_its_files_state", "coupled_regime_with_a_qm_input", "two_qm_inputs"])
 def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kind, files,
                                                                               extra, valid):
     from contextlib import nullcontext
@@ -181,14 +186,17 @@ def _pin(name: str, digit: str) -> dict:
 MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
       "steps": 10, "restraints": ["protein"]}
 SAMPLED = {**MD, "name": "sampled", "sampling_ps": 1}
-HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin("protein", "0")}},
+QM_PART = {"method": "blyp_mt", "cutoff_ry": 70.0}
+HELD = {"hamiltonian": {"mm": "amber", "qm": QM_PART},
+        "system": {"resolved": {"protein": _pin("protein", "0")}},
         "stages": [MD, SAMPLED]}
 
 
 # (the protocol's part written again, as it is then; whether a stage prepared before stands):
 # what is measured over a stage that states its sampling, the atoms only a measurement
 # names, or the question asked, is not what is run; an observable over a stage that states
-# none sets its frames
+# none sets its frames; a QM part's engine-neutral choices left unset are not written, so a
+# protocol stating none is the protocol it was
 @pytest.mark.parametrize("part,written,stands", [
     ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
@@ -198,6 +206,10 @@ HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin(
     ("system", {"resolved": {"protein": _pin("protein", "2")}}, False),
     ("stages", [{**MD, "temperature_k": 310}, SAMPLED], False),
     ("hamiltonian", {"mm": "charmm36"}, False),
+    ("hamiltonian", {**HELD["hamiltonian"], "qm": {**QM_PART, "engine": None, "basis_set": None,
+                                                    "rel_cutoff_ry": None}}, True),
+    ("hamiltonian", {**HELD["hamiltonian"], "qm": {**QM_PART, "basis_set": "DZVP-MOLOPT-SR-GTH"}},
+     False),
     ("question", "Another question", True),
 ])
 def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, part, written,

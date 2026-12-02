@@ -113,7 +113,8 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
 @recorded("qm_region", requires=lambda: qm_partitioner().requires if qm_partitioner()
           else frozenset(),
           contract=Contract(consumes={"topology": "topology", "coords": "structure",
-                                      "template": "cpmd_input", "pp_info": "pp_info"},
+                                      "template": ("cpmd_input", "qm_input"),
+                                      "pp_info": "pp_info"},
                             upstream="template",
                             produces=(Produces("cpmd_input"), Produces("index"),
                                       Produces("qm_selection"))))
