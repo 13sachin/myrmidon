@@ -47,7 +47,7 @@ from myrmidon.core.simulation import (
     observable_of,
     stage_graph_problems,
 )
-from myrmidon.engines.registry import adapter_running, adapters
+from myrmidon.engines.registry import adapter_running
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
 
@@ -346,6 +346,8 @@ def running_adapter(stage):
     compiled seed's by the engines its files are read by. None for a stage no template or
     seed tells an engine."""
     if stage.seed is not None and stage.seed.compiled:
+        from myrmidon.engines.registry import adapters
+
         return adapter_running([a.name for a in adapters() for f in stage.seed.files
                                 if canonical(f.role) in a.run_input_kinds])
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
