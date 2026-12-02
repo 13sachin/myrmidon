@@ -1019,6 +1019,7 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
         obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
     obs.values = values
+    obs.findings = [*obs.findings, *_handoff_findings(spec, stage, structure, values)]
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
         obs.partition = {key: getattr(partitioned, key, None) for key in (
@@ -1026,6 +1027,23 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
             "guessed_elements", "min_vacuum_bohr", "qm_cell_bohr", "pseudopotentials")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
+
+
+def _handoff_findings(spec, stage, structure: str | None, values: dict[str, dict]
+                      ) -> list[Finding]:
+    """A coupled stage continuing a coupled one says where its coordinates come from: the
+    restart its compiled values ask for carries them, so the MM topology compiled against
+    the classical ``structure`` supplies none."""
+    begins = spec.starts_from(stage)
+    restarts = any(v and "RESTART" in key.upper() and "COORDINATES" in key.upper()
+                   for rendered in values.values() for key, v in rendered.items())
+    if (stage.regime == "mm" or begins is None or begins.regime == "mm"
+            or begins.name == stage.name or not restarts):
+        return []
+    return [Finding(
+        id="COUPLED_RESTART_HANDOFF",
+        message=f"stage {stage.name} takes coordinates, velocities and wavefunction from "
+        f"{begins.name}'s CPMD restart; {structure} compiles the MM topology in the .tpr only")]
 
 
 def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:

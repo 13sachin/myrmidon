@@ -227,3 +227,33 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
     trajectory = next(f for f in brief.stage_files if f["path"].endswith(".xtc"))
     assert (trajectory["frames"], trajectory["time_span_ps"],
             "Density" in brief.available_energy_terms) == (1, [0.0, 0.0], True)
+
+
+@pytest.mark.parametrize("stages,facts,fired", [
+    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
+     ["QM_SUBSYSTEM_UNTHERMALISED"]),
+    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 290.0, "qm_atoms": 20}, []),
+    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 100.0}, ["QM_SUBSYSTEM_UNTHERMALISED"]),
+    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 200.0, "finished_normally": False}, []),
+    ([("heat", "NVT", 300.0), ("md", "NVE", None)], {"t_qm_mean": 40.0},
+     ["NVE_CHECK_AT_LOW_TEMPERATURE"]),
+    ([("heat", "NVT", 300.0), ("md", "NVE", None)], {"t_qm_mean": 280.0}, []),
+    ([("heat", "NVT", 100.0), ("md", "NVE", None)], {"t_qm_mean": 10.0}, []),
+])
+def test_a_finished_coupled_stage_whose_qm_subsystem_missed_its_temperature_is_held(
+        stages, facts, fired):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.simulation import Ramp
+
+    spec = NS(stages=[NS(name=n, kind="molecular_dynamics", regime="qmmm", ensemble=e,
+                         temperature_k=Ramp(to_k=t) if t == 100.0 else t)
+                      for n, e, t in stages])
+    spec.stage = lambda name: next(s for s in spec.stages if s.name == name)
+    tail = {"t_qm_tail_mean": facts.get("t_qm_tail_mean", facts.get("t_qm_mean")),
+            "finished_normally": True, **facts}
+    obs = Observation(ok=True, summary="", **tail)
+    found = inspection.subsystem_findings(spec, "md", obs)
+    assert [f.id for f in found] == fired
+    assert all(f.severity == "warn" for f in found)

@@ -11,6 +11,7 @@ from myrmidon.core.observation import JobState, Observation, ToolError
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.diagnostics import (
     cpmd_facts,
     dipole_facts,
@@ -286,7 +287,14 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         energy_first=facts.get("energy_first"),
         energy_last=facts.get("energy_last"),
         eclassic_last=facts.get("eclassic_last"),
+        qm_atoms=_qm_atoms(path.parent / "cpmd.inp"),
+        t_qm_mean=facts.get("t_qm_mean"),
+        t_qm_sd=facts.get("t_qm_sd"),
+        t_qm_tail_mean=facts.get("t_qm_tail_mean"),
         t_qm_last=facts.get("t_qm_last"),
+        t_mm_mean=facts.get("t_mm_mean"),
+        t_mm_sd=facts.get("t_mm_sd"),
+        t_mm_tail_mean=facts.get("t_mm_tail_mean"),
         t_mm_last=facts.get("t_mm_last"),
         scf_iterations=facts.get("scf_iterations"),
         gemax_last=facts.get("gemax_last"),
@@ -303,6 +311,14 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         cpmd_error=cpmd_error,
         log_tail=tail_text,
     )
+
+
+def _qm_atoms(deck: Path) -> int | None:
+    """The QM atoms of the CPMD input a log sits beside, None where it is gone or unread."""
+    if not deck.is_file():
+        return None
+    return ((qm_geometry(parse_cpmd(deck.read_text(errors="replace"))).value or {})
+            .get("n_atoms"))
 
 
 def _summary_bits(facts: dict) -> list[str]:

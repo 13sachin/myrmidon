@@ -1211,3 +1211,23 @@ def test_a_stage_naming_the_protocols_own_topology_still_starts_from_the_run_bef
     stage = spec.stage("next")
     assert _starting_structure(ws_ctx, spec, stage, _own_system(ws_ctx, spec, stage))[0] == (
         systems[starts_on]["structure"] if starts_on else None)
+
+
+RESTART = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
+
+
+@pytest.mark.parametrize("regimes,values,said", [
+    (("qmmm", "qmmm"), {"cpmd_input": {RESTART: True}}, True),
+    (("qmmm", "qmmm"), {"cpmd_input": {}}, False),
+    (("mm", "qmmm"), {"cpmd_input": {RESTART: True}}, False),
+    (("qmmm", "mm"), {"cpmd_input": {RESTART: True}}, False),
+])
+def test_a_coupled_stage_continuing_a_coupled_one_says_where_its_coordinates_come_from(
+        regimes, values, said):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.execution.prepare import _handoff_findings
+
+    before, stage = NS(name="heat", regime=regimes[0]), NS(name="prod", regime=regimes[1])
+    found = _handoff_findings(NS(starts_from=lambda s: before), stage, "mm.gro", values)
+    assert [f.id for f in found] == (["COUPLED_RESTART_HANDOFF"] if said else [])

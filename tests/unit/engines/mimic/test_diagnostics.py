@@ -128,3 +128,16 @@ def test_the_conserved_energys_drift_is_read_only_where_energy_is_conserved(log,
         assert facts["md_time_ps"] == pytest.approx(999 * 10 * 2.4188843265857e-5)
         assert facts["eclassic_drift_ha_per_ps"] == pytest.approx(-3.0245e-4, rel=1e-3)
         assert 0 < facts["eclassic_fluctuation_ha"] < 2e-4
+
+
+@pytest.mark.parametrize("temps,expected", [
+    ([300.0], {"t_qm_mean": 300.0, "t_qm_tail_mean": 300.0, "t_qm_last": 300.0}),
+    ([10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0],
+     {"t_qm_mean": 45.0, "t_qm_sd": 24.4949,
+      "t_qm_tail_mean": 75.0, "t_qm_last": 80.0}),
+])
+def test_subsystem_temperatures_are_summarised_over_the_steps_that_state_them(temps, expected):
+    from myrmidon.engines.mimic.diagnostics import _subsystem_temperatures
+
+    got = _subsystem_temperatures("t_qm", temps)
+    assert got == pytest.approx(expected, abs=1e-3) and ("t_qm_sd" in got) == (len(temps) > 1)

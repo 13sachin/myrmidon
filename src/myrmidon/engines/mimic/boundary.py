@@ -28,12 +28,18 @@ class BoundaryState:
     graph_sha256: str
     potentials: dict[str, str]
     source_identity: str | None = None
+    #: the classical charge left active in the coupled run: the sum of the MM charges of the
+    #: atoms outside the QM group. The caps are original MM atoms that join the QM group
+    #: (``add-bound``), not added link atoms, so the group is core plus caps, and MiMiC's
+    #: GROMACS zeroes the charges of exactly those atoms: every other atom keeps its own.
+    mm_remaining_charge: float = 0.0
 
     def record(self) -> dict:
         return {"boundaries": [{"core": p.core, "cap": p.cap} for p in self.pairs],
                 "core_atoms": list(self.core),
                 "mm_residue_remainders": [{"residue": r.label, "atoms": list(r.atoms),
                                            "charge": r.charge} for r in self.leftovers],
+                "mm_remaining_charge": self.mm_remaining_charge,
                 "connectivity_sha256": self.graph_sha256,
                 "potential_table": self.potentials,
                 "boundary_source_sha256": self.source_identity}
@@ -81,8 +87,9 @@ def validate_boundary(request: PartitionRequest, graph: TopologyGraph,
         raise ValueError(f"all core-to-outside cuts must be declared exactly: {sorted(cuts)}")
     final = core | set(caps)
     leftovers = _remainders(manifest, final, graph.charges)
+    remaining = round(sum(q for i, q in enumerate(graph.charges, 1) if i not in final), 6)
     return BoundaryState(pairs, tuple(sorted(core)), leftovers,
-                         graph.source_sha256, potentials)
+                         graph.source_sha256, potentials, mm_remaining_charge=remaining)
 
 
 def _remainders(manifest: Manifest, selected: set[int],

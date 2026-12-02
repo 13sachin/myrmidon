@@ -131,6 +131,28 @@ def _unchosen(ctx: ToolContext, params: PartitionRequest, pp: Reading[SpeciesCou
         if row["name"] not in named]
 
 
+def coupled_charge(declared_charge: int | None, chemistry: dict
+                   ) -> tuple[float | None, float | None, Finding | None]:
+    """(the MM charge left outside a covalent region, the coupled system's charge with the
+    region's declared charge, the finding naming both when that is not neutral)."""
+    remaining = chemistry.get("mm_remaining_charge")
+    if remaining is None or declared_charge is None:
+        return remaining, None, None
+    total = round(declared_charge + remaining, 6)
+    if abs(total) <= 0.01:
+        return remaining, total, None
+    remainders = chemistry.get("mm_residue_remainders", [])
+    return remaining, total, Finding(
+        id="QM_MM_COUPLED_CHARGE_NONZERO",
+        message=f"the coupled system's charge is {total:g}: the QM region's {declared_charge} "
+        f"plus the {remaining:g} the MM atoms outside it keep (residue remainders: "
+        + (", ".join(f"{r['residue']} {r['charge']:g}" for r in remainders) or "none") + ")",
+        means="a net charge on the periodic coupled system is neutralised by a uniform "
+        "background in the electrostatics, which energies and forces then include",
+        details={"qm_charge": declared_charge, "mm_remaining_charge": remaining,
+                 "total_coupled_charge": total, "mm_residue_remainders": remainders})
+
+
 def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list[str],
                           inp: Path, record: PartitionRecord) -> Observation:
     """Report retained partition evidence, refusing unread PP metadata before acceptance."""
@@ -161,6 +183,9 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
             "the rounding's",
         ))
     multiplicity = chemistry["multiplicity"]
+    remaining, total, charge_finding = coupled_charge(declared_charge, chemistry)
+    if charge_finding is not None:
+        findings.append(charge_finding)
     return Observation(
         ok=True,
         summary=f"QM region selected: {qm_atoms if qm_atoms is not None else '?'} atoms; "
@@ -176,6 +201,9 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
         findings=findings,
         qm_atoms=qm_atoms,
         declared_charge=declared_charge,
+        mm_residue_remainders=chemistry.get("mm_residue_remainders"),
+        mm_remaining_charge=remaining,
+        total_coupled_charge=total,
         rounded_from=rounded_from,
         derived_multiplicity=multiplicity,
         cut_bonds=chemistry["cut_bonds"],
