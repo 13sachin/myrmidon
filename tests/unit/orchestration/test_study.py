@@ -1,5 +1,7 @@
 """session_summary / `myrmidon summary`: the harness made visible."""
 
+import json
+
 import pytest
 from tests.conftest import script_writer
 
@@ -151,3 +153,110 @@ def test_doctor_states_the_warning_an_available_engine_carries(ctx):
 
     assert "gromacs" in shown["engines"] and "gromacs" not in shown.get("missing", {})
     assert shown["engine_environment"]["gromacs"]["hint"] == "built without an MPI library"
+
+
+def _recorded(ws, calls):
+    """Each (tool, params, ok, result, record) appended as a ledger call, a partition's
+    record written beside its QM input as its output; a record given as text replaces the
+    file after the call, as another partition into that stage would."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    for i, (tool, params, ok, result, record) in enumerate(calls, 1):
+        outputs = []
+        if record is not None:
+            path = ws.root / "qmmm" / f"cpmd.inp.{i}.myrmidon.json"
+            path.parent.mkdir(exist_ok=True)
+            path.write_text(json.dumps(record if isinstance(record, dict) else {}))
+            outputs = [ArtifactRef.from_path(path, "provenance", root=ws.root)]
+            if isinstance(record, str):
+                path.write_text(record)
+        ws.ledger.append(ProvenanceEvent(event_id=f"ev-{i}", tool=tool, params=params, ok=ok,
+                                         result=result, outputs=outputs))
+
+
+_SELECTED = {"result_type": "structure_preparation", "phase": "selected", "chains": ["A"],
+             "kept": {"HOH": 12, "ZN": 1}}
+_BOUNDARY = [{"core": "protein A:12 CB", "cap": "protein A:12 CA"}]
+_CUT = {"charge": 0, "multiplicity": 1, "mm_remaining_charge": -0.1,
+        "mm_residue_remainders": [{"residue": "A:LYS12", "atoms": [180, 181], "charge": -0.1}]}
+
+
+# (the calls a study's ledger records, the chemical state read from them): the latest
+# selection's residue states, chains and kept heteroatoms; the latest build, a rebox changing
+# only its box; each ligand's and each stage's latest state; a partition's record read only
+# while it is the file the call wrote; failed calls and previews read past
+@pytest.mark.parametrize("calls,expected", [
+    ([], {}),
+    ([("structure_select", {"chains": ["A"], "mutations": ["A:HIS64->HIE"]}, True, None, None),
+      ("structure_select", {"chains": ["A"], "keep": ["HOH"],
+                            "mutations": ["A:GLU35->glh", "A:LEU99->ALA", "bad"]},
+       True, _SELECTED, None)],
+     {"polymer": {"chains_kept": ["A"], "retained_hetero": ["HOH", "ZN"], "event_id": "ev-2"},
+      "residue_states": [
+          {"label": "A:GLU35", "target_state": "GLH", "source_tool": "structure_select",
+           "event_id": "ev-2"},
+          {"label": "A:LEU99", "target_state": "ALA", "source_tool": "structure_select",
+           "event_id": "ev-2"}]}),
+    ([("system_build", {"structure": "select/protein.pdb", "forcefield": "amber99sb-ildn",
+                        "water": "tip3p", "termini": {"A": {"start": "NH3+", "end": "COO-"}},
+                        "disulfides": [["A:CYS6", "A:CYS12"]], "box_type": "cubic",
+                        "neutralize": True, "concentration_mol_l": 0.15}, True, None, None),
+      ("system_build", {"rebox_from": "md/confout.gro", "box_type": "dodecahedron",
+                        "neutralize": True}, True, None, None)],
+     {"polymer": {"forcefield": "amber99sb-ildn", "water": "tip3p",
+                  "termini": {"A": {"start": "NH3+", "end": "COO-"}},
+                  "disulfides": [["A:CYS6", "A:CYS12"]], "box_type": "dodecahedron",
+                  "neutralize": True, "concentration_mol_l": 0.15, "event_id": "ev-2"}}),
+    ([("ligand_parametrize", {"structure": "select/JZ4.pdb", "smiles": "Cc1ccc(O)cc1",
+                              "net_charge": 0, "atom_types": "gaff2", "charge_method": "bcc",
+                              "by": "model"}, True, None, None),
+      ("ligand_parametrize", {"structure": "select/JZ4.pdb", "smiles": "Cc1ccc([O-])cc1",
+                              "ph": 10.5, "net_charge": -1, "atom_types": "gaff2",
+                              "charge_method": "bcc", "by": "researcher"},
+       True, {"result_type": "prepared_form", "molecule": "JZ4", "hydrogens": 7,
+              "net_charge": -1, "mode": "smiles"}, None),
+      ("ligand_parametrize", {"structure": "select/JZ4.pdb", "net_charge": 1,
+                              "preview": True}, True, None, None)],
+     {"ligands": [{"label": "JZ4", "net_charge": -1, "ph": 10.5, "smiles": "Cc1ccc([O-])cc1",
+                   "atom_types": "gaff2", "charge_method": "bcc", "decided_by": "researcher",
+                   "event_id": "ev-2"}]}),
+    ([("qm_region", {"stage": "qmmm", "charge": 0, "multiplicity": 1,
+                     "boundaries": _BOUNDARY}, True, None, _CUT)],
+     {"quantum_partitions": [{
+         "stage": "qmmm", "declared_charge": 0, "multiplicity": 1,
+         "cut_bonds": [{"core": "protein A:12 CB", "cap": "protein A:12 CA"}],
+         "mm_residue_remainders": _CUT["mm_residue_remainders"], "mm_remaining_charge": -0.1,
+         "total_coupled_charge": -0.1, "event_id": "ev-1"}]}),
+    ([("qm_region", {"stage": "qmmm", "multiplicity": 1}, True, None, json.dumps(_CUT))],
+     {"quantum_partitions": [{"stage": "qmmm", "multiplicity": 1, "event_id": "ev-1"}]}),
+    ([("structure_select", {"chains": ["A"], "mutations": ["A:HIS64->HIP"]}, False, None,
+       None),
+      ("qm_region", {"stage": "qmmm", "charge": 0}, False, None, _CUT),
+      ("ligand_parametrize", {"structure": "select/JZ4.pdb"}, True, None, None)],
+     {"ligands": [{"label": "JZ4", "event_id": "ev-3"}]}),
+])
+def test_chemical_state_is_read_from_the_ledgers_successful_calls(ws_ctx, calls, expected):
+    from myrmidon.orchestration.chemical_state import harvest_chemical_state
+
+    ws = ws_ctx.workspace
+    _recorded(ws, calls)
+
+    state = harvest_chemical_state(ws)
+
+    assert (state.model_dump(exclude_defaults=True), state.is_empty()) == (expected,
+                                                                          not expected)
+
+
+def test_opening_a_study_states_its_chemical_state_once_it_has_one(ws_ctx):
+    ws = ws_ctx.workspace
+    empty = REGISTRY.call("study_open", ws_ctx, {})
+    _recorded(ws, [("structure_select", {"chains": ["A"], "mutations": ["A:ASP25->ASH"]},
+                    True, None, None)])
+
+    opened = REGISTRY.call("study_open", ws_ctx, {})
+
+    assert (empty.chemical_state, opened.chemical_state) == (None, {
+        "polymer": {"chains_kept": ["A"], "event_id": "ev-1"},
+        "residue_states": [{"label": "A:ASP25", "target_state": "ASH",
+                            "source_tool": "structure_select", "event_id": "ev-1"}]})
