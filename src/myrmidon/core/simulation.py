@@ -99,31 +99,24 @@ def _unset(value: Any) -> bool:
 
 class QM(_Strict):
     """The QM part of the Hamiltonian as independent choices: a functional, per element a
-    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff; for
-    a Gaussian-and-plane-wave program, a basis set (one name, or one per element) and the
-    cutoff of its reference grid. ``method`` names a preset (knowledge/methods/) whose values
-    fill only what is left unset here; a per-element entry stated here wins over the
-    preset's. ``engine`` names the QM program; unset, the preset's."""
+    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff.
+    ``method`` names a preset (knowledge/methods/) whose values fill only what is left unset
+    here; a per-element entry stated here wins over the preset's."""
 
     method: str | None = Field(default=None, exclude_if=_unset)
-    engine: str | None = Field(default=None, exclude_if=_unset)
     functional: str | None = Field(default=None, exclude_if=_unset)
     pseudopotential_species: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_lmax: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_loc: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_boundaries: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     cutoff_ry: float | None = None
-    basis_set: str | dict[str, str] | None = Field(default=None, exclude_if=_unset)
-    rel_cutoff_ry: float | None = Field(default=None, exclude_if=_unset)
 
     def describe(self) -> str:
         """The choices as the approval reads them."""
-        stated = self.model_dump(exclude={"method", "cutoff_ry", "rel_cutoff_ry"},
-                                 exclude_none=True)
+        stated = self.model_dump(exclude={"method", "cutoff_ry"}, exclude_none=True)
         return " ".join([*filter(None, [self.method]), *(
             f"{k.removeprefix('pseudopotential_')} {v}" for k, v in stated.items() if v)]) + (
-            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "") + (
-            f" relative cutoff {self.rel_cutoff_ry:g} Ry" if self.rel_cutoff_ry else "")
+            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
 
     @model_validator(mode="after")
     def _stated(self) -> QM:

@@ -217,10 +217,6 @@ class MethodSpec(BaseModel):
     #: a QM method holding the numerics every QM part takes (cell, solver, step) beneath a
     #: preset and the mandate's own choices; it names no functional or potentials
     base: bool = False
-    #: the program a QM method's values are stated for (``cpmd``), which tells its stages
-    engine: str | None = None
-    #: the program that integrates a coupled run's equations of motion, a coupling's
-    driver: str | None = None
     forcefields: list[str] = Field(default_factory=list)  # force-field directory prefixes
     applicability: str = ""
     parameters: dict[str, MethodValue] = Field(default_factory=dict)
@@ -309,13 +305,10 @@ def seed_renders(role: str) -> tuple[str, str] | None:
 
 
 def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
-                  any_ensemble: bool = False, *, active_engines: set[str] | None = None
-                  ) -> list[Template]:
+                  any_ensemble: bool = False) -> list[Template]:
     """The templates that tell an engine this kind of stage in this regime and ensemble; for a
     seeded stage, each deck no template renders, of an engine the regime runs, is a template
-    of its own (``seed_template``). With ``active_engines`` (:func:`active_engines_for`) and
-    no ``engine``, a template of a QM program the Hamiltonian does not name is not one:
-    two programs that tell the same stage are told apart by the Hamiltonian's QM part."""
+    of its own (``seed_template``)."""
     seed = stage.get("seed") or {}
     if any(file.get("role") == "tpr" for file in seed.get("files", [])):
         return []  # a compiled seed is transported, never rendered
@@ -331,23 +324,7 @@ def templates_for(stage: dict, store: TemplateStore, engine: str | None = None,
     seeded = [seed_template(stage, file) for file in seed.get("files", [])
               if (deck := seed_renders(file.get("role", ""))) and deck[1] not in rendered
               and store.matching(lambda t, e=deck[0]: t.engine == e and regime in t.regimes)]
-    told = [*found, *(t for t in seeded if engine is None or t.engine == engine)]
-    if active_engines is None or engine is not None:
-        return told
-    quantum = {a.name for a in adapters() if a.qm_method is not None}
-    return [t for t in told if t.engine in active_engines or t.engine not in quantum]
-
-
-def active_engines_for(spec: SimulationSpec, methods: Methods) -> set[str] | None:
-    """The QM programs the protocol's Hamiltonian names: its QM part's engine (stated, else
-    its preset's) and the program that drives its coupling; None when it names none, so every
-    program's templates stand."""
-    qm, preset = spec.hamiltonian.qm, methods.specs.get("qm")
-    coupling = methods.specs.get("coupling")
-    named = {(qm.engine if qm is not None and qm.engine else None)
-             or (preset.engine if preset is not None else None),
-             coupling.driver if coupling is not None else None} - {None}
-    return named or None
+    return [*found, *(t for t in seeded if engine is None or t.engine == engine)]
 
 
 def seed_template(stage: dict, file: dict) -> Template:
@@ -487,7 +464,7 @@ def _take_qm(out: Methods, qm: QM, known: dict[str, MethodSpec]) -> None:
             return
         layers.append(preset)
     values = {k: (v.value, f"method:{s.ref}") for s in layers for k, v in s.parameters.items()}
-    for field, stated in qm.model_dump(exclude={"method", "engine"}, exclude_none=True).items():
+    for field, stated in qm.model_dump(exclude={"method"}, exclude_none=True).items():
         under = values.get(field)
         origin = f"mandate:hamiltonian.qm.{field}"
         if isinstance(stated, dict) and under and isinstance(under[0], dict):

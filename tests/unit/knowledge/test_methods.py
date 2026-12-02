@@ -509,27 +509,6 @@ def test_a_compiled_seed_runs_on_the_engine_its_files_are_read_by(roles, engine)
     assert running_adapter(stage).name == engine
 
 
-# (the protocol's QM part; the programs whose templates tell its coupled stage): the
-# Hamiltonian's QM program, stated or its preset's, and its coupling's driver stand beside
-# the classical partner; a QM program no template tells leaves only the partner's
-@pytest.mark.parametrize("qm, coupled, engines", [
-    ({"method": "blyp_mt"}, True, ["cpmd", "gromacs"]),
-    ({"method": "blyp_mt", "engine": "cp2k"}, False, ["gromacs"]),
-    ({"functional": "GGA_XC_BLYP"}, False, ["cpmd", "gromacs"]),
-])
-def test_the_hamiltonians_qm_program_chooses_among_the_templates_that_tell_a_stage(
-        qm, coupled, engines):
-    from myrmidon.knowledge.methods import active_engines_for
-
-    spec = SimulationSpec.model_validate({"hamiltonian": {
-        **QMMM["hamiltonian"], "qm": qm, "coupling": QMMM["hamiltonian"]["coupling"]
-        if coupled else None}, "stages": [_qmmm_stage()]})
-    active = active_engines_for(spec, methods_for(spec, MethodStore.builtin()))
-    assert sorted({t.engine for t in templates_for(
-        spec.stages[0].model_dump(mode="json"), TemplateStore.builtin(),
-        active_engines=active)}) == engines
-
-
 # (a key a site template states; whether the template loads). A key the engine itself does
 # not read refuses the template; one in a section the catalog has not read is CPMD's to read.
 @pytest.mark.parametrize("key, loads", [

@@ -1,5 +1,4 @@
 id: blyp_mt
-engine: cpmd
 kind: qm
 title: BLYP with Troullier-Martins pseudopotentials, plane waves, an isolated QM cell
 applicability: A preset for a closed-shell QM region computed with plane-wave BLYP and the

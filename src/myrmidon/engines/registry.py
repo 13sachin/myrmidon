@@ -49,25 +49,17 @@ _ADAPTERS = {
 @dataclass(frozen=True)
 class Layout:
     """How a run divides the cores it is given: MPI ranks and threads per rank of its main
-    program, ranks of a coupled partner (or, launched beside it as one MPMD job, of each of
-    several coupled programs), and why it is so."""
+    program, ranks of a coupled partner, and why it is so."""
 
     ntasks: int
     cpus_per_task: int = 1
     partner_ntasks: int = 0
     why: str = ""
     findings: tuple[Finding, ...] = ()
-    coupled_ntasks: tuple[int, ...] = ()
-
-    def __post_init__(self) -> None:
-        if self.partner_ntasks and self.coupled_ntasks:
-            raise ValueError("a coupled run's other programs are one partner or several, "
-                             "not both")
 
     @property
     def cores(self) -> int:
-        return (self.ntasks + self.partner_ntasks + sum(self.coupled_ntasks)) \
-            * self.cpus_per_task
+        return (self.ntasks + self.partner_ntasks) * self.cpus_per_task
 
 
 @dataclass

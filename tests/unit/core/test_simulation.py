@@ -186,17 +186,14 @@ def _pin(name: str, digit: str) -> dict:
 MD = {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
       "steps": 10, "restraints": ["protein"]}
 SAMPLED = {**MD, "name": "sampled", "sampling_ps": 1}
-QM_PART = {"method": "blyp_mt", "cutoff_ry": 70.0}
-HELD = {"hamiltonian": {"mm": "amber", "qm": QM_PART},
-        "system": {"resolved": {"protein": _pin("protein", "0")}},
+HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin("protein", "0")}},
         "stages": [MD, SAMPLED]}
 
 
 # (the protocol's part written again, as it is then; whether a stage prepared before stands):
 # what is measured over a stage that states its sampling, the atoms only a measurement
 # names, or the question asked, is not what is run; an observable over a stage that states
-# none sets its frames; a QM part's engine-neutral choices left unset are not written, so a
-# protocol stating none is the protocol it was
+# none sets its frames
 @pytest.mark.parametrize("part,written,stands", [
     ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
@@ -206,10 +203,6 @@ HELD = {"hamiltonian": {"mm": "amber", "qm": QM_PART},
     ("system", {"resolved": {"protein": _pin("protein", "2")}}, False),
     ("stages", [{**MD, "temperature_k": 310}, SAMPLED], False),
     ("hamiltonian", {"mm": "charmm36"}, False),
-    ("hamiltonian", {**HELD["hamiltonian"], "qm": {**QM_PART, "engine": None, "basis_set": None,
-                                                    "rel_cutoff_ry": None}}, True),
-    ("hamiltonian", {**HELD["hamiltonian"], "qm": {**QM_PART, "basis_set": "DZVP-MOLOPT-SR-GTH"}},
-     False),
     ("question", "Another question", True),
 ])
 def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, part, written,
