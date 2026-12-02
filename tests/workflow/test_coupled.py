@@ -143,3 +143,25 @@ def _harness_lines_unedited(ctx, run_input: Path) -> bool:
     from myrmidon.engines.file_origin import edit_findings
 
     return edit_findings(ctx, ctx.workspace.relpath(run_input)) == []
+
+
+def test_a_constant_temperature_coupled_stage_thermostats_its_qm_and_mm_atoms_apart(ws_ctx):
+    """A coupled NVT stage renders one Nose-Hoover chain over the QM atoms its partition
+    counts first and one over every MM atom after them, each at the stage's temperature."""
+    from tests.conftest import coupled_study
+
+    from myrmidon.engines.mimic.cpmd_input import qm_geometry
+
+    coupled_study(ws_ctx, [_qmmm("a"), _qmmm("b", ensemble="NVT", temperature_k=300,
+                                             starts_from="a")])
+    _ran(ws_ctx, "a")
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "b"})
+    assert prepared.ok, prepared.summary
+    sections = parse_cpmd(ws_ctx.workspace.resolve(prepared.files["cpmd_input"]).read_text())
+    qm = qm_geometry(sections).value["n_atoms"]
+    rows = [line.split() for line in sections["CPMD"]]
+    at = rows.index(["NOSE", "IONS", "LOCAL"])
+    count, first, second = rows[at + 1:at + 4]
+    assert count == ["2"] and first[:2] == second[:2] == ["300", "4000"]
+    assert (first[2:], second[2]) == (["1", str(qm)], str(qm + 1))
+    assert ["NOSE", "IONS"] not in rows

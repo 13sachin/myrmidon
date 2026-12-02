@@ -420,6 +420,12 @@ def _constraint(form: Form, how: str, values: list):
         if all(n is not None and len(n) == 1 for n in numbers):
             ends = [n[0] for n in numbers]
             return {"min": engine_number(min(ends)), "max": engine_number(max(ends))}
+        if all(n is not None for n in numbers) and len({len(n) for n in numbers}) == 1:
+            # several numbers (a thermostat's rows, one per region): each position its own
+            # range, so the positions the lock does not move hold as compiled
+            columns = list(zip(*numbers, strict=True))
+            return {"min": [engine_number(min(c)) for c in columns],
+                    "max": [engine_number(max(c)) for c in columns]}
     kept = list(dict.fromkeys(values))
     return kept[0] if len(kept) == 1 else kept
 

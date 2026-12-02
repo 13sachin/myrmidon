@@ -326,13 +326,19 @@ def test_a_coupled_constant_temperature_stage_thermostats_its_qm_atoms_apart(
 
 # a coupled constant-temperature stage whose QM atoms and total are known thermostats the two
 # apart (QM atoms first in CPMD's order): the lock on its temperature binds that block and
-# not the one chain over every atom
-def test_a_lock_on_temperature_binds_the_block_of_a_local_thermostat():
-    rendered = "2\n300 4000 1 20\n300 4000 21 40000"
-    values, expected = _locked(QMMM, _qmmm_stage(), {"prod.temperature_k": 300}, "cpmd", "",
+# not the one chain over every atom; a range holds each chain's temperature within it and
+# the chain count and atom ranges as compiled
+@pytest.mark.parametrize("lock,written,holds", [
+    (300, "2\n300 4000 1 20\n300 4000 21 40000", True),
+    ({"min": 290, "max": 310}, "2\n300 4000 1 20\n300 4000 21 40000", True),
+    ({"min": 290, "max": 310}, "2\n320 4000 1 20\n320 4000 21 40000", False),
+    ({"min": 290, "max": 310}, "2\n300 4000 1 25\n300 4000 26 40000", False),
+])
+def test_a_lock_on_temperature_binds_the_block_of_a_local_thermostat(lock, written, holds):
+    values, expected = _locked(QMMM, _qmmm_stage(), {"prod.temperature_k": lock}, "cpmd", "",
                                counts=(("atoms", 40000), ("qm_atoms", 20)))
-    assert (values["&CPMD/NOSE IONS LOCAL"], "&CPMD/NOSE IONS" in values,
-            satisfies(rendered, expected["&CPMD/NOSE IONS LOCAL"])) == (rendered, False, True)
+    assert ("&CPMD/NOSE IONS" in values,
+            satisfies(written, expected["&CPMD/NOSE IONS LOCAL"])) == (False, holds)
 
 
 def _anywhere(locks, key):
@@ -1251,21 +1257,22 @@ def test_a_stage_naming_the_protocols_own_topology_still_starts_from_the_run_bef
         systems[starts_on]["structure"] if starts_on else None)
 
 
-RESTART = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
 
-
-@pytest.mark.parametrize("regimes,values,said", [
-    (("qmmm", "qmmm"), {"cpmd_input": {RESTART: True}}, True),
-    (("qmmm", "qmmm"), {"cpmd_input": {}}, False),
-    (("mm", "qmmm"), {"cpmd_input": {RESTART: True}}, False),
-    (("qmmm", "mm"), {"cpmd_input": {RESTART: True}}, False),
+# (the regimes of the stage started from and of the stage, whether they are one stage; whether
+# it says its coordinates come from the restart, not the classical structure)
+@pytest.mark.parametrize("regimes,itself,said", [
+    (("qmmm", "qmmm"), False, True),
+    (("qmmm", "qmmm"), True, False),
+    (("mm", "qmmm"), False, False),
+    (("qmmm", "mm"), False, False),
 ])
 def test_a_coupled_stage_continuing_a_coupled_one_says_where_its_coordinates_come_from(
-        regimes, values, said):
+        ws_ctx, regimes, itself, said):
     from types import SimpleNamespace as NS
 
     from myrmidon.execution.prepare import _handoff_findings
 
-    before, stage = NS(name="heat", regime=regimes[0]), NS(name="prod", regime=regimes[1])
-    found = _handoff_findings(NS(starts_from=lambda s: before), stage, "mm.gro", values)
+    stage = NS(name="prod", regime=regimes[1])
+    before = stage if itself else NS(name="heat", regime=regimes[0])
+    found = _handoff_findings(ws_ctx, NS(starts_from=lambda s: before), stage, "mm.gro")
     assert [f.id for f in found] == (["COUPLED_RESTART_HANDOFF"] if said else [])

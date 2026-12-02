@@ -220,14 +220,21 @@ def _facts(ctx: ToolContext, params, inputset, method) -> Reading[dict]:
 
 
 def read_facts(ctx: ToolContext, topology: str | None, index: str | None,
-               structure: str | None, rules: set[str] | None = None) -> Reading[dict]:
+               structure: str | None, rules: set[str] | None = None,
+               stage: str | None = None) -> Reading[dict]:
     """The facts the named system files hold, each naming the files it read as the study
-    names them, so the record holds no machine path."""
+    names them, so the record holds no machine path; with ``stage``, also those of the files
+    its QM region's partition wrote (the QM atoms a coupled run counts first)."""
     from myrmidon.engines.facts import data_dir_of, system_facts
 
     data = data_dir_of(ctx.engines)
     files = {"topology": _file(ctx, topology), "index": _file(ctx, index),
              "structure": _file(ctx, structure)}
+    partitioner = qm_partitioner() if stage else None
+    if partitioner is not None:
+        wrote = latest_outputs(ctx.workspace, partitioner.tool, stage)
+        files |= {k: _file(ctx, wrote[k]) for k in partitioner.kinds
+                  if k in wrote and k not in files}
     facts = system_facts({k: v for k, v in files.items() if v is not None}, data, rules)
     rel = ctx.workspace.relpath
     return Reading({k: f.model_copy(update={"read": [rel(Path(x)) for x in f.read]})
@@ -323,7 +330,8 @@ def _resolve_stage(ctx: ToolContext, params, rules: Sequence):
         return given or system_file(ctx, spec, kind)
 
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
-                       params.structure)
+                         params.structure,
+                         stage=stage.name if stage.regime != "mm" else None)
     facts = reading.value
     facts |= _starting_facts(ctx, spec, stage)
     facts |= manifest_facts(ctx, spec)
@@ -1019,7 +1027,7 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
         obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
     obs.values = values
-    obs.findings = [*obs.findings, *_handoff_findings(spec, stage, structure, values)]
+    obs.findings = [*obs.findings, *_handoff_findings(ctx, spec, stage, structure)]
     obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
         obs.partition = {key: getattr(partitioned, key, None) for key in (
@@ -1029,21 +1037,20 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     return obs
 
 
-def _handoff_findings(spec, stage, structure: str | None, values: dict[str, dict]
-                      ) -> list[Finding]:
-    """A coupled stage continuing a coupled one says where its coordinates come from: the
-    restart its compiled values ask for carries them, so the MM topology compiled against
-    the classical ``structure`` supplies none."""
+def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:
+    """A coupled stage continuing a coupled one that left a restart says where its
+    coordinates come from: that restart, so the classical ``structure`` its MM input is
+    compiled on supplies none."""
+    from myrmidon.knowledge.methods import FRESH_START
+
     begins = spec.starts_from(stage)
-    restarts = any(v and "RESTART" in key.upper() and "COORDINATES" in key.upper()
-                   for rendered in values.values() for key, v in rendered.items())
     if (stage.regime == "mm" or begins is None or begins.regime == "mm"
-            or begins.name == stage.name or not restarts):
+            or begins.name == stage.name or FRESH_START in _starting_facts(ctx, spec, stage)):
         return []
     return [Finding(
         id="COUPLED_RESTART_HANDOFF",
         message=f"stage {stage.name} takes coordinates, velocities and wavefunction from "
-        f"{begins.name}'s CPMD restart; {structure} compiles the MM topology in the .tpr only")]
+        f"{begins.name}'s restart; {structure} compiles only its MM topology")]
 
 
 def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:

@@ -604,8 +604,7 @@ def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
     # a coupled run's QM atoms come first in CPMD's order, every MM atom after them: one
     # thermostat chain each, so the few stiff QM atoms are not left to a chain the MM
     # water of the whole box satisfies
-    counts = [_count(facts, key) for key in (QM_ATOMS, TOTAL_ATOMS)]
-    qm, total = counts
+    qm, total = _count(facts, QM_ATOMS), _count(facts, TOTAL_ATOMS)
     out["local_thermostat"] = (stage.get("regime") == "qmmm" and qm is not None
                                and total is not None and 0 < qm < total)
     target = out["temperature_k"]

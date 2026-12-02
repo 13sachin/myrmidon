@@ -270,7 +270,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     # has, its run is a first run
     continuing = params.continue_run or (
         begins is not None and begins.name == stage.name
-        and _left_a_restart(ctx, stage.name))
+        and left_a_restart(ctx, stage.name))
     inputs = {**stage_files(ctx.workspace, stage.name), **params.inputs}
     supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
     inputs |= {**supplied, **params.inputs}
@@ -312,7 +312,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
                                           *layout_reading.findings("layout inputs")]]}})
 
 
-def _left_a_restart(ctx: ToolContext, stage: str) -> bool:
+def left_a_restart(ctx: ToolContext, stage: str) -> bool:
     """Whether the latest run of ``stage``, however it ended, left a state to go on from."""
     try:
         left = StageRun.left(ctx.workspace, stage)

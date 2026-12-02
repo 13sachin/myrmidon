@@ -17,8 +17,8 @@ from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
     StageRunRequest,
-    _left_a_restart,
     job_status_of,
+    left_a_restart,
     run_findings,
     submit_stage,
 )
@@ -105,7 +105,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
         left = max(0, int(deadline - time.monotonic()))
         status = job_status_of(ctx, JobStatusRequest(job_id=job_id, wait_seconds=left))
         if not status.ok:
-            if status.error and status.error.code == "RUN_WALLTIME_REACHED" and _left_a_restart(
+            if status.error and status.error.code == "RUN_WALLTIME_REACHED" and left_a_restart(
                     ctx, name):  # the partition's walltime ended it: what it did stands
                 return f"{name}: stopped at its walltime", _stop(
                     "STAGE_RUN_WALLTIME_REACHED", f"stage {name}'s run was stopped at its "
