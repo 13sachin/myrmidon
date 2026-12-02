@@ -211,13 +211,21 @@ def test_no_job_is_booked_under_an_older_schemas_mandate(supplied_study):
         True, ["MANDATE_SCHEMA_FROZEN"])
 
 
-# (the stage asked about, its regime; whether the QM atoms of the partition written for stage
-# "hot" are its facts): the submission check compiles a stage's locks over what its partition
-# counts as its preparation did — its own, else the latest selection — and a classical
-# stage's over none
-@pytest.mark.parametrize("stage,regime,read", [
-    ("hot", "qmmm", True), ("cold", "qmmm", True), ("hot", "mm", False)])
-def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, stage, regime, read):
+# (the stages the partitions were made for, "qmmm" a selection's own folder and none of the
+# protocol's stages; the stage asked about, its regime, whether it states a region; whether
+# it reads the QM atoms): a stage's locks are compiled over its own partition, else the
+# latest selection made for none of the protocol's stages, never another stage's (whose
+# region may differ); a classical stage or one stating no region (a seed) reads none
+@pytest.mark.parametrize("made_for,stage,regime,region,read", [
+    (["hot"], "hot", "qmmm", True, True),
+    (["qmmm"], "cold", "qmmm", True, True),
+    (["hot"], "cold", "qmmm", True, False),
+    (["qmmm", "hot"], "cold", "qmmm", True, True),
+    (["hot"], "hot", "mm", True, False),
+    (["hot"], "hot", "qmmm", False, False),
+])
+def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, made_for, stage, regime,
+                                                            region, read):
     from pathlib import Path
     from types import SimpleNamespace as NS
 
@@ -230,10 +238,13 @@ def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, stage, regim
 
     ws = ws_ctx.workspace
     deck = Path(FIXTURES) / "mimic_stages" / "system_from_prepqm.inp"
-    wrote = ws.stage("hot") / "cpmd.inp"
-    shutil.copy(deck, wrote)
-    ws.ledger.append(ProvenanceEvent(tool="qm_region", params={"stage": "hot"}, outputs=[
-        ArtifactRef.from_path(wrote, "cpmd_input", root=ws.root)]))
-    found = stage_facts(ws_ctx, NS(name=stage, regime=regime)).get("qm_atoms")
+    for name in made_for:
+        wrote = ws.stage(name) / "cpmd.inp"
+        shutil.copy(deck, wrote)
+        ws.ledger.append(ProvenanceEvent(
+            tool="qm_region", params={"stage": name},
+            outputs=[ArtifactRef.from_path(wrote, "cpmd_input", root=ws.root)]))
+    found = stage_facts(ws_ctx, NS(name=stage, regime=regime, qm_region={} if region else None),
+                        {"hot", "cold"}).get("qm_atoms")
     counted = qm_geometry(parse_cpmd(deck.read_text())).value["n_atoms"]
     assert (str(found.value) if found else None) == (str(counted) if read else None)

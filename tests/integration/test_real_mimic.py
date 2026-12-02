@@ -17,6 +17,7 @@ from tests.unit.findings_catalog import blocking
 
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.lineage import stage_runs
+from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext
 from myrmidon.engines.discovery import discover
 from myrmidon.server.mcp_server import build_backend
@@ -230,7 +231,7 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
         else:
             shutil.copy(f, inputs / f.name)
     rel = lambda name: ws.relpath(inputs / name)  # noqa: E731
-    held = approve_mandate(
+    approve_mandate(
         ctx, "QM/MM reference forces over three frames of acetone in water", 200.0,
         stages=[{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
                  "temperature_k": 300,
@@ -242,7 +243,7 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
                      "coupling": {"scheme": "mimic"}},
         selections={"solute": {"of": "ligand"}},
         structure=rel("acetone_equilibrated.gro"), topology=rel("acetone_equilibrated.top"))
-    assert held.method.stage("reference").qm_region.charge == 0  # read from the topology
+    assert read_protocol(ctx.workspace).stage("reference").qm_region.charge == 0  # topology's
 
     call(ctx, "stage_prepare", stage="md")
     md = call(ctx, "stage_run", stage="md", cores=8)
@@ -271,7 +272,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     """The engines' conformance: two chains, insertion codes beside the plain number they
     follow (184A, 184), an ion and a ligand, through every tool from inputs to analysis with
     no dynamics. GROMACS: the build and a classical stage's grompp. MiMiC: the view
-    mandate_write makes, the partition reading it, a coupled stage's prepqm and grompp, a
+    protocol_write makes, the partition reading it, a coupled stage's prepqm and grompp, a
     scan's preparation of a frame; the view opened for analysis, where a residue named by
     its deposit label is the same atoms as on the classical run input and a raw residue
     number is refused; the reader on a recorded coupled run. The QM region is the ligand's
@@ -285,7 +286,6 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     from myrmidon.analysis.selection import resolve
     from myrmidon.analysis.trajectory import residue_numbers_refused, universe
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.mandate import read_mandate
     from myrmidon.core.manifest import SelectionDefinition, manifest_location, read_manifest
     from myrmidon.engines.gromacs.index import ndx_groups
     from myrmidon.engines.mimic.batch import prepare
@@ -340,10 +340,10 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
         list(range(ligand.start, ligand.start + ligand.atoms_per_copy)), ligand.elements,
         str(round(ligand.charge)))
 
-    # the MiMiC view: made by mandate_write before anything was priced, read by the partition
+    # the MiMiC view: made by protocol_write before anything was priced, read by the partition
     view = system_view(ctx, {"topology": ws.resolve(built.topology),
                              "structure": ws.resolve(built.structure)})
-    made = [o.path for e in ws.ledger.events() if e.tool == "mandate_write"
+    made = [o.path for e in ws.ledger.events() if e.tool == "protocol_write"
             for o in e.outputs if o.role == "system_view"]
     partition = [e for e in ws.ledger.events() if e.tool == "qm_region"][-1]
     assert (view.changed, view.written, ws.relpath(view.topology) in made,
@@ -351,7 +351,7 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
 
     # a scan's preparation of a frame, as its job's prelude does it on the batch host
     call(ctx, "stage_prepare", stage="reference", structure=built.structure)
-    stage = read_mandate(ws).method.stage("reference")
+    stage = read_protocol(ws).stage("reference")
     sized = StageRunParams(stage="reference", frames=[0], cores=2,
                            inputs={"trajectory": built.structure}).sized(ctx)
     job = running_adapter(stage).build_job(
@@ -415,7 +415,7 @@ def test_a_compiled_seed_with_dual_annealing_and_a_local_companion(ctx, approve_
     inventory = [{"source": ws.relpath(source / name), "destination": destination, "role": role}
                  for name, destination, role in [("supplied.inp", "input.inp", "cpmd_input"),
                     ("supplied.tpr", "run.tpr", "tpr"), (local_name, local_name, "companion")]]
-    held = approve_mandate(ctx, "Run supplied dual ionic annealing and local pseudopotential",
+    approve_mandate(ctx, "Run supplied dual ionic annealing and local pseudopotential",
         32, stages=[{"name": "supplied", "kind": "task", "regime": "qmmm",
                      "seed": {"files": inventory}}])
     prepared = call(ctx, "stage_prepare", stage="supplied")
@@ -442,7 +442,7 @@ def test_a_compiled_seed_with_dual_annealing_and_a_local_companion(ctx, approve_
     receipts = {row.split("  ", 1)[1]: row.split("  ", 1)[0]
                 for row in before.read_text().splitlines()}
     source_hashes, submitted_hashes = {}, {}
-    for file in held.method.stages[0].seed.files:
+    for file in read_protocol(ws).stages[0].seed.files:
         original = ws.resolve(file.pin.path).read_bytes()
         actual = (run / file.destination).read_bytes()
         source_hashes[file.destination] = hashlib.sha256(original).hexdigest()

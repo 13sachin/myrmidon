@@ -11,6 +11,7 @@ one, only a person's own call submits it.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from pathlib import Path
 
 from myrmidon.core import mandate as mandates
@@ -146,7 +147,8 @@ def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: manda
             return {}, []
         values, notes = expected_keys(spec, rules, stage, engine, templates=templates,
                                       methods=hamiltonian,
-                                      facts={**facts, **stage_facts(ctx, declared)})
+                                      facts={**facts, **stage_facts(
+                                          ctx, declared, {s.name for s in spec.stages})})
         return values, notes + [f.message for f in reading.findings("system")]
     return expect
 
@@ -166,25 +168,31 @@ def protocol_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
     return facts
 
 
-def partition_files(ctx: ToolContext, stage) -> dict[str, Path]:
-    """The files a coupled ``stage``'s own QM-region partition wrote, by kind: what its run
-    input counts first (its QM atoms) is a fact of that stage, not of the system."""
+def partition_files(ctx: ToolContext, stage, stages: Collection[str] = ()
+                    ) -> dict[str, Path]:
+    """The files a coupled ``stage``'s QM-region partition wrote, by kind: its own, else the
+    latest made for none of the protocol's ``stages``, never another stage's (whose region
+    may differ).
+    What its run input counts first (its QM atoms) is a fact of that stage, not of the
+    system; a stage that states no region (a seed) has none."""
     from myrmidon.core.lineage import latest_outputs
     from myrmidon.engines.registry import qm_partitioner
 
     partitioner = qm_partitioner()
-    if stage is None or stage.regime == "mm" or partitioner is None:
+    if (stage is None or stage.regime == "mm" or stage.qm_region is None
+            or partitioner is None):
         return {}
-    wrote = latest_outputs(ctx.workspace, partitioner.tool, stage.name)
+    wrote = latest_outputs(ctx.workspace, partitioner.tool, stage.name, stages)
     return {k: path for k in partitioner.kinds if k in wrote
             for path in [ctx.workspace.resolve(wrote[k])] if path.is_file()}
 
 
-def stage_facts(ctx: ToolContext, stage) -> dict:
-    """The facts of the files a coupled ``stage``'s own partition wrote (its QM atoms)."""
+def stage_facts(ctx: ToolContext, stage, stages: Collection[str] = ()) -> dict:
+    """The facts of the files a coupled ``stage``'s partition wrote (its QM atoms), among the
+    protocol's ``stages``."""
     from myrmidon.engines.facts import data_dir_of, system_facts
 
-    files = partition_files(ctx, stage)
+    files = partition_files(ctx, stage, stages)
     return system_facts(files, data_dir_of(ctx.engines)).value if files else {}
 
 

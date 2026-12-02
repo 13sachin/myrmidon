@@ -221,17 +221,18 @@ def _facts(ctx: ToolContext, params, inputset, method) -> Reading[dict]:
 
 def read_facts(ctx: ToolContext, topology: str | None, index: str | None,
                structure: str | None, rules: set[str] | None = None,
-               stage=None) -> Reading[dict]:
+               stage=None, stages: Sequence[str] = ()) -> Reading[dict]:
     """The facts the named system files hold, each naming the files it read as the study
     names them, so the record holds no machine path; with ``stage``, also those of the files
-    its QM region's partition wrote (the QM atoms a coupled run counts first)."""
+    its QM region's partition wrote among the protocol's ``stages`` (the QM atoms a coupled
+    run counts first)."""
     from myrmidon.engines.facts import data_dir_of, system_facts
     from myrmidon.execution.gate import partition_files
 
     data = data_dir_of(ctx.engines)
     files = {"topology": _file(ctx, topology), "index": _file(ctx, index),
              "structure": _file(ctx, structure)}
-    files = {**partition_files(ctx, stage), **files}
+    files = {**partition_files(ctx, stage, stages), **files}
     facts = system_facts({k: v for k, v in files.items() if v is not None}, data, rules)
     rel = ctx.workspace.relpath
     return Reading({k: f.model_copy(update={"read": [rel(Path(x)) for x in f.read]})
@@ -328,7 +329,7 @@ def _resolve_stage(ctx: ToolContext, params, rules: Sequence):
 
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                          params.structure,
-                         stage=stage)
+                         stage=stage, stages=[s.name for s in spec.stages])
     facts = reading.value
     facts |= _starting_facts(ctx, spec, stage)
     facts |= manifest_facts(ctx, spec)
@@ -1029,7 +1030,8 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     if partitioned is not None:  # what the selection the harness made holds, to review
         obs.partition = {key: getattr(partitioned, key, None) for key in (
             "selections", "qm_atoms", "declared_charge", "derived_multiplicity", "electrons",
-            "guessed_elements", "min_vacuum_bohr", "qm_cell_bohr", "pseudopotentials")}
+            "guessed_elements", "min_vacuum_bohr", "qm_cell_bohr", "pseudopotentials",
+            "cut_bonds", "mm_residue_remainders", "mm_remaining_charge", "total_coupled_charge")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
 

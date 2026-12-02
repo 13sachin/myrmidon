@@ -258,19 +258,13 @@ def _selection_files(ws, stated: set[str], stages: set[str]) -> list[simulation.
     the call does not state, as the latest selection not made for one of the protocol's
     ``stages`` left them. What a stage's own preparation partitioned is that stage's, derived
     from the system, not part of it."""
+    from myrmidon.core.lineage import latest_outputs
     from myrmidon.engines.registry import adapters
 
-    out = []
-    for engine in adapters():
-        if engine.qm is None:
-            continue
-        made = [ev for ev in ws.ledger.events()
-                if ev.tool == engine.qm.tool and ev.ok and ev.kind == "call" and ev.outputs
-                and ev.params.get("stage") not in stages]
-        wrote = {a.role: a.path for a in made[-1].outputs} if made else {}
-        out += [simulation.SystemFile(path=wrote[kind], kind=kind)
-                for kind in engine.qm.kinds if kind in wrote and kind not in stated]
-    return out
+    return [simulation.SystemFile(path=wrote[kind], kind=kind)
+            for engine in adapters() if engine.qm is not None
+            for wrote in [latest_outputs(ws, engine.qm.tool, others=stages)]
+            for kind in engine.qm.kinds if kind in wrote and kind not in stated]
 
 
 def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: list = (),

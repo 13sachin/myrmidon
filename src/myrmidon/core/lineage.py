@@ -13,6 +13,7 @@ from what the submission read.
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
 
 #: how a collection names the submission it collects, in its event's knowledge_refs
@@ -501,11 +502,14 @@ def _runs(ev) -> bool:
         return False
 
 
-def latest_outputs(ws, tool: str, stage: str | None = None) -> dict[str, str]:
+def latest_outputs(ws, tool: str, stage: str | None = None,
+                   others: Collection[str] = ()) -> dict[str, str]:
     """Role -> path of what the latest successful call of ``tool`` wrote, for ``stage`` when one
-    was made for it; empty when it has not run."""
+    was made for it, else never one made for any of the ``others`` (stages whose own it is);
+    empty when it has not run."""
     found = [ev for ev in ws.ledger.events()
-             if ev.tool == tool and ev.ok and ev.kind == "call" and ev.outputs]
+             if ev.tool == tool and ev.ok and ev.kind == "call" and ev.outputs
+             and (ev.params.get("stage") == stage or ev.params.get("stage") not in others)]
     own = [ev for ev in found if stage and ev.params.get("stage") == stage]
     return {a.role: a.path for a in (own or found)[-1].outputs} if found else {}
 
