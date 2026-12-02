@@ -7,7 +7,7 @@ aliases:
 title: MiMiC QM/MM of a small solute in water — the MiMiC project's pipeline
 scope: engine
 applicability: 'The reference MiMiC QM/MM sequence: minimise and equilibrate classically, then four
-  coupled stages — anneal, check NVE, heat, produce. Start from it for a small solute treated quantum-mechanically
+  coupled stages — anneal, heat, check NVE, produce. Start from it for a small solute treated quantum-mechanically
   in a classical box. It is a starting point and not a rule: bring an equilibrated box and drop the
   first two stages, or build a different sequence entirely — that is what experimenting is.'
 given:
@@ -36,16 +36,6 @@ stages:
     components:
     - ligand
     multiplicity: 1
-- name: nve_check
-  kind: molecular_dynamics
-  regime: qmmm
-  starts_from: anneal
-  ensemble: NVE
-  steps: 1000
-  qm_region:
-    components:
-    - ligand
-    multiplicity: 1
 - name: heat
   kind: molecular_dynamics
   regime: qmmm
@@ -58,9 +48,20 @@ stages:
     components:
     - ligand
     multiplicity: 1
+- name: nve_check
+  kind: molecular_dynamics
+  regime: qmmm
+  starts_from: heat
+  ensemble: NVE
+  steps: 1000
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
 - name: production
   kind: molecular_dynamics
   regime: qmmm
+  starts_from: heat
   ensemble: NVT
   steps: 1000
   temperature_k: 300
@@ -79,7 +80,8 @@ stage_basis:
     rationale: The tutorial anneals the coupled coordinates for 300 steps.
     source: 1
   nve_check:
-    rationale: The tutorial uses 1000 steps to inspect energy conservation.
+    rationale: 1000 steps inspect energy conservation of the thermalized state at the target
+      temperature; the check branches off heat as production does.
     source: 1
   heat:
     rationale: The tutorial input starts with 1500 heating steps; its temperature plot required a
@@ -96,13 +98,24 @@ deliverables:
   over: nve_check
   statistics:
   - drift
-- name: heating_temperature
-  property: temperature
+- name: heating_qm_temperature
+  property: qm_temperature
   over: heat
   statistics:
   - final
-- name: production_temperature
-  property: temperature
+- name: heating_mm_temperature
+  property: mm_temperature
+  over: heat
+  statistics:
+  - final
+- name: production_qm_temperature
+  property: qm_temperature
+  over: production
+  statistics:
+  - mean
+  - sd
+- name: production_mm_temperature
+  property: mm_temperature
   over: production
   statistics:
   - mean
@@ -141,8 +154,8 @@ validated_by:
 notes: 'Distilled from the eight stages of the MiMiC project''s acetone-in-water tutorial: the sequence
   is knowledge, one study''s instance of it is not. It starts from a solvated box (the skills build
   one: its cell, its solute-to-box clearance and its solvent are the build''s), minimises and equilibrates
-  it classically, then runs four coupled stages: anneal, an NVE check of energy conservation, heat,
+  it classically, then runs four coupled stages: anneal, heat, an NVE check of energy conservation on the thermalized state,
   produce. Which atoms are quantum is each coupled stage''s qm_region and the researcher''s; every
   value a stage''s files hold is compiled from its physical terms, its template and the methods the
   hamiltonian names.'
-version: 12
+version: 13

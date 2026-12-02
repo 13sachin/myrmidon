@@ -38,16 +38,6 @@ stages:
     components:
     - quantum_region
     multiplicity: 1
-- name: nve_check
-  kind: molecular_dynamics
-  regime: qmmm
-  starts_from: anneal
-  ensemble: NVE
-  steps: 1000
-  qm_region:
-    components:
-    - quantum_region
-    multiplicity: 1
 - name: heat
   kind: molecular_dynamics
   regime: qmmm
@@ -60,9 +50,20 @@ stages:
     components:
     - quantum_region
     multiplicity: 1
+- name: nve_check
+  kind: molecular_dynamics
+  regime: qmmm
+  starts_from: heat
+  ensemble: NVE
+  steps: 1000
+  qm_region:
+    components:
+    - quantum_region
+    multiplicity: 1
 - name: production
   kind: molecular_dynamics
   regime: qmmm
+  starts_from: heat
   ensemble: NVT
   steps: 1000
   temperature_k: 300
@@ -84,7 +85,8 @@ stage_basis:
     source: 1
     validated_on: not stated for this system class
   nve_check:
-    rationale: 'Adapted starting sequence: The tutorial uses 1000 steps to inspect energy conservation.'
+    rationale: 'Adapted starting sequence: 1000 steps inspect energy conservation of the thermalized state at the target
+      temperature; the check branches off heat as production does.'
     source: 1
     validated_on: not stated for this system class
   heat:
@@ -103,13 +105,24 @@ deliverables:
   over: nve_check
   statistics:
   - drift
-- name: heating_temperature
-  property: temperature
+- name: heating_qm_temperature
+  property: qm_temperature
   over: heat
   statistics:
   - final
-- name: production_temperature
-  property: temperature
+- name: heating_mm_temperature
+  property: mm_temperature
+  over: heat
+  statistics:
+  - final
+- name: production_qm_temperature
+  property: qm_temperature
+  over: production
+  statistics:
+  - mean
+  - sd
+- name: production_mm_temperature
+  property: mm_temperature
   over: production
   statistics:
   - mean
@@ -155,4 +168,4 @@ notes: Classical preparation and any solvent replacement precede this sequence. 
   paper supports biomolecular application, not transfer of the tutorial convergence evidence. Use
   energy drift and temperature measurements to assess each run; select production length for the
   requested observable. Region boundaries and unresolved electronic states require explicit evidence.
-version: 1
+version: 2

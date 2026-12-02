@@ -23,7 +23,7 @@ metadata:
 - In: an equilibrated classical system, or a classical + coupled protocol under one
   mandate (`classical-md` builds it). Out: coupled stages run and measured, or a preflight
   that spends nothing.
-- Start from `catalog_lookup kind=protocol` by system class and adapt it to the question.
+- Start from `catalog_lookup kind=protocol` by system class; adapt it.
 - `qm_region` not among your tools: `catalog_lookup kind=tool` names its engine; say so, stop.
 
 ## Decisions
@@ -37,8 +37,8 @@ metadata:
 | yours | the order the protocol states | recorded |
 
 Evidence: `catalog_lookup` (`kind=method`, `kind=protocol`) and `protocol_preview` (value
-sources, `validated_on`); unknown stays unknown, and a tutorial
-sequence establishes no convergence for another system.
+sources, `validated_on`); unknown stays unknown; a tutorial sequence establishes no
+convergence elsewhere.
 
 ## Workflow
 
@@ -54,8 +54,8 @@ sequence establishes no convergence for another system.
 3. `protocol_write`: the Hamiltonian (`hamiltonian.qm`, `hamiltonian.coupling`); the coupled
    stages with `regime: qmmm`, `starts_from` when one branches, a `qm_region` each; a cutoff
    or padding check as one `single_point_calculation` stage per value (`scan` runs over
-   frames only); named atom `pairs` for a particular distance. Review sources, validation
-   limits, the estimate; then `mandate_write`.
+   frames only); named atom `pairs` for a particular distance. Review sources, limits, the estimate; then
+   `mandate_write`.
 4. Preflight, nothing spent: `stage_prepare stage=<first coupled>` partitions the region and
    compiles both halves' inputs. Read its `partition`:
 
@@ -66,17 +66,19 @@ sequence establishes no convergence for another system.
    | `guessed_elements` | the topology's types |
    | `min_vacuum_bohr`, `qm_cell_bohr` | the padding chosen |
 
-   Then its findings, and `file_read` of `cpmd.inp` in full.
+   Then its findings, and `file_read` of `cpmd.inp`.
 5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
    completion and wavefunction convergence.
-6. Judge the NVE drift against its fluctuation, then the heating, before walking on: the
-   walk does not. The deliverables are a promise, not a ceiling on analysis. An unlocked
-   length or cutoff is `protocol_write` under the approval; a locked one a revision.
+6. Judge heating before walking on (the walk does not): `qm_temperature` and
+   `mm_temperature` both at target, then the NVE drift on that thermalized state. A
+   clash-free system already equilibrated at target heats from it, not from an annealed
+   bath. Once a coupled stage measures s/step, an unlocked length is `protocol_write` under
+   the approval; a locked one a revision.
 
 Stop when:
 
-- the partition leaves charge or multiplicity open: ask; the answer goes into the stage's
-  `qm_region`, a lock in their words;
+- the partition leaves charge or multiplicity open: ask; the answer goes into `qm_region`, a
+  lock in their words;
 - boundary or electronic-state evidence is missing: state what is unresolved;
 - prepqm refuses a selection: report the commands it names; never shrink the region;
 - a run failed or did not converge: `troubleshooting` before spending again;
@@ -97,5 +99,5 @@ Stop when:
 
 - The selection as given and the atoms parsed; charge and multiplicity and who decided each;
   vacuum; pseudopotentials; sources and validation limits; what was not checked.
-- Numerical completion apart from sampling or scientific convergence; the estimate and the
-  spend. A classical-versus-coupled comparison follows `trajectory-analysis`.
+- Numerical completion apart from convergence; the estimate and spend. A
+  classical-versus-coupled comparison follows `trajectory-analysis`.

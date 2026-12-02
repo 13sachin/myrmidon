@@ -140,6 +140,8 @@ def _temperature(text: str, cwd: Path, steps: int):
     cools by its factor, and none keeps where the run started."""
     cpmd = _section(text, "CPMD")
     ramp, nose = _after(cpmd, "TEMPERATURE RAMP"), _after(cpmd, "NOSE IONS")
+    if (local := re.search(r"^\s*NOSE IONS LOCAL\s*\n[^\n]*\n([^\n]*)", cpmd, re.M | re.I)):
+        nose = [float(x) for x in local.group(1).split()]  # a chain's row, not the count
     berendsen, anneal = _after(cpmd, "BERENDSEN IONS"), _after(cpmd, "ANNEALING IONS")
     started = None
     restart = cwd / "RESTART"

@@ -31,6 +31,7 @@ from myrmidon.knowledge.methods import (
     PS_PER,
     MethodStore,
     TemplateStore,
+    derived,
     methods_for,
     templates_for,
 )
@@ -241,10 +242,11 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
     assert (res.values["dt"], res.values["nsteps"]) == (0.002, 50000)
 
 
-def _locked(system, stage, locks, engine, kinds):
+def _locked(system, stage, locks, engine, kinds, counts=()):
     spec, rules = _protocol({"system": system, "method": {"stages": [stage]},
                              "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
-    facts = {"component_kinds": SystemFact(key="component_kinds", value=kinds, rule="test")}
+    facts = {"component_kinds": SystemFact(key="component_kinds", value=kinds, rule="test"),
+             **{k: SystemFact(key=k, value=str(v), rule="test") for k, v in counts}}
     templates = TemplateStore.builtin()
     methods = methods_for(spec, MethodStore.builtin())
     view = spec.stage(stage["name"]).model_dump(mode="json")
@@ -295,6 +297,42 @@ def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage
     key, constraint = expects
     assert (expected[key], satisfies(meets, constraint), satisfies(breaks, constraint)) == (
         constraint, True, False)
+
+
+# (the stage, the system's atom facts; whether it thermostats the QM atoms apart, the block it
+# states). QM atoms come first in CPMD's order and every MM atom after them; without both
+# counts, with the QM atoms all of the system, or off a constant temperature, one chain
+CHAINS = [
+    (_qmmm_stage(), {"atoms": 400, "qm_atoms": 20}, True, "2\n300 4000 1 20\n300 4000 21 400"),
+    (_qmmm_stage(), {"atoms": 400}, False, None),
+    (_qmmm_stage(), {"qm_atoms": 20}, False, None),
+    (_qmmm_stage(), {"atoms": 20, "qm_atoms": 20}, False, None),
+    (_qmmm_stage(regime="mm"), {"atoms": 400, "qm_atoms": 20}, False, None),
+    (_qmmm_stage(temperature_k={"start_k": 15, "to_k": 300}), {"atoms": 400, "qm_atoms": 20},
+     True, None),
+    (_qmmm_stage(ensemble="NVE", temperature_k=None), {"atoms": 400, "qm_atoms": 20}, True,
+     None),
+]
+
+
+@pytest.mark.parametrize("stage,counts,local,block", CHAINS)
+def test_a_coupled_constant_temperature_stage_thermostats_its_qm_atoms_apart(
+        stage, counts, local, block):
+    spec = SimulationSpec.model_validate({"stages": [stage]})
+    facts = {k: SystemFact(key=k, value=str(v), rule="test") for k, v in counts.items()}
+    found = derived(stage, spec, 0.0005, facts)
+    assert (found["local_thermostat"], found["nose_ions_local"]) == (local, block)
+
+
+# a coupled constant-temperature stage whose QM atoms and total are known thermostats the two
+# apart (QM atoms first in CPMD's order): the lock on its temperature binds that block and
+# not the one chain over every atom
+def test_a_lock_on_temperature_binds_the_block_of_a_local_thermostat():
+    rendered = "2\n300 4000 1 20\n300 4000 21 40000"
+    values, expected = _locked(QMMM, _qmmm_stage(), {"prod.temperature_k": 300}, "cpmd", "",
+                               counts=(("atoms", 40000), ("qm_atoms", 20)))
+    assert (values["&CPMD/NOSE IONS LOCAL"], "&CPMD/NOSE IONS" in values,
+            satisfies(rendered, expected["&CPMD/NOSE IONS LOCAL"])) == (rendered, False, True)
 
 
 def _anywhere(locks, key):
