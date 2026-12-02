@@ -221,20 +221,17 @@ def _facts(ctx: ToolContext, params, inputset, method) -> Reading[dict]:
 
 def read_facts(ctx: ToolContext, topology: str | None, index: str | None,
                structure: str | None, rules: set[str] | None = None,
-               stage: str | None = None) -> Reading[dict]:
+               stage=None) -> Reading[dict]:
     """The facts the named system files hold, each naming the files it read as the study
     names them, so the record holds no machine path; with ``stage``, also those of the files
     its QM region's partition wrote (the QM atoms a coupled run counts first)."""
     from myrmidon.engines.facts import data_dir_of, system_facts
+    from myrmidon.execution.gate import partition_files
 
     data = data_dir_of(ctx.engines)
     files = {"topology": _file(ctx, topology), "index": _file(ctx, index),
              "structure": _file(ctx, structure)}
-    partitioner = qm_partitioner() if stage else None
-    if partitioner is not None:
-        wrote = latest_outputs(ctx.workspace, partitioner.tool, stage)
-        files |= {k: _file(ctx, wrote[k]) for k in partitioner.kinds
-                  if k in wrote and k not in files}
+    files = {**partition_files(ctx, stage), **files}
     facts = system_facts({k: v for k, v in files.items() if v is not None}, data, rules)
     rel = ctx.workspace.relpath
     return Reading({k: f.model_copy(update={"read": [rel(Path(x)) for x in f.read]})
@@ -331,7 +328,7 @@ def _resolve_stage(ctx: ToolContext, params, rules: Sequence):
 
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
                          params.structure,
-                         stage=stage.name if stage.regime != "mm" else None)
+                         stage=stage)
     facts = reading.value
     facts |= _starting_facts(ctx, spec, stage)
     facts |= manifest_facts(ctx, spec)
@@ -1050,7 +1047,9 @@ def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> l
     return [Finding(
         id="COUPLED_RESTART_HANDOFF",
         message=f"stage {stage.name} takes coordinates, velocities and wavefunction from "
-        f"{begins.name}'s restart; {structure} compiles only its MM topology")]
+        f"{begins.name}'s restart; "
+        + (f"{structure} compiles only its MM topology" if structure
+           else "its starting structure compiles only its MM topology"))]
 
 
 def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:

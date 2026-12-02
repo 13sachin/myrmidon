@@ -209,3 +209,31 @@ def test_no_job_is_booked_under_an_older_schemas_mandate(supplied_study):
         CALL_MANDATE.reset(token)
     assert ("mandate_schema" in checked, [f.id for f in found if f.severity == "block"]) == (
         True, ["MANDATE_SCHEMA_FROZEN"])
+
+
+# (the stage asked about, its regime; whether the QM atoms of the partition written for stage
+# "hot" are its facts): the submission check compiles a stage's locks over what its partition
+# counts as its preparation did — its own, else the latest selection — and a classical
+# stage's over none
+@pytest.mark.parametrize("stage,regime,read", [
+    ("hot", "qmmm", True), ("cold", "qmmm", True), ("hot", "mm", False)])
+def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, stage, regime, read):
+    from pathlib import Path
+    from types import SimpleNamespace as NS
+
+    from tests.conftest import FIXTURES
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
+    from myrmidon.execution.gate import stage_facts
+
+    ws = ws_ctx.workspace
+    deck = Path(FIXTURES) / "mimic_stages" / "system_from_prepqm.inp"
+    wrote = ws.stage("hot") / "cpmd.inp"
+    shutil.copy(deck, wrote)
+    ws.ledger.append(ProvenanceEvent(tool="qm_region", params={"stage": "hot"}, outputs=[
+        ArtifactRef.from_path(wrote, "cpmd_input", root=ws.root)]))
+    found = stage_facts(ws_ctx, NS(name=stage, regime=regime)).get("qm_atoms")
+    counted = qm_geometry(parse_cpmd(deck.read_text())).value["n_atoms"]
+    assert (str(found.value) if found else None) == (str(counted) if read else None)

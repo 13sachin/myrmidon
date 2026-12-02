@@ -2,9 +2,10 @@
 belongs to it, kept as written.
 
 A keyword's value is the lines under it up to the next keyword line (``CUTOFF`` then
-``70.``; ``NOSE IONS LOCAL`` then its count and one row per thermostat). A block keyword's
-value is every line up to its own END line (``CONSTRAINTS`` ... ``END CONSTRAINTS``,
-``EMPIRICAL CORRECTION`` ... ``END EMPIRICAL CORRECTION``), whatever those lines hold. In
+``70.``; ``NOSE IONS LOCAL`` then its count, one row per thermostat, the count of atom ranges
+and one row per range). A block keyword's value is every line up to its own END line
+(``CONSTRAINTS`` ... ``END CONSTRAINTS``, ``EMPIRICAL CORRECTION`` ... ``END EMPIRICAL
+CORRECTION``), whatever those lines hold. In
 ``&ATOMS`` the species blocks (``*FILE``, its ``LMAX`` line, its count, its coordinate rows)
 come first and keyword sub-blocks after them.
 

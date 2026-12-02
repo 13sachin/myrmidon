@@ -161,7 +161,7 @@ def test_a_constant_temperature_coupled_stage_thermostats_its_qm_and_mm_atoms_ap
     qm = qm_geometry(sections).value["n_atoms"]
     rows = [line.split() for line in sections["CPMD"]]
     at = rows.index(["NOSE", "IONS", "LOCAL"])
-    count, first, second = rows[at + 1:at + 4]
-    assert count == ["2"] and first[:2] == second[:2] == ["300", "4000"]
-    assert (first[2:], second[2]) == (["1", str(qm)], str(qm + 1))
+    assert rows[at + 1:at + 6] == [["2"], ["300", "4000"], ["300", "4000"], ["2"],
+                                   ["1", "1", str(qm)]]
+    assert rows[at + 6][:2] == ["2", str(qm + 1)]
     assert ["NOSE", "IONS"] not in rows

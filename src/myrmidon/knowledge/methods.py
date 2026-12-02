@@ -87,6 +87,9 @@ COMPONENT_KINDS = "component_kinds"
 #: (the coupled input's &ATOMS, boundary caps included)
 TOTAL_ATOMS, QM_ATOMS = "atoms", "qm_atoms"
 
+#: cm^-1, the frequency of each Nose-Hoover chain a coupled stage thermostats its regions with
+NOSE_FREQUENCY = 4000
+
 
 class Form(ValueBasis):
     """Where one engine key's value comes from, with its source and validated_on scope."""
@@ -609,7 +612,8 @@ def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
                                and total is not None and 0 < qm < total)
     target = out["temperature_k"]
     out["nose_ions_local"] = (
-        f"2\n{target:g} 4000 1 {qm}\n{target:g} 4000 {qm + 1} {total}"
+        f"2\n{target:g} {NOSE_FREQUENCY:g}\n{target:g} {NOSE_FREQUENCY:g}\n"
+        f"2\n1 1 {qm}\n2 {qm + 1} {total}"
         if out["local_thermostat"] and out["thermostat"] == "constant"
         and isinstance(target, int | float) else None)
     out["ramp_start_k"] = ramp.get("start_k") if ramp is not None else None

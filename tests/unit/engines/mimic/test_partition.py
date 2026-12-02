@@ -267,19 +267,19 @@ def test_the_regions_sidecar_holds_its_chemistry(ws_ctx, engine):
 REMAINDERS = [{"residue": "FRG#1 FRG", "atoms": [1, 2], "charge": -0.0301}]
 
 
-@pytest.mark.parametrize("declared,chemistry,total,fires", [
-    (1, {"mm_remaining_charge": -1.0, "mm_residue_remainders": REMAINDERS}, 0.0, False),
-    (1, {"mm_remaining_charge": -0.0301, "mm_residue_remainders": REMAINDERS}, 0.9699, True),
-    (0, {"mm_remaining_charge": 0.005}, 0.005, False),
-    (1, {}, None, False),
-    (None, {"mm_remaining_charge": -0.5}, None, False),
+# (the region's declared charge, what its boundary recorded; the coupled system's charge, the
+# finding said): an info finding names a coupled charge off neutral, with the remainders
+@pytest.mark.parametrize("declared,chemistry,total,said", [
+    (1, {"mm_remaining_charge": -1.0, "mm_residue_remainders": REMAINDERS}, 0.0, None),
+    (1, {"mm_remaining_charge": -0.0301, "mm_residue_remainders": REMAINDERS}, 0.9699,
+     ("QM_MM_COUPLED_CHARGE_NONZERO", "info", 0.9699, REMAINDERS)),
+    (0, {"mm_remaining_charge": 0.005}, 0.005, None),
+    (1, {}, None, None),
+    (None, {"mm_remaining_charge": -0.5}, None, None),
 ])
-def test_a_nonzero_coupled_charge_is_said_with_the_remainders(declared, chemistry, total, fires):
+def test_a_nonzero_coupled_charge_is_said_with_the_remainders(declared, chemistry, total, said):
     from myrmidon.engines.mimic.partition import coupled_charge
 
-    remaining, got, finding = coupled_charge(declared, chemistry)
-    assert (got, finding is not None) == (total, fires)
-    if fires:
-        assert (finding.id, finding.severity, finding.details["total_coupled_charge"],
-                finding.details["mm_residue_remainders"]) == (
-            "QM_MM_COUPLED_CHARGE_NONZERO", "info", total, REMAINDERS)
+    _, got, f = coupled_charge(declared, chemistry)
+    assert (got, f and (f.id, f.severity, f.details["total_coupled_charge"],
+                        f.details["mm_residue_remainders"])) == (total, said)

@@ -247,7 +247,7 @@ def test_a_coupled_logs_series_are_the_quantities_its_run_wrote(coupled_log):
 # target is its chains' row, never the count of chains
 @pytest.mark.parametrize("thermostat,target", [
     (" NOSE IONS\n  310. 4000.\n", 310.0),
-    (" NOSE IONS LOCAL\n  2\n  305. 4000. 1 20\n  305. 4000. 21 400\n", 305.0),
+    (" NOSE IONS LOCAL\n  2\n  305. 4000.\n  305. 4000.\n  2\n  1 1 20\n  2 21 400\n", 305.0),
 ])
 def test_a_simulated_thermostat_holds_the_target_its_deck_states(tmp_path, thermostat, target):
     text = f"&CPMD\n MOLECULAR DYNAMICS BO\n{thermostat}&END\n"

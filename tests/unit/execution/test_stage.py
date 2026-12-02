@@ -303,7 +303,8 @@ def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage
 # states). QM atoms come first in CPMD's order and every MM atom after them; without both
 # counts, with the QM atoms all of the system, or off a constant temperature, one chain
 CHAINS = [
-    (_qmmm_stage(), {"atoms": 400, "qm_atoms": 20}, True, "2\n300 4000 1 20\n300 4000 21 400"),
+    (_qmmm_stage(), {"atoms": 400, "qm_atoms": 20}, True,
+     "2\n300 4000\n300 4000\n2\n1 1 20\n2 21 400"),
     (_qmmm_stage(), {"atoms": 400}, False, None),
     (_qmmm_stage(), {"qm_atoms": 20}, False, None),
     (_qmmm_stage(), {"atoms": 20, "qm_atoms": 20}, False, None),
@@ -329,10 +330,10 @@ def test_a_coupled_constant_temperature_stage_thermostats_its_qm_atoms_apart(
 # not the one chain over every atom; a range holds each chain's temperature within it and
 # the chain count and atom ranges as compiled
 @pytest.mark.parametrize("lock,written,holds", [
-    (300, "2\n300 4000 1 20\n300 4000 21 40000", True),
-    ({"min": 290, "max": 310}, "2\n300 4000 1 20\n300 4000 21 40000", True),
-    ({"min": 290, "max": 310}, "2\n320 4000 1 20\n320 4000 21 40000", False),
-    ({"min": 290, "max": 310}, "2\n300 4000 1 25\n300 4000 26 40000", False),
+    (300, "2\n300 4000\n300 4000\n2\n1 1 20\n2 21 40000", True),
+    ({"min": 290, "max": 310}, "2\n300 4000\n300 4000\n2\n1 1 20\n2 21 40000", True),
+    ({"min": 290, "max": 310}, "2\n320 4000\n320 4000\n2\n1 1 20\n2 21 40000", False),
+    ({"min": 290, "max": 310}, "2\n300 4000\n300 4000\n2\n1 1 25\n2 26 40000", False),
 ])
 def test_a_lock_on_temperature_binds_the_block_of_a_local_thermostat(lock, written, holds):
     values, expected = _locked(QMMM, _qmmm_stage(), {"prod.temperature_k": lock}, "cpmd", "",
@@ -1255,7 +1256,6 @@ def test_a_stage_naming_the_protocols_own_topology_still_starts_from_the_run_bef
     stage = spec.stage("next")
     assert _starting_structure(ws_ctx, spec, stage, _own_system(ws_ctx, spec, stage))[0] == (
         systems[starts_on]["structure"] if starts_on else None)
-
 
 
 # (the regimes of the stage started from and of the stage, whether they are one stage; whether

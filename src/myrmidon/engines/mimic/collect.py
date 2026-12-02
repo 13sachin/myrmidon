@@ -287,7 +287,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         energy_first=facts.get("energy_first"),
         energy_last=facts.get("energy_last"),
         eclassic_last=facts.get("eclassic_last"),
-        qm_atoms=_qm_atoms(path.parent / "cpmd.inp"),
+        qm_atoms=_qm_atoms(path.parent),
         t_qm_mean=facts.get("t_qm_mean"),
         t_qm_sd=facts.get("t_qm_sd"),
         t_qm_tail_mean=facts.get("t_qm_tail_mean"),
@@ -313,11 +313,13 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     )
 
 
-def _qm_atoms(deck: Path) -> int | None:
-    """The QM atoms of the CPMD input a log sits beside, None where it is gone or unread."""
-    if not deck.is_file():
+def _qm_atoms(run_dir: Path) -> int | None:
+    """The QM atoms of the one CPMD input beside a log (``<stage>.inp`` in a run's
+    directory), None where there is none, several, or it is unread."""
+    decks = list(run_dir.glob("*.inp"))
+    if len(decks) != 1:
         return None
-    return ((qm_geometry(parse_cpmd(deck.read_text(errors="replace"))).value or {})
+    return ((qm_geometry(parse_cpmd(decks[0].read_text(errors="replace"))).value or {})
             .get("n_atoms"))
 
 

@@ -16,6 +16,7 @@ from myrmidon.analysis import inspection
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.simulation import Ramp
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import JobStatusRequest, job_status_of
@@ -233,7 +234,8 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
     ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
      ["QM_SUBSYSTEM_UNTHERMALISED"]),
     ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 290.0, "qm_atoms": 20}, []),
-    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 100.0}, ["QM_SUBSYSTEM_UNTHERMALISED"]),
+    ([("md", "NVT", Ramp(to_k=300.0))], {"t_qm_tail_mean": 100.0},
+     ["QM_SUBSYSTEM_UNTHERMALISED"]),
     ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 200.0, "finished_normally": False}, []),
     ([("heat", "NVT", 300.0), ("md", "NVE", None)], {"t_qm_mean": 40.0},
      ["NVE_CHECK_AT_LOW_TEMPERATURE"]),
@@ -245,10 +247,9 @@ def test_a_finished_coupled_stage_whose_qm_subsystem_missed_its_temperature_is_h
     from types import SimpleNamespace as NS
 
     from myrmidon.core.observation import Observation
-    from myrmidon.core.simulation import Ramp
 
     spec = NS(stages=[NS(name=n, kind="molecular_dynamics", regime="qmmm", ensemble=e,
-                         temperature_k=Ramp(to_k=t) if t == 100.0 else t)
+                         temperature_k=t)
                       for n, e, t in stages])
     spec.stage = lambda name: next(s for s in spec.stages if s.name == name)
     tail = {"t_qm_tail_mean": facts.get("t_qm_tail_mean", facts.get("t_qm_mean")),

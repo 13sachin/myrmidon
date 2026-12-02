@@ -11,6 +11,8 @@ one, only a person's own call submits it.
 
 from __future__ import annotations
 
+from pathlib import Path
+
 from myrmidon.core import mandate as mandates
 from myrmidon.core.lineage import submission_findings
 from myrmidon.core.provenance import CALL_MANDATE
@@ -143,7 +145,8 @@ def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: manda
         if engine is None:
             return {}, []
         values, notes = expected_keys(spec, rules, stage, engine, templates=templates,
-                                      methods=hamiltonian, facts=facts)
+                                      methods=hamiltonian,
+                                      facts={**facts, **stage_facts(ctx, declared)})
         return values, notes + [f.message for f in reading.findings("system")]
     return expect
 
@@ -161,6 +164,28 @@ def protocol_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
     facts = system_facts(files, data_dir_of(ctx.engines))
     facts.value.update(manifest_facts(ctx, spec))
     return facts
+
+
+def partition_files(ctx: ToolContext, stage) -> dict[str, Path]:
+    """The files a coupled ``stage``'s own QM-region partition wrote, by kind: what its run
+    input counts first (its QM atoms) is a fact of that stage, not of the system."""
+    from myrmidon.core.lineage import latest_outputs
+    from myrmidon.engines.registry import qm_partitioner
+
+    partitioner = qm_partitioner()
+    if stage is None or stage.regime == "mm" or partitioner is None:
+        return {}
+    wrote = latest_outputs(ctx.workspace, partitioner.tool, stage.name)
+    return {k: path for k in partitioner.kinds if k in wrote
+            for path in [ctx.workspace.resolve(wrote[k])] if path.is_file()}
+
+
+def stage_facts(ctx: ToolContext, stage) -> dict:
+    """The facts of the files a coupled ``stage``'s own partition wrote (its QM atoms)."""
+    from myrmidon.engines.facts import data_dir_of, system_facts
+
+    files = partition_files(ctx, stage)
+    return system_facts(files, data_dir_of(ctx.engines)).value if files else {}
 
 
 def manifest_facts(ctx: ToolContext, spec: SimulationSpec) -> dict:
