@@ -2,7 +2,7 @@
 Python and through its tool, whose finding a call may accept, and a check that raises."""
 
 import json
-from typing import ClassVar
+from typing import ClassVar, Literal
 
 import pytest
 from pydantic import BaseModel
@@ -387,6 +387,10 @@ SPELLINGS = [
     ({"stages": ['{"name": "em", "overrides": "{\\"nstlist\\": \\"10\\"}"}']},
      {"stages": [{"name": "em", "overrides": {"nstlist": "10"}}]}),
     ({"overrides": "{not json"}, {"overrides": "{not json"}),
+    # a word a Literal names stays that word beside a list of pairs
+    ({"bonds": "as_found"}, {"bonds": "as_found"}),
+    ({"bonds": "none"}, {"bonds": "none"}),
+    ({"bonds": '[["A:6", "A:127"]]'}, {"bonds": [["A:6", "A:127"]]}),
 ]
 
 
@@ -408,8 +412,24 @@ def test_a_parameter_spelled_as_a_string_is_read_as_meant(given, read):
         overrides: dict[str, str] = {}
         basis: _Stated | None = None
         stages: list[_Stated] = []
+        bonds: Literal["as_found", "none"] | list[tuple[str, str]] = "as_found"
 
     assert lenient(Params, given) == read
+
+
+def test_a_build_given_its_defaults_out_loud_reaches_the_step(ws_ctx):
+    """A client stating system_build's word defaults passes validation on both ways in; the
+    call stops only at the structure it names."""
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    args = {"structure": "missing.pdb", "forcefield": "amber99sb-ildn", "solvate": False,
+            "neutralize": False, "box_type": "dodecahedron", "distance_nm": 1.0,
+            "disulfides": "as_found", "merge_chains": "no"}
+    sent = asyncio.run(build_server(ctx=ws_ctx).call_tool("system_build", dict(args)))
+    assert json.loads(sent.content[0].text)["error"]["code"] == "FAILED"
+    assert REGISTRY.call("system_build", ws_ctx, dict(args)).error.code == "FAILED"
 
 
 @pytest.mark.parametrize("tool,args", [

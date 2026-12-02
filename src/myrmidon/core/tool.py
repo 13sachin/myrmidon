@@ -809,15 +809,39 @@ def _parsed(text: str, kind: type):
     return value if isinstance(value, kind) else None
 
 
+def _members(annotation) -> tuple:
+    """The members of ``annotation``'s union, or ``annotation`` alone; Annotated unwrapped."""
+    if typing.get_origin(annotation) is typing.Annotated:
+        annotation = typing.get_args(annotation)[0]
+    return (typing.get_args(annotation)
+            if typing.get_origin(annotation) in (typing.Union, types.UnionType)
+            else (annotation,))
+
+
+def _literal_strings(annotation) -> set[str]:
+    """The strings a ``Literal`` member of ``annotation`` names."""
+    return {v for a in _members(annotation) if typing.get_origin(a) is typing.Literal
+            for v in typing.get_args(a) if isinstance(v, str)}
+
+
+def _takes_str(annotation) -> bool:
+    """A string, or a union one of whose members is a string or a ``Literal`` of one: a
+    bare string given there is the value itself."""
+    return str in _members(annotation) or bool(_literal_strings(annotation))
+
+
 def _as_meant(annotation, value):
     """One value read as meant for ``annotation``, and each value inside it for its own."""
     if isinstance(value, str):
         text = value.strip()
-        if takes_none(annotation) and (text.lower() in NONE_SPELLINGS or (
-                not text and str not in typing.get_args(annotation))):
+        if takes_none(annotation) and text not in _literal_strings(annotation) and (
+                text.lower() in NONE_SPELLINGS or (not text and not _takes_str(annotation))):
             return None  # spelled as no value, or left empty where words are no value
         if takes_list(annotation):
-            value = (text.startswith("[") and _parsed(text, list)) or [value]
+            if text.startswith("[") and (parsed := _parsed(text, list)) is not None:
+                value = parsed
+            elif not _takes_str(annotation):
+                value = [value]  # a bare string where words are no value: a list of one
         elif takes_object(annotation) and text.startswith("{"):
             value = _parsed(text, dict) or value
     if isinstance(value, list) and (listed := _member(annotation, list)) is not None:
