@@ -22,7 +22,7 @@ import types
 import typing
 import uuid
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from mcp.server.mcpserver import MCPServer
 from mcp.types import ImageContent, TextContent
@@ -145,6 +145,63 @@ def deliverable_images(obs, workspace, text_len: int, budget: DeliveryBudget | N
             for data in sent], record
 
 
+def delivered_call(spec: ToolSpec, ctx: ToolContext, arguments: dict,
+                   delivery_budget: DeliveryBudget | None, session: Session
+                   ) -> list[TextContent | ImageContent]:
+    """One call through the registry, as the model receives it: the observation's text
+    within the delivery budget, and the images it delivers."""
+    session.mark(ctx)  # the study the call is made in, or one it opens or makes
+    obs = REGISTRY.call(spec.name, ctx, arguments)
+    session.mark(ctx)
+    from myrmidon.server.delivery import prepare_delivery
+
+    # the text is the server's own: handed on as a mapping, the conversion indents it
+    payload = prepare_delivery(obs, ctx.workspace, delivery_budget)
+    text = delivered_text(payload)
+
+    def size(of: str) -> int:
+        return (len(of.encode("utf-8")) if delivery_budget is not None
+                and delivery_budget.unit == "bytes" else len(of))
+
+    images, record = deliverable_images(obs, ctx.workspace, size(text), delivery_budget)
+    if record is not None:
+        # what was sent as an image and what was left out, said in the text itself
+        said = delivered_text({**payload, "images": record})
+        if delivery_budget is None or (size(said) + sum(len(i.data) for i in images)
+                                       <= delivery_budget.limit):
+            text = said
+    return [TextContent(type="text", text=text), *images]
+
+
+class _RegistryServer(MCPServer):
+    """An MCP server whose own tools' arguments reach the registry as the client sent
+    them: the registry reads the spellings it accepts and refuses the rest as
+    ``INVALID_PARAMS`` with the field and its accepted forms, and an argument the tool does
+    not take is refused rather than dropped. The published schemas stay the handlers'."""
+
+    def __init__(self, name: str, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
+                 session: Session):
+        super().__init__(name)
+        self._myrmidon = (ctx, delivery_budget, session, {})
+
+    def register(self, spec: ToolSpec) -> None:
+        ctx, budget, session, specs = self._myrmidon
+        specs[spec.name] = spec
+        self.add_tool(_make_handler(spec, ctx, budget, session), name=spec.name,
+                      description=spec.description, structured_output=False)
+
+    async def call_tool(self, name: str, arguments: dict[str, Any], context=None):
+        ctx, budget, session, specs = self._myrmidon
+        if name not in specs:
+            return await super().call_tool(name, arguments, context)
+        import anyio
+        from mcp.types import CallToolResult
+
+        blocks = await anyio.to_thread.run_sync(
+            delivered_call, specs[name], ctx, dict(arguments or {}), budget, session)
+        return CallToolResult(content=blocks, is_error=False)
+
+
 def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
                   session: Session):
     """A handler whose signature is the params model's fields, one keyword argument
@@ -158,27 +215,8 @@ def _make_handler(spec: ToolSpec, ctx: ToolContext, delivery_budget: DeliveryBud
         # the SDK passes every field, its default included: what the call left at its
         # default is passed as left out, so a tool can tell what the call stated
         stated = {k: v for k, v in kwargs.items() if k not in defaults or v != defaults[k]}
-        session.mark(ctx)  # the study the call is made in, or one it opens or makes
-        obs = REGISTRY.call(spec.name, ctx, stated)
-        session.mark(ctx)
-        from myrmidon.server.delivery import prepare_delivery
-
-        # the text is the server's own: handed on as a mapping, the conversion indents it
-        payload = prepare_delivery(obs, ctx.workspace, delivery_budget)
-        text = delivered_text(payload)
-
-        def size(of: str) -> int:
-            return (len(of.encode("utf-8")) if delivery_budget is not None
-                    and delivery_budget.unit == "bytes" else len(of))
-
-        images, record = deliverable_images(obs, ctx.workspace, size(text), delivery_budget)
-        if record is not None:
-            # what was sent as an image and what was left out, said in the text itself
-            said = delivered_text({**payload, "images": record})
-            if delivery_budget is None or (size(said) + sum(len(i.data) for i in images)
-                                           <= delivery_budget.limit):
-                text = said
-        return [TextContent(type="text", text=text), *images] if images else text
+        blocks = delivered_call(spec, ctx, stated, delivery_budget, session)
+        return blocks if len(blocks) > 1 else blocks[0].text
 
     parameters = []
     for name, field in model.model_fields.items():
@@ -220,12 +258,9 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
         from myrmidon.core.workspace import Workspace
 
         ctx.workspace = Workspace.open(Path(workspace))
-    mcp = MCPServer("myrmidon")
+    mcp = _RegistryServer("myrmidon", ctx, delivery_budget, session)
     for spec in exposed_tools(ctx):
-        mcp.add_tool(
-            _make_handler(spec, ctx, delivery_budget, session), name=spec.name,
-            description=spec.description, structured_output=False,
-        )
+        mcp.register(spec)
     return mcp
 
 

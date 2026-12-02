@@ -18,7 +18,7 @@ from pydantic import BaseModel, Field, field_validator, model_validator
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.evidence import Basis, unresolved
+from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
 from myrmidon.core.lineage import COLLECTS, stage_files, written_with
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import CALL_INPUTS
@@ -700,9 +700,7 @@ class LigandRequest(BaseModel):
     said: str = Field(default="", description="with by='researcher': their words, verbatim")
     basis: Basis | None = Field(
         default=None,
-        description="what the state rests on: one sentence and its references (events or "
-        "files of this study, sources as cited), recorded with the result and shown at "
-        "approval")
+        description=BASIS_FORMS + "; recorded with the result and shown at approval")
 
     walltime_min: int | None = Field(
         default=None, ge=1,

@@ -106,3 +106,27 @@ AVAILABILITY = [
 def test_evidence_availability_enforces_reason_and_distinguishes_uninspected_from_zero(
         fields, stands):
     assert _valid(**fields) == stands
+
+
+# (a basis as a call spells it; what it reads as, None for a refusal). A plain sentence is
+# the basis's own; an empty or no-value spelling, or broken JSON, is no basis.
+@pytest.mark.parametrize("spelled, read", [
+    ("one sentence", {"says": "one sentence", "references": []}),
+    ("", None), ("null", None), ("None", None), ('{"bad', None),
+])
+def test_a_basis_spelled_as_its_sentence_alone_reads_as_that_sentence(spelled, read):
+    from pydantic import ValidationError
+
+    if read is None:
+        with pytest.raises(ValidationError):
+            Basis.model_validate(spelled)
+    else:
+        assert Basis.model_validate(spelled).model_dump() == read
+
+
+@pytest.mark.parametrize("spelled", ["null", ""])
+def test_a_ligand_basis_spelled_as_no_value_is_none(spelled):
+    from myrmidon.core.tool import lenient
+    from myrmidon.execution.jobs import LigandRequest
+
+    assert lenient(LigandRequest, {"basis": spelled})["basis"] is None

@@ -40,6 +40,12 @@ class Reference(BaseModel):
     claim: str = Field(description="what this supports, one sentence")
 
 
+#: the two spellings a call may give a basis in
+BASIS_FORMS = ("what the choice rests on: one sentence as a plain string, or {says: one "
+               "sentence, references: [{kind, ref, claim}]}; the researcher's verbatim words "
+               "belong in said, never inside a reference")
+
+
 class Basis(BaseModel):
     """Why a choice was made: one sentence, and what it rests on."""
 
@@ -47,6 +53,17 @@ class Basis(BaseModel):
 
     says: str = Field(description="why this choice, one sentence")
     references: list[Reference] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def _one_sentence(cls, value):
+        """A basis spelled as its sentence alone; an empty or no-value spelling, or text
+        meant as a JSON object, is left to fail or to read as no basis."""
+        if isinstance(value, str):
+            text = value.strip()
+            if text and text.lower() not in ("none", "null") and not text.startswith("{"):
+                return {"says": text}
+        return value
 
 
 class SelectedLigand(BaseModel):
@@ -196,7 +213,7 @@ class DecisionRequest(BaseModel):
         description="researcher (with their words in said), model, or default (a named "
         "default taken as it stands)")
     said: str = Field(default="", description="the researcher's words, verbatim")
-    basis: Basis
+    basis: Basis = Field(description=BASIS_FORMS)
 
     @model_validator(mode="after")
     def _theirs_in_their_words(self):

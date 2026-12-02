@@ -225,3 +225,31 @@ def test_image_omission_records_retrieval_reference(ws_ctx, monkeypatch):
             "path": ws_ctx.workspace.relpath(stage / "figure.png"),
             "size_bytes": delivery.INLINE_IMAGE_MAX_BYTES + 5, "why": "over_inline_size",
             "retrieve": {"viz_command": {"expected_revision": 3}}}]})
+
+
+_DECISION = {"category": "method", "subject": "timestep", "choice": "2 fs", "by": "model"}
+
+
+# (the call's arguments beyond the decision; whether it is recorded, else the field the
+# refusal names). The registry, not the transport, reads what the call sent.
+@pytest.mark.parametrize("extra, named", [
+    ({"basis": "one sentence"}, None),
+    ({"basis": {"text": "wrong"}}, "basis.says"),
+    ({"basis": "one sentence", "extra_key": "x"}, "extra_key"),
+], ids=["plain_sentence", "wrong_object", "unknown_argument"])
+def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool(
+        "decision_record", {**_DECISION, **extra}))
+    payload = json.loads(result.content[0].text)
+    assert result.is_error is False
+    if named is None:
+        assert payload["ok"]
+    else:
+        error = payload["error"]
+        assert (payload["ok"], error["code"], named in error["message"] + error["hint"]) == (
+            False, "INVALID_PARAMS", True)
+        assert "Input should be a valid string" not in error["message"]
