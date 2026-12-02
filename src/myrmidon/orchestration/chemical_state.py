@@ -123,7 +123,7 @@ class ChemicalState(_State):
                       "cuts " + ", ".join(f"{c['core']} | {c['cap']}" for c in q.cut_bonds)
                       if q.cut_bonds else "",
                       f"MM remainder {q.mm_remaining_charge:g}"
-                      + (" (" + ", ".join(f"{r.get('residue')} {r.get('charge', 0):g}"
+                      + (" (" + ", ".join(f"{r.get('residue')} {r.get('charge') or 0:g}"
                                          for r in q.mm_residue_remainders) + ")"
                          if q.mm_residue_remainders else "")
                       if q.mm_remaining_charge is not None else "",
