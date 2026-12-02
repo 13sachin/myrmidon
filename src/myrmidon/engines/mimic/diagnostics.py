@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import math
 import re
+import statistics
 from pathlib import Path
 
 from myrmidon.core.observable import Series
@@ -22,6 +23,14 @@ RUN_FACTS = {
     "tail_mean_temperature_k": ("mean ionic temperature over the last 10 % of steps", "K"),
     "mean_temperature_k": ("mean ionic temperature", "K"),
     "sd_temperature_k": ("its standard deviation", "K"),
+    "t_qm_mean": ("mean QM-subsystem temperature", "K"),
+    "t_qm_sd": ("its standard deviation", "K"),
+    "t_qm_tail_mean": ("mean QM-subsystem temperature over the last quarter of steps", "K"),
+    "t_qm_last": ("last QM-subsystem temperature", "K"),
+    "t_mm_mean": ("mean MM-subsystem temperature", "K"),
+    "t_mm_sd": ("its standard deviation", "K"),
+    "t_mm_tail_mean": ("mean MM-subsystem temperature over the last quarter of steps", "K"),
+    "t_mm_last": ("last MM-subsystem temperature", "K"),
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
     "finished_normally": ("finished normally", ""),
@@ -421,6 +430,19 @@ def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Pa
                     if key in facts], reading.unread), dipole
 
 
+def _subsystem_temperatures(prefix: str, values: list[float]) -> dict:
+    """``<prefix>_mean``, ``_sd`` (from two values), ``_tail_mean`` (the last quarter of the
+    values, at least one) and ``_last`` of a subsystem's printed temperatures; none without."""
+    if not values:
+        return {}
+    facts = {f"{prefix}_mean": statistics.fmean(values),
+             f"{prefix}_tail_mean": statistics.fmean(values[-max(1, len(values) // 4):]),
+             f"{prefix}_last": values[-1]}
+    if len(values) >= 2:
+        facts[f"{prefix}_sd"] = statistics.stdev(values)
+    return facts
+
+
 def parse_cpmd_output(text: str) -> dict:
     facts: dict = {}
     steps = [
@@ -444,6 +466,12 @@ def parse_cpmd_output(text: str) -> dict:
             facts["scf_last_iterations"] = int(legacy[-1])
     t_qm = re.findall(r"T\(QM\)\s*=\s*([-\d.]+)", text)
     t_mm = re.findall(r"T\(MM\)\s*=\s*([-\d.]+)", text)
+    # statistics over the steps that state them: a log printing them once, before the first
+    # step, holds no series
+    per_step = parse_cpmd_series(text)
+    for prefix in ("t_qm", "t_mm"):
+        facts.update(_subsystem_temperatures(
+            prefix, [s[prefix] for s in per_step if s.get(prefix) is not None]))
     if t_qm:
         facts["t_qm_last"] = float(t_qm[-1])
     if t_mm:
@@ -484,7 +512,8 @@ def cpmd_facts(text: str) -> dict:
         facts["ion_temperature_control"] = (parsed.get("ion_temperature_control")
                                             or "none (energy conserved)")
     for key in ("md_steps_completed", "md_time_ps", "eclassic_drift_ha_per_ps",
-                "eclassic_fluctuation_ha"):
+                "eclassic_fluctuation_ha", *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
+                                             for stat in ("mean", "sd", "tail_mean", "last"))):
         if parsed.get(key) is not None:
             facts[key] = parsed[key]
     from myrmidon.analysis.series import summarize_series

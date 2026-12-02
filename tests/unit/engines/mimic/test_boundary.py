@@ -58,6 +58,10 @@ def test_covalent_core_cap_and_leftover_charge(covalent_region):
     assert state.leftovers[0].atoms == (1, 2, 4, 10, 11)
     assert state.leftovers[0].charge == pytest.approx(-.0301)
     assert state.leftovers[1].charge == 0
+    # every atom outside core plus cap keeps its charge in the coupled run
+    kept = sum(q for i, q in enumerate(graph.charges, 1) if i not in {*state.core, 3})
+    assert state.mm_remaining_charge == pytest.approx(kept, abs=1e-6)
+    assert state.record()["mm_remaining_charge"] == state.mm_remaining_charge
     order = [5, *range(12, 19), 6, 7, 9, *range(21, 30), 19, 20, 8, 3]
     sections = {"MIMIC": ["PATHS", "1", "run", "OVERLAPS", "24",
                  *(f"2 {atom} 1 {i}" for i, atom in enumerate(order, 1))], "ATOMS": []}
