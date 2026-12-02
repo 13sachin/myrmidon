@@ -18,6 +18,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, derived_from
+from myrmidon.core.contracts import canonical
 from myrmidon.core.simulation import Stage
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
@@ -98,7 +99,7 @@ def seed_deck_findings(stage: Stage, rendered: set[str]) -> list[Finding]:
         f"renders no {file.role}: its seed deck {file.destination} would be read by nothing",
         suggestion="seed the deck on a stage whose regime runs its engine")
         for file in stage.seed.files
-        if file.role != "companion" and file.role not in rendered]
+        if file.role != "companion" and canonical(file.role) not in rendered]
 
 
 def place_companions(ws: Workspace, stage: Stage, stage_dir: Path) -> list[ArtifactRef]:
@@ -254,7 +255,7 @@ def prepare_compiled(ctx, stage: Stage, overrides: dict, findings: list[Finding]
         role = stage.seed.key(file)
         source = ws.resolve(file.pin.path)
         target = copy_supplied(source, where / file.destination, file.pin.sha256,
-                             splices=splices.get(file.role) or None)
+                             splices=splices.get(canonical(file.role)) or None)
         files[role] = ws.relpath(target)
         inputs.append(ArtifactRef.from_path(source, role, root=ws.root))
         artifacts += [ArtifactRef.from_path(target, role, root=ws.root),

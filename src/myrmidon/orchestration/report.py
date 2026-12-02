@@ -20,6 +20,7 @@ from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.orchestration.chemical_state import harvest_chemical_state
 from myrmidon.orchestration.position import LedgerView, deliverable_measurement, measured_of
 from myrmidon.orchestration.study import summarize
 
@@ -844,6 +845,10 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
                                 if mandate is not None else ledger_report(ctx, sidecar.name))
     if params.claims:
         sections["question"] += claim_rows(params.claims)
+    chemistry = harvest_chemical_state(ctx.workspace)
+    if not chemistry.is_empty():
+        sections["methods"] += chemistry.markdown_lines()
+        record["chemical_state"] = chemistry.model_dump(exclude_defaults=True)
     text = render_sections(sections, params.narrative)
     path.write_text(text)
     sidecar.write_text(json.dumps(

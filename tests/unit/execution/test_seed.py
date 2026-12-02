@@ -51,7 +51,8 @@ def _stage(regime, files):
 @pytest.mark.parametrize("regime, role, codes", [
     ("mm", "cpmd_input", ["SEED_DECK_UNREAD"]),
     ("qmmm", "cpmd_input", []),
-], ids=["qm_deck_on_classical_stage", "qm_deck_on_coupled_stage"])
+    ("qmmm", "qm_input", []),
+], ids=["qm_deck_on_classical_stage", "qm_deck_on_coupled_stage", "qm_input_on_coupled_stage"])
 def test_a_seed_deck_no_template_renders_stops_the_stage(regime, role, codes):
     from myrmidon.engines.registry import rendered_files
     from myrmidon.execution.seed import seed_deck_findings

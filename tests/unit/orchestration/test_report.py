@@ -505,3 +505,16 @@ def test_the_reports_record_states_its_claims(ws_ctx):
     assert REGISTRY.call("study_report", ws_ctx, {"claims": [claim]}).ok
     record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
     assert record["claims"] == [claim]
+
+
+def test_the_reports_record_states_the_chemical_state_the_ledger_holds(ws_ctx):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    ws.ledger.append(ProvenanceEvent(event_id="sel", tool="structure_select", ok=True,
+                                     params={"chains": ["A"], "mutations": ["A:ASP25->ASH"]}))
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    record = json.loads((ws.root / "report.json").read_text())
+    assert record["chemical_state"]["residue_states"] == [
+        {"label": "A:ASP25", "target_state": "ASH", "source_tool": "structure_select",
+         "event_id": "sel"}]
