@@ -3,11 +3,13 @@ measured on the same region, else by the plane-wave model."""
 
 import json
 from dataclasses import replace
+from types import SimpleNamespace
 
 import pytest
 from tests.conftest import FIXTURES, QMMM, _qmmm_stage
 
 from myrmidon.config import ComputeDefaults
+from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import Stage, spec_of_mandate
 from myrmidon.engines.mimic.diagnostics import seconds_per_step as log_seconds_per_step
 from myrmidon.engines.mimic.pace import (
@@ -15,6 +17,7 @@ from myrmidon.engines.mimic.pace import (
     MimicPricer,
     Region,
     cpmd_pace,
+    job_pace,
     scan_points,
     seconds_per_step,
 )
@@ -71,6 +74,19 @@ def test_cpmd_pace_is_unavailable_when_every_timing_is_unread(timed_input):
     log.write_text("1 300.0 -10.0 -9.0 0.0 bad\n")
     pace, _ = cpmd_pace(log, inp, Resources(ntasks=1), "here")
     assert pace is None
+
+
+@pytest.mark.parametrize("state,measured", [
+    (JobState.COMPLETED, True), (JobState.TIMEOUT, True), (JobState.CANCELLED, True),
+    (JobState.FAILED, False)])
+def test_a_run_stopped_at_its_walltime_or_cancelled_still_measures_its_steps(
+        timed_input, state, measured):
+    log, inp = timed_input
+    log.write_text("1 300.0 -10.0 -9.0 0.0 2.0\n")
+    record = SimpleNamespace(state=state, spec=SimpleNamespace(
+        cwd=str(inp.parent), argv=["cpmd.x", inp.name], resources=Resources(ntasks=1)))
+    pace, _ = job_pace(record, "here")
+    assert (pace is not None and pace.s_per_step == 2.0) is measured
 
 
 # (the species the launch checked, kept beside the run input; the charge it states) -> the

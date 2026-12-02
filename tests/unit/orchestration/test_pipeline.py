@@ -17,7 +17,7 @@ from myrmidon.core.simulation import read_protocol
 from myrmidon.execution.backend import JobStatus
 from myrmidon.execution.jobs import JobStatusRequest, StageRunRequest, job_status_of, submit_stage
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
-from myrmidon.execution.simulated import Completed, Failed
+from myrmidon.execution.simulated import Completed, Failed, TimedOut
 from myrmidon.orchestration.pipeline import _stopping, run_through
 
 #: a second classical stage that continues the first, and a deliverable over each
@@ -70,6 +70,14 @@ def test_a_walk_returns_at_the_first_failed_run_and_starts_no_later_stage(two_st
     walked = _walk(two_stages, "nvt", "longer")
     assert (walked.ok, walked.stopped_at, _calls(two_stages, "stage_run")) == (
         False, "nvt", [("stage_run", "nvt")])
+
+
+def test_a_walk_stopped_at_the_walltime_names_the_continuation(two_stages):
+    two_stages.backend.outcomes = lambda spec: TimedOut(0.5)
+    walked = _walk(two_stages, "nvt", "longer")
+    assert (walked.ok, walked.error.code, "continue_run=true" in walked.error.hint,
+            _calls(two_stages, "stage_run")) == (
+        False, "STAGE_RUN_WALLTIME_REACHED", True, [("stage_run", "nvt")])
 
 
 def test_a_wait_past_the_call_limit_returns_the_job_to_poll(two_stages, monkeypatch):

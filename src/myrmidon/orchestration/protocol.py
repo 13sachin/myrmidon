@@ -253,16 +253,24 @@ def _unknown_params(observables: dict[str, dict]) -> list[str]:
     return out
 
 
-def _selection_files(ws, stated: set[str]) -> list[simulation.SystemFile]:
+def _selection_files(ws, stated: set[str], stages: set[str]) -> list[simulation.SystemFile]:
     """What the QM selection wrote is the system too, for a stage with a QM region: the kinds
-    the call does not state, as the selection left them."""
-    from myrmidon.core.lineage import latest_outputs
+    the call does not state, as the latest selection not made for one of the protocol's
+    ``stages`` left them. What a stage's own preparation partitioned is that stage's, derived
+    from the system, not part of it."""
     from myrmidon.engines.registry import adapters
 
-    return [simulation.SystemFile(path=wrote[kind], kind=kind)
-            for engine in adapters() if engine.qm is not None
-            for wrote in [latest_outputs(ws, engine.qm.tool)]
-            for kind in engine.qm.kinds if kind in wrote and kind not in stated]
+    out = []
+    for engine in adapters():
+        if engine.qm is None:
+            continue
+        made = [ev for ev in ws.ledger.events()
+                if ev.tool == engine.qm.tool and ev.ok and ev.kind == "call" and ev.outputs
+                and ev.params.get("stage") not in stages]
+        wrote = {a.role: a.path for a in made[-1].outputs} if made else {}
+        out += [simulation.SystemFile(path=wrote[kind], kind=kind)
+                for kind in engine.qm.kinds if kind in wrote and kind not in stated]
+    return out
 
 
 def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: list = (),
@@ -613,7 +621,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     files = [simulation.SystemFile(path=ws.relpath(at), kind=f.kind, source=ws.sibling_path(at))
              for f in params.system_files for at in [ws.resolve(f.path)]]
     if any(s.qm_region is not None for s in params.stages):
-        files += _selection_files(ws, {f.kind for f in files})
+        files += _selection_files(ws, {f.kind for f in files}, {s.name for s in params.stages})
     for f in list(files):  # generated/shared roots own their discovered includes
         for path in includes_of(f.kind, ws.resolve(f.path)):
             if ws.relpath(path) not in {x.path for x in files}:

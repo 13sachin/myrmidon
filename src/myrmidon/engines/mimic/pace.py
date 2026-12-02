@@ -80,8 +80,9 @@ def cpmd_run_input(rec) -> Path | None:
 
 
 def job_pace(record, where: str) -> tuple[Pace | None, list[Finding]]:
-    """Read a completed coupled job's timing and QM region."""
-    if record.state is not JobState.COMPLETED:
+    """Read a coupled job's timing and QM region: a run that completed, or one stopped at its
+    walltime or cancelled, whose steps were timed all the same."""
+    if record.state not in (JobState.COMPLETED, JobState.TIMEOUT, JobState.CANCELLED):
         return None, []
     return cpmd_pace(Path(record.spec.cwd) / "cpmd.out", cpmd_run_input(record),
                      record.spec.resources, where)

@@ -172,6 +172,29 @@ def test_the_estimate_names_the_stages_it_cannot_price(study, change, unpriced, 
             price.measured) == (unpriced, True, True, False)
 
 
+def test_a_stages_own_partition_is_not_the_system_a_later_write_resizes_under(study):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx, system = study
+    ws = ctx.workspace
+    stage = {**QMMM_WRITE["stages"][0], "steps": 100}
+    assert write_study(ctx, _call(system, **{**QMMM_WRITE, "locks": [], "stages": [stage]})).ok
+    _approve(ws)
+    wrote = ws.stage("hot")
+    (wrote / "cpmd.inp").write_text("&CPMD\n&END\n")
+    (wrote / "sele.dat").write_text("add id 1\n")
+    ws.ledger.append(ProvenanceEvent(
+        tool="qm_region", params={"stage": "hot"},
+        outputs=[ArtifactRef.from_path(wrote / "cpmd.inp", "cpmd_input", root=ws.root),
+                 ArtifactRef.from_path(wrote / "sele.dat", "qm_selection", root=ws.root)]))
+    resized = write_study_protocol(ctx, ProtocolStatement.model_validate(
+        {"stages": [{**stage, "steps": 400}]}))
+    assert (resized.ok, mandates.holding(ws) is not None,
+            [f.kind for f in read_protocol(ws).system.files]) == (
+        True, True, ["structure", "topology"])
+
+
 def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(study):
     ctx, system = study
     ws = ctx.workspace
