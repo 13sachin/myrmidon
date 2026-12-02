@@ -259,8 +259,9 @@ def test_acetone_reference_over_frames(ctx, approve_mandate):
     assert len(forces) == 3
     partitions = [e for e in ws.ledger.events() if e.tool == "qm_region"]
     assert len(partitions) == 1 and partitions[0].params["components"] == ["solute"]
-    # the region by its atoms' ids, which the real prepqm read in every frame's job
-    assert partitions[0].params["selections"] == ["add id >= 1 and id <= 10"]
+    # the region by its atoms' ids, which the real prepqm read in every frame's job: the
+    # resolved commands the preparation partitioned with; the call records the components
+    assert prepared.partition["selections"] == ["add id >= 1 and id <= 10"]
 
 
 AWKWARD = Path(__file__).parent.parent / "fixtures" / "awkward_system" / "1kli_excerpt.pdb"
