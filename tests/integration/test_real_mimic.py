@@ -183,6 +183,39 @@ def _stopped_and_continued(ctx):
 
 
 @requires_mimic
+def test_a_coupled_stage_thermostats_its_qm_atoms_apart_and_reports_both_temperatures(
+        ctx, approve_mandate):
+    """The two-chain ``NOSE IONS LOCAL`` deck (QM atoms first, every MM atom after) is taken
+    by real CPMD and GROMACS, and the run prints the temperature of each region."""
+    call(ctx, "study_create", name="acetone-local", description="local thermostat")
+    ws = ctx.workspace
+    inputs = ws.stage("inputs")
+    for f in FIXTURES.iterdir():
+        shutil.copytree(f, inputs / f.name) if f.is_dir() else shutil.copy(f, inputs / f.name)
+    rel = lambda name: ws.relpath(inputs / name)  # noqa: E731
+    call(ctx, "qm_region", topology=rel("acetone_equilibrated.top"),
+         coords=rel("acetone_equilibrated.gro"), selections=["add resname is ACT"],
+         pp_info=rel("pp_info.dat"), padding_nm=0.4)
+    region = {"components": ["solute"], "charge": 0}
+    approve_mandate(
+        ctx, "Run 20 coupled QM/MM steps of acetone in water at constant temperature", 128.0,
+        stages=[{"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm",
+                 "ensemble": "NVT", "temperature_k": 300, "steps": MAXSTEPS,
+                 "qm_region": region}],
+        hamiltonian={"mm": "amber", "qm": {"method": "blyp_mt", "cutoff_ry": 70},
+                     "coupling": {"scheme": "mimic"}},
+        selections={"solute": {"of": "ligand"}},
+        structure=rel("acetone_equilibrated.gro"), topology=rel("acetone_equilibrated.top"))
+    prepared = call(ctx, "stage_prepare", stage="hot")
+    deck = ws.resolve(prepared.files["cpmd_input"]).read_text()
+    assert "NOSE IONS LOCAL\n" in deck and "\n NOSE IONS\n" not in deck
+    done = wait_job(ctx, call(ctx, "stage_run", stage="hot", cores=CPMD_RANKS + 1).job_id)
+    assert done.state == "COMPLETED", f"{done.summary}\n{done.log_tail or ''}"
+    for prop in ("qm_temperature", "mm_temperature"):
+        assert call(ctx, "observable_measure", stage="hot", property=prop).result.frames > 0
+
+
+@requires_mimic
 def test_acetone_reference_over_frames(ctx, approve_mandate):
     """Reference forces over a classical run's frames, with no QM region selected by hand:
     the mandate's charge is the topology's, stage_prepare partitions the region from the

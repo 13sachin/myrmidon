@@ -66,6 +66,8 @@ DERIVED = {
     "temperature_k": ("temperature_k",),
     "temperature_ramp": ("temperature_k",),
     "ramp_start_k": ("temperature_k",),
+    "local_thermostat": ("kind", "ensemble", "regime", "qm_region"),
+    "nose_ions_local": ("temperature_k",),
 }
 
 #: the stage fields the integration step stands for: a length is steps times the step
@@ -80,6 +82,10 @@ FRESH_START = "fresh_start"
 
 #: the kinds of the system's components, as its manifest describes them
 COMPONENT_KINDS = "component_kinds"
+
+#: the facts of the system's atom counts: all atoms (the structure's), and the QM atoms
+#: (the coupled input's &ATOMS, boundary caps included)
+TOTAL_ATOMS, QM_ATOMS = "atoms", "qm_atoms"
 
 
 class Form(ValueBasis):
@@ -551,6 +557,12 @@ def spin_multiplicity(stated: int | None) -> int:
     return stated if stated is not None else 1
 
 
+def _count(facts: dict[str, SystemFact] | None, key: str) -> int | None:
+    """An atom count a fact states, when it is a whole number."""
+    value = str(facts[key].value).strip() if facts and key in facts else ""
+    return int(value) if value.isdigit() else None
+
+
 def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
             facts: dict[str, SystemFact] | None = None) -> dict[str, Any]:
     """The quantities a template reads that the stage implies rather than states; the
@@ -589,6 +601,18 @@ def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
     region = stage.get("qm_region") or {}
     out["open_shell"] = bool(region) and spin_multiplicity(region.get("multiplicity")) > 1
     out["temperature_k"] = ramp.get("to_k") if ramp is not None else temp
+    # a coupled run's QM atoms come first in CPMD's order, every MM atom after them: one
+    # thermostat chain each, so the few stiff QM atoms are not left to a chain the MM
+    # water of the whole box satisfies
+    counts = [_count(facts, key) for key in (QM_ATOMS, TOTAL_ATOMS)]
+    qm, total = counts
+    out["local_thermostat"] = (stage.get("regime") == "qmmm" and qm is not None
+                               and total is not None and 0 < qm < total)
+    target = out["temperature_k"]
+    out["nose_ions_local"] = (
+        f"2\n{target:g} 4000 1 {qm}\n{target:g} 4000 {qm + 1} {total}"
+        if out["local_thermostat"] and out["thermostat"] == "constant"
+        and isinstance(target, int | float) else None)
     out["ramp_start_k"] = ramp.get("start_k") if ramp is not None else None
     out["temperature_ramp"] = (
         " ".join(f"{v:g}" for v in (ramp["start_k"], ramp["to_k"], ramp["rate_k_per_au"]))

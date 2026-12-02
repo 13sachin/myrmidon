@@ -12,6 +12,7 @@ from myrmidon.engines.mimic.adapter import (
     _boundary_atoms,
     _stage_text,
 )
+from myrmidon.engines.mimic.simulated import _temperature
 from myrmidon.engines.registry import StageRender
 
 CPMD = Path(__file__).parents[3] / "fixtures" / "cpmd"
@@ -240,3 +241,15 @@ def test_a_coupled_logs_series_are_the_quantities_its_run_wrote(coupled_log):
     temperatures', and the dipole of the DIPOLE file beside it."""
     ctx, log = coupled_log
     assert set(ADAPTER.log_series(ctx.workspace.resolve(log))) == set(OBSERVED)
+
+
+# (the &CPMD block's thermostat lines; the target the simulated run holds): a local thermostat's
+# target is its chains' row, never the count of chains
+@pytest.mark.parametrize("thermostat,target", [
+    (" NOSE IONS\n  310. 4000.\n", 310.0),
+    (" NOSE IONS LOCAL\n  2\n  305. 4000. 1 20\n  305. 4000. 21 400\n", 305.0),
+])
+def test_a_simulated_thermostat_holds_the_target_its_deck_states(tmp_path, thermostat, target):
+    text = f"&CPMD\n MOLECULAR DYNAMICS BO\n{thermostat}&END\n"
+    run, control = _temperature(text, tmp_path, 10)
+    assert abs(run(3) - target) < 1 and "NOSE-HOOVER" in control

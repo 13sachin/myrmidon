@@ -57,8 +57,21 @@ parameters:
   '&CPMD/NOSE IONS':
     from_stage: temperature_k
     with: [4000]
-    when: {thermostat: constant}
-    rationale: cm^-1, the Nose-Hoover thermostat's frequency
+    when: {thermostat: constant, local_thermostat: false}
+    rationale: cm^-1, the Nose-Hoover thermostat's frequency; one chain over every atom,
+      for a run whose QM atoms are not counted against the system's
+    source: 0
+  '&CPMD/NOSE IONS LOCAL':
+    from_stage: nose_ions_local
+    required: true
+    when: {thermostat: constant, local_thermostat: true}
+    rationale: two Nose-Hoover chains, each at the target temperature and 4000 cm^-1 — the
+      QM atoms (first in CPMD's order, the boundary caps among them) and every MM atom
+      after them, each water whole. One chain over a box of tens of thousands of atoms is
+      satisfied by its MM water while the few stiff QM atoms stay tens of K cold, and
+      per-atom chains (MASSIVE) conflict with constrained rigid water
+    validated_on: Small QM regions in solvated boxes; the partition at the QM/MM boundary
+      is the atom order of the coupled input, not a tested range of region sizes.
     source: 0
   '&CPMD/DIPOLE DYNAMICS': {by_stage: thermostat, map: {constant: true}, source: 0}
   '&CPMD/TRAJECTORY SAMPLE': {from_stage: sampling_steps}
