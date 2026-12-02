@@ -53,6 +53,7 @@ from myrmidon.errors import WorkspaceError
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.collect import pending_lines
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
+from myrmidon.orchestration.chemical_state import harvest_chemical_state
 from myrmidon.orchestration.position import LedgerView
 
 _DURATION = re.compile(r"^(\d+(?:\.\d+)?)\s*([mhd])$")
@@ -609,7 +610,8 @@ class StudyOpenRequest(BaseModel):
 @recorded("study_open", needs_workspace=False, counts_as_work=False)
 def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
     """An existing study opened and made active, or with no path the active one read again:
-    its question, stages, artifact and event counts, pending jobs and its position."""
+    its question, stages, artifact and event counts, pending jobs, the chemical state its
+    calls built and its position."""
     if not params.path:
         if ctx.workspace is None:
             # A server process starts with no workspace — the MCP server builds its
@@ -644,6 +646,10 @@ def _opened(ctx: ToolContext, summary: str) -> Observation:
     obs = _ws_observation(ctx, summary)  # polls the study's pending jobs
     obs.record = not (last and last[0].tool == open_study.step.name and last[0].ok
                       and job_states() == before)
+    # the chemistry built so far, so a session resuming the study starts from it
+    state = harvest_chemical_state(ctx.workspace)
+    if not state.is_empty():
+        obs.chemical_state = state.model_dump(exclude_defaults=True)
     return obs
 
 
