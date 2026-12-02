@@ -25,9 +25,12 @@ def supplied_stage(ws_ctx, content=SUPPLIED, files=None):
     return Stage(name="supplied", kind="task", regime="qmmm", seed={"files": seed})
 
 
-@pytest.mark.parametrize("problem", [None, "missing", "changed", "output", "sidecar",
-                                     "transport", "shadow"])
-def test_a_supplied_bundle_is_transported_only_as_approved(ws_ctx, monkeypatch, problem):
+# (what is wrong with the bundle; the role its QM input is supplied under, the engine-neutral
+# one read as CPMD's own)
+@pytest.mark.parametrize("problem, role", [
+    (None, "cpmd_input"), (None, "qm_input"), *((p, "cpmd_input") for p in (
+        "missing", "changed", "output", "sidecar", "transport", "shadow"))])
+def test_a_supplied_bundle_is_transported_only_as_approved(ws_ctx, monkeypatch, problem, role):
     from myrmidon.engines.mimic.supplied import seed_findings, supplied_files
 
     ws = ws_ctx.workspace
@@ -47,7 +50,7 @@ def test_a_supplied_bundle_is_transported_only_as_approved(ws_ctx, monkeypatch, 
         (library / name).write_bytes(b"library")
         monkeypatch.setenv("CPMD_PP_LIBRARY_PATH", str(library))
         last = (name, *last[1:])
-    stage = supplied_stage(ws_ctx, files=[("input.inp", "cpmd_input", content),
+    stage = supplied_stage(ws_ctx, files=[("input.inp", role, content),
                                           ("run.tpr", "tpr", TPR),
                                           ("aux/a.dat", "companion", b"first"), last])
     if problem in {"missing", "changed"}:

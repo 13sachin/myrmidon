@@ -35,6 +35,7 @@ from pydantic import (
 )
 
 from myrmidon.core.artifacts import sha256_cached
+from myrmidon.core.contracts import canonical
 from myrmidon.core.manifest import (
     Manifest,
     NamedAtom,
@@ -98,24 +99,31 @@ def _unset(value: Any) -> bool:
 
 class QM(_Strict):
     """The QM part of the Hamiltonian as independent choices: a functional, per element a
-    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff.
-    ``method`` names a preset (knowledge/methods/) whose values fill only what is left unset
-    here; a per-element entry stated here wins over the preset's."""
+    potential file, its LMAX and LOC and a boundary cap's file, and a plane-wave cutoff; for
+    a Gaussian-and-plane-wave program, a basis set (one name, or one per element) and the
+    cutoff of its reference grid. ``method`` names a preset (knowledge/methods/) whose values
+    fill only what is left unset here; a per-element entry stated here wins over the
+    preset's. ``engine`` names the QM program; unset, the preset's."""
 
     method: str | None = Field(default=None, exclude_if=_unset)
+    engine: str | None = Field(default=None, exclude_if=_unset)
     functional: str | None = Field(default=None, exclude_if=_unset)
     pseudopotential_species: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_lmax: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_loc: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     pseudopotential_boundaries: dict[str, str] = Field(default_factory=dict, exclude_if=_unset)
     cutoff_ry: float | None = None
+    basis_set: str | dict[str, str] | None = Field(default=None, exclude_if=_unset)
+    rel_cutoff_ry: float | None = Field(default=None, exclude_if=_unset)
 
     def describe(self) -> str:
         """The choices as the approval reads them."""
-        stated = self.model_dump(exclude={"method", "cutoff_ry"}, exclude_none=True)
+        stated = self.model_dump(exclude={"method", "cutoff_ry", "rel_cutoff_ry"},
+                                 exclude_none=True)
         return " ".join([*filter(None, [self.method]), *(
             f"{k.removeprefix('pseudopotential_')} {v}" for k, v in stated.items() if v)]) + (
-            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
+            f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "") + (
+            f" relative cutoff {self.rel_cutoff_ry:g} Ry" if self.rel_cutoff_ry else "")
 
     @model_validator(mode="after")
     def _stated(self) -> QM:
@@ -314,9 +322,12 @@ class SuppliedFile(_Strict):
         return self
 
 
+#: a QM program's input as a seed supplies it: ``qm_input``, which the QM engine declares
+#: the kind it reads as (core/contracts.py::declare_alias), or that engine's own kind
+QM_DECKS = ("qm_input", "cpmd_input")
 #: the engine files a seed may supply, by their file kind: a deck a stage's file is compiled
-#: on (mdp, cpmd_input), or a compiled run input (tpr) that takes the mdp's place
-SEED_ROLES = ("mdp", "cpmd_input", "tpr")
+#: on (mdp, a QM input), or a compiled run input (tpr) that takes the mdp's place
+SEED_ROLES = ("mdp", *QM_DECKS, "tpr")
 
 
 class StageSeed(_Strict):
@@ -335,7 +346,8 @@ class StageSeed(_Strict):
         roles = [file.role for file in self.files]
         if any(role not in (*SEED_ROLES, "companion") for role in roles):
             raise ValueError(f"a seed's files are {', '.join(SEED_ROLES)} or companion")
-        if any(roles.count(role) > 1 for role in SEED_ROLES):
+        if (any(roles.count(role) > 1 for role in SEED_ROLES)
+                or sum(role in QM_DECKS for role in roles) > 1):
             raise ValueError("a seed holds at most one deck of each engine")
         if "mdp" in roles and "tpr" in roles:
             raise ValueError("a seed's tpr is compiled from an mdp: supply one or the other")
@@ -346,13 +358,16 @@ class StageSeed(_Strict):
         return self
 
     def deck(self, role: str) -> SuppliedFile | None:
-        return next((file for file in self.files if file.role == role), None)
+        """The deck of a kind, supplied under it or under a role read as it."""
+        return next((file for file in self.files if canonical(file.role) == canonical(role)),
+                    None)
 
     @staticmethod
     def key(file: SuppliedFile) -> str:
         """A supplied file's role among a stage's prepared files and run inputs: its deck
         kind, or ``companion:<destination>``."""
-        return file.role if file.role != "companion" else f"companion:{file.destination}"
+        return (canonical(file.role) if file.role != "companion"
+                else f"companion:{file.destination}")
 
     @property
     def compiled(self) -> bool:
@@ -412,14 +427,14 @@ class Stage(_Strict):
             said.append(f"a stage is not named after a field ({self.name})")
         if self.kind == "task" and (self.seed is None or not any(
                 self.seed.deck(role) for role in SEED_ROLES)):
-            said.append("a task states its engine operation in a seed's deck (mdp or "
-                        "cpmd_input)")
+            said.append("a task states its engine operation in a seed's deck (mdp or a "
+                        "QM input)")
         if self.seed and self.seed.compiled:
             if self.starts_from or self.parameters_from:
                 said.append("a compiled seed carries its own initialization and parameters")
             if self.qm_region is not None:
                 said.append("a compiled seed's QM region is its own CPMD input's")
-            coupled = self.seed.deck("cpmd_input") is not None
+            coupled = any(self.seed.deck(role) is not None for role in QM_DECKS)
             if coupled != (self.regime != "mm"):
                 said.append("a compiled seed is coupled exactly when it carries a CPMD input "
                             f"beside its tpr; this one is {self.regime}")

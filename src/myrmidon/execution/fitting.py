@@ -14,7 +14,7 @@ from typing import ClassVar
 
 from pydantic import Field
 
-from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.contracts import Contract, Produces, canonical
 from myrmidon.core.fitting import DatasetSummary, FitSummary
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
@@ -42,8 +42,10 @@ def _requires() -> frozenset[str]:
 
 
 def _submitted(segment: Segment, kind: str) -> str | None:
-    """The file of ``kind`` a segment's submission named as an input."""
-    return next((a.path for a in segment.inputs if a.role.split(".")[-1] == kind), None)
+    """The file of ``kind`` a segment's submission named as an input, under that kind or a
+    role read as it."""
+    return next((a.path for a in segment.inputs
+                 if canonical(a.role.split(".")[-1]) == canonical(kind)), None)
 
 
 def _written(segment: Segment, role: str) -> list[str]:
