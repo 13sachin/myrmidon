@@ -4,6 +4,7 @@ from a transcript or a model — every line is a ledger event or a job record.""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -757,7 +758,9 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     view = LedgerView.read(ws)
     signed = approvals(ws)
     digests = {a.digest for a in signed} or {""}
-    since = min((a.timestamp for a in signed if a.timestamp), default=None)
+    # with no approval, a deliverable stated as a call of its own counts from the study's start
+    since = (min((a.timestamp for a in signed if a.timestamp), default=None) if signed
+             else datetime.min.replace(tzinfo=UTC))
     out: list[Precondition] = []
 
     def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str):

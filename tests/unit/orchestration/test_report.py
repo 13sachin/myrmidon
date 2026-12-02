@@ -429,8 +429,9 @@ def test_a_topology_changed_since_its_fit_stands_on_no_revision(ws_ctx):
 
 
 def _claimed_study(ws, effective_samples: float, finding: str | None):
-    """A study whose protocol names two deliverables over its production stage, one of them
-    measured from ``effective_samples`` uncorrelated samples; its production run inspected
+    """A study with no mandate whose protocol names three deliverables over its production
+    stage: one measured from ``effective_samples`` uncorrelated samples, one never measured
+    and one stated as a script's call, which ran; its production run inspected
     with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
     researcher's decision citing that inspection ('accepted'), or with nothing found."""
     from myrmidon.core.artifacts import ArtifactRef
@@ -444,12 +445,14 @@ def _claimed_study(ws, effective_samples: float, finding: str | None):
         "stages": [{"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
                     "temperature_k": 300, "steps": 10}],
         "observables": {"rmsd": {"property": "rmsd", "over": "production"},
-                        "never": {"property": "rmsd", "over": "production"}}}))
+                        "never": {"property": "rmsd", "over": "production"},
+                        "contacts": {"tool": "script_run", "over": "production"}}}))
     m = Measurement.of(Observable(property="rmsd", over="production"), deliverable="rmsd",
                        quantities=[Quantity(name="rmsd", unit="Å", statistics={
                            "mean": 1.5, "effective_samples": effective_samples})])
     ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
                                      result=m))
+    ws.ledger.append(ProvenanceEvent(tool="script_run"))
     if finding is None:
         return
     (ws.root / "production.inspect.json").write_text("{}")
@@ -471,6 +474,7 @@ def _claimed_study(ws, effective_samples: float, finding: str | None):
 # finding, what the gate refuses it with: (id, reason))
 CLAIMS = [
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, None, []),
+    ({"status": "supported", "deliverables": ["contacts"]}, 42.0, None, []),
     ({"status": "inconclusive", "deliverables": ["rmsf"]}, 42.0, None,
      [("CLAIM_UNKNOWN_DELIVERABLE", "unknown")]),
     ({"status": "supported", "deliverables": ["never"]}, 42.0, None,
