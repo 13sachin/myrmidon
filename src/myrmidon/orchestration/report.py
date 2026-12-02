@@ -4,14 +4,17 @@ from a transcript or a model — every line is a ledger event or a job record.""
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.contracts import Contract, Produces
+from myrmidon.core.lineage import named_stage
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
 from myrmidon.engines.reading import Reading
@@ -680,6 +683,25 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 # --- the report written: the product of a study ---------------------------------------
 
 
+#: the fewest uncorrelated samples a mean rests on for a claim to call it supported or
+#: refuted: below it the statistical inefficiency itself is too poorly estimated to trust
+FEWEST_EFFECTIVE_SAMPLES = 10.0
+
+
+class ClaimVerdict(BaseModel):
+    """One conclusion the study draws, how far its evidence carries it, and what it rests on."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    claim: str = Field(min_length=1, description="one falsifiable scientific conclusion "
+                       "answering part of the study question")
+    status: Literal["supported", "inconclusive", "refuted", "under_sampled"]
+    deliverables: list[str] = Field(default_factory=list, description="names of protocol "
+                                    "deliverables this claim rests on")
+    caveats: list[str] = Field(default_factory=list, description="physical or statistical "
+                               "qualifications on this claim")
+
+
 class StudyReportRequest(BaseModel):
     narrative: dict[str, str] = Field(
         default_factory=dict,
@@ -688,18 +710,121 @@ class StudyReportRequest(BaseModel):
         "under another name is a section of its own after them")
     output: str = Field(default="report.md",
                         description="a file name in the study's directory")
+    claims: list[ClaimVerdict] = Field(
+        default_factory=list,
+        description="the study's conclusions, each with its verdict and the deliverables "
+        "it rests on")
+
+
+def open_findings(view: LedgerView, stage: str) -> list[Finding]:
+    """The warn and block findings the latest collection and the latest inspection of
+    ``stage``'s runs left that no person has accepted: by a later call made under them
+    (``warnings_acknowledged``), or by a researcher's decision citing the event that raised
+    them."""
+    from myrmidon.core.evidence import study_decisions
+
+    submitted = {e.event_id for e in view.calls if named_stage(e) == stage}
+    collected = [c for sub, c in view.collections.items() if sub in submitted]
+    inspected = [e for e in view.calls if any(a.role == "inspection" for a in e.outputs)
+                 and (e.params.get("stage") or str(e.params.get("run", "")).partition("@")[0])
+                 == stage]
+    cited = {r.ref for _, d in study_decisions(view.events, forms=False)
+             if d.by == "researcher" for r in d.basis.references if r.kind == "event"}
+    found = []
+    for group in (collected, inspected):
+        if not group:
+            continue
+        latest = max(group, key=lambda e: view.order[e.event_id])
+        if latest.event_id in cited:
+            continue
+        later = {w for e in view.events[view.order[latest.event_id] + 1:]
+                 for w in e.warnings_acknowledged}
+        found += [f for f in latest.findings
+                  if f.severity in ("warn", "block") and f.id not in later]
+    return found
+
+
+def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
+    """Each claim held to the evidence the study records for it: a deliverable it cites
+    that the protocol does not name; and, for a claim called supported or refuted, one
+    resting on no deliverable, on one not measured (under an approved mandate, where one
+    is), on a quantity measured from fewer than ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated
+    samples, or on a stage whose run left a finding no person accepted."""
+    from myrmidon.core.mandate import approvals
+
+    spec = read_protocol(ws) or SimulationSpec()
+    view = LedgerView.read(ws)
+    signed = approvals(ws)
+    digests = {a.digest for a in signed} or {""}
+    since = min((a.timestamp for a in signed if a.timestamp), default=None)
+    out: list[Precondition] = []
+
+    def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str):
+        out.append(Precondition(
+            id="CLAIM_OVERSTATES_EVIDENCE", needs=["claims"],
+            message=f"claim {at + 1} ({c.claim!r}) is {c.status}, but "
+                    + (f"deliverable {deliverable!r} {why}" if deliverable else why),
+            suggestion="downgrade status to 'under_sampled' or 'inconclusive' and state the "
+            "limitation in caveats, or extend the run until the deliverable is thermalised "
+            "and adequately sampled",
+            details={"claim": at, "deliverable": deliverable, "reason": reason}))
+
+    for at, c in enumerate(claims):
+        unknown = [name for name in c.deliverables if name not in spec.observables]
+        out += [Precondition(
+            id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
+            message=f"claim {at + 1} ({c.claim!r}) cites {name!r}, which the protocol does "
+            "not name as a deliverable",
+            suggestion="cite deliverables by their protocol names: "
+            + (", ".join(spec.observables) or "the protocol names none"),
+            details={"claim": at, "deliverable": name, "reason": "unknown"})
+            for name in unknown]
+        if c.status not in ("supported", "refuted"):
+            continue
+        if not c.deliverables:
+            overstates(at, c, "", "no_deliverable", "it rests on no deliverable")
+        for name in c.deliverables:
+            if name in unknown:
+                continue
+            d = spec.observables[name]
+            ev = deliverable_measurement(name, d, view.events, digests, since)
+            if ev is None:
+                overstates(at, c, name, "unmeasured", "was not measured")
+                continue
+            thin = [(q["name"], n) for q in measured_of(ev).get("quantities", [])
+                    if (n := q.get("statistics", {}).get("effective_samples")) is not None
+                    and n < FEWEST_EFFECTIVE_SAMPLES]
+            if thin:
+                overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
+                    f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
+                    + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
+            if d.over and (left := open_findings(view, d.over)):
+                overstates(at, c, name, "open_finding", f"is measured over stage {d.over}, "
+                           "whose run left " + ", ".join(f.id for f in left)
+                           + " unaccepted")
+    return out
 
 
 def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
     from pathlib import PurePosixPath
 
-    checked = ["inside_the_study"]
+    checked = ["inside_the_study", "claims_within_evidence"]
     if PurePosixPath(params.output).name != params.output or not params.output.endswith(".md"):
         return [Precondition(
             id="REPORT_OUTPUT_NOT_IN_STUDY",
             message=f"{params.output!r}: the report is a .md file in the study's own directory",
             suggestion="give a file name such as report.md")], checked
-    return [], checked
+    return claim_findings(ctx.workspace, params.claims) if params.claims else [], checked
+
+
+def claim_rows(claims: list[ClaimVerdict]) -> list[str]:
+    """The claims as a table, each cell on one line."""
+    def cell(text: str) -> str:
+        return " ".join(text.split()).replace("|", "\\|")
+
+    return ["", "| Claim | Status | Deliverables | Caveats |", "|---|---|---|---|",
+            *(f"| {cell(c.claim)} | {c.status} | {cell(', '.join(c.deliverables)) or '—'} | "
+              f"{cell('; '.join(c.caveats)) or '—'} |" for c in claims)]
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))
@@ -717,10 +842,13 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
     sidecar = path.with_suffix(".json")
     sections, values, record = (mandate_report(ctx, mandate, sidecar.name)
                                 if mandate is not None else ledger_report(ctx, sidecar.name))
+    if params.claims:
+        sections["question"] += claim_rows(params.claims)
     text = render_sections(sections, params.narrative)
     path.write_text(text)
     sidecar.write_text(json.dumps(
-        {**record, "values": [v.model_dump() for v in values]},
+        {**record, "claims": [c.model_dump() for c in params.claims],
+         "values": [v.model_dump() for v in values]},
         indent=1, sort_keys=True, default=str) + "\n")
     own = list(narrative_sections(params.narrative)[1])
     report, data = ctx.workspace.relpath(path), ctx.workspace.relpath(sidecar)

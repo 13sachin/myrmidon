@@ -13,7 +13,7 @@ from myrmidon.core.evidence import DecisionRequest
 from myrmidon.core.observation import Observation
 from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import ToolContext, tool
-from myrmidon.orchestration.report import StudyReportRequest, write_study_report
+from myrmidon.orchestration.report import ClaimVerdict, StudyReportRequest, write_study_report
 from myrmidon.orchestration.study import (
     DoctorRequest,
     SessionSummaryRequest,
@@ -94,6 +94,14 @@ class StudyReportParams(StudyReportRequest):
         "deviations, question, record — placed after what the harness writes there (prose "
         "under another name is a section of its own after them). A value of your own that "
         "no section states is not in the study.",
+    )
+    claims: list[ClaimVerdict] = Field(
+        default_factory=list,
+        description="your verdict on each conclusion the study question asks for, citing "
+        "the protocol deliverables it rests on. 'supported' or 'refuted' needs every cited "
+        "deliverable measured, sampled well enough and over a stage that left no "
+        "unaccepted finding; otherwise say 'under_sampled' or 'inconclusive' and put the "
+        "limitation in caveats.",
     )
 
 
