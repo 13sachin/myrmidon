@@ -14,10 +14,12 @@ from tests.conftest import (
 from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
+from myrmidon.core.validation import Finding
 from myrmidon.execution.backend import JobStatus
 from myrmidon.execution.jobs import JobStatusRequest, StageRunRequest, job_status_of, submit_stage
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.execution.simulated import Completed, Failed, TimedOut
+from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.pipeline import _stopping, run_through
 
 #: a second classical stage that continues the first, and a deliverable over each
@@ -63,6 +65,22 @@ def test_a_walk_prepares_runs_collects_and_measures_each_stage_in_order(two_stag
         ("stage_prepare", "nvt"), ("stage_run", "nvt"), ("observable_measure", "T nvt"),
         ("stage_prepare", "longer"), ("stage_run", "longer"),
         ("observable_measure", "T longer")])
+
+
+def test_a_finding_that_holds_claims_is_reported_and_the_walk_goes_on(two_stages, monkeypatch):
+    inspect = pipeline.inspect_run
+
+    def inspected_cold(ctx, params):
+        result = inspect(ctx, params)
+        result.findings += [Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="cold QM",
+                                    holds_claims=True)] * (params.stage == "nvt")
+        return result
+
+    monkeypatch.setattr(pipeline, "inspect_run", inspected_cold)
+    walked = _walk(two_stages, "nvt", "longer")
+    assert (walked.ok, len(walked.walked),
+            [(f.id, f.severity, f.holds_claims) for f in walked.findings]) == (
+        True, 2, [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)])
 
 
 def test_a_walk_returns_at_the_first_failed_run_and_starts_no_later_stage(two_stages):

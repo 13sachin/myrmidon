@@ -23,7 +23,9 @@ metadata:
 - In: an equilibrated classical system, or a classical + coupled protocol under one
   mandate (`classical-md` builds it). Out: coupled stages run and measured, or a preflight
   that spends nothing.
-- Start from `catalog_lookup kind=protocol` by system class; adapt it.
+- `catalog_lookup kind=protocol` gives protocol templates by system class: starting points to
+  adapt, not rules. The study may instead compose a custom protocol directly with
+  `protocol_write`.
 - `qm_region` not among your tools: `catalog_lookup kind=tool` names its engine; say so, stop.
 
 ## Decisions
@@ -69,11 +71,17 @@ convergence elsewhere.
    Then its findings, and `file_read` of `cpmd.inp`.
 5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
    completion and wavefunction convergence.
-6. No coupled geometry optimizer: the NVE stage after `anneal` shows whether it reached a
-   minimum (low, steady T; energy conserved). A global ramp leaves QM atoms cold;
-   `equilibrate_qmmm` (`NOSE IONS LOCAL`) brings `qm_temperature` to target: judge it before
-   production. Once a coupled stage measures s/step, an unlocked length is `protocol_write`
-   under the approval; a locked one a revision.
+6. MiMiC+CPMD has no coupled geometry optimizer, so the NVE stage after `anneal` is the
+   test of whether the quenched structure reached a minimum: the temperature is low and
+   steady and the energy is conserved. A global temperature ramp warms the classical bath
+   but leaves the small QM subsystem cold; `equilibrate_qmmm` (`NOSE IONS LOCAL`) couples a
+   dedicated thermostat chain to the QM atoms. Walk `stage_run stage=<heat>
+   through=<equilibrate_qmmm>` so the walk stops before `production`. Read `qm_temperature`
+   and any `QM_SUBSYSTEM_UNTHERMALISED` finding on `equilibrate_qmmm`. If `qm_temperature`
+   has not reached its target, extend `equilibrate_qmmm` before submitting `production`:
+   `stage_run` with `continue_run=true`, or, once the pace per step is measured, update an
+   unlocked length with `protocol_write` under the existing approval. A locked length
+   requires a mandate revision.
 
 Stop when:
 

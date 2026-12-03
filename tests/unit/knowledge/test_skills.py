@@ -1,10 +1,11 @@
-"""A skill says the moves and the decisions; it does not hold science.
+"""A skill holds the scientific procedure; the numbers it relies on live elsewhere.
 
-A `SKILL.md` or a shared topic is prose with no schema, no source field, no store and no
-parser, so a box clearance, a QM padding or a convergence criterion stated there would be
-unsourced, unversioned and untested: a physical value is an input set's or a method's. These
-tests walk what ships, collect offenders, one assert per rule. The value lint catches the
-number that leaked, not the science that did: that is what review is for.
+`SKILL.md` and `_topics/*.md` say how to curate the system, compose or adapt a Protocol for
+the biochemical context, judge diagnostics between stages, branch or recover, and report. A
+numerical constant or tolerance (a box clearance, a QM padding, a convergence criterion)
+belongs in a sourced Method or Input Set (`knowledge/methods/*.yaml`,
+`knowledge/inputsets/*.yaml`), which carries a source, an applicability and a version; the
+lint in `test_no_value_leaks_into_skill_or_topic_prose` enforces that boundary.
 """
 
 from __future__ import annotations
@@ -26,10 +27,10 @@ except ImportError as exc:  # pragma: no cover - the environment, not the code, 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.knowledge.docs import read_skill_properties, skill_catalogue, study_skills, topics
 
-# a skill is read in full, every time, by a model paying for the context: counted in words,
-# so a table, a bullet or a blank line costs nothing a sentence would not
-SKILL_WORDS = 650
-TOPIC_WORDS = 500
+# progressive-disclosure bounds, aligned with the Agent Skills standard: a skill is read in
+# full when it is the one, a topic only when pulled
+SKILL_LINES = 400
+TOPIC_LINES = 300
 
 SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
 TOPIC_LINK = re.compile(r'skill_lookup\(topic="([^"]+)"\)')
@@ -55,7 +56,7 @@ def skills() -> list[tuple[str, dict[str, str], str]]:
     return found
 
 
-def test_a_skill_has_the_five_sections_its_budget_and_names_registered_tools(skills):
+def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools(skills):
     """Every skill is read the same way: when it is the one, what the researcher decides,
     the moves, the topics it pulls, what is reported. The tools and stage templates it
     declares are the registry's, so a renamed tool fails here rather than in a session."""
@@ -72,8 +73,8 @@ def test_a_skill_has_the_five_sections_its_budget_and_names_registered_tools(ski
             offenders.append(f"{name}: sections {headings}")
         if props["name"] != name:
             offenders.append(f"{name}: frontmatter names {props['name']}")
-        if len(body.split()) > SKILL_WORDS:
-            offenders.append(f"{name}: {len(body.split())} words, over {SKILL_WORDS}")
+        if len(body.splitlines()) > SKILL_LINES:
+            offenders.append(f"{name}: {len(body.splitlines())} lines, over {SKILL_LINES}")
         offenders += [f"{name}: no tool {t}" for t in props["tools"].split()
                       if t not in registered]
         offenders += [f"{name}: no stage template {t}" for t in props["stages"].split()
@@ -87,8 +88,8 @@ def test_every_topic_a_skill_names_ships_and_every_topic_is_named(skills):
     shipped = topics()
     named = {t for _, _, body in skills for t in TOPIC_LINK.findall(body)}
     named |= {t for path in shipped.values() for t in TOPIC_LINK.findall(path.read_text())}
-    over = [f"{n}: {len(p.read_text().split())} words" for n, p in shipped.items()
-            if len(p.read_text().split()) > TOPIC_WORDS]
+    over = [f"{n}: {len(p.read_text().splitlines())} lines, over {TOPIC_LINES}"
+            for n, p in shipped.items() if len(p.read_text().splitlines()) > TOPIC_LINES]
     assert (sorted(named - set(shipped)), sorted(set(shipped) - named), over) == ([], [], [])
 
 

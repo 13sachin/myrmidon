@@ -427,8 +427,10 @@ def lookup_skill(ctx: ToolContext, params: SkillLookupRequest) -> Observation:
     cannot read the recipe for the pipeline it is running is the same failure as a hidden
     tool.
 
-    A skill names ids and holds no science: the values are the input set's and
-    the sequence the protocol's, which is why the description above promises neither.
+    A skill holds the scientific procedure to build, adapt and judge a study's protocol
+    across biochemical contexts. Numerical constants live in methods and input sets, and
+    published starting sequences live in protocol templates, which is why the description
+    above promises neither.
     """
     root = ctx.workspace.root if ctx.workspace else None
     shared = topics()

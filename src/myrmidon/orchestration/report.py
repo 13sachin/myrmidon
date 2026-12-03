@@ -718,11 +718,33 @@ class StudyReportRequest(BaseModel):
         "it rests on")
 
 
-def open_findings(view: LedgerView, stage: str) -> list[Finding]:
-    """The warn and block findings the latest collection and the latest inspection of
-    ``stage``'s runs left that no person has accepted: by a later call made under them
-    (``warnings_acknowledged``), or by a researcher's decision citing the event that raised
-    them."""
+def open_findings(view: LedgerView, spec: SimulationSpec, stage: str) -> list[Finding]:
+    """The findings that no person has accepted on the runs ``stage`` descends from: the
+    warn and block findings, and those that hold claims, the latest collection and the
+    latest inspection of each stage left. The walk goes back through the stages each one
+    starts from and stops after the nearest stage before ``stage`` that holds a constant
+    temperature, which supersedes the thermal state of any stage before it: ``stage``'s own
+    thermostat does not end the walk, since its run begins in the state the stage before it
+    left. A finding is accepted by a later
+    call made under it (``warnings_acknowledged``), or by a researcher's decision citing the
+    event that raised it."""
+    at = spec.stage(stage)
+    if at is None:
+        return _stage_findings(view, stage)
+    found: list[Finding] = []
+    seen: set[str] = set()
+    while at is not None and at.name not in seen:
+        seen.add(at.name)
+        found += _stage_findings(view, at.name)
+        if at.holds_temperature and at.name != stage:
+            break
+        at = spec.starts_from(at)
+    return found
+
+
+def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
+    """The unaccepted findings of the latest collection and the latest inspection of
+    ``stage``'s runs, as :func:`open_findings` reads them."""
     from myrmidon.core.evidence import study_decisions
 
     submitted = {e.event_id for e in view.calls if named_stage(e) == stage}
@@ -742,7 +764,8 @@ def open_findings(view: LedgerView, stage: str) -> list[Finding]:
         later = {w for e in view.events[view.order[latest.event_id] + 1:]
                  for w in e.warnings_acknowledged}
         found += [f for f in latest.findings
-                  if f.severity in ("warn", "block") and f.id not in later]
+                  if (f.severity in ("warn", "block") or f.holds_claims)
+                  and f.id not in later]
     return found
 
 
@@ -802,9 +825,9 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                 overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
                     f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
                     + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
-            if d.over and (left := open_findings(view, d.over)):
+            if d.over and (left := open_findings(view, spec, d.over)):
                 overstates(at, c, name, "open_finding", f"is measured over stage {d.over}, "
-                           "whose run left " + ", ".join(f.id for f in left)
+                           "whose provenance left " + ", ".join(f.id for f in left)
                            + " unaccepted")
     return out
 
@@ -822,8 +845,8 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
     return [*held, *unmeasured_deliverables(ctx.workspace)], checked
 
 
-def unmeasured_deliverables(ws) -> list[Precondition]:
-    """A refusal for each deliverable of the protocol, under an approved mandate, that
+def unmeasured_deliverables(ws) -> list[Finding]:
+    """A note for each deliverable of the protocol, under an approved mandate, that
     no call has tried to measure though its stage has a collected run: a report written then
     would state the study without it. A measurement tried and failed is on the record for
     the report to state, and a deliverable over a stage never run is left to the report's
@@ -850,7 +873,7 @@ def unmeasured_deliverables(ws) -> list[Precondition]:
             for ev in view.events)
         if ran and not tried and deliverable_measurement(
                 name, d, view.events, digests, since) is None:
-            out.append(Precondition(
+            out.append(Finding(
                 id="DELIVERABLE_UNMEASURED",
                 message=f"deliverable {name!r} is over stage {d.over}, which ran, and nothing "
                 "measured it under the approved mandate",

@@ -428,22 +428,28 @@ def test_a_topology_changed_since_its_fit_stands_on_no_revision(ws_ctx):
     assert fit_chain(ws, "fit/fit_001.r0.top") == []
 
 
-def _claimed_study(ws, effective_samples: float, finding: str | None):
+PRODUCTION = {"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
+              "temperature_k": 300, "steps": 10}
+
+
+def _claimed_study(ws, effective_samples: float, finding: str | None,
+                   stages: list[dict] | None = None, on: str = "production"):
     """A study with no mandate whose protocol names three deliverables over its production
     stage: one measured from ``effective_samples`` uncorrelated samples, one never measured
     and one stated as a script's call, which ran; its production run inspected
     with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
-    researcher's decision citing that inspection ('accepted'), or with nothing found."""
+    researcher's decision citing that inspection ('accepted'), with a note that holds no
+    claim ('note'), or with nothing found; ``stages`` replaces the protocol's one stage and
+    ``on`` names the stage inspected."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import Basis, Reference, StudyDecision
     from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
-    from myrmidon.core.validation import Theirs
+    from myrmidon.core.validation import Finding
 
     write_protocol(ws, SimulationSpec.model_validate({
-        "stages": [{"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
-                    "temperature_k": 300, "steps": 10}],
+        "stages": stages or [PRODUCTION],
         "observables": {"rmsd": {"property": "rmsd", "over": "production"},
                         "never": {"property": "rmsd", "over": "production"},
                         "contacts": {"tool": "script_run", "over": "production"}}}))
@@ -455,12 +461,14 @@ def _claimed_study(ws, effective_samples: float, finding: str | None):
     ws.ledger.append(ProvenanceEvent(tool="script_run"))
     if finding is None:
         return
-    (ws.root / "production.inspect.json").write_text("{}")
-    inspected = ProvenanceEvent(tool="stage_inspect", params={"stage": "production"},
-                                outputs=[ArtifactRef.from_path(ws.root / "production.inspect.json",
+    (ws.root / f"{on}.inspect.json").write_text("{}")
+    noted = Finding(id="NOTE", message="a note that holds no claim", holds_claims=False)
+    unthermalised = Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="T(QM) below its target",
+                            holds_claims=True)
+    inspected = ProvenanceEvent(tool="stage_inspect", params={"stage": on},
+                                outputs=[ArtifactRef.from_path(ws.root / f"{on}.inspect.json",
                                                                "inspection", ws.root)],
-                                findings=[Theirs(id="QM_SUBSYSTEM_UNTHERMALISED",
-                                                 message="T(QM) below its target")])
+                                findings=[noted if finding == "note" else unthermalised])
     ws.ledger.append(inspected)
     if finding == "accepted":
         ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
@@ -490,6 +498,44 @@ CLAIMS = [
 ]
 
 
+def _stage(name: str, ensemble: str, **more) -> dict:
+    return {"name": name, "kind": "molecular_dynamics", "ensemble": ensemble,
+            "temperature_k": 300, "steps": 10, **more}
+
+
+# (the protocol's stages, the stage inspected, its finding, the findings open over the
+# production stage: (id, severity))
+PROVENANCE = [
+    ([_stage("production", "NVT")], "production", "open",
+     [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("nvt_equil", "NVT"), _stage("production", "NVE", starts_from="nvt_equil")],
+     "nvt_equil", "open", [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("nvt_equil", "NVT"), _stage("production", "NVT", starts_from="nvt_equil")],
+     "nvt_equil", "open", [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
+      _stage("production", "NVE", starts_from="nvt_2")], "nvt_1", "open", []),
+    ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
+      _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", []),
+    ([_stage("production", "NVE", starts_from="production")], "production", "open",
+     [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("production", "NVT")], "production", "accepted", []),
+    ([_stage("production", "NVT")], "production", "note", []),
+]
+
+
+@pytest.mark.parametrize("stages,on,finding,open_over_production", PROVENANCE)
+def test_the_findings_open_over_a_stage_are_those_of_its_provenance_to_the_nearest_thermostat(
+        ws_ctx, stages, on, finding, open_over_production):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import open_findings
+
+    ws = ws_ctx.workspace
+    _claimed_study(ws, 42.0, finding, stages, on)
+    found = open_findings(LedgerView.read(ws), read_protocol(ws), "production")
+    assert [(f.id, f.severity) for f in found] == open_over_production
+
+
 @pytest.mark.parametrize("claim,effective_samples,finding,refused", CLAIMS)
 def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes(
         ws_ctx, claim, effective_samples, finding, refused):
@@ -503,19 +549,19 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
 
 
 # (an approved mandate, a collected run of the stage, a measurement of the deliverable,
-# whether the report is held)
+# the findings the gate notes: (id, severity))
 UNMEASURED = [
-    (True, True, None, True),
-    (True, False, None, False),
-    (True, True, True, False),
-    (True, True, False, False),
-    (False, True, None, False),
+    (True, True, None, [("DELIVERABLE_UNMEASURED", "info")]),
+    (True, False, None, []),
+    (True, True, True, []),
+    (True, True, False, []),
+    (False, True, None, []),
 ]
 
 
-@pytest.mark.parametrize("approved,ran,measured,held", UNMEASURED)
-def test_a_report_is_held_for_a_deliverable_of_a_run_stage_nothing_measured(
-        ws_ctx, approved, ran, measured, held):
+@pytest.mark.parametrize("approved,ran,measured,noted", UNMEASURED)
+def test_a_report_notes_a_deliverable_of_a_run_stage_nothing_measured(
+        ws_ctx, approved, ran, measured, noted):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.observable import Measurement, Observable, Quantity
@@ -547,7 +593,7 @@ def test_a_report_is_held_for_a_deliverable_of_a_run_stage_nothing_measured(
             params={"deliverable": "rmsd"}, **({"measured": m.measured(), "result": m}
                                                if measured else {})))
     found, _ = study_report_gate(ws_ctx, StudyReportRequest())
-    assert [f.id for f in found] == (["DELIVERABLE_UNMEASURED"] if held else [])
+    assert [(f.id, f.severity) for f in found] == noted
 
 
 def test_the_reports_record_states_its_claims(ws_ctx):

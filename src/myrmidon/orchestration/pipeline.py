@@ -13,6 +13,7 @@ from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
 from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
@@ -55,9 +56,10 @@ def _inspected(ctx: ToolContext, stage: str, submission: str) -> bool:
 
 def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
                 own: StageRunRequest | None = None
-                ) -> tuple[str, Observation | None, str | None]:
+                ) -> tuple[str, Observation | None, str | None, list[Finding]]:
     """One stage taken from where it stands, as the study's position states it: (its line,
-    the result that stops the walk, the job still running when the wait ended).
+    the result that stops the walk, the job still running when the wait ended, the findings
+    of its inspection that hold claims, which the walk carries on and reports).
 
     A job of the stage in flight is waited on when it is the stage's present run under
     this mandate, and stops the walk when it is not (a stage prepared anew, a revised
@@ -82,7 +84,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
             "the stage was prepared or the mandate revised since it was submitted: the walk "
             "neither waits on it nor submits beside it",
             f"job_status job_id={flying.job_id} to collect it, or job_cancel; then make "
-            "this call again"), None
+            "this call again"), None, []
     stated = own is not None and flying is None
     current = current and not stated
     if run is not None and at.prior_mandate and not stated:
@@ -90,23 +92,23 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
             "STAGE_RAN_UNDER_EARLIER_MANDATE", f"stage {name}'s run was made under an earlier "
             "revision of the mandate: the walk does not run it again by itself",
             f"stage_run stage={name} alone runs it again under this mandate; to keep its "
-            "run, start the walk at the next stage"), None
+            "run, start the walk at the next stage"), None, []
     if current and run.state == "collected, failed":
         return f"{name}: its run failed", _stop(
             "STAGE_RUN_FAILED", f"stage {name}'s run failed and is collected: the walk does "
             "not run it again by itself",
             f"stage_inspect stage={name} for the cause; then stage_run stage={name} alone, "
-            "with continue_run where it left a restart"), None
+            "with continue_run where it left a restart"), None, []
     job_id, submission = (run.job_id, run.submission) if current else (None, None)
     if not current:
         if at.preparation.state != "prepared" and not (stated and own.continue_run):
             prepared = prepare_stage(ctx, StagePrepareRequest(stage=name), rules=rules)
             if _stopping(prepared):
-                return f"{name}: stopped at its preparation", prepared, None
+                return f"{name}: stopped at its preparation", prepared, None, []
         submitted = submit_stage(ctx, own if stated else StageRunRequest(stage=name),
                                  rules=rules)
         if _stopping(submitted):
-            return f"{name}: stopped at its submission", submitted, None
+            return f"{name}: stopped at its submission", submitted, None, []
         job_id, submission = submitted.job_id, submitted.provenance_id
     theirs = []  # what the collection left the researcher to accept, said once the stage is done
     if not current or run.state in LIVE:
@@ -120,21 +122,23 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
                     f"walltime and left a restart: {status.error.message}",
                     f"stage_run stage={name} continue_run=true runs the steps it left, "
                     "within the walltime the partition grants; the walk then goes on from it"
-                    ), None
-            return f"{name}: its job {job_id} did not end as a run", status, None
+                    ), None, []
+            return f"{name}: its job {job_id} did not end as a run", status, None, []
         if status.state in ("QUEUED", "RUNNING", "UNKNOWN"):
-            return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id
+            return f"{name}: job {job_id} {str(status.state).lower()}", None, job_id, []
         theirs = [f for f in status.findings if f.severity == "warn"]
     if current and run.state not in LIVE and not _inspected(ctx, name, submission):
         # collected before this walk (a job_status, the runner): what it left stands too
         collected = ctx.workspace.ledger.get(run.source_event)
         theirs = [f for f in (collected.findings if collected else []) if f.severity == "warn"]
     said = ""
+    noted: list[Finding] = []
     if not _inspected(ctx, name, submission):
         inspected = inspect_run(ctx, RunInspectRequest(stage=name))
         if _stopping(inspected):
-            return f"{name}: stopped at its inspection", inspected, None
+            return f"{name}: stopped at its inspection", inspected, None, []
         said = getattr(inspected, "headline", "") or ""
+        noted = [f for f in inspected.findings if f.holds_claims]
     measured = []
     done = set(run.measured) if current else set()
     for label, deliverable in spec.observables.items():
@@ -142,7 +146,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
             continue
         result = execute_measurement(ctx, MeasurementSpec(deliverable=label))
         if _stopping(result):
-            return f"{name}: stopped measuring {label}", result, None
+            return f"{name}: stopped measuring {label}", result, None, []
         measured.append(label)
     line = (f"{name}: " + (f"job {job_id} collected" if job_id else "collected")
             + (f" ({said})" if said else "")
@@ -154,8 +158,8 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
                         "stage_run with stage (and through) set from the next stage goes "
                         f"on from it; stage_run stage={name} alone runs this one again")
         stopped.findings = theirs
-        return line, stopped, None
-    return line, None, None
+        return line, stopped, None, []
+    return line, None, None, noted
 
 
 def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Sequence = ()
@@ -180,21 +184,24 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
     if own is not None:
         again = "job_status with this job_id waits on it and collects it."
     lines: list[str] = []
+    findings: list[Finding] = []
     for stage in spec.stages[first:last + 1]:
         if lines and seconds and time.monotonic() >= deadline:
             return Observation(
                 ok=True, record=False, walked=lines, next_stage=stage.name,
+                findings=findings,
                 summary="\n".join([*lines, f"this call's {seconds} s are used before "
                                    f"{stage.name}: make this call again to go on"]))
-        line, stopped, running = _walk_stage(ctx, spec, stage, deadline, rules, own)
+        line, stopped, running, noted = _walk_stage(ctx, spec, stage, deadline, rules, own)
         lines.append(line)
+        findings.extend(noted)
         if stopped is not None:
             return Observation(
                 ok=False, summary="\n".join([*lines, stopped.summary]), error=stopped.error
                 or ToolError(code="STAGE_WALK_STOPPED", message=line,
                              hint="read the step's findings, decide, then make this call "
                              "again to go on"),
-                findings=stopped.findings, walked=lines, stopped_at=stage.name,
+                findings=[*findings, *stopped.findings], walked=lines, stopped_at=stage.name,
                 stopped_event=stopped.provenance_id, refs=[f"stage:{stage.name}"],
                 # the step that stopped is on the record as its own call: this one is the
                 # look that found it, never a second run of the stage
@@ -202,6 +209,8 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
         if running is not None:
             return Observation(
                 ok=True, record=False, walked=lines, job_id=running, running=stage.name,
+                findings=findings,
                 summary="\n".join([*lines, f"the wait of {seconds} s ended with job {running} "
                                    f"still in flight. {again}"]))
-    return Observation(ok=True, record=False, summary="\n".join(lines), walked=lines)
+    return Observation(ok=True, record=False, summary="\n".join(lines), walked=lines,
+                       findings=findings)

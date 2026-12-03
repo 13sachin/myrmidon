@@ -4,7 +4,7 @@ seed accept, and the protocol a study reads from its own file or an older mandat
 import pytest
 
 from myrmidon.core.manifest import SelectionDefinition
-from myrmidon.core.simulation import Hamiltonian
+from myrmidon.core.simulation import Hamiltonian, Stage
 
 # (a Hamiltonian as a call writes it, the MM method it names — "" left to the topology)
 HAMILTONIANS = [("mm", ""), (" MM ", ""), ("classical", ""), ("amber", "amber"),
@@ -252,3 +252,17 @@ def test_a_lock_on_a_list_field_reads_as_that_list_and_a_choice_as_one_of(
 
     words = constraint_words(constraint, field)
     assert (words.startswith("["), words.startswith("one of")) == (listed, not listed)
+
+
+_MD = {"name": "run", "kind": "molecular_dynamics", "duration_ps": 1.0}
+
+
+@pytest.mark.parametrize("stage,holds", [
+    ({**_MD, "ensemble": "NVT", "temperature_k": 300.0}, True),
+    ({**_MD, "ensemble": "NPT", "temperature_k": 300.0, "pressure_bar": 1.0}, True),
+    ({**_MD, "ensemble": "NVT", "temperature_k": {"to_k": 300.0}}, False),
+    ({**_MD, "ensemble": "NVE"}, False),
+    ({"name": "relax", "kind": "energy_minimization"}, False),
+])
+def test_a_stage_holds_a_temperature_when_thermostatted_at_a_constant_target(stage, holds):
+    assert Stage.model_validate(stage).holds_temperature is holds

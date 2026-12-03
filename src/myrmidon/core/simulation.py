@@ -455,6 +455,14 @@ class Stage(_Strict):
             raise ValueError(f"stage {self.name}: " + "; ".join(said))
         return self
 
+    @property
+    def holds_temperature(self) -> bool:
+        """Whether the stage's dynamics hold one stated temperature: a thermostatted run at a
+        constant target, not a ramp towards one."""
+        return (self.kind == "molecular_dynamics" and self.ensemble in ("NVT", "NPT")
+                and isinstance(self.temperature_k, int | float)
+                and not isinstance(self.temperature_k, bool))
+
 
 #: the stage terms a compiled seed's own files state, which no harness reading holds them to
 COMPILED_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",

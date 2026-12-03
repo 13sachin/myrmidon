@@ -13,6 +13,8 @@ A finding is one of three kinds, by its class:
   accepts it. A caller never acknowledges one.
 
 ``severity`` (``info``, ``block``, ``warn``) names the kind in a record a reader matches on.
+``holds_claims`` marks an ``info`` finding that holds a ``supported`` or ``refuted`` claim on
+its stage until it is resolved or a researcher's decision accepts it; the call still runs.
 """
 
 from __future__ import annotations
@@ -45,6 +47,8 @@ class Finding(BaseModel):
     # parameters any one of which, given, resolves the finding
     needs: list[str] | None = None
     details: dict = Field(default_factory=dict)  # structured evidence behind the finding
+    #: holds a supported or refuted claim on its stage until resolved or accepted
+    holds_claims: bool = Field(default=False, exclude_if=lambda v: not v)
 
     @computed_field
     @property

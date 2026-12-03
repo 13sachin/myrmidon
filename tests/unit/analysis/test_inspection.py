@@ -230,51 +230,35 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
             "Density" in brief.available_energy_terms) == (1, [0.0, 0.0], True)
 
 
-#: a heating ramp from a quenched start
-RAMP = Ramp(start_k=10.0, to_k=300.0)
-#: the stages after the one inspected, "md": a coupled equilibration production continues
-EQUILIBRATED = [("equilibrate_qmmm", "NVT", 300.0), ("production", "NVT", 300.0)]
-
-
-# (the coupled stages in order, each starting from the one before: name, ensemble or None
-# for an energy minimization, temperature; the inspected stage's subsystem temperatures;
-# what is held): an NVT stage whose QM atoms miss its target is held, as is a ramp unless it
-# hands to a constant-temperature NVT stage other coupled stages continue, which is held
-# instead; an NVE check far colder than the study is held unless it tests an annealed
-# structure
-@pytest.mark.parametrize("stages,facts,fired", [
-    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
-     ["QM_SUBSYSTEM_UNTHERMALISED"]),
-    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 290.0, "qm_atoms": 20}, []),
-    ([("md", "NVT", RAMP)], {"t_qm_tail_mean": 100.0},
-     ["QM_SUBSYSTEM_UNTHERMALISED"]),
-    ([("md", "NVT", RAMP), *EQUILIBRATED], {"t_qm_tail_mean": 100.0}, []),
-    ([("md", "NVT", RAMP), EQUILIBRATED[0]], {"t_qm_tail_mean": 100.0},
-     ["QM_SUBSYSTEM_UNTHERMALISED"]),
-    ([("heat", "NVT", RAMP), ("md", "NVT", 300.0),
-      ("production", "NVT", 300.0)], {"t_qm_tail_mean": 100.0, "qm_atoms": 20},
-     ["QM_SUBSYSTEM_UNTHERMALISED"]),
-    ([("md", "NVT", 300.0)], {"t_qm_tail_mean": 200.0, "finished_normally": False}, []),
-    ([("heat", "NVT", 300.0), ("md", "NVE", None)], {"t_qm_mean": 40.0},
-     ["NVE_CHECK_AT_LOW_TEMPERATURE"]),
-    ([("heat", "NVT", 300.0), ("md", "NVE", None)], {"t_qm_mean": 280.0}, []),
-    ([("heat", "NVT", 100.0), ("md", "NVE", None)], {"t_qm_mean": 10.0}, []),
-    ([("anneal", None, 300.0), ("md", "NVE", None),
-      ("heat", "NVT", RAMP)], {"t_qm_mean": 40.0}, []),
+# (the stage; the inspected stage's subsystem temperatures; what is found): a finished
+# constant-temperature coupled stage whose QM atoms miss its target holds claims; a ramp, an
+# NVE stage, an unfinished run and a classical stage have none
+@pytest.mark.parametrize("stage_dict,facts,expected", [
+    ({"ensemble": "NVT", "temperature_k": 300.0},
+     {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
+     [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)]),
+    ({"ensemble": "NPT", "temperature_k": 300.0, "pressure_bar": 1.0},
+     {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
+     [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)]),
+    ({"ensemble": "NVT", "temperature_k": 300.0},
+     {"t_qm_tail_mean": 290.0, "qm_atoms": 20}, []),
+    ({"ensemble": "NVT", "temperature_k": 300.0},
+     {"t_qm_tail_mean": 200.0, "finished_normally": False}, []),
+    ({"ensemble": "NVT", "temperature_k": Ramp(start_k=10.0, to_k=300.0)},
+     {"t_qm_tail_mean": 100.0}, []),
+    ({"ensemble": "NVE", "temperature_k": 300.0},
+     {"t_qm_tail_mean": 40.0, "qm_atoms": 20}, []),
+    ({"ensemble": "NVT", "temperature_k": 300.0, "regime": "mm"},
+     {"t_qm_tail_mean": 40.0, "qm_atoms": 20}, []),
 ])
-def test_a_finished_coupled_stage_whose_qm_subsystem_missed_its_temperature_is_held(
-        stages, facts, fired):
+def test_a_finished_constant_temperature_coupled_stage_whose_qm_subsystem_missed_its_target(
+        stage_dict, facts, expected):
     from myrmidon.core.observation import Observation
     from myrmidon.core.simulation import SimulationSpec
 
     spec = SimulationSpec.model_validate({"stages": [
-        {"name": n, "regime": "qmmm", "qm_region": {"components": ["solute"]},
-         "temperature_k": t, **({"kind": "energy_minimization"} if e is None else
-            {"kind": "molecular_dynamics", "ensemble": e, "steps": 10})}
-        for n, e, t in stages]})
-    tail = {"t_qm_tail_mean": facts.get("t_qm_tail_mean", facts.get("t_qm_mean")),
-            "finished_normally": True, **facts}
-    obs = Observation(ok=True, summary="", **tail)
+        {"name": "md", "regime": "qmmm", "qm_region": {"components": ["solute"]},
+         "kind": "molecular_dynamics", "steps": 10, **stage_dict}]})
+    obs = Observation(ok=True, summary="", **{"finished_normally": True, **facts})
     found = inspection.subsystem_findings(spec, "md", obs)
-    assert [f.id for f in found] == fired
-    assert all(f.severity == "warn" for f in found)
+    assert [(f.id, f.severity, f.holds_claims) for f in found] == expected
