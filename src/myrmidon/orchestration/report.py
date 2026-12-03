@@ -824,9 +824,10 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
 
 def unmeasured_deliverables(ws) -> list[Precondition]:
     """A refusal for each deliverable of the protocol, under an approved mandate, that
-    nothing measured though its stage has a collected run: a report written then would state
-    the study without it. A deliverable over a stage never run is left to the report's own
-    account of what the study did not reach."""
+    no call has tried to measure though its stage has a collected run: a report written then
+    would state the study without it. A measurement tried and failed is on the record for
+    the report to state, and a deliverable over a stage never run is left to the report's
+    own account of what the study did not reach."""
     from myrmidon.core.mandate import approvals
     from myrmidon.core.stage_run import StageRun, StageRunError
 
@@ -843,9 +844,14 @@ def unmeasured_deliverables(ws) -> list[Precondition]:
             ran = bool(d.over) and StageRun.of(ws, d.over).status == "collected"
         except StageRunError:
             ran = False
-        if ran and deliverable_measurement(name, d, view.events, digests, since) is None:
+        tried = any(not ev.ok and ev.kind == "call" and (
+            ev.params.get("deliverable") == name and ev.mandate in digests if d.property
+            else ev.tool == d.tool and since is not None and ev.timestamp >= since)
+            for ev in view.events)
+        if ran and not tried and deliverable_measurement(
+                name, d, view.events, digests, since) is None:
             out.append(Precondition(
-                id="DELIVERABLE_UNMEASURED", needs=["claims"],
+                id="DELIVERABLE_UNMEASURED",
                 message=f"deliverable {name!r} is over stage {d.over}, which ran, and nothing "
                 "measured it under the approved mandate",
                 suggestion=f"measure deliverable {name!r} with "

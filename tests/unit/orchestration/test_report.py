@@ -505,10 +505,11 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
 # (an approved mandate, a collected run of the stage, a measurement of the deliverable,
 # whether the report is held)
 UNMEASURED = [
-    (True, True, False, True),
-    (True, False, False, False),
+    (True, True, None, True),
+    (True, False, None, False),
     (True, True, True, False),
-    (False, True, False, False),
+    (True, True, False, False),
+    (False, True, None, False),
 ]
 
 
@@ -538,14 +539,15 @@ def test_a_report_is_held_for_a_deliverable_of_a_run_stage_nothing_measured(
         ws.ledger.append(ProvenanceEvent(
             tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
             outputs=[ArtifactRef.from_path(ws.root / "production.xtc", "trajectory", ws.root)]))
-    if measured:
+    if measured is not None:
         m = Measurement.of(Observable(property="rmsd", over="production"), deliverable="rmsd",
                            quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})])
-        ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=digest,
-                                         measured=m.measured(), result=m))
+        ws.ledger.append(ProvenanceEvent(
+            tool="observable_measure", mandate=digest, ok=measured,
+            params={"deliverable": "rmsd"}, **({"measured": m.measured(), "result": m}
+                                               if measured else {})))
     found, _ = study_report_gate(ws_ctx, StudyReportRequest())
-    assert [(f.id, f.needs) for f in found] == (
-        [("DELIVERABLE_UNMEASURED", ["claims"])] if held else [])
+    assert [f.id for f in found] == (["DELIVERABLE_UNMEASURED"] if held else [])
 
 
 def test_the_reports_record_states_its_claims(ws_ctx):

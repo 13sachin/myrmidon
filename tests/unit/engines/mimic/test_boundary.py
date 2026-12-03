@@ -133,36 +133,30 @@ def test_population_boundary_remainder_names_only_the_affected_copy(covalent_reg
     assert state.leftovers[0].charge == pytest.approx(-.0301)
 
 
-@pytest.mark.parametrize("fault,code,needs", [
-    ("unparsable", "QM_POTENTIAL_TABLE_INVALID", ["pp_info"]),
-    ("missing path", "QM_POTENTIAL_TABLE_INVALID", ["pp_info"]),
-    ("inline text", "QM_POTENTIAL_TABLE_INVALID", ["pp_info"]),
-    ("no carbon boundary potential", "QM_POTENTIAL_TABLE_INVALID", ["pp_info"]),
-    ("bad cut pair", "QM_BOUNDARY_UNVERIFIED", ["qm_region.boundaries"]),
-])
+TABLE, CUT = ("QM_POTENTIAL_TABLE_INVALID", ["pp_info"]), (
+    "QM_BOUNDARY_UNVERIFIED", ["qm_region.boundaries"])
+# (what raises, over the request, its graph and a directory holding a five-column table;
+# the refusal's code and the input it names)
+FAULTS = {
+    "unparsable": (lambda r, g, d: parse_pp_info(d / "table.dat"), TABLE),
+    "missing path": (lambda r, g, d: parse_pp_info(d / "absent.dat"), TABLE),
+    "inline text": (lambda r, g, d: parse_pp_info(
+        Path("C C_MT_BLYP C_CAP KLEINMAN-BYLANDER P -\nH H_MT_BLYP")), TABLE),
+    "no carbon boundary potential": (lambda r, g, d: validate_boundary(
+        r, g, {k: v for k, v in POTENTIALS.items() if k != "C.pp_bound_name"}), TABLE),
+    "bad cut pair": (lambda r, g, d: validate_boundary(resolved(r, replace(
+        r.resolution, boundaries=(ResolvedBoundary(5, 4),))), g, POTENTIALS), CUT),
+}
+
+
+@pytest.mark.parametrize("raises,named", FAULTS.values(), ids=list(FAULTS))
 def test_a_table_fault_and_a_cut_fault_name_different_inputs(
-        covalent_region, tmp_path, fault, code, needs):
-    request, graph = covalent_region
-    table = tmp_path / "table.dat"
-    table.write_text("C C_MT_BLYP only five columns\n")
-    potentials = POTENTIALS
-    if fault == "bad cut pair":
-        request = resolved(request, replace(request.resolution,
-                                            boundaries=(ResolvedBoundary(5, 4),)))
-    try:
-        if fault == "unparsable":
-            parse_pp_info(table)
-        elif fault == "missing path":
-            parse_pp_info(tmp_path / "absent.dat")
-        elif fault == "inline text":
-            parse_pp_info(Path("C C_MT_BLYP C_CAP KLEINMAN-BYLANDER P -\nH H_MT_BLYP"))
-        else:
-            if fault == "no carbon boundary potential":
-                potentials = {k: v for k, v in POTENTIALS.items() if k != "C.pp_bound_name"}
-            validate_boundary(request, graph, potentials)
-    except ValueError as exc:
-        refusal = refusal_for(exc)
-    assert (refusal.id, refusal.needs) == (code, needs)
+        covalent_region, tmp_path, raises, named):
+    (tmp_path / "table.dat").write_text("C C_MT_BLYP only five columns\n")
+    with pytest.raises(ValueError) as caught:
+        raises(*covalent_region, tmp_path)
+    refusal = refusal_for(caught.value)
+    assert (refusal.id, refusal.needs) == named
 
 
 @pytest.mark.parametrize("section,code", [

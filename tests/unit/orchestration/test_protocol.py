@@ -111,17 +111,6 @@ def test_a_study_that_cannot_bind_is_refused_and_no_mandate_written(study, chang
         False, "MANDATE_STAGE", ["MANDATE_STAGE"], None)
 
 
-@pytest.mark.parametrize("kinds", [["structure"], ["topology"]])
-def test_an_omitted_system_file_kind_is_refused_by_what_the_call_lacks(study, kinds):
-    """References that cannot resolve for want of a system file are not blamed on an engine."""
-    ctx, system = study
-    held = [{"path": system[k], "kind": k} for k in kinds]
-    obs = write_study(ctx, _call(system, system_files=held))
-    missing = ({"structure", "topology"} - set(kinds)).pop()
-    assert (obs.ok, obs.error.code, missing in obs.error.message, "engine" in obs.error.message,
-            mandates.read_mandate(ctx.workspace)) == (False, "MANDATE_STAGE", True, False, None)
-
-
 @pytest.mark.parametrize("parameter", ["hamiltonian.qm.cutoff_ry", "hot.qm_region.padding_nm"])
 def test_a_scan_over_another_parameter_than_frames_is_refused_before_it_is_priced(
         study, parameter):

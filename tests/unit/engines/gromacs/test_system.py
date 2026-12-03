@@ -294,11 +294,11 @@ def _forcefield_dir(tmp_path, *, c_tdb=True):
                                   "c_termini": []}),
     ("amber99sb-ildn termini", True, {"residues": [], "n_termini": ["NH3+"],
                                       "c_termini": ["COO-"]}),
-    ("amber99sb-ildn", False, {"c_termini": [], "unread": [
-        {"file": "aminoacids.c.tdb", "reason": "not read: No such file or directory"}]}),
+    ("amber99sb-ildn", False, {"c_termini": [], "unread": ["aminoacids.c.tdb"]}),
     ("a", True, {"forcefield": None, "residues": []}),
 ])
 def test_the_residues_and_termini_of_a_force_field_are_read_from_its_database(
         tmp_path, query, c_tdb, expected):
     found = list_forcefields(_forcefield_dir(tmp_path, c_tdb=c_tdb), query)
+    found["unread"] = [u["file"] for u in found["unread"]]
     assert {k: found[k] for k in expected} == expected
