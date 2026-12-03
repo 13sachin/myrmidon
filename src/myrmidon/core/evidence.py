@@ -36,7 +36,8 @@ class Reference(BaseModel):
         "method, protocol or template, optionally naming its parameter")
     ref: str = Field(description="the event id, the study path, or the citation as stated; "
         "for knowledge: method:<id>@v<version>, protocol:<id>@v<version>, or "
-        "template:<id>@v<version>, optionally followed by #<parameter> from that loaded item")
+        "template:<id>@v<version> (or inputset:<id>@v<version>), optionally followed by "
+        "#<parameter> from that loaded item")
     claim: str = Field(description="what this supports, one sentence")
 
 
@@ -255,7 +256,10 @@ def resolves(reference: Reference, workspace: Workspace, *,
     for a reference that is not to the study (a source, the researcher's words), which is
     recorded as cited."""
     if reference.kind == "knowledge":
-        return knowledge_exists(reference.ref) if knowledge_exists is not None else False
+        ref = reference.ref
+        if ref.startswith("inputset:"):  # an input set is read as the template it is
+            ref = "template:" + ref.removeprefix("inputset:")
+        return knowledge_exists(ref) if knowledge_exists is not None else False
     if reference.kind == "event":
         return workspace.ledger.get(reference.ref) is not None
     if reference.kind == "file":
@@ -278,8 +282,8 @@ def unresolved(basis: Basis | None, workspace: Workspace, *,
         id="BASIS_REFERENCE_UNRESOLVED",
         message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
         suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
-                    "template:<id>@v<version>; append #<parameter> only for a parameter "
-                    "of that exact loaded version"
+                    "template:<id>@v<version> (or inputset:<id>@v<version>); append #<parameter> "
+                    "only for a parameter of that exact loaded version"
                     if r.kind == "knowledge" else
                     "cite an event id of this study's ledger or a path of one of its files, "
                     "or give it as kind 'source' when it is outside the study"), needs=["basis"])

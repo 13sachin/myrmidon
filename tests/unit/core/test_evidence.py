@@ -49,6 +49,13 @@ def test_a_knowledge_reference_is_checked_by_the_supplied_resolver(study):
                       knowledge_exists=lambda ref: ref == "method:light@v1#cutoff") == []
 
 
+@pytest.mark.parametrize("ref", ["template:cpmd@v1#cutoff", "inputset:cpmd@v1#cutoff"])
+def test_an_inputset_reference_resolves_as_the_template_it_names(study, ref):
+    reference = Reference(kind="knowledge", ref=ref, claim="the cutoff")
+    assert resolves(reference, study,
+                    knowledge_exists=lambda r: r == "template:cpmd@v1#cutoff") is True
+
+
 def test_a_knowledge_reference_without_a_resolver_is_unresolved(study):
     basis = Basis(says="the method", references=[Reference(
         kind="knowledge", ref="method:light@v1", claim="the method")])

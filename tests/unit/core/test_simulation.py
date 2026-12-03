@@ -214,3 +214,41 @@ def test_a_stage_prepared_stands_while_what_is_simulated_is_unchanged(ws_ctx, pa
     under = protocol_digest(ws)
     write_protocol(ws, SimulationSpec.model_validate({**HELD, part: written}))
     assert (protocol_digest(ws) == under) == stands
+
+
+# (a stage's list value, the lock stated, whether it holds): a mapping is compared by its
+# content, whatever the order of its keys
+LIST_LOCKS = [
+    ([{"core": "C1", "cap": "H1"}], [{"cap": "H1", "core": "C1"}], True),
+    ([{"core": "C1", "cap": "H1"}], [{"core": "C2", "cap": "H1"}], False),
+    ([{"a": {"y": 1, "x": [{"q": 1, "p": 2}]}}], [{"a": {"x": [{"p": 2, "q": 1}], "y": 1}}],
+     True),
+    ([{"target": "protein", "atoms": "heavy"}], ["protein"], True),
+    ([{"target": "protein", "atoms": None}], [{"target": "protein"}], True),
+]
+
+
+@pytest.mark.parametrize("value,constraint,held", LIST_LOCKS)
+def test_a_list_lock_holds_whatever_the_key_order_of_its_mappings(value, constraint, held):
+    from myrmidon.core.simulation import holds
+
+    assert holds(value, constraint) is held
+
+
+# (the lock's constraint, the field it is on, whether it reads as a list)
+LOCK_WORDS = [
+    (["protein"], "restraints", True),
+    ([{"core": "C1", "cap": "H1"}], "qm_region.boundaries", True),
+    (["ligand", "protein"], "qm_region.components", True),
+    (["NVT", "NPT"], "ensemble", False),
+    ([{"core": "C1", "cap": "H1"}], "", True),
+]
+
+
+@pytest.mark.parametrize("constraint,field,listed", LOCK_WORDS)
+def test_a_lock_on_a_list_field_reads_as_that_list_and_a_choice_as_one_of(
+        constraint, field, listed):
+    from myrmidon.core.simulation import constraint_words
+
+    words = constraint_words(constraint, field)
+    assert (words.startswith("["), words.startswith("one of")) == (listed, not listed)

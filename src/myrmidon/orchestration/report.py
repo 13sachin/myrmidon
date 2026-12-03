@@ -818,7 +818,39 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
             id="REPORT_OUTPUT_NOT_IN_STUDY",
             message=f"{params.output!r}: the report is a .md file in the study's own directory",
             suggestion="give a file name such as report.md")], checked
-    return claim_findings(ctx.workspace, params.claims) if params.claims else [], checked
+    held = claim_findings(ctx.workspace, params.claims) if params.claims else []
+    return [*held, *unmeasured_deliverables(ctx.workspace)], checked
+
+
+def unmeasured_deliverables(ws) -> list[Precondition]:
+    """A refusal for each deliverable of the protocol, under an approved mandate, that
+    nothing measured though its stage has a collected run: a report written then would state
+    the study without it. A deliverable over a stage never run is left to the report's own
+    account of what the study did not reach."""
+    from myrmidon.core.mandate import approvals
+    from myrmidon.core.stage_run import StageRun, StageRunError
+
+    signed = approvals(ws)
+    spec = read_protocol(ws)
+    if not signed or spec is None:
+        return []
+    view = LedgerView.read(ws)
+    digests = {a.digest for a in signed}
+    since = min((a.timestamp for a in signed if a.timestamp), default=None)
+    out = []
+    for name, d in spec.observables.items():
+        try:
+            ran = bool(d.over) and StageRun.of(ws, d.over).status == "collected"
+        except StageRunError:
+            ran = False
+        if ran and deliverable_measurement(name, d, view.events, digests, since) is None:
+            out.append(Precondition(
+                id="DELIVERABLE_UNMEASURED", needs=["claims"],
+                message=f"deliverable {name!r} is over stage {d.over}, which ran, and nothing "
+                "measured it under the approved mandate",
+                suggestion=f"measure deliverable {name!r} with "
+                f"observable_measure(deliverable={name!r}) before writing the report"))
+    return out
 
 
 def claim_rows(claims: list[ClaimVerdict]) -> list[str]:

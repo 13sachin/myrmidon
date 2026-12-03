@@ -141,7 +141,8 @@ class ProtocolWriteParams(ProtocolStatement):
         "method (e.g. blyp_mt) is a preset filling only what is left unset; coupling "
         "{scheme, multipole_order, cutoff_bohr}")
     stages: list[StageIn] | None = Field(
-        default=None, description="what physically happens, stage by stage, in "
+        default=None, description="the whole stage list, replacing the one written (name "
+        "every stage to keep): what physically happens, stage by stage, in "
         "order: {name, kind: energy_minimization|molecular_dynamics|"
         "single_point_calculation, regime: mm|qmmm|qm, starts_from: <stage "
         "it continues, default the one before>, ensemble: "
@@ -172,9 +173,12 @@ class MandateWriteParams(MandateStatement):
     locks: list[mandates.LockRule] | None = Field(
         default=None, description="what the researcher decided in this "
         "conversation that the protocol must keep: their words in `said`, and in `locks` "
-        "the protocol fields it fixes by path: {\"production.duration_ps\": 1000, "
+        "the protocol fields it fixes by path, <stage|*>.<field> of a stage (the "
+        "hamiltonian is top-level in the protocol, not a stage field): "
+        "{\"production.duration_ps\": 1000, "
         "\"nvt.restraints\": [protein, ligand], \"*.temperature_k\": 300}; a value, a list "
-        "(one of) or {min, max}. `keys` on `target` locks a booking tool's parameter, the "
+        "(one of; a list field's whole value) or {min, max}. `keys` on `target` locks a "
+        "booking tool's parameter, the "
         "backend's, or an engine key of a stage's files. A choice the system files, the "
         "ceiling or the approval already hold is recorded with decision_record instead")
     system_files: list[SystemFileIn | str] = Field(

@@ -634,11 +634,22 @@ def holds(value, constraint) -> bool:
     return value == constraint
 
 
+def _canonical(item):
+    """An item with every mapping's keys in order and its unset values left out, so two
+    spellings of one thing compare equal."""
+    if isinstance(item, dict):
+        return {k: _canonical(v) for k, v in sorted(item.items()) if v is not None}
+    if isinstance(item, list):
+        return [_canonical(v) for v in item]
+    return item
+
+
 def _item(item, among: list | None = None) -> str:
-    """A list item as a lock compares it: a restraint by its target, and by its atoms when
-    the lock states them (``[protein]`` holds a stage restraining protein's heavy atoms)."""
-    if isinstance(item, dict) and "target" in item:
-        return json.dumps({k: v for k, v in item.items() if v is not None}, sort_keys=True)
+    """A list item as a lock compares it: a mapping by its canonical form, a restraint by its
+    target, and by its atoms when the lock states them (``[protein]`` holds a stage
+    restraining protein's heavy atoms)."""
+    if isinstance(item, dict):
+        return json.dumps(_canonical(item), sort_keys=True)
     if among is not None and any(isinstance(v, dict) and "target" in v for v in among):
         found = next((v for v in among if isinstance(v, dict) and v.get("target") == item),
                      None)
@@ -743,8 +754,13 @@ def pin_selection(ws, selection: ResolvedSelection) -> Pin:
                                   "charge": selection.charge})
 
 
-def constraint_words(value: Any) -> str:
-    """A lock's constraint as the researcher reads it: ``between 1 and 2``, ``one of a, b``."""
+#: the stage fields whose value is a list: a lock on one states the list, not a choice
+LISTED = ("restraints", "qm_region.boundaries", "qm_region.components")
+
+
+def constraint_words(value: Any, field: str = "") -> str:
+    """A lock's constraint as the researcher reads it: ``between 1 and 2``, ``one of a, b``
+    for a scalar field's choices, ``[a, b]`` for the list a list field (``field``) holds."""
     if isinstance(value, dict) and set(value) <= {"min", "max"}:
         lo, hi = value.get("min"), value.get("max")
         return (f"between {lo} and {hi}" if lo is not None and hi is not None
@@ -752,7 +768,10 @@ def constraint_words(value: Any) -> str:
     if value == []:
         return "none"
     if isinstance(value, list):
-        return "one of " + ", ".join(str(v) for v in value)
+        listed = field in LISTED or any(isinstance(v, dict) for v in value)
+        words = ", ".join(json.dumps(_canonical(v)) if isinstance(v, dict) else str(v)
+                          for v in value)
+        return f"[{words}]" if listed else "one of " + words
     return str(value)
 
 

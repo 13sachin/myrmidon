@@ -405,9 +405,16 @@ def _bind(ctx: ToolContext, spec: simulation.SimulationSpec) -> tuple[list[str],
     refs = references(spec)
     spec.system.manifest, spec.system.resolved = None, {}
     if made is None:
-        return ([f"{', '.join(selection_key(r) for r in refs)}: "
-                 "no engine here publishes a manifest of the system's "
-                 "files to resolve them against"] if refs else []), None
+        if not refs:
+            return [], None
+        named = ", ".join(selection_key(r) for r in refs)
+        lacking = [k for k in ("structure", "topology") if k not in files]
+        if lacking:  # the call's own files, not an engine, keep the references unresolved
+            return [f"{named}: system_files holds no {' or '.join(lacking)} file the study "
+                    f"has, so there is nothing to resolve them against (needs: system_files "
+                    f"of kind structure and topology)"], None
+        return [f"{named}: no engine here publishes a manifest of the system's "
+                "files to resolve them against"], None
     spec.system.manifest = simulation.pin_manifest(ws, made)
     problems = []
     for ref in refs:

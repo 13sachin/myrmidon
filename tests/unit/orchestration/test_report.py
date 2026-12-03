@@ -502,6 +502,52 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
         (code, "block", ["claims"], reason) for code, reason in refused]
 
 
+# (an approved mandate, a collected run of the stage, a measurement of the deliverable,
+# whether the report is held)
+UNMEASURED = [
+    (True, True, False, True),
+    (True, False, False, False),
+    (True, True, True, False),
+    (False, True, False, False),
+]
+
+
+@pytest.mark.parametrize("approved,ran,measured,held", UNMEASURED)
+def test_a_report_is_held_for_a_deliverable_of_a_run_stage_nothing_measured(
+        ws_ctx, approved, ran, measured, held):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.mandate import APPROVE_EVENT
+    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    ws = ws_ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [{"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "steps": 10}],
+        "observables": {"rmsd": {"property": "rmsd", "over": "production"}}}))
+    digest = "d" * 64
+    if approved:
+        ws.ledger.append(ProvenanceEvent(tool=APPROVE_EVENT, params={"digest": digest},
+                                         mandate=digest))
+    if ran:
+        (ws.root / "production.xtc").write_text("frames")
+        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+                                                     knowledge_refs=["stage:production"]))
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
+            outputs=[ArtifactRef.from_path(ws.root / "production.xtc", "trajectory", ws.root)]))
+    if measured:
+        m = Measurement.of(Observable(property="rmsd", over="production"), deliverable="rmsd",
+                           quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})])
+        ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=digest,
+                                         measured=m.measured(), result=m))
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest())
+    assert [(f.id, f.needs) for f in found] == (
+        [("DELIVERABLE_UNMEASURED", ["claims"])] if held else [])
+
+
 def test_the_reports_record_states_its_claims(ws_ctx):
     _claimed_study(ws_ctx.workspace, 42.0, None)
     claim = {"claim": "the ligand stays bound", "status": "supported",
