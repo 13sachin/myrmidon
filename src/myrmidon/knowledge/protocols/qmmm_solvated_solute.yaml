@@ -6,9 +6,9 @@ aliases:
 - mimic_qmmm_acetone
 title: MiMiC QM/MM of a small solute in water — the MiMiC project's pipeline
 scope: engine
-applicability: 'The reference MiMiC QM/MM sequence: minimise and equilibrate classically, then four
-  coupled stages — anneal, heat, check NVE, produce. Start from it for a small solute treated quantum-mechanically
-  in a classical box. It is a starting point and not a rule: bring an equilibrated box and drop the
+applicability: 'The reference MiMiC QM/MM sequence: minimise and equilibrate classically, then five
+  coupled stages — anneal, check the annealed minimum in NVE, heat, equilibrate at constant temperature,
+  produce. Start from it for a small solute treated quantum-mechanically in a classical box. It is a starting point and not a rule: bring an equilibrated box and drop the
   first two stages, or build a different sequence entirely — that is what experimenting is.'
 given:
 - structure
@@ -36,24 +36,35 @@ stages:
     components:
     - ligand
     multiplicity: 1
+- name: nve_check
+  kind: molecular_dynamics
+  regime: qmmm
+  starts_from: anneal
+  ensemble: NVE
+  steps: 1000
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
 - name: heat
   kind: molecular_dynamics
   regime: qmmm
   ensemble: NVT
   steps: 1500
-  starts_from: anneal
+  starts_from: nve_check
   temperature_k:
     to_k: 300
   qm_region:
     components:
     - ligand
     multiplicity: 1
-- name: nve_check
+- name: equilibrate_qmmm
   kind: molecular_dynamics
   regime: qmmm
   starts_from: heat
-  ensemble: NVE
-  steps: 1000
+  ensemble: NVT
+  steps: 1500
+  temperature_k: 300
   qm_region:
     components:
     - ligand
@@ -61,7 +72,7 @@ stages:
 - name: production
   kind: molecular_dynamics
   regime: qmmm
-  starts_from: heat
+  starts_from: equilibrate_qmmm
   ensemble: NVT
   steps: 1000
   temperature_k: 300
@@ -77,19 +88,26 @@ stage_basis:
     rationale: The tutorial input specifies 200 ps of classical equilibration.
     source: 0
   anneal:
-    rationale: The tutorial anneals the coupled coordinates for 300 steps.
+    rationale: MiMiC with CPMD has no coupled geometry optimizer, so the coupled coordinates are
+      annealed on the Born-Oppenheimer QM/MM surface, velocities damped each step, for the
+      300 steps of the tutorial.
     source: 1
   nve_check:
-    rationale: 1000 steps inspect energy conservation of the thermalized state at the target
-      temperature; the check branches off heat as production does.
+    rationale: 1000 steps without a thermostat from the annealed state test whether it reached
+      a relaxed minimum (a low, steady temperature with the conserved energy held) or kept
+      unrelaxed forces that turn potential into kinetic energy, before any heating.
     source: 1
   heat:
-    rationale: The tutorial input starts with 1500 heating steps; its temperature plot required a
-      longer run, so this length does not establish equilibration.
+    rationale: The tutorial input heats over 1500 steps; a ramp with one thermostat over every
+      atom warms the many MM atoms while the few QM atoms lag well below the target.
     source: 1
+  equilibrate_qmmm:
+    rationale: 1500 steps at a constant 300 K with one thermostat chain on the QM atoms and
+      one on the MM atoms bring the QM subsystem from where the ramp left it to the target
+      before production; this length does not establish equilibration.
   production:
-    rationale: The tutorial input lists 1000 steps, while its prose describes 10000; the protocol
-      follows the input, without asserting statistical convergence.
+    rationale: The tutorial input lists 1000 steps, while its prose describes
+      10000; the protocol follows the input, without asserting statistical convergence.
     source: 1
     validated_on: A 10-atom light-element solute in a water box of about 1500 atoms.
 deliverables:
@@ -106,6 +124,11 @@ deliverables:
 - name: heating_mm_temperature
   property: mm_temperature
   over: heat
+  statistics:
+  - final
+- name: equilibration_qm_temperature
+  property: qm_temperature
+  over: equilibrate_qmmm
   statistics:
   - final
 - name: production_qm_temperature
@@ -154,8 +177,13 @@ validated_by:
 notes: 'Distilled from the eight stages of the MiMiC project''s acetone-in-water tutorial: the sequence
   is knowledge, one study''s instance of it is not. It starts from a solvated box (the skills build
   one: its cell, its solute-to-box clearance and its solvent are the build''s), minimises and equilibrates
-  it classically, then runs four coupled stages: anneal, heat, an NVE check of energy conservation on the thermalized state,
-  produce. Which atoms are quantum is each coupled stage''s qm_region and the researcher''s; every
+  it classically, then runs five coupled stages. MiMiC with CPMD has no coupled geometry optimizer, so anneal
+  quenches the coupled coordinates by damping their velocities; nve_check, run from it without a
+  thermostat, shows whether that reached a relaxed minimum (a low, steady temperature, the conserved
+  energy held) before heating. The heating ramp has one thermostat over every atom, which warms the
+  MM bath while the few QM atoms lag; equilibrate_qmmm holds 300 K with one thermostat chain on the
+  QM atoms and one on the MM atoms until the QM subsystem reaches it, and production continues from
+  there. Which atoms are quantum is each coupled stage''s qm_region and the researcher''s; every
   value a stage''s files hold is compiled from its physical terms, its template and the methods the
   hamiltonian names.'
-version: 13
+version: 14

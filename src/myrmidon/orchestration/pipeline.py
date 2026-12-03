@@ -53,7 +53,8 @@ def _inspected(ctx: ToolContext, stage: str, submission: str) -> bool:
     return False
 
 
-def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
+def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
+                own: StageRunRequest | None = None
                 ) -> tuple[str, Observation | None, str | None]:
     """One stage taken from where it stands, as the study's position states it: (its line,
     the result that stops the walk, the job still running when the wait ended).
@@ -65,7 +66,11 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
     mandate, stops the walk, for the model to say whether it runs again. Any other stage
     is prepared, unless it is for this mandate, and submitted through its own calls, each
     held at the gate. A run is inspected once, whoever collected it, and the stage's
-    deliverables not yet measured are measured."""
+    deliverables not yet measured are measured.
+
+    ``own`` is the call of one stage that states its run (a continuation, a walltime): with
+    no job of the stage in flight it is submitted as stated, whatever run the stage holds,
+    and what it measured before is measured again over the run it leaves."""
     name = stage.name
     at = next(s for s in position(ctx.workspace).stages if s.name == name)
     run = at.present
@@ -78,7 +83,9 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
             "neither waits on it nor submits beside it",
             f"job_status job_id={flying.job_id} to collect it, or job_cancel; then make "
             "this call again"), None
-    if run is not None and at.prior_mandate:
+    stated = own is not None and flying is None
+    current = current and not stated
+    if run is not None and at.prior_mandate and not stated:
         return f"{name}: ran under an earlier mandate", _stop(
             "STAGE_RAN_UNDER_EARLIER_MANDATE", f"stage {name}'s run was made under an earlier "
             "revision of the mandate: the walk does not run it again by itself",
@@ -92,11 +99,12 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence
             "with continue_run where it left a restart"), None
     job_id, submission = (run.job_id, run.submission) if current else (None, None)
     if not current:
-        if at.preparation.state != "prepared":
+        if at.preparation.state != "prepared" and not (stated and own.continue_run):
             prepared = prepare_stage(ctx, StagePrepareRequest(stage=name), rules=rules)
             if _stopping(prepared):
                 return f"{name}: stopped at its preparation", prepared, None
-        submitted = submit_stage(ctx, StageRunRequest(stage=name), rules=rules)
+        submitted = submit_stage(ctx, own if stated else StageRunRequest(stage=name),
+                                 rules=rules)
         if _stopping(submitted):
             return f"{name}: stopped at its submission", submitted, None
         job_id, submission = submitted.job_id, submitted.provenance_id
@@ -166,6 +174,11 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
     deadline = time.monotonic() + seconds
     again = ("A run that lands within minutes: make this call again. A longer one: say the "
              "job and end the turn; the same call, made later, goes on from there.")
+    # one stage whose call states its run is that run, submitted as stated and waited on
+    own = (params.model_copy(update={"wait_seconds": None})
+           if params.through is None and params.stated() else None)
+    if own is not None:
+        again = "job_status with this job_id waits on it and collects it."
     lines: list[str] = []
     for stage in spec.stages[first:last + 1]:
         if lines and seconds and time.monotonic() >= deadline:
@@ -173,7 +186,7 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
                 ok=True, record=False, walked=lines, next_stage=stage.name,
                 summary="\n".join([*lines, f"this call's {seconds} s are used before "
                                    f"{stage.name}: make this call again to go on"]))
-        line, stopped, running = _walk_stage(ctx, spec, stage, deadline, rules)
+        line, stopped, running = _walk_stage(ctx, spec, stage, deadline, rules, own)
         lines.append(line)
         if stopped is not None:
             return Observation(

@@ -920,6 +920,21 @@ def test_a_render_on_a_potential_the_library_cannot_read_is_refused_with_its_fil
     assert all(ws_ctx.workspace.resolve(a.path).is_file() for a in result.artifacts)
 
 
+def test_a_coupled_stage_rendered_by_name_alone_thermostats_its_qm_atoms_apart(ws_ctx):
+    """A constant-temperature coupled stage rendered with no structure named counts the
+    system's atoms from the protocol's structure, so its QM atoms keep a chain of their own."""
+    from tests.conftest import coupled_study
+
+    from myrmidon.execution.prepare import InputSetRequest, apply_inputset
+
+    coupled_study(ws_ctx, [{"name": "equilibrate", "kind": "molecular_dynamics",
+                            "regime": "qmmm", "ensemble": "NVT", "temperature_k": 300,
+                            "steps": 10, "qm_region": REGION}])
+    resolved = apply_inputset(ws_ctx, InputSetRequest(stage="equilibrate",
+                                                      output="render/equilibrate.inp"))
+    assert (resolved.ok, "&CPMD/NOSE IONS LOCAL" in resolved.values) == (True, True)
+
+
 # (the researcher's locks, what stops the preparation): what an engine says stops a stage's
 # render refuses its preparation by that code, here a charge acetone's atoms do not carry,
 # until the researcher locks it

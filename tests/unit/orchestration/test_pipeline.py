@@ -147,6 +147,31 @@ def test_a_walk_takes_each_stage_from_where_it_stands(two_stages, monkeypatch, b
         code, calls)
 
 
+def _timed_out(ctx, monkeypatch):
+    with monkeypatch.context() as held:
+        held.setattr(ctx.backend, "outcomes", lambda spec: TimedOut(0.5))
+        _walk(ctx, "nvt", "nvt")
+
+
+# (what the study holds first, what the call of one stage states beside its wait, the
+# stage_run calls on the ledger as (stage, that parameter)): one stage waited on is
+# submitted as its call states it, a run it already holds notwithstanding
+STATED = [(None, {"walltime_min": 7}, [("nvt", 7)]),
+          (_timed_out, {"continue_run": True}, [("nvt", False), ("nvt", True)])]
+
+
+@pytest.mark.parametrize("before, states, runs", STATED, ids=["walltime", "continuation"])
+def test_one_stage_waited_on_is_submitted_as_its_call_states(two_stages, monkeypatch, before,
+                                                             states, runs):
+    if before:
+        before(two_stages, monkeypatch)
+    _walk(two_stages, "nvt", wait_seconds=1, **states)
+    (name,) = states
+    assert [(ev.params["stage"], ev.params.get(name)) for ev in
+            two_stages.workspace.ledger.events()
+            if ev.tool == "stage_run" and ev.kind == "call"] == runs
+
+
 # (a step's result, whether it is a judgment point): a failure; a finding that stops a
 # call; one that is the researcher's; a fact
 STEPS = [({"ok": False, "summary": "s"}, True),

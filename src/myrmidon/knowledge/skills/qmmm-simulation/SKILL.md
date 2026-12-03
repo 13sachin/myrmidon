@@ -3,8 +3,8 @@ name: qmmm-simulation
 description: >-
   Turn a QM/MM question into a study and check it before any coupled core-hour: the quantum
   region and its boundary, the functional and pseudopotentials, charge, multiplicity and
-  vacuum from the partition, then wavefunction optimisation, an NVE check, heating and
-  coupled production, or another QM stage. Use for a solvated solute, a ligand or reaction
+  vacuum from the partition, then wavefunction optimisation, an NVE check, heating, coupled
+  equilibration and production, or another QM stage. Use for a solvated solute, a ligand or reaction
   intermediate in a protein, a prepared covalent region, a metal or open-shell centre, a
   polyanion or QM solvent, frames sampled for coupled runs, or to ask whether a QM/MM input
   is right. Not for the classical box (classical-md), analysis of runs held
@@ -69,11 +69,11 @@ convergence elsewhere.
    Then its findings, and `file_read` of `cpmd.inp`.
 5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
    completion and wavefunction convergence.
-6. Judge heating before walking on (the walk does not): `qm_temperature` and
-   `mm_temperature` both at target, then the NVE drift on that thermalized state. A
-   clash-free system already equilibrated at target heats from it, not from an annealed
-   bath. Once a coupled stage measures s/step, an unlocked length is `protocol_write` under
-   the approval; a locked one a revision.
+6. No coupled geometry optimizer: the NVE stage after `anneal` shows whether it reached a
+   minimum (low, steady T; energy conserved). A global ramp leaves QM atoms cold;
+   `equilibrate_qmmm` (`NOSE IONS LOCAL`) brings `qm_temperature` to target: judge it before
+   production. Once a coupled stage measures s/step, an unlocked length is `protocol_write`
+   under the approval; a locked one a revision.
 
 Stop when:
 

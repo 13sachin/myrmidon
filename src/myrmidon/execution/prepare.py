@@ -328,7 +328,7 @@ def _resolve_stage(ctx: ToolContext, params, rules: Sequence):
         return given or system_file(ctx, spec, kind)
 
     reading = read_facts(ctx, system("topology", params.topology), system("index", params.index),
-                         params.structure,
+                         system("structure", params.structure),
                          stage=stage, stages=[s.name for s in spec.stages])
     facts = reading.value
     facts |= _starting_facts(ctx, spec, stage)

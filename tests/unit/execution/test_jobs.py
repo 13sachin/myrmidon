@@ -216,6 +216,27 @@ def test_a_stage_run_is_refused_before_it_books(request, ws_ctx, study, stage, c
     assert code in {f.id for f in run_findings(ws_ctx, params)}
 
 
+# (what the call states; whether it is a call at all): one stage waited on keeps its own
+# run's parameters; a walk through several sizes each stage itself
+@pytest.mark.parametrize("call, accepted", [
+    ({"continue_run": True, "extend_ps": 2.0, "wait_seconds": 60}, True),
+    ({"walltime_min": 30, "wait_seconds": 60}, True),
+    ({"through": "prod", "wait_seconds": 60}, True),
+    ({"through": "prod", "continue_run": True}, False),
+    ({"through": "prod", "walltime_min": 30, "wait_seconds": 60}, False),
+])
+def test_a_walk_through_stages_takes_no_one_stages_parameters(call, accepted):
+    from pydantic import ValidationError
+
+    from myrmidon.execution.jobs import StageRunRequest
+
+    try:
+        made = StageRunRequest(stage="nvt", **call) is not None
+    except ValidationError:
+        made = False
+    assert made == accepted
+
+
 def _prepared_nvt(ctx, structure):
     from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 

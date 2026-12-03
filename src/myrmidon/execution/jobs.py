@@ -90,12 +90,20 @@ class StageRunRequest(BaseModel):
 
     @model_validator(mode="after")
     def _one_stage_or_a_walk(self) -> StageRunRequest:
-        own = sorted(self.model_fields_set - {"stage", "through", "wait_seconds"})
-        if self.walks() and any(getattr(self, name) != type(self).model_fields[name].default
-                                and getattr(self, name) not in ([], {}) for name in own):
+        """A walk through several stages sizes each itself; one stage waited on is still
+        that stage's run, as its call states it."""
+        own = self.stated()
+        if self.through is not None and own:
             raise ValueError(f"{', '.join(own)} is of one stage's run, and a walk sizes each "
-                             "stage itself: leave out through and wait_seconds")
+                             "stage itself: leave out through")
         return self
+
+    def stated(self) -> list[str]:
+        """The parameters of one stage's run the call sets off their defaults."""
+        return [name for name in sorted(self.model_fields_set
+                                        - {"stage", "through", "wait_seconds"})
+                if getattr(self, name) != type(self).model_fields[name].default
+                and getattr(self, name) not in ([], {})]
 
     def walks(self) -> bool:
         """Whether the call walks stages (``through``, or a wait on its one stage) in place

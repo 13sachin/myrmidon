@@ -7,7 +7,8 @@ scope: engine
 applicability: A starting sequence for a protein-ligand complex in water, with the ligand and explicitly
   selected neighbours treated quantum mechanically. Bring a rectangular classical box. If the equilibrated
   box is not rectangular, system_build rebox_from replaces its solvent; run classical minimisation
-  and re-equilibration on that new system before the coupled stages. Stage lengths are tutorial starting
+  and re-equilibration on that new system before the coupled stages, which anneal, check the annealed
+  minimum in NVE, heat, equilibrate at constant temperature and produce. Stage lengths are starting
   values, not validation for this system class. Choose the QM method and region from their evidence
   and the scientific question.
 given:
@@ -36,24 +37,35 @@ stages:
     components:
     - ligand
     multiplicity: 1
+- name: nve_check
+  kind: molecular_dynamics
+  regime: qmmm
+  starts_from: anneal
+  ensemble: NVE
+  steps: 1000
+  qm_region:
+    components:
+    - ligand
+    multiplicity: 1
 - name: heat
   kind: molecular_dynamics
   regime: qmmm
   ensemble: NVT
   steps: 1500
-  starts_from: anneal
+  starts_from: nve_check
   temperature_k:
     to_k: 300
   qm_region:
     components:
     - ligand
     multiplicity: 1
-- name: nve_check
+- name: equilibrate_qmmm
   kind: molecular_dynamics
   regime: qmmm
   starts_from: heat
-  ensemble: NVE
-  steps: 1000
+  ensemble: NVT
+  steps: 1500
+  temperature_k: 300
   qm_region:
     components:
     - ligand
@@ -61,7 +73,7 @@ stages:
 - name: production
   kind: molecular_dynamics
   regime: qmmm
-  starts_from: heat
+  starts_from: equilibrate_qmmm
   ensemble: NVT
   steps: 1000
   temperature_k: 300
@@ -79,18 +91,26 @@ stage_basis:
     source: 0
     validated_on: not stated for this system class
   anneal:
-    rationale: 'Adapted starting sequence: The tutorial anneals the coupled coordinates for 300 steps.'
+    rationale: 'Adapted starting sequence: MiMiC with CPMD has no coupled geometry optimizer, so the coupled coordinates are
+      annealed on the Born-Oppenheimer QM/MM surface, velocities damped each step, for the
+      300 steps of the tutorial.'
     source: 1
     validated_on: not stated for this system class
   nve_check:
-    rationale: 'Adapted starting sequence: 1000 steps inspect energy conservation of the thermalized state at the target
-      temperature; the check branches off heat as production does.'
+    rationale: 'Adapted starting sequence: 1000 steps without a thermostat from the annealed state test whether it reached
+      a relaxed minimum (a low, steady temperature with the conserved energy held) or kept
+      unrelaxed forces that turn potential into kinetic energy, before any heating.'
     source: 1
     validated_on: not stated for this system class
   heat:
-    rationale: 'Adapted starting sequence: The tutorial input starts with 1500 heating steps; its
-      temperature plot required a longer run, so this length does not establish equilibration.'
+    rationale: 'Adapted starting sequence: The tutorial input heats over 1500 steps; a ramp with one thermostat over every
+      atom warms the many MM atoms while the few QM atoms lag well below the target.'
     source: 1
+    validated_on: not stated for this system class
+  equilibrate_qmmm:
+    rationale: 'Adapted starting sequence: 1500 steps at a constant 300 K with one thermostat chain on the QM atoms and
+      one on the MM atoms bring the QM subsystem from where the ramp left it to the target
+      before production; this length does not establish equilibration.'
     validated_on: not stated for this system class
   production:
     rationale: 'Adapted starting sequence: The tutorial input lists 1000 steps, while its prose describes
@@ -111,6 +131,11 @@ deliverables:
 - name: heating_mm_temperature
   property: mm_temperature
   over: heat
+  statistics:
+  - final
+- name: equilibration_qm_temperature
+  property: qm_temperature
+  over: equilibrate_qmmm
   statistics:
   - final
 - name: production_qm_temperature
@@ -212,7 +237,12 @@ validated_by:
 - src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
 notes: Classical preparation and any solvent replacement precede this sequence. The annealing, NVE
-  diagnostic, heating and production stages are adapted from the project tutorial. The framework
+  diagnostic, heating and production stages are adapted from the project tutorial. MiMiC with CPMD has
+  no coupled geometry optimizer, so anneal quenches the coupled coordinates and nve_check, run from it
+  without a thermostat, shows whether they reached a relaxed minimum before heating. The heating ramp
+  has one thermostat over every atom and leaves the few QM atoms colder than the MM bath;
+  equilibrate_qmmm, not from the tutorial, holds 300 K with one thermostat chain on the QM atoms and
+  one on the MM atoms until the QM subsystem reaches it. The framework
   paper supports biomolecular application, not transfer of the tutorial convergence evidence. Use
   energy drift and temperature measurements to assess each run; select production length for the
   requested observable. Region boundaries and unresolved electronic states require explicit evidence.
@@ -226,4 +256,4 @@ notes: Classical preparation and any solvent replacement precede this sequence. 
   ligand-protein distance tracks no particular interaction; name the atom pairs the question is about,
   since a changing nearest partner can hide behind a steady minimum. Read their statistics with the
   uncertainty source cited last.
-version: 3
+version: 4

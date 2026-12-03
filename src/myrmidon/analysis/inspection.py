@@ -317,15 +317,34 @@ def _target_k(stage: Stage) -> float | None:
 def subsystem_findings(spec, name: str, obs: Observation) -> list[Finding]:
     """What a finished coupled MD stage's subsystem temperatures say of its readiness: an NVT
     stage whose QM atoms did not reach its target (a next stage would start them cold), an
-    NVE check run from nuclei far colder than the temperature the study runs at."""
+    NVE check run from nuclei far colder than the temperature the study runs at.
+
+    A ramp handing to a constant-temperature coupled NVT stage that other coupled stages
+    continue is not held to its target: its one thermostat over every atom warms the many MM
+    atoms while the few QM atoms lag, which that stage's thermostat local to the QM subsystem
+    closes, and so that stage is held to it. An NVE check after an energy minimization tests
+    the quenched structure (whether it sits at a minimum, its energy conserved at low
+    temperature), not 300 K integration."""
     stage = spec.stage(name) if spec is not None else None
     facts = obs.model_extra or {}
     if (stage is None or stage.regime != "qmmm" or stage.kind != "molecular_dynamics"
             or not facts.get("finished_normally") or facts.get("t_qm_tail_mean") is None):
         return []
+
+    def after(of: Stage) -> list[Stage]:
+        return [s for s in spec.stages if s.name != of.name
+                and (b := spec.starts_from(s)) is not None and b.name == of.name]
+
+    def equilibrates(s: Stage) -> bool:
+        return (s.regime != "mm" and s.ensemble == "NVT"
+                and isinstance(s.temperature_k, int | float)
+                and any(c.regime != "mm" for c in after(s)))
+
     found: list[Finding] = []
     target, tail = _target_k(stage), facts["t_qm_tail_mean"]
-    if stage.ensemble == "NVT" and target is not None:
+    handed = (isinstance(stage.temperature_k, Ramp) and (nxt := after(stage))
+              and all(equilibrates(s) for s in nxt))
+    if stage.ensemble == "NVT" and target is not None and not handed:
         n = facts.get("qm_atoms")
         sd = target * math.sqrt(2 / max(3, 3 * n - 3)) if n else 50.0
         if abs(tail - target) > max(50.0, 3.0 * sd):
@@ -337,12 +356,15 @@ def subsystem_findings(spec, name: str, obs: Observation) -> list[Finding]:
                 means="the QM subsystem has not reached the thermostat's target, so a stage "
                 "that continues from it starts cold or hot and its sampling is not that "
                 "of the target temperature",
-                suggestion="extend or re-run the coupled equilibration until T(QM) holds "
-                "its target before production",
+                suggestion="equilibrate in a constant-temperature coupled NVT stage whose "
+                "thermostat is local to the QM subsystem until T(QM) holds its target before "
+                "production, rather than extending a ramp over every atom",
                 details={"target_k": target, "t_qm_tail_mean": tail, "qm_atoms": n}))
     hot = [t for other in spec.stages if other.name != name and other.regime != "mm"
            and (t := _target_k(other)) is not None and t >= 200.0]
-    if stage.ensemble == "NVE" and hot and facts.get("t_qm_mean") is not None:
+    begins = spec.starts_from(stage)
+    if (stage.ensemble == "NVE" and hot and facts.get("t_qm_mean") is not None
+            and (begins is None or begins.kind != "energy_minimization")):
         reference = max(hot)
         if facts["t_qm_mean"] < 0.5 * reference:
             found.append(Theirs(

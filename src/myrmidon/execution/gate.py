@@ -170,9 +170,11 @@ def protocol_facts(ctx: ToolContext, spec: SimulationSpec) -> Reading[dict]:
 
 def partition_files(ctx: ToolContext, stage, stages: Collection[str] = ()
                     ) -> dict[str, Path]:
-    """The files a coupled ``stage``'s QM-region partition wrote, by kind: its own, else the
-    latest made for none of the protocol's ``stages``, never another stage's (whose region
-    may differ).
+    """The files a coupled ``stage``'s QM-region partition wrote, by kind: its own, else those
+    of the coupled stage it continues with the same region (which shares that stage's
+    partition, as the protocol's ``starts_from`` chain runs back to the one partitioned),
+    else the latest made for none of the protocol's ``stages``; never another stage's whose
+    region differs.
     What its run input counts first (its QM atoms) is a fact of that stage, not of the
     system; a stage that states no region (a seed) has none."""
     from myrmidon.core.lineage import latest_outputs
@@ -182,7 +184,18 @@ def partition_files(ctx: ToolContext, stage, stages: Collection[str] = ()
     if (stage is None or stage.regime == "mm" or stage.qm_region is None
             or partitioner is None):
         return {}
-    wrote = latest_outputs(ctx.workspace, partitioner.tool, stage.name, stages)
+    ws = ctx.workspace
+    made = {ev.params.get("stage") for ev in ws.ledger.events()
+            if ev.tool == partitioner.tool and ev.ok and ev.kind == "call" and ev.outputs}
+    spec, owner, seen = read_protocol(ws), stage, {stage.name}
+    while spec is not None and owner.name not in made:
+        begins = spec.starts_from(owner.name)
+        if (begins is None or begins.name in seen or begins.regime == "mm"
+                or begins.qm_region != stage.qm_region):
+            break
+        owner = begins
+        seen.add(owner.name)
+    wrote = latest_outputs(ws, partitioner.tool, owner.name, stages)
     return {k: path for k in partitioner.kinds if k in wrote
             for path in [ctx.workspace.resolve(wrote[k])] if path.is_file()}
 
