@@ -11,6 +11,9 @@
  *   verb;
  * - the look before each user turn: where the study stands, as model context, and the
  *   study's one-line state in the footer;
+ * - the evidence a compaction would lose: the findings and shortened results still open,
+ *   said once as a message of the session after each compaction, never rewritten into the
+ *   messages of a turn (the provider's prompt cache holds them as they were sent);
  * - the views: /status, /plan, /inbox, /approve, /answer; and /tokens, the person's raise of
  *   the session's token ceiling at the relay;
  * - the provider: every endpoint in endpoints.toml, registered at load at the session's
@@ -23,7 +26,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, readFileSync, mkdirSync, writeFileSync, linkSync, unlinkSync, realpathSync } from "node:fs";
 import { createConnection } from "node:net";
-import { join, relative, isAbsolute } from "node:path";
+import { basename, join, relative, isAbsolute } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 
 const SERVER = "myrmidon";
@@ -248,7 +251,8 @@ function stableJson(value: unknown): string {
 }
 
 /** Record a capture as `<study>/observations/<prefix>-<uuid>.json`. Through the session's relay,
- *  which writes it outside the sandbox (the studies root is read-only inside), else here. */
+ *  which writes it outside the sandbox (the studies root is read-only inside), else here. Its
+ *  path is relative to the study, where the study's file tools read it. */
 async function writeObservation(study: string, prefix: string, payload: unknown): Promise<EvidenceReference> {
   const text = JSON.stringify(payload, null, 2);
   const relay = relayView();
@@ -257,7 +261,8 @@ async function writeObservation(study: string, prefix: string, payload: unknown)
       headers: { "Content-Type": "application/json", Authorization: `Bearer ${relay.token}` },
       body: JSON.stringify({ study, kind: prefix, text }) });
     if (!answer.ok) throw new Error(`the relay refused the observation (${answer.status}): ${await answer.text()}`);
-    return await answer.json() as EvidenceReference;
+    const written = await answer.json() as EvidenceReference;
+    return { ...written, path: join("observations", basename(written.path)) };
   }
   const directory = join(study, "observations");
   mkdirSync(directory, { recursive: true });
@@ -273,7 +278,7 @@ async function writeObservation(study: string, prefix: string, payload: unknown)
     try { if (existsSync(temporary)) unlinkSync(temporary); }
     catch (error) { console.warn(`Model delivery capture cleanup failed: ${String(error)}`); }
   }
-  return { path, sha256: createHash("sha256").update(text).digest("hex") };
+  return { path: relative(study, path), sha256: createHash("sha256").update(text).digest("hex") };
 }
 
 function observation(value: unknown, depth = 0): ModelObservation | undefined {
@@ -307,6 +312,8 @@ export default function (pi: ExtensionAPI) {
   // messages is one delivery, written once
   let lastDelivery: { study: string; digest: string } | undefined;
   let lastCompaction: { reason: string; willRetry: boolean } | undefined;
+  // a compaction whose retained evidence the session has not yet been told
+  let compactionPending = false;
   // a ready mandate the researcher has yet to be asked about, once the model's turn ends;
   // and whether the approval dialog is open now, so /approve does not open a second
   let approvalDue = false;
@@ -352,11 +359,39 @@ export default function (pi: ExtensionAPI) {
     pi.sendMessage({ customType: `${SERVER}.${command[0]}`, content: text, display: true });
   };
 
+  // -- the evidence a compaction left out of the model's view: said once after it, as a
+  // message of the session, so every turn's request keeps the messages it was sent before
+  const deliverRetained = async () => {
+    if (!compactionPending || !activeStudy) return;
+    compactionPending = false;
+    const references = [...(retained.get(activeStudy)?.values() ?? [])];
+    if (!references.length) return;
+    const ids = [...new Set(references.flatMap((entry) => entry.finding_ids))];
+    let location: string;
+    try {
+      const signature = stableJson(references);
+      let index = indexes.get(activeStudy);
+      if (index?.signature !== signature) {
+        index = { signature, reference: await writeObservation(activeStudy, 'retained-pi', { references }) };
+        indexes.set(activeStudy, index);
+      }
+      location = `Full references: ${JSON.stringify(index.reference)}`;
+    } catch (error) {
+      console.warn(`Evidence reference index failed: ${String(error)}`);
+      location = `Index unavailable; original observations remain in "observations"`;
+    }
+    const text = `Evidence retained as historical/unresolved: ${references.length} observation references, ` +
+      `${ids.length} finding IDs. ${ids.slice(0, 8).map((id) => id.slice(0, 100)).join(', ')}\n` + location;
+    pi.sendMessage({ customType: `${SERVER}.retained`, content: text, display: false },
+      { triggerTurn: false });
+  };
+
   // -- the session: the footer at start, reconciliation at each user turn boundary
   pi.on("session_start", async (_event, ctx) => {
     snapshot = undefined;
     activeStudy = undefined;
     lastCompaction = undefined;
+    compactionPending = false;
     retained.clear();
     indexes.clear();
     lastDelivery = undefined;
@@ -389,12 +424,13 @@ export default function (pi: ExtensionAPI) {
     if (out.status === 0 && detail && workspace && !text.includes("STATUS_UPDATE_FAILED")) {
       const path = join(workspace, "STATUS.md");
       if (snapshot?.path === path && snapshot.detail === detail && existsSync(path)) {
-        text = text.replace(detail, `study_position: unchanged; full evidence: ${JSON.stringify(path)}`);
+        text = text.replace(detail, `study_position: unchanged; full evidence: ${JSON.stringify(relative(workspace, path))}`);
       }
       snapshot = { path, detail };
     } else {
       snapshot = undefined;
     }
+    await deliverRetained();
     return {
       message: {
         customType: `${SERVER}.study`,
@@ -429,30 +465,8 @@ export default function (pi: ExtensionAPI) {
   pi.on('session_compact', async (event) => {
     lastCompaction = { reason: event.reason, willRetry: event.willRetry };
     snapshot = undefined;
-  });
-
-  pi.on('context', async (event) => {
-    if (!activeStudy) return undefined;
-    const references = [...(retained.get(activeStudy)?.values() ?? [])];
-    if (!references.length) return undefined;
-    const ids = [...new Set(references.flatMap((entry) => entry.finding_ids))];
-    let location: string;
-    try {
-      const signature = stableJson(references);
-      let index = indexes.get(activeStudy);
-      if (index?.signature !== signature) {
-        index = { signature, reference: await writeObservation(activeStudy, 'retained-pi', { references }) };
-        indexes.set(activeStudy, index);
-      }
-      location = `Full references: ${JSON.stringify(index.reference)}`;
-    } catch (error) {
-      console.warn(`Evidence reference index failed: ${String(error)}`);
-      location = `Index unavailable; original observations remain in ${JSON.stringify(join(activeStudy, 'observations'))}`;
-    }
-    const text = `Evidence retained as historical/unresolved: ${references.length} observation references, ` +
-      `${ids.length} finding IDs. ${ids.slice(0, 8).map((id) => id.slice(0, 100)).join(', ')}\n` + location;
-    return { messages: [...event.messages, { role: 'user' as const,
-      content: [{ type: 'text' as const, text }], timestamp: Date.now() }] };
+    compactionPending = true;
+    await deliverRetained();
   });
 
   // -- the approval a ready mandate opens once the model has told the researcher the plan and

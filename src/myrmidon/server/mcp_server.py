@@ -11,15 +11,11 @@ callers and the native agent loop.
 from __future__ import annotations
 
 import contextlib
-import functools
 import inspect
 import json
-import operator
 import os
 import socket
 import threading
-import types
-import typing
 import uuid
 from pathlib import Path
 from typing import Annotated, Any
@@ -70,39 +66,6 @@ def build_context(config: MyrmidonConfig | None = None) -> ToolContext:
         protocols=ProtocolStore.with_layers(config.knowledge_layers),
         env_script=env_status.as_dict(),
     )
-
-
-def _items_widened(annotation):
-    """A type whose list items and mapping values that are typed objects also admit the
-    string holding one, as ``lenient`` reads it."""
-    from pydantic import BaseModel
-
-    def held(item):
-        return (item | str if isinstance(item, type) and issubclass(item, BaseModel)
-                else _items_widened(item))
-
-    origin, args = typing.get_origin(annotation), typing.get_args(annotation)
-    if origin in (typing.Union, types.UnionType):
-        return functools.reduce(operator.or_, map(_items_widened, args))
-    if origin is list and args:
-        return list[held(args[0])]
-    if origin is dict and len(args) == 2:
-        return dict[args[0], held(args[1])]
-    return annotation
-
-
-def _lenient_type(annotation, metadata=()):
-    """A field's type, its constraints on it, widened by the string spellings ``lenient``
-    reads: the constraints stay on the type they were written for."""
-    from myrmidon.core.tool import takes_list, takes_none, takes_object
-
-    widened = _items_widened(annotation)
-    own = Annotated[(widened, *metadata)] if metadata else widened
-    if takes_list(annotation) or takes_object(annotation) or (
-            takes_none(annotation) and annotation is not str
-            and str not in typing.get_args(annotation)):
-        return own | str
-    return own
 
 
 class Session:
@@ -216,10 +179,8 @@ def _make_handler(spec: ToolSpec):
     for name, field in model.model_fields.items():
         default = (inspect.Parameter.empty if field.is_required()
                    else field.get_default(call_default_factory=True))
-        # the field's constraints travel in its metadata; its default is the parameter's.
-        # The schema also admits the string spellings the registry reads as meant
-        # (core/tool.py `lenient`), so a client's own check does not refuse them first
-        annotation = Annotated[(_lenient_type(field.annotation, field.metadata),
+        # the field's constraints travel in its metadata; its default is the parameter's
+        annotation = Annotated[(field.annotation, *field.metadata,
                                 Field(description=field.description))]
         parameters.append(inspect.Parameter(
             name, inspect.Parameter.KEYWORD_ONLY, default=default, annotation=annotation))

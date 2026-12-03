@@ -417,56 +417,31 @@ def test_a_parameter_spelled_as_a_string_is_read_as_meant(given, read):
     assert lenient(Params, given) == read
 
 
-def test_a_build_given_its_defaults_out_loud_reaches_the_step(ws_ctx):
-    """A client stating system_build's word defaults passes validation on both ways in; the
-    call stops only at the structure it names."""
-    import asyncio
-
-    from myrmidon.server.mcp_server import build_server
-
-    args = {"structure": "missing.pdb", "forcefield": "amber99sb-ildn", "solvate": False,
-            "neutralize": False, "box_type": "dodecahedron", "distance_nm": 1.0,
-            "disulfides": "as_found", "merge_chains": "no"}
-    sent = asyncio.run(build_server(ctx=ws_ctx).call_tool("system_build", dict(args)))
-    assert json.loads(sent.content[0].text)["error"]["code"] == "FAILED"
-    assert REGISTRY.call("system_build", ws_ctx, dict(args)).error.code == "FAILED"
-
-
-@pytest.mark.parametrize("tool,args", [
-    ("mandate_write", {"question": "q", "questions": '["How long, in ps?"]'}),
-    ("mandate_write", {"question": "q", "questions": "How long would you like it?"}),
-    ("stage_run", {"stage": "x", "walltime_min": "None"}),
-    # nested lists written as one word or as nothing
-    ("protocol_write", {"stages": [
-        {"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
-         "steps": 10, "restraints": "protein ligand"},
-        {"name": "qmmm", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
-         "steps": 10,
-         "qm_region": {"components": "ligand"}, "restraints": ["protein"]}]}),
-    # a revision states only what changes; make_ndx's own end written out
-    ("mandate_write", {"revise": True, "reason": "a bigger ceiling", "ceiling_core_h": 96}),
-    ("gmx_make_ndx", {"structure": "x.gro", "commands": ["q"]}),
-    # objects, and objects inside a list, written as the JSON text holding them
-    ("decision_record", {"category": "protocol", "subject": "nst", "choice": "nst=20",
-                         "reason": "step multiple", "basis": '{"says": "manual section 4"}'}),
-    ("stage_prepare", {"stage": "nvt", "overrides": '{"nstxout-compressed": "500"}'}),
-    ("protocol_write", {"stages": ['{"name": "em", "kind": "energy_minimization"}']}),
+@pytest.mark.parametrize("field,published", [
+    ("stage", {"$ref": "#/$defs/_Stated"}),
+    ("stages", {"type": "array", "items": {"$ref": "#/$defs/_Stated"}}),
+    ("basis", {"anyOf": [{"$ref": "#/$defs/_Stated"}, {"type": "string"}]}),
+    ("questions", {"type": "array", "items": {"type": "string"}, "maxItems": 3}),
 ])
-def test_the_published_schema_admits_the_spellings_the_registry_reads(tool, args):
-    """A client checks a call against the schema before the server sees it: the string
-    spellings pass it, and the field's own constraints stay on its own type."""
+def test_the_published_schema_is_the_fields_own_type(field, published):
+    """A tool's published schema is each field's own type and constraints: an object or a
+    list of objects admits no string spelling the field's type does not name."""
     from mcp.server.mcpserver.utilities.func_metadata import func_metadata
+    from pydantic import Field
 
-    import myrmidon.tools
-    from myrmidon.core.tool import REGISTRY
     from myrmidon.server.mcp_server import _make_handler
 
-    myrmidon.tools.register_all()
-    model = func_metadata(_make_handler(REGISTRY.get(tool))).arg_model
-    model.model_validate(args)
-    if tool == "mandate_write":
-        array = model.model_json_schema()["properties"]["questions"]["anyOf"][0]
-        assert array["maxItems"] == 3
+    class Params(BaseModel):
+        stage: _Stated
+        stages: list[_Stated] = []
+        basis: _Stated | str = ""
+        questions: list[str] = Field(default=[], max_length=3)
+
+    spec = ToolSpec(name="t", description="t", params_model=Params)
+    schema = func_metadata(_make_handler(spec)).arg_model.model_json_schema()
+    got = {k: v for k, v in schema["properties"][field].items()
+           if k not in ("title", "description", "default")}
+    assert got == published
 
 
 class _Staged(BaseModel):

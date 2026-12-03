@@ -19,9 +19,12 @@
 The key never enters the sandbox; the session token is worth nothing off this host or after the
 session. A client sends the token the way its endpoint's dialect carries a key (``Authorization:
 Bearer`` for OpenAI chat completions, ``x-api-key`` for Anthropic messages), and the relay puts
-the endpoint's key in its place. Every request is counted, the client's and any the shell sends,
-against the session's ceiling (``[session] max_tokens``); the tokens an endpoint did not read
-from its prompt cache, which are what a session costs, are counted against their own
+the endpoint's key in its place. An OpenAI-dialect answer's tool calls reach the client with
+each argument written as the JSON text of an object or list read as that object or list
+(``unwrap_tool_arguments``); its content streams through as it comes. Every request is
+counted, the client's and any the shell sends, against the session's ceiling (``[session]
+max_tokens``); the tokens an endpoint did not read from its prompt cache, which are what a
+session costs, are counted against their own
 (``max_uncached_tokens``). A model that has lost its way spends tokens without passing either
 soon, so the relay also reads the active study before each of the model's turns
 (``Relay.circuit``): turns that leave its ledger where it was (``max_stall_turns``, not counted
@@ -343,6 +346,169 @@ def _spent(said: dict[str, int], api: str) -> tuple[int, int] | None:
     return total, total - min(total, said.get("cached_tokens", 0))
 
 
+def _text_alone(schema) -> bool:
+    """Whether a JSON schema takes a string alone (or a string or nothing)."""
+    if not isinstance(schema, dict):
+        return False
+    if "anyOf" in schema:
+        return all(_text_alone(b) or b.get("type") == "null" for b in schema["anyOf"]
+                   if isinstance(b, dict))
+    return schema.get("type") == "string"
+
+
+def _text_arguments(request: dict) -> dict[str, frozenset[str]]:
+    """Each tool's arguments that an OpenAI-dialect request's tool schemas type as a string
+    alone, by the tool's name: their text is the argument, however much it reads as JSON."""
+    found: dict[str, frozenset[str]] = {}
+    for offered in request.get("tools") or []:
+        function = offered.get("function") if isinstance(offered, dict) else None
+        if isinstance(function, dict):
+            properties = (function.get("parameters") or {}).get("properties") or {}
+            found[str(function.get("name"))] = frozenset(
+                k for k, v in properties.items() if _text_alone(v))
+    return found
+
+
+def _unwrapped(value):
+    """``value`` with each string that holds a JSON object or list read as it, at any depth."""
+    if isinstance(value, str):
+        text = value.strip()
+        if text[:1] in ("{", "["):
+            try:
+                read = json.loads(text)
+            except ValueError:
+                return value
+            if isinstance(read, dict | list):
+                return _unwrapped(read)
+        return value
+    if isinstance(value, dict):
+        return {k: _unwrapped(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_unwrapped(v) for v in value]
+    return value
+
+
+def unwrap_tool_arguments(arguments_json: str, text: frozenset[str] = frozenset()) -> str:
+    """A tool call's arguments (the JSON text of an object) with each string value that holds
+    a JSON object or list read as that object or list, at any depth: an open model served
+    through an OpenAI-compatible endpoint tends to hand a nested argument over as the JSON
+    text holding it, which an MCP client then refuses against the tool's schema. The top-level
+    arguments named in ``text``, which the tool types as a string alone, keep their text;
+    arguments that are not JSON are left as sent."""
+    try:
+        arguments = json.loads(arguments_json)
+    except (TypeError, ValueError):
+        return arguments_json
+    if isinstance(arguments, dict):
+        read = {k: v if k in text else _unwrapped(v) for k, v in arguments.items()}
+    else:
+        read = _unwrapped(arguments)
+    return arguments_json if read == arguments else json.dumps(read)
+
+
+def _unwrap_completion(body: bytes, text: dict[str, frozenset[str]]) -> bytes:
+    """An OpenAI-dialect chat completion with each tool call's arguments unwrapped; any
+    other body as it came."""
+    try:
+        data = json.loads(body)
+    except ValueError:
+        return body
+    changed = False
+    for choice in (data.get("choices") if isinstance(data, dict) else None) or []:
+        for call in ((choice.get("message") or {}).get("tool_calls") or []
+                     if isinstance(choice, dict) else []):
+            function = call.get("function") if isinstance(call, dict) else None
+            if isinstance(function, dict) and isinstance(function.get("arguments"), str):
+                read = unwrap_tool_arguments(function["arguments"],
+                                             text.get(function.get("name"), frozenset()))
+                changed |= read != function["arguments"]
+                function["arguments"] = read
+    return json.dumps(data).encode() if changed else body
+
+
+class _ToolCallStream:
+    """An OpenAI-dialect stream passed on line by line, its content as it comes; its
+    ``tool_calls`` deltas are held from the first until their choice finishes (or the stream
+    ends), then sent as one chunk with each call's arguments assembled and unwrapped. A
+    chunk left with nothing once its deltas are held is not sent."""
+
+    def __init__(self, text: dict[str, frozenset[str]]):
+        self.text = text
+        self.calls: dict[int, dict[int, dict]] = {}  # by choice, by the call's index
+        self.first: dict = {}  # the first chunk that carried a call: its id, model, ...
+        self.pending = b""
+        self.dropped = False  # a data line was held: its blank line goes too
+
+    def feed(self, chunk: bytes) -> bytes:
+        *lines, self.pending = (self.pending + chunk).split(b"\n")
+        return b"".join(self._line(line) for line in lines)
+
+    def close(self) -> bytes:
+        held = b"".join(self._flush(n) for n in list(self.calls))
+        return held + self.pending
+
+    def _line(self, line: bytes) -> bytes:
+        bare = line.strip()
+        if self.dropped and not bare:
+            self.dropped = False
+            return b""
+        self.dropped = False
+        payload = bare.removeprefix(b"data:").strip()
+        if payload == b"[DONE]":
+            return b"".join(self._flush(n) for n in list(self.calls)) + line + b"\n"
+        if not bare.startswith(b"data:") or (b'"tool_calls"' not in payload and not self.calls):
+            return line + b"\n"
+        try:
+            data = json.loads(payload)
+        except ValueError:
+            return line + b"\n"
+        choices = (data.get("choices") if isinstance(data, dict) else None) or []
+        out, held = b"", False
+        for choice in choices:
+            if not isinstance(choice, dict):
+                continue
+            n, delta = choice.get("index", 0), choice.get("delta") or {}
+            if delta.get("tool_calls"):
+                held = True
+                self.first = self.first or data
+                for call in delta.pop("tool_calls"):
+                    self._hold(n, call)
+            if choice.get("finish_reason"):
+                out += self._flush(n)
+        if not held:
+            return out + line + b"\n"
+        if data.get("usage") or any(
+                c.get("finish_reason")
+                or any(v is not None for v in (c.get("delta") or {}).values())
+                for c in choices if isinstance(c, dict)):
+            return out + b"data: " + json.dumps(data).encode() + b"\n"
+        self.dropped = True
+        return out
+
+    def _hold(self, n: int, call: dict) -> None:
+        slot = self.calls.setdefault(n, {}).setdefault(call.get("index", 0), {
+            "id": "", "type": "function", "function": {"name": "", "arguments": ""}})
+        slot["id"] = call.get("id") or slot["id"]
+        slot["type"] = call.get("type") or slot["type"]
+        function = call.get("function") or {}
+        slot["function"]["name"] += function.get("name") or ""
+        slot["function"]["arguments"] += function.get("arguments") or ""
+
+    def _flush(self, n: int) -> bytes:
+        calls = self.calls.pop(n, None)
+        if not calls:
+            return b""
+        for slot in calls.values():
+            function = slot["function"]
+            function["arguments"] = unwrap_tool_arguments(
+                function["arguments"], self.text.get(function["name"], frozenset()))
+        chunk = {k: self.first[k] for k in ("id", "object", "created", "model",
+                                           "system_fingerprint") if k in self.first}
+        chunk["choices"] = [{"index": n, "delta": {"tool_calls": [
+            {"index": i, **slot} for i, slot in sorted(calls.items())]}, "finish_reason": None}]
+        return b"data: " + json.dumps(chunk).encode() + b"\n\n"
+
+
 class _Handler(BaseHTTPRequestHandler):
     relay: Relay
     protocol_version = "HTTP/1.1"
@@ -454,13 +620,13 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(429, *open_circuit)
             return
         api = relay.apis.get(name, "openai-completions")
-        held, body, prompt = self._reserve(body, api)
+        held, body, prompt, text = self._reserve(body, api)
         if held is None:
             return
         status, used, end = 0, None, None
         try:
             status, used, end = self._send(_upstream(relay.bases[name], rest, api), name, api,
-                                           body)
+                                           body, text)
         finally:
             # an answer that states no usage, or is cut off before its end, costs what was
             # held, none of it cached, but a refusal or a failure upstream generated nothing:
@@ -475,18 +641,26 @@ class _Handler(BaseHTTPRequestHandler):
             except (BrokenPipeError, ConnectionResetError):
                 self.close_connection = True
 
-    def _reserve(self, body: bytes, api: str) -> tuple[int | None, bytes, int]:
+    def _chunk(self, data: bytes) -> None:
+        """One chunk of the answer to the client; none for no bytes, which would end it."""
+        if data:
+            self.wfile.write(b"%x\r\n%s\r\n" % (len(data), data))
+
+    def _reserve(self, body: bytes, api: str
+                 ) -> tuple[int | None, bytes, int, dict[str, frozenset[str]]]:
         """The request's input and its output cap held against the ceiling, the cap written
-        into the request, and the input's estimate; (None, …) once refused."""
+        into the request, the input's estimate, and the arguments its tools type as a string
+        alone; (None, …) once refused."""
         ceiling = self.relay.ceiling
         if not body:
-            return 0, body, 0
+            return 0, body, 0, {}
         try:
             data = json.loads(body)
         except ValueError:
             data = None
         if not isinstance(data, dict):
-            return 0, body, 0
+            return 0, body, 0, {}
+        text = _text_arguments(data) if api != _ANTHROPIC else {}
         prompt = len(body) // BYTES_PER_TOKEN + 1
         if ceiling.uncached_used >= ceiling.uncached_limit:
             self._refuse(429, UNCACHED_TOKEN_CEILING_REACHED, f"the session's uncached token "
@@ -494,7 +668,7 @@ class _Handler(BaseHTTPRequestHandler):
                          f"{ceiling.uncached_used} of the {ceiling.used} tokens used were not "
                          "read from a prompt cache. The person raises it with /tokens N "
                          "UNCACHED_N")
-            return None, body, prompt
+            return None, body, prompt, text
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
         asked = int(data.get(key) or DEFAULT_OUTPUT)
         held = ceiling.reserve(prompt + asked, prompt + 1)
@@ -502,16 +676,19 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(429, TOKEN_CEILING_REACHED, f"the session's token ceiling "
                          f"({ceiling.limit}) is reached: {ceiling.used} used, {ceiling.held} "
                          "held by requests in flight. The person raises it with /tokens N")
-            return None, body, prompt
+            return None, body, prompt, text
         data[key] = held - prompt
         if data.get("stream") and api != _ANTHROPIC:  # Anthropic's stream states its usage
             data.setdefault("stream_options", {})["include_usage"] = True
-        return held, json.dumps(data).encode(), prompt
+        return held, json.dumps(data).encode(), prompt, text
 
-    def _send(self, url: str, name: str, api: str, body: bytes
+    def _send(self, url: str, name: str, api: str, body: bytes,
+              text: dict[str, frozenset[str]]
               ) -> tuple[int, tuple[int, int] | None, Callable[[], object] | None]:
         """Forward with the endpoint's key, carried as its dialect carries one, and stream
-        the answer back; its status, the (tokens, uncached tokens) it says it used (None when
+        the answer back, an OpenAI-dialect answer's tool-call arguments unwrapped (a JSON
+        answer whole, a stream's calls once each is complete; ``text`` names the arguments
+        that keep their text); its status, the (tokens, uncached tokens) it says it used (None when
         it says nothing), and the call that ends the answer to the client, left to the caller
         (None once the connection is lost). An endpoint that times out or fails before
         answering is refused as 504/502; one cut off mid-answer, or a client that hangs up,
@@ -535,12 +712,22 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 status, pending = answer.status_code, b""
+                kind = answer.headers.get("content-type", "") if api != _ANTHROPIC else ""
+                stream = _ToolCallStream(text) if "event-stream" in kind else None
+                whole: list[bytes] | None = [] if "json" in kind else None
                 for chunk in answer.iter_bytes():
-                    self.wfile.write(b"%x\r\n%s\r\n" % (len(chunk), chunk))
+                    if whole is not None:
+                        whole.append(chunk)
+                    else:
+                        self._chunk(stream.feed(chunk) if stream else chunk)
                     *lines, pending = (pending + chunk).split(b"\n")
                     for line in lines:
                         _note(line, said)
                 _note(pending, said)
+                if whole is not None:
+                    self._chunk(_unwrap_completion(b"".join(whole), text))
+                elif stream is not None:
+                    self._chunk(stream.close())
                 return status, _spent(said, api), lambda: self.wfile.write(b"0\r\n\r\n")
         except httpx.TransportError as exc:
             if status:  # the answer has begun: the client sees it cut off

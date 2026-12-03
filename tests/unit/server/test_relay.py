@@ -34,6 +34,7 @@ from myrmidon.server.relay import (
     UPSTREAM_TIMEOUT,
     Ceiling,
     Relay,
+    unwrap_tool_arguments,
 )
 
 TOKEN, PERSON, KEY = "session-token", "person-secret", "the-endpoint-key"
@@ -307,6 +308,112 @@ def test_an_answer_is_counted_once_with_its_cached_input_apart(
     assert json.loads((tmp_path / "usage.json").read_text()) == {
         "tokens": spent[0], "uncached_tokens": spent[1], "cached_tokens": spent[0] - spent[1],
         "limit": 100_000, "uncached_limit": 50_000}
+
+
+# (a tool call's arguments, the arguments its tool types as a string alone): what reaches the
+# client. A string holding a JSON object or list is read as it, at any depth; anything else
+# stays as sent
+ARGUMENTS = [
+    ('{"stages": "[{\\"name\\": \\"em\\"}]"}', (), '{"stages": [{"name": "em"}]}'),
+    ('{"basis": " {\\"says\\": \\"s\\", \\"references\\": \\"[]\\"} "}', (),
+     '{"basis": {"says": "s", "references": []}}'),
+    ('{"stages": ["{\\"name\\": \\"em\\"}", "nvt"]}', (), '{"stages": [{"name": "em"}, "nvt"]}'),
+    ('{"content": "{\\"a\\": 1}"}', ("content",), '{"content": "{\\"a\\": 1}"}'),
+    ('{"q": "{not json", "n": "42", "s": "plain"}', (),
+     '{"q": "{not json", "n": "42", "s": "plain"}'),
+    ('{"q":"plain"}', (), '{"q":"plain"}'),
+    ("{not json", (), "{not json"),
+]
+
+
+@pytest.mark.parametrize("given,text,read", ARGUMENTS)
+def test_a_tool_calls_nested_json_text_is_read_as_the_object_it_holds(given, text, read):
+    assert unwrap_tool_arguments(given, frozenset(text)) == read
+
+
+TOOLS = [{"type": "function", "function": {"name": "file_write", "parameters": {"properties": {
+    "content": {"type": "string"}, "stages": {"type": "array"}}}}}]
+SENT = '{"stages": "[{\\"name\\": \\"em\\"}]", "content": "{\\"a\\": 1}"}'
+CALLED = {"stages": [{"name": "em"}], "content": '{"a": 1}'}
+USAGE = {"total_tokens": 700}
+
+
+def _delta(n: int, **delta) -> dict:
+    return {"id": "c", "model": "m", "choices": [{"index": n, "delta": delta,
+                                                  "finish_reason": None}]}
+
+
+def _call(arguments: str, **head) -> dict:
+    return {"index": 0, **head, "function": {"arguments": arguments, **(
+        {"name": "file_write"} if head else {})}}
+
+
+STREAM = _events(_delta(0, role="assistant", content="Hi")).split(b"\n\n", 1)[0] + b"\n\n"
+# (the answer's content type and its parts, None where the endpoint waits for the client to
+# have read the content so far): each call's arguments and the content the client reads; the
+# usage is counted either way
+TOOL_ANSWERS = [
+    ("application/json", [json.dumps({"choices": [{"index": 0, "message": {
+        "role": "assistant", "content": "Hi", "tool_calls": [{"id": "t", "type": "function",
+        "function": {"name": "file_write", "arguments": SENT}}]}}], "usage": USAGE}).encode()],
+     [CALLED], "Hi"),
+    ("text/event-stream", [
+        STREAM, None,
+        _events(_delta(0, tool_calls=[_call(SENT[:17], id="t", type="function")]))[:-30],
+        _events(_delta(0, tool_calls=[_call(SENT[:17], id="t", type="function")]))[-30:],
+        _events(_delta(0, tool_calls=[_call(SENT[17:])]),
+                {"id": "c", "choices": [{"index": 0, "delta": {}, "finish_reason": "tool_calls"}]},
+                {"id": "c", "choices": [], "usage": USAGE}) + b"data: [DONE]\n\n"],
+     [CALLED], "Hi"),
+    ("text/event-stream", [STREAM, None, _events(
+        _delta(0, tool_calls=[_call(SENT, id="t", type="function")]),
+        {"id": "c", "choices": [], "usage": USAGE}) + b"data: [DONE]\n\n"],
+     [CALLED], "Hi"),
+]
+
+
+def _read(content_type: str, body: bytes) -> tuple[list[dict], str]:
+    """What a client reads of an answer: each tool call's arguments, and the content."""
+    if content_type == "application/json":
+        (message,) = [c["message"] for c in json.loads(body)["choices"]]
+        return ([json.loads(t["function"]["arguments"]) for t in message["tool_calls"]],
+                message["content"])
+    calls: dict[int, str] = {}
+    content = ""
+    for line in body.decode().split("\n"):
+        if not line.startswith("data: {"):
+            continue
+        for choice in json.loads(line[6:])["choices"]:
+            content += choice["delta"].get("content") or ""
+            for call in choice["delta"].get("tool_calls") or []:
+                calls[call["index"]] = calls.get(call["index"], "") + call["function"][
+                    "arguments"]
+    return [json.loads(a) for _, a in sorted(calls.items())], content
+
+
+@pytest.mark.parametrize("content_type,parts,called,content", TOOL_ANSWERS)
+def test_a_relayed_tool_calls_arguments_arrive_unwrapped_and_its_content_unheld(
+        relay, content_type, parts, called, content):
+    seen, waited = threading.Event(), []
+
+    def answer():
+        for part in parts:
+            if part is None:
+                waited.append(seen.wait(5))
+            else:
+                yield part
+
+    made, base = relay(lambda request: httpx.Response(
+        200, headers={"content-type": content_type}, content=answer()))
+    received = b""
+    with httpx.stream("POST", base + "/lab/chat/completions", json={**ASK, "tools": TOOLS},
+                      headers={"Authorization": f"Bearer {TOKEN}"}, timeout=20) as answered:
+        for chunk in answered.iter_bytes():
+            received += chunk
+            if b'"Hi"' in received:
+                seen.set()
+    assert (_read(content_type, received), all(waited), made.ceiling.used) == (
+        (called, content), True, USAGE["total_tokens"])
 
 
 CACHED = {"type": "message", "usage": {"input_tokens": 100, "cache_read_input_tokens": 5000,

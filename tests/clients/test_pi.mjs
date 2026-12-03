@@ -46,12 +46,13 @@ async function setup(t) {
   const sessionEntries = [];
   const commands = new Map();
   const providers = new Map();
+  const sent = [];
   const load = () => register({
     on: (name, handler) => hooks.set(name, handler),
     appendEntry: (customType, data) => sessionEntries.push({ type: "custom", customType, data }),
     registerCommand: (name, command) => commands.set(name, command),
     registerProvider: (name, provider) => providers.set(name, provider),
-    sendMessage() {},
+    sendMessage: (message, options) => sent.push({ message, options }),
   });
   load();
   const ctx = { cwd: root, hasUI: false,
@@ -63,7 +64,7 @@ async function setup(t) {
   const captures = () => readdirSync(join(root, "observations"))
     .filter((name) => name.startsWith("delivery-pi-"))
     .map((name) => JSON.parse(readFileSync(join(root, "observations", name), "utf8")));
-  return { root, calls, hooks, ctx, sessionEntries, emit, resume, reload, captures,
+  return { root, calls, hooks, ctx, sessionEntries, sent, emit, resume, reload, captures,
     commands, providers, setState: (value) => { state = value; } };
 }
 
@@ -88,8 +89,14 @@ async function seedEvidence(env) {
   return { evidence, checked };
 }
 
-const context = (env) => env.emit("context", { messages: [] });
-const includesFinding = async (env) => JSON.stringify(await context(env)).includes("UNREAD_ROW");
+/** The retained-evidence message a compaction makes the extension send, if any. */
+async function notice(env, event = { reason: "threshold", willRetry: false }) {
+  const before = env.sent.length;
+  await env.emit("session_compact", event);
+  return env.sent.slice(before).find((item) => item.message.customType === "myrmidon.retained");
+}
+const noticeText = async (env, event) => (await notice(env, event))?.message.content;
+const includesFinding = async (env) => String(await noticeText(env)).includes("UNREAD_ROW");
 
 test("Pi reconciles each user turn, including resume", async (t) => {
   const env = await setup(t);
@@ -114,7 +121,7 @@ test("Pi abbreviates only unchanged available position evidence", async (t) => {
   const repeated = (await env.resume()).message.content;
   assert.ok(!repeated.includes(detail));
   assert.ok(repeated.includes("T4 failed refresh"));
-  assert.ok(repeated.includes(join(env.root, "STATUS.md")));
+  assert.ok(repeated.includes('full evidence: "STATUS.md"'));
   assert.ok(repeated.includes("unchanged"));
   state += "\nfindings:\n  info STATUS_UPDATE_FAILED";
   env.setState(state);
@@ -170,16 +177,17 @@ test("Pi capture follows a created study and refuses an unavailable study", asyn
   assert.equal(existsSync(absent), false);
 });
 
-test("Pi compaction retains hash-checked full references", async (t) => {
+test("Pi compaction retains hash-checked full references, at a path inside the study", async (t) => {
   const env = await setup(t);
   await seedEvidence(env);
-  await env.emit("session_compact", { reason: "threshold", willRetry: false });
-  const retained = await context(env);
-  assert.ok(JSON.stringify(retained.messages).includes("UNREAD_ROW"));
-  assert.ok(JSON.stringify(retained.messages).includes("historical/unresolved"));
-  const reference = JSON.parse(retained.messages.at(-1).content[0].text.split("Full references: ")[1]);
-  const index = JSON.parse(readFileSync(reference.path, "utf8"));
-  assert.equal(createHash("sha256").update(readFileSync(reference.path)).digest("hex"), reference.sha256);
+  const { message, options } = await notice(env);
+  assert.equal(options.triggerTurn, false);
+  assert.ok(message.content.includes("UNREAD_ROW"));
+  const reference = JSON.parse(message.content.split("Full references: ")[1]);
+  assert.match(reference.path, /^observations\/retained-pi-[0-9a-f-]+\.json$/);
+  const index = JSON.parse(readFileSync(join(env.root, reference.path), "utf8"));
+  assert.equal(createHash("sha256").update(readFileSync(join(env.root, reference.path))).digest("hex"),
+    reference.sha256);
   assert.equal(index.references[0].detail.path, "observations/full.json");
   assert.equal(index.references[0].detail.source_event, "ev-read");
 });
@@ -217,12 +225,28 @@ for (const [name, change] of [
   });
 }
 
+test("Pi says retained evidence once per compaction, and never rewrites a turn's messages", async (t) => {
+  const env = await setup(t);
+  await seedEvidence(env);
+  const told = () => env.sent.filter((item) => item.message.customType === "myrmidon.retained").length;
+  await env.emit("session_start");  // a resumed session: its study is known at the next user turn
+  await env.emit("session_compact", { reason: "threshold", willRetry: false });
+  const counts = [told()];
+  for (let turn = 0; turn < 2; turn++) {
+    await env.resume();
+    counts.push(told());
+  }
+  await env.emit("session_compact", { reason: "threshold", willRetry: false });
+  counts.push(told());
+  assert.deepEqual([counts, env.hooks.has("context")], [[0, 1, 1, 2], false]);
+});
+
 test("Pi overflow retry captures retained evidence and compaction metadata", async (t) => {
   const env = await setup(t);
   await seedEvidence(env);
-  await env.emit("session_compact", { reason: "overflow", willRetry: true });
-  const retry = await context(env);
-  await env.emit("before_provider_request", { payload: { messages: retry.messages } });
+  const said = await noticeText(env, { reason: "overflow", willRetry: true });
+  const retry = [{ role: "user", content: [{ type: "text", text: said }] }];
+  await env.emit("before_provider_request", { payload: { messages: retry } });
   assert.ok(env.captures().some((item) => item.compaction?.reason === "overflow" &&
     item.compaction.willRetry && JSON.stringify(item.request_messages).includes("UNREAD_ROW")));
 });
@@ -232,12 +256,12 @@ test("Pi records successful recheck supersession across reload", async (t) => {
   const { checked, evidence } = await seedEvidence(env);
   await env.emit("tool_result", { ...checked, toolCallId: "successful-recheck",
     structuredContent: { ok: true, provenance_id: "ev-recheck", inputs: evidence.inputs } });
-  assert.equal(await context(env), undefined);
+  assert.equal(await notice(env), undefined);
   const supersession = env.sessionEntries.find((entry) => entry.data.remove.length > 0);
   assert.equal(supersession.data.recheck.source_event, "ev-recheck");
   assert.equal(supersession.data.recheck.tool_call_id, "successful-recheck");
   await env.reload();
-  assert.equal(await context(env), undefined);
+  assert.equal(await notice(env), undefined);
   assert.ok(env.sessionEntries.some((entry) => entry.customType === "myrmidon.evidence"));
 });
 
@@ -249,12 +273,11 @@ test("Pi bounds its notice while preserving all references in its index", async 
       inputs: [], findings: [{ id: `UNREAD_${i}` }],
       detail: { ...evidence.detail, path: `observations/detail-${i}.json` } } });
   }
-  await env.emit("session_compact", { reason: "threshold", willRetry: false });
-  const many = (await context(env)).messages.at(-1).content[0].text;
+  const many = await noticeText(env);
   assert.ok(Buffer.byteLength(many, "utf8") < 2048);
   assert.ok(many.includes("41 observation references, 41 finding IDs"));
   const reference = JSON.parse(many.split("Full references: ")[1]);
-  const index = JSON.parse(readFileSync(reference.path, "utf8"));
+  const index = JSON.parse(readFileSync(join(env.root, reference.path), "utf8"));
   assert.equal(index.references.length, 41);
   assert.ok(index.references.some((item) => item.finding_ids.includes("UNREAD_39")));
 });
@@ -283,12 +306,11 @@ test("Pi retains shortened successful evidence without findings after compaction
     omitted_fields: ["data"], source_event: "ev-success" };
   await env.emit("tool_result", { toolName: "mcp__myrmidon__file_read", input: { path: "large.txt" },
     toolCallId: "read-success", isError: false, content: [], structuredContent: { ok: true, detail } });
-  await env.emit("session_compact", { reason: "threshold", willRetry: false });
   await env.reload();
-  const retained = await context(env);
+  const retained = await noticeText(env);
   assert.ok(retained);
-  const reference = JSON.parse(retained.messages.at(-1).content[0].text.split("Full references: ")[1]);
-  const index = JSON.parse(readFileSync(reference.path, "utf8"));
+  const reference = JSON.parse(retained.split("Full references: ")[1]);
+  const index = JSON.parse(readFileSync(join(env.root, reference.path), "utf8"));
   assert.deepEqual(index.references[0].detail, detail);
   const recalled = readFileSync(join(env.root, index.references[0].detail.path), "utf8");
   assert.equal(recalled, full);
@@ -338,7 +360,7 @@ for (const [findings, omitted, retained] of [
     const detail = { path: "observations/run.json", sha256: "d".repeat(64), omitted_fields: omitted };
     await env.emit("tool_result", { toolName: "mcp__myrmidon__stage_run", input: { stage: "em" },
       toolCallId: "run", isError: false, content: [], structuredContent: { ok: true, findings, detail } });
-    assert.equal(Boolean(await context(env)), retained);
+    assert.equal(Boolean(await notice(env)), retained);
   });
 }
 
