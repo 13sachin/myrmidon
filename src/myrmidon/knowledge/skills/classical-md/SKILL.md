@@ -23,7 +23,8 @@ metadata:
 
 - In: a deposit (`fetch_pdb`, a .pdb) or a system built outside. Out: an equilibrated system,
   a production run and measured properties.
-- Start from `catalog_lookup kind=protocol` by `system_class`: `protein_ligand_complex_in_water`
+- Start from the protocol templates `catalog_lookup kind=protocol` gives by `system_class`:
+  `protein_ligand_complex_in_water`
   for a deposited complex, `qmmm_solvated_solute`'s classical stages for a solute headed
   for QM/MM.
 
@@ -74,6 +75,8 @@ mandate_write  question · their words as `locks` (column above) · ceiling
                    unasked; equilibration is read from each series' `progress`, block by block
   ──► extend a finished run: stage_run continue_run=true, not a fresh one
 ```
+
+Steepest-descent minimisation removes steric clashes before thermalisation and often stops with `MINIMISATION_NOT_CONVERGED` above a tight force tolerance; read `final_max_force_kj_mol_nm` on `stage_inspect` to tell normal flat-basin stalling from an unresolved steric clash.
 
 Stop when:
 

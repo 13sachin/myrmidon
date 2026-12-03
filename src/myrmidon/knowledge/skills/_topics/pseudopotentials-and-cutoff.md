@@ -6,8 +6,11 @@ name; a preset such as `blyp_mt` names its elements' files (H, C, N, O).
 
 ## Read the files first
 
-Read candidate files in the engine's `PP_LIBRARY_PATH` (`file_read`, once the researcher lists
-it under `[sandbox] read`).
+Inspect candidate files with `catalog_lookup` (`kind="pseudopotential"`), which reads the
+installed potential library directly and returns each file's element, valence `ZV`,
+`xc_code` and matching functionals, format (`numeric` or `goedecker`) and angular-momentum
+channels; no `[sandbox] read` entry is needed. `file_read` remains an optional fallback for a
+custom potential file placed inside the study directory.
 
 | Header | Holds |
 |---|---|

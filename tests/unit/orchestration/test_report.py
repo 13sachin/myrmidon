@@ -433,14 +433,16 @@ PRODUCTION = {"name": "production", "kind": "molecular_dynamics", "ensemble": "N
 
 
 def _claimed_study(ws, effective_samples: float, finding: str | None,
-                   stages: list[dict] | None = None, on: str = "production"):
+                   stages: list[dict] | None = None, on: str = "production",
+                   clean_inspected: tuple[str, ...] = ()):
     """A study with no mandate whose protocol names three deliverables over its production
     stage: one measured from ``effective_samples`` uncorrelated samples, one never measured
     and one stated as a script's call, which ran; its production run inspected
     with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
     researcher's decision citing that inspection ('accepted'), with a note that holds no
     claim ('note'), or with nothing found; ``stages`` replaces the protocol's one stage and
-    ``on`` names the stage inspected."""
+    ``on`` names the stage inspected and each stage of ``clean_inspected`` is
+    inspected with nothing found."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import Basis, Reference, StudyDecision
     from myrmidon.core.observable import Measurement, Observable, Quantity
@@ -459,6 +461,12 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
                                      result=m))
     ws.ledger.append(ProvenanceEvent(tool="script_run"))
+    for name in clean_inspected:
+        (ws.root / f"{name}.inspect.json").write_text("{}")
+        ws.ledger.append(ProvenanceEvent(
+            tool="stage_inspect", params={"stage": name}, findings=[],
+            outputs=[ArtifactRef.from_path(ws.root / f"{name}.inspect.json", "inspection",
+                                           ws.root)]))
     if finding is None:
         return
     (ws.root / f"{on}.inspect.json").write_text("{}")
@@ -503,37 +511,64 @@ def _stage(name: str, ensemble: str, **more) -> dict:
             "temperature_k": 300, "steps": 10, **more}
 
 
-# (the protocol's stages, the stage inspected, its finding, the findings open over the
-# production stage: (id, severity))
+QM_REGION = {"components": ["ligand"]}
+
+# (the protocol's stages, the stage inspected, its finding, the stages inspected with nothing
+# found, the findings open over the production stage: (stage, id, severity))
 PROVENANCE = [
-    ([_stage("production", "NVT")], "production", "open",
-     [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("production", "NVT")], "production", "open", (),
+     [("production", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
     ([_stage("nvt_equil", "NVT"), _stage("production", "NVE", starts_from="nvt_equil")],
-     "nvt_equil", "open", [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     "nvt_equil", "open", (), [("nvt_equil", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
     ([_stage("nvt_equil", "NVT"), _stage("production", "NVT", starts_from="nvt_equil")],
-     "nvt_equil", "open", [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     "nvt_equil", "open", (), [("nvt_equil", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
     ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
-      _stage("production", "NVE", starts_from="nvt_2")], "nvt_1", "open", []),
+      _stage("production", "NVE", starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",), []),
     ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
-      _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", []),
-    ([_stage("production", "NVE", starts_from="production")], "production", "open",
-     [("QM_SUBSYSTEM_UNTHERMALISED", "info")]),
-    ([_stage("production", "NVT")], "production", "accepted", []),
-    ([_stage("production", "NVT")], "production", "note", []),
+      _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",), []),
+    ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
+      _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", (),
+     [("nvt_1", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("nvt_1", "NVT", regime="qmmm", qm_region=QM_REGION),
+      _stage("nvt_2", "NVT", regime="mm", starts_from="nvt_1"),
+      _stage("production", "NVT", regime="qmmm", qm_region=QM_REGION,
+             starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",),
+     [("nvt_1", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("production", "NVE", starts_from="production")], "production", "open", (),
+     [("production", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+    ([_stage("production", "NVT")], "production", "accepted", (), []),
+    ([_stage("production", "NVT")], "production", "note", (), []),
 ]
 
 
-@pytest.mark.parametrize("stages,on,finding,open_over_production", PROVENANCE)
+@pytest.mark.parametrize("stages,on,finding,clean,open_over_production", PROVENANCE)
 def test_the_findings_open_over_a_stage_are_those_of_its_provenance_to_the_nearest_thermostat(
-        ws_ctx, stages, on, finding, open_over_production):
+        ws_ctx, stages, on, finding, clean, open_over_production):
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration.position import LedgerView
     from myrmidon.orchestration.report import open_findings
 
     ws = ws_ctx.workspace
-    _claimed_study(ws, 42.0, finding, stages, on)
+    _claimed_study(ws, 42.0, finding, stages, on, clean)
     found = open_findings(LedgerView.read(ws), read_protocol(ws), "production")
-    assert [(f.id, f.severity) for f in found] == open_over_production
+    assert [(st, f.id, f.severity) for st, f in found] == open_over_production
+
+
+@pytest.mark.parametrize("stages,on,raised_at", [
+    ([_stage("nvt_equil", "NVT"), _stage("production", "NVE", starts_from="nvt_equil")],
+     "nvt_equil", "nvt_equil"),
+    ([_stage("production", "NVT")], "production", "production"),
+])
+def test_a_claim_refused_for_an_open_finding_names_the_stage_that_raised_it(
+        ws_ctx, stages, on, raised_at):
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    _claimed_study(ws_ctx.workspace, 42.0, "open", stages, on)
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest(
+        claims=[{"claim": "the ligand stays bound", "status": "supported",
+                 "deliverables": ["rmsd"]}]))
+    assert [(f.details["reason"], f.details["stage"]) for f in found] == [
+        ("open_finding", raised_at)]
 
 
 @pytest.mark.parametrize("claim,effective_samples,finding,refused", CLAIMS)

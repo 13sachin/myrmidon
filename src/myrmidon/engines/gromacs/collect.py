@@ -9,7 +9,7 @@ from pathlib import Path
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, RunProgress, failed
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Theirs
+from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.parse import (
     ROLE_BY_SUFFIX,
     TIME_LIMIT,
@@ -209,7 +209,7 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
         record_pace(ctx.config.studies_root, pace)
     if ran.get("minimisation_converged") is False:
         tolerance = re.search(r"^\s*emtol\s*=\s*(\S+)", engine_log, re.MULTILINE)
-        findings = [*findings, Theirs(
+        findings = [*findings, Finding(
             id="MINIMISATION_NOT_CONVERGED",
             message=f"the minimisation stopped after {ran.get('minimisation_steps')} steps "
             f"without converging: largest force {ran.get('final_max_force_kj_mol_nm')} "

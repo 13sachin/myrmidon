@@ -600,17 +600,32 @@ STARTING_STATE = frozenset({"continuation", "gen-vel"})
 
 
 def solvent_findings(spec: SimulationSpec, manifest) -> list[Finding]:
-    """A system with replacement solvent starts with a classical stage."""
-    from myrmidon.core.validation import Precondition
-
+    """Replacement solvent not yet equilibrated: one finding naming each coupled dynamics
+    stage whose chain of starting stages holds no classical stage."""
     replacement = manifest.solvent_replacement if manifest else None
-    stages = spec.stages
-    if replacement and not replacement.equilibrated and stages and stages[0].regime != "mm":
-        return [Precondition(
-            id="SYSTEM_SOLVENT_NOT_EQUILIBRATED",
-            message="the replacement solvent has not been equilibrated",
-            suggestion="start this system with classical equilibration before coupled stages")]
-    return []
+    if not replacement or replacement.equilibrated:
+        return []
+
+    def classical_ancestor(stage) -> bool:
+        seen: set[str] = set()
+        while (stage := spec.starts_from(stage)) is not None and stage.name not in seen:
+            if stage.regime == "mm":
+                return True
+            seen.add(stage.name)
+        return False
+
+    names = [s.name for s in spec.stages
+             if s.regime != "mm" and s.kind == "molecular_dynamics"
+             and not classical_ancestor(s)]
+    if not names:
+        return []
+    return [Finding(
+        id="SYSTEM_SOLVENT_NOT_EQUILIBRATED",
+        message=f"the replacement solvent has not been equilibrated and the coupled "
+        f"dynamics stage(s) {', '.join(names)} start without a classical stage before them",
+        suggestion="start this system with classical equilibration before coupled stages, "
+        "or continue from an equilibrated structure",
+        details={"stages": names})]
 
 
 def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods: Methods,

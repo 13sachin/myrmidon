@@ -718,25 +718,40 @@ class StudyReportRequest(BaseModel):
         "it rests on")
 
 
-def open_findings(view: LedgerView, spec: SimulationSpec, stage: str) -> list[Finding]:
-    """The findings that no person has accepted on the runs ``stage`` descends from: the
-    warn and block findings, and those that hold claims, the latest collection and the
-    latest inspection of each stage left. The walk goes back through the stages each one
-    starts from and stops after the nearest stage before ``stage`` that holds a constant
-    temperature, which supersedes the thermal state of any stage before it: ``stage``'s own
-    thermostat does not end the walk, since its run begins in the state the stage before it
-    left. A finding is accepted by a later
+def _stage_of_inspection(e) -> str:
+    """The stage an inspection event names: its ``stage`` parameter, else its run's stage."""
+    return e.params.get("stage") or str(e.params.get("run", "")).partition("@")[0]
+
+
+def _has_inspection(view: LedgerView, stage: str) -> bool:
+    """Whether the ledger holds an inspection of ``stage``'s runs."""
+    return any(any(a.role == "inspection" for a in e.outputs)
+               and _stage_of_inspection(e) == stage for e in view.calls)
+
+
+def open_findings(view: LedgerView, spec: SimulationSpec,
+                  stage: str) -> list[tuple[str, Finding]]:
+    """The findings that no person has accepted on the runs ``stage`` descends from, each
+    with the stage that raised it: the warn and block findings, and those that hold claims,
+    the latest collection and the latest inspection of each stage left. The walk goes back
+    through the stages each one starts from and stops after the nearest inspected stage
+    before ``stage`` that holds a constant temperature in the same regime as ``stage``,
+    which supersedes the thermal state of any stage before it: ``stage``'s own thermostat
+    does not end the walk, since its run begins in the state the stage before it left, and
+    neither does a stage never inspected or one of another regime. A finding is accepted by a later
     call made under it (``warnings_acknowledged``), or by a researcher's decision citing the
     event that raised it."""
     at = spec.stage(stage)
     if at is None:
-        return _stage_findings(view, stage)
-    found: list[Finding] = []
+        return [(stage, f) for f in _stage_findings(view, stage)]
+    root = at
+    found: list[tuple[str, Finding]] = []
     seen: set[str] = set()
     while at is not None and at.name not in seen:
         seen.add(at.name)
-        found += _stage_findings(view, at.name)
-        if at.holds_temperature and at.name != stage:
+        found += [(at.name, f) for f in _stage_findings(view, at.name)]
+        if (at.name != stage and at.holds_temperature and at.regime == root.regime
+                and _has_inspection(view, at.name)):
             break
         at = spec.starts_from(at)
     return found
@@ -750,8 +765,7 @@ def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
     submitted = {e.event_id for e in view.calls if named_stage(e) == stage}
     collected = [c for sub, c in view.collections.items() if sub in submitted]
     inspected = [e for e in view.calls if any(a.role == "inspection" for a in e.outputs)
-                 and (e.params.get("stage") or str(e.params.get("run", "")).partition("@")[0])
-                 == stage]
+                 and _stage_of_inspection(e) == stage]
     cited = {r.ref for _, d in study_decisions(view.events, forms=False)
              if d.by == "researcher" for r in d.basis.references if r.kind == "event"}
     found = []
@@ -786,7 +800,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
              else datetime.min.replace(tzinfo=UTC))
     out: list[Precondition] = []
 
-    def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str):
+    def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
+                   stage: str = ""):
         out.append(Precondition(
             id="CLAIM_OVERSTATES_EVIDENCE", needs=["claims"],
             message=f"claim {at + 1} ({c.claim!r}) is {c.status}, but "
@@ -794,7 +809,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             suggestion="downgrade status to 'under_sampled' or 'inconclusive' and state the "
             "limitation in caveats, or extend the run until the deliverable is thermalised "
             "and adequately sampled",
-            details={"claim": at, "deliverable": deliverable, "reason": reason}))
+            details={"claim": at, "deliverable": deliverable, "reason": reason,
+                     **({"stage": stage} if stage else {})}))
 
     for at, c in enumerate(claims):
         unknown = [name for name in c.deliverables if name not in spec.observables]
@@ -827,8 +843,9 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                     + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
             if d.over and (left := open_findings(view, spec, d.over)):
                 overstates(at, c, name, "open_finding", f"is measured over stage {d.over}, "
-                           "whose provenance left " + ", ".join(f.id for f in left)
-                           + " unaccepted")
+                           "whose provenance left " + ", ".join(
+                               f"{st}:{f.id}" if st != d.over else f.id for st, f in left)
+                           + " unaccepted", stage=left[0][0])
     return out
 
 

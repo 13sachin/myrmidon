@@ -32,5 +32,9 @@ a residue missing side-chain atoms              ──► pdb2gmx refuses it: `b
                                                     lists each one built
 ```
 
+Before a rename in `mutations` (a tautomer, a protonated carboxylate, a cysteine state, a
+terminus), query the target force field's exact residue building-block names with
+`catalog_lookup` (`kind="forcefield"`) rather than guessing residue codes.
+
 After `system_build`, read what pdb2gmx decided by itself (tautomers, disulfides, termini)
 against what the researcher stated.

@@ -112,19 +112,18 @@ def test_a_run_ended_by_the_scheduler_is_failed_and_a_walltime_kill_records_its_
                                      for p in recorded]) == (False, code, paces)
 
 
-# (a real minimisation's log, whether its run is collected, the code it fails on, the ids of
-# what it leaves the researcher to accept): no step taken, steps taken short of the
+# (a real minimisation's log, whether its run is collected, the code it fails on, the
+# (id, severity) of its minimisation findings): no step taken, steps taken short of the
 # tolerance, converged
 MINIMISATIONS = [
     ("mdrun_em_zero_steps.log", False, "MINIMISATION_DID_NOT_RUN", []),
-    ("mdrun_em_not_converged.log", True, None, ["MINIMISATION_NOT_CONVERGED"]),
+    ("mdrun_em_not_converged.log", True, None, [("MINIMISATION_NOT_CONVERGED", "info")]),
     ("mdrun_em_completed.log", True, None, []),
 ]
 
 
-@pytest.mark.parametrize("log, ok, code, theirs", MINIMISATIONS)
-def test_a_minimisation_of_no_steps_that_did_not_converge_is_a_failed_stage(ws_ctx, log, ok,
-                                                                            code, theirs):
+@pytest.mark.parametrize("log, ok, code, findings", MINIMISATIONS)
+def test_a_minimisation_collects_by_its_steps_and_convergence(ws_ctx, log, ok, code, findings):
     from types import SimpleNamespace
 
     from myrmidon.core.observation import JobState
@@ -137,7 +136,8 @@ def test_a_minimisation_of_no_steps_that_did_not_converge_is_a_failed_stage(ws_c
         argv=["gmx", "mdrun"], cwd=stage, stderr="em.stderr"))
     obs = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
     assert (obs.ok, obs.error.code if obs.error else None,
-            [f.id for f in obs.findings if f.severity == "warn"]) == (ok, code, theirs)
+            [(f.id, f.severity) for f in obs.findings if f.id.startswith("MINIMISATION_")]
+            ) == (ok, code, findings)
 
 
 @pytest.mark.parametrize("recorded,argv,companions,prefix", [

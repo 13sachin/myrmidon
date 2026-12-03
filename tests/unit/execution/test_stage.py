@@ -678,19 +678,24 @@ def test_a_compiled_seed_is_previewed_unpriced():
     assert result.unpriced == ["supplied"] and result.estimate_core_h == 0
 
 
-@pytest.mark.parametrize("regimes,blocked", [(["qmmm"], True), (["mm", "qmmm"], False)])
-def test_fresh_solvent_requires_a_classical_first_stage(regimes, blocked):
+@pytest.mark.parametrize("stages,expected", [
+    ([("md", "molecular_dynamics", "qmmm")],
+     [("SYSTEM_SOLVENT_NOT_EQUILIBRATED", "info")]),
+    ([("eq", "molecular_dynamics", "mm"), ("md", "molecular_dynamics", "qmmm")], []),
+    ([("padding_study", "single_point_calculation", "qmmm")], []),
+])
+def test_unequilibrated_solvent_is_reported_for_coupled_dynamics_without_a_classical_ancestor(
+        stages, expected):
     from myrmidon.core.manifest import FileRead, Manifest, SolventReplacement
     from myrmidon.execution.stage import solvent_findings
 
     spec = SimulationSpec.model_validate({"stages": [
-        {"name": f"stage{i}", "kind": "molecular_dynamics", "regime": regime, "ensemble": "NVE",
-         "steps": 10, "qm_region": {"components": ["solute"], "charge": 0}}
-        for i, regime in enumerate(regimes)]})
+        {"name": name, "kind": kind, "regime": regime, "ensemble": "NVE", "steps": 10,
+         "qm_region": {"components": ["solute"], "charge": 0}}
+        for name, kind, regime in stages]})
     manifest = Manifest(solvent_replacement=SolventReplacement(
         mapping=FileRead(role="atom_mapping", path="mapping.json", sha256="abc")))
-    assert [f.id for f in solvent_findings(spec, manifest)] == (
-        ["SYSTEM_SOLVENT_NOT_EQUILIBRATED"] if blocked else [])
+    assert [(f.id, f.severity) for f in solvent_findings(spec, manifest)] == expected
 
 
 def _stage_prepared(ctx, system, switches, **call):

@@ -215,21 +215,19 @@ STEP = {"prepare": lambda ctx, **p: prepare_stage(ctx, StagePrepareRequest(**p))
         "status": lambda ctx, **p: job_status_of(ctx, JobStatusRequest(**p)),
         "walk": _walk}
 WALK = ("walk", {"stage": "em", "through": "nvt"})
-# (the calls made, the last one's code, the stages submitted): the walk stops after a
+# (the calls made, the last one's code, the stages submitted): the walk goes on past a
 # minimisation that stopped short of its tolerance, whether it collected the run or a
-# job_status did; the next stage, walked by itself, runs
+# job_status did
 UNCONVERGED = [
-    ([WALK], "STAGE_COLLECTED_WITH_A_FINDING", ["em"]),
-    ([WALK, ("walk", {"stage": "nvt", "through": "nvt"})], None, ["em", "nvt"]),
+    ([WALK], None, ["em", "nvt"]),
     ([("prepare", {"stage": "em"}), ("submit", {"stage": "em"}),
-      ("status", {"job_id": JOB, "wait_seconds": 10}), WALK],
-     "STAGE_COLLECTED_WITH_A_FINDING", ["em"]),
+      ("status", {"job_id": JOB, "wait_seconds": 10}), WALK], None, ["em", "nvt"]),
 ]
 
 
 @pytest.mark.parametrize("calls, code, submitted", UNCONVERGED)
-def test_a_walk_stops_after_a_minimisation_that_did_not_converge(ws_ctx, calls, code,
-                                                                 submitted):
+def test_a_walk_goes_on_past_a_minimisation_that_did_not_converge(ws_ctx, calls, code,
+                                                                  submitted):
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ws_ctx, files["structure"], files["topology"], MINIMISED_FIRST)
