@@ -448,3 +448,55 @@ def local_includes(top: Path, depth: int = 0) -> list[Path]:
 
 
 declare_includes("topology", local_includes)
+
+
+#: the headers inside a residue or terminus entry, which name no entry themselves
+_SUBSECTIONS = {"bondedtypes", "atoms", "bonds", "exclusions", "angles", "dihedrals",
+                "impropers", "cmap", "replace", "add", "delete", "change"}
+_ENTRY = re.compile(r"^\s*\[\s*(\S+)\s*\]")
+
+
+def _entry_names(path: Path) -> Reading[list[str]]:
+    """The residue or terminus entries a force field's ``.rtp`` / ``.tdb`` file names; no
+    library reads these GROMACS database formats."""
+    reading: Reading[list[str]] = Reading([])
+    try:
+        text = path.read_text(errors="replace")
+    except OSError as exc:
+        reading.skip("entries", "", f"not read: {exc.strerror or exc}", file=path.name)
+        return reading
+    for line in text.splitlines():
+        m = _ENTRY.match(line)
+        if m and m.group(1).lower() not in _SUBSECTIONS:
+            reading.value.append(m.group(1))
+    return reading
+
+
+def list_forcefields(ctx, query: str = "") -> dict:
+    """The force fields installed beside the engine; for one named alone (``amber99sb-ildn``)
+    its residue entries and N- and C-terminus entries, kept when each further word of
+    ``query`` is part of the entry's name, and only the termini when a word is ``termini``."""
+    info = ctx.engines.get("gromacs")
+    data_dir = Path(info.data_dir) if info is not None and info.data_dir else None
+    found = {"forcefields": [], "forcefield": None, "residues": [],
+             "n_termini": [], "c_termini": [], "unread": []}
+    if data_dir is None or not data_dir.is_dir():
+        return found
+    names = sorted(p.name.removesuffix(".ff") for p in data_dir.glob("*.ff") if p.is_dir())
+    found["forcefields"] = names
+    words = query.lower().split()
+    chosen = [n for n in names if words and words[0] in n.lower()]
+    exact = [n for n in chosen if n.lower() == words[0]]
+    if len(exact or chosen) != 1:
+        return found
+    found["forcefield"] = (exact or chosen)[0]
+    rest = [w for w in words[1:] if w != "termini"]
+    termini_only = len(rest) != len(words) - 1
+    folder = data_dir / f"{found['forcefield']}.ff"
+    for key, name in (("residues", "aminoacids.rtp"), ("n_termini", "aminoacids.n.tdb"),
+                      ("c_termini", "aminoacids.c.tdb")):
+        read = _entry_names(folder / name)
+        found["unread"] += [{"file": u.file, "reason": u.reason} for u in read.unread]
+        if not (termini_only and key == "residues"):
+            found[key] = [e for e in read.value if all(w in e.lower() for w in rest)]
+    return found

@@ -377,6 +377,10 @@ class EngineAdapter:
     #: (ctx) -> the potentials installed where this engine's launches look for them, each as
     #: its file states it: {library_path, entries, unread}
     list_pseudopotentials: Callable[[Any], dict[str, Any]] | None = None
+    #: (ctx, query) -> the force fields installed beside this engine and, for one named, its
+    #: residue and terminus entries: {forcefields, forcefield, residues, n_termini, c_termini,
+    #: unread}
+    list_forcefields: Callable[..., dict[str, Any]] | None = None
     #: (system index or None, partition index, output path) -> the derived stage index
     stage_index: Callable[..., Path] | None = None
     #: (regime, system facts) -> requirements this engine cannot execute without

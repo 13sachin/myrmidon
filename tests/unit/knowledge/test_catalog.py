@@ -171,3 +171,14 @@ def test_catalog_lookup_pseudopotential_lists_installed_species(ctx, query, file
 
     found = lookup_catalog(ctx, CatalogLookupRequest(kind="pseudopotential", query=query))
     assert (found.ok, [e["filename"] for e in found.pseudopotentials]) == (True, files)
+
+
+def test_catalog_lookup_forcefield_dispatches_to_the_engine_adapters(ctx, tmp_path):
+    from myrmidon.orchestration.catalog import CatalogLookupRequest, lookup_catalog
+
+    (tmp_path / "top" / "amber99sb-ildn.ff").mkdir(parents=True)
+    ctx.engines["gromacs"].data_dir = str(tmp_path / "top")
+    listed = lookup_catalog(ctx, CatalogLookupRequest(kind="forcefield"))
+    one = lookup_catalog(ctx, CatalogLookupRequest(kind="forcefield", query="amber99sb-ildn"))
+    assert (listed.ok, listed.forcefields, one.forcefield, one.unread[0]["file"]) == (
+        True, ["amber99sb-ildn"], "amber99sb-ildn", "aminoacids.rtp")

@@ -1,10 +1,12 @@
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
 from myrmidon.engines.gromacs.system import (
     coupling_groups,
     forcefield,
+    list_forcefields,
     restraint_defines,
     starting_state,
     subsystems_of,
@@ -267,3 +269,36 @@ def test_subsystem_charge_is_unknown_if_any_atom_charge_is_unread(charge):
     assert read.value["ligand"]["charge"] is None
     assert read.unread[0].section == "atoms"
     assert "2 CT 1 LIG C2" in read.unread[0].first_row
+
+
+def _forcefield_dir(tmp_path, *, c_tdb=True):
+    ff = tmp_path / "top" / "amber99sb-ildn.ff"
+    ff.mkdir(parents=True)
+    (tmp_path / "top" / "charmm27.ff").mkdir()
+    (ff / "aminoacids.rtp").write_text(
+        "[ bondedtypes ]\n 1 1 9 4\n[ GLH ]\n [ atoms ]\n N N -0.4 1\n [ bonds ]\n N CA\n"
+        "[ NGLH ] ; amino terminus\n [ atoms ]\n N N 0.1 1\n[ ALA ]\n [ impropers ]\n C CA\n")
+    (ff / "aminoacids.n.tdb").write_text("[ NH3+ ]\n[ replace ]\n N N NH3\n[ add ]\n 3 4 H\n")
+    if c_tdb:
+        (ff / "aminoacids.c.tdb").write_text("[ COO- ]\n[ replace ]\n C C C\n[ delete ]\n O\n")
+    return SimpleNamespace(engines={"gromacs": SimpleNamespace(data_dir=str(tmp_path / "top"))})
+
+
+@pytest.mark.parametrize("query,c_tdb,expected", [
+    ("", True, {"forcefields": ["amber99sb-ildn", "charmm27"], "forcefield": None,
+                "residues": [], "n_termini": [], "c_termini": [], "unread": []}),
+    ("amber99sb-ildn", True, {"forcefield": "amber99sb-ildn",
+                              "residues": ["GLH", "NGLH", "ALA"], "n_termini": ["NH3+"],
+                              "c_termini": ["COO-"], "unread": []}),
+    ("amber99sb-ildn GLH", True, {"residues": ["GLH", "NGLH"], "n_termini": [],
+                                  "c_termini": []}),
+    ("amber99sb-ildn termini", True, {"residues": [], "n_termini": ["NH3+"],
+                                      "c_termini": ["COO-"]}),
+    ("amber99sb-ildn", False, {"c_termini": [], "unread": [
+        {"file": "aminoacids.c.tdb", "reason": "not read: No such file or directory"}]}),
+    ("a", True, {"forcefield": None, "residues": []}),
+])
+def test_the_residues_and_termini_of_a_force_field_are_read_from_its_database(
+        tmp_path, query, c_tdb, expected):
+    found = list_forcefields(_forcefield_dir(tmp_path, c_tdb=c_tdb), query)
+    assert {k: found[k] for k in expected} == expected

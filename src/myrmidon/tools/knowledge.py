@@ -83,9 +83,9 @@ class CatalogLookupParams(CatalogLookupRequest):
 @tool(
     lookup_catalog,
     description="The lab's catalog by kind: the tool for a job, even one whose engine is not "
-    "here (ask before scripting what an engine computes); published protocols priced here, a "
-    "starting point, never a rule; what a stage renders; a method's sourced "
-    "values; observables' engine terms; installed pseudopotentials.",
+    "here (ask before scripting it); published protocols priced here, a starting point; what "
+    "a stage renders; a method's sourced values; observables' engine terms; "
+    "installed pseudopotentials; force-field residues and termini.",
     tags={"knowledge", "inputsets"},
 )
 def catalog_lookup(ctx: ToolContext, params: CatalogLookupParams) -> Observation:

@@ -1,6 +1,7 @@
 """The lab's catalog, looked up in one call: the tools for a job, the published protocols
 priced on this machine, the stage templates and input sets key by key, a method's sourced
-values, each observable's engine terms, and the pseudopotentials installed here."""
+values, each observable's engine terms, the pseudopotentials installed here, and a force
+field's residues and termini."""
 
 from __future__ import annotations
 
@@ -26,12 +27,13 @@ POTENTIAL_HITS = 20
 
 class CatalogLookupRequest(BaseModel):
     kind: Literal["tool", "protocol", "inputset", "method", "observable",
-                  "pseudopotential"] = Field(
+                  "pseudopotential", "forcefield"] = Field(
         default="inputset",
         description="what to look up: a tool for a job, a published protocol, a stage "
         "template or input set, a method's sourced values, an observable's engine terms, the "
         "pseudopotentials installed here (query: an element as written, e.g. Zn, a "
-        "functional, numeric or goedecker, or part of a filename)")
+        "functional, numeric or goedecker, or part of a filename), or a force field's "
+        "residues and termini (query: `<force field> [residue or termini]`; empty lists them)")
     query: str = Field(
         default="",
         description="words to match, or an id (`<id>@v<N>` for an exact version). Empty "
@@ -401,13 +403,36 @@ def _pseudopotentials(ctx: ToolContext, q: str) -> Observation:
         pseudopotentials=found, unread=unread)
 
 
+def _forcefields(ctx: ToolContext, q: str) -> Observation:
+    """The force fields installed beside each engine and, when ``q`` names one alone, its
+    residue and terminus entries."""
+    from myrmidon.engines.registry import adapters
+
+    reads = [a.list_forcefields(ctx, q) for a in adapters() if a.list_forcefields]
+    names = sorted({n for r in reads for n in r["forcefields"]})
+    one = next((r for r in reads if r["forcefield"]), None)
+    unread = [u for r in reads for u in r["unread"]]
+    if one is None:
+        summary = (f"{len(names)} force field(s): " + ", ".join(names) + "; name one "
+                   "(optionally with a residue name or termini) for its entries" if names else
+                   "no force field directory is found beside an engine on this machine")
+        return Observation(ok=True, summary=summary, forcefields=names, unread=unread)
+    return Observation(
+        ok=True,
+        summary=f"{one['forcefield']}: {len(one['residues'])} residue(s), "
+        f"{len(one['n_termini'])} N- and {len(one['c_termini'])} C-terminus entries"
+        + (f"; {len(unread)} file(s) not read" if unread else ""),
+        forcefield=one["forcefield"], forcefields=names, residues=one["residues"],
+        n_termini=one["n_termini"], c_termini=one["c_termini"], unread=unread)
+
+
 @recorded("catalog_lookup", navigation=True, needs_workspace=False)
 def lookup_catalog(ctx: ToolContext, params: CatalogLookupRequest, *,
                    shown_tools: set[str] | None = None) -> Observation:
     """The lab's catalog by kind: the tools for a job among ``shown_tools`` (None: every
     registered tool), the published protocols priced on this machine, the stage templates
     and input sets key by key, a method's sourced values, each observable's engine terms,
-    the pseudopotentials installed here."""
+    the pseudopotentials installed here, a force field's residues and termini."""
     q = params.query.strip()
     if params.kind == "tool":
         return _tools(ctx, q, shown_tools)
@@ -419,4 +444,6 @@ def lookup_catalog(ctx: ToolContext, params: CatalogLookupRequest, *,
         return _observables(ctx, q.removeprefix("observable:"))
     if params.kind == "pseudopotential":
         return _pseudopotentials(ctx, q)
+    if params.kind == "forcefield":
+        return _forcefields(ctx, q)
     return _inputsets(ctx, q)
