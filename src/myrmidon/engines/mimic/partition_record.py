@@ -18,7 +18,7 @@ from myrmidon.core.validation import Check, Finding
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.index import ndx_groups
-from myrmidon.engines.mimic.boundary import BoundaryState, boundary_assignment, boundary_refusal
+from myrmidon.engines.mimic.boundary import BoundaryState, assignment_refusals, boundary_assignment
 from myrmidon.engines.mimic.cpmd_deck import value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd, set_spin
 from myrmidon.engines.mimic.pp_library import Species, SpeciesCounts, pseudopotential_species
@@ -191,8 +191,7 @@ def record_partition(ctx: ToolContext, params: PartitionRequest, proc: Completed
         assignment = boundary_assignment(params, boundary, sections, pp.value,
             dict(ndx_groups(ndx.read_text())).get(params.qm_group, []))
         chemistry.update(assignment.value)
-        if assignment.unread:
-            findings.append(boundary_refusal("; ".join(u.reason for u in assignment.unread)))
+        findings.extend(assignment_refusals(assignment))
         findings.extend(assignment.findings(ctx.workspace.relpath(inp)))
     findings.extend(pp.findings(ctx.workspace.relpath(inp)))
     sidecar = inp.with_name(inp.name + ".myrmidon.json")

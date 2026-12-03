@@ -4,3 +4,8 @@ section for `knowledge_search`, each record naming the page it came from and its
 GROMACS documentation (manual.gromacs.org) is distributed under the GNU Lesser General
 Public License, version 2.1 (https://www.gnu.org/licenses/lgpl-2.1.html). The excerpts
 here are reproduced under that licence; the GROMACS authors hold the copyright.
+
+MiMiCPy (gitlab.com/mimic-project/mimicpy) is distributed under the GNU Lesser General
+Public License, version 3 or later (https://www.gnu.org/licenses/lgpl-3.0.html). The
+`prepqm -pp` description here paraphrases its source and help text; the MiMiCPy authors
+hold the copyright.

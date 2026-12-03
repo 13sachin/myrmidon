@@ -24,8 +24,10 @@ class QMRegionParams(PartitionRequest):
         "crashes CPMD; 0.3-0.5 nm is typical for an isolated-molecule Poisson solver"))
     template: str | None = Field(default=None, description="CPMD template input — prepqm -inp")
     pp_info: str | None = Field(default=None, description=(
-        "pseudopotential table (element, file, ..., LMAX) — prepqm -pp, its files in CPMD's "
-        "PP_LIBRARY_PATH; without it every species gets LMAX=S"))
+        "path to a pseudopotential table — prepqm -pp, its files in CPMD's PP_LIBRARY_PATH; "
+        "six columns per row: element pp_name pp_bound_name labels lmax loc, '-' for an unused "
+        "pp_bound_name or loc ('C C_MT_BLYP C_CAP_BLYP_KOMIN KLEINMAN-BYLANDER P -'); "
+        "without it every species gets LMAX=S"))
     atomtypes_map: dict[str, str] = Field(default_factory=dict, description=(
         "atom type -> element, for a type guessed_elements shows misread — prepqm -nsa"))
 

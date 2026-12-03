@@ -26,22 +26,30 @@ _ROUNDED = re.compile(r"Total charge of QM region is (-?[\d.]+(?:e-?\d+)?), Roun
 _GUESSED_ROW = re.compile(r"^\|\s*(\S+)\s*\|\s*([A-Z][a-z]?)\s*\|\s*$")
 
 
+class PotentialTableError(ValueError):
+    """The ``-pp`` file is absent, unreadable or not the six-column table prepqm reads."""
+
+
 def parse_pp_info(path: Path) -> dict[str, str]:
     """Prepqm's table, keyed by element.column, with values as written. The columns and
     comment syntax are those read by MiMiCPy core/prepare.py; ambiguous rows are unread."""
     columns = ("pp_name", "pp_bound_name", "labels", "lmax", "loc")
     values = {}
-    for number, line in enumerate(path.read_text().splitlines(), 1):
+    try:
+        lines = path.read_text().splitlines()
+    except (OSError, ValueError) as exc:  # a missing path, or table text given as the path
+        raise PotentialTableError(f"pp_info is not a readable table file: {exc}") from exc
+    for number, line in enumerate(lines, 1):
         fields = line.split("#", 1)[0].split()
         if not fields:
             continue
         if len(fields) != 6:
-            raise ValueError(f"pseudopotential row {number}: expected six columns")
+            raise PotentialTableError(f"pseudopotential row {number}: expected six columns")
         element, *row = fields
         for column, value in zip(columns, row, strict=True):
             key = f"{element}.{column}"
             if key in values and values[key] != value:
-                raise ValueError(f"pseudopotential row {number}: ambiguous {element}")
+                raise PotentialTableError(f"pseudopotential row {number}: ambiguous {element}")
             values[key] = value
     return values
 

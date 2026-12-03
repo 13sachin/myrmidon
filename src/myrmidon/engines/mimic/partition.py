@@ -9,7 +9,13 @@ from myrmidon.core.tool import Refused, ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.mimic.boundary import BoundaryState, boundary_refusal, validate_boundary
+from myrmidon.engines.mimic.boundary import (
+    BoundaryState,
+    boundary_refusal,
+    potential_table_refusal,
+    refusal_for,
+    validate_boundary,
+)
 from myrmidon.engines.mimic.cpmd_input import qm_geometry
 from myrmidon.engines.mimic.partition_prepare import prepare_partition as prepare_partition
 from myrmidon.engines.mimic.partition_prepare import region_settings as region_settings
@@ -33,6 +39,7 @@ from myrmidon.engines.mimic.view import MimicView, system_view
 from myrmidon.engines.qm import PartitionRequest
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import HARNESS_CONVERSION_FAILED, ViewFailed, adapter
+from myrmidon.errors import MyrmidonError
 
 tool = PARTITION_TOOL
 requires = frozenset({"mimicpy"})
@@ -104,11 +111,16 @@ def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicVie
         raise Refused([boundary_refusal("topology connectivity is unread"),
                        *graph.findings(str(view.topology))])
     try:
-        potentials = parse_pp_info(resolve_in_ws(ctx, params.pp_info)) if params.pp_info else {}
-        state = validate_boundary(params, graph.value, potentials)
+        table = resolve_in_ws(ctx, params.pp_info) if params.pp_info else None
+    except Refused:  # outside what the session may read: that refusal stands as it is
+        raise
+    except MyrmidonError as exc:  # a path that names no file, or the table's text given as one
+        raise Refused([potential_table_refusal(str(exc))]) from exc
+    try:
+        state = validate_boundary(params, graph.value, parse_pp_info(table) if table else {})
     except ValueError as exc:
         # No data lost: the precise source/chemistry mismatch is the blocking finding.
-        raise Refused([boundary_refusal(str(exc))]) from exc
+        raise Refused([refusal_for(exc)]) from exc
     state = replace(state, source_identity=sha256_file(view.record))
     commands = [*params.selections, *(f"add-bound id is {p.cap}" for p in state.pairs)]
     return params.model_copy(update={"selections": commands}), state

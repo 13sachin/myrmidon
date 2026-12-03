@@ -7,10 +7,14 @@ from myrmidon.core.manifest import Manifest
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.mimic.cpmd_deck import qm_atom_order
 from myrmidon.engines.mimic.pp_library import SpeciesCounts
+from myrmidon.engines.mimic.qm_region import PotentialTableError
 from myrmidon.engines.partner import TopologyGraph
 from myrmidon.engines.qm import PartitionRequest, ResolvedBoundary
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
+
+#: the section of a ``Reading`` whose rows say the table's potentials differ from the atoms
+POTENTIAL_TABLE = "potential table"
 
 
 @dataclass(frozen=True)
@@ -52,6 +56,28 @@ def boundary_refusal(message: str) -> Precondition:
                                    "and explicit physical charge and multiplicity")
 
 
+def potential_table_refusal(message: str) -> Precondition:
+    """The table prepqm reads with ``-pp`` is at fault, not the cut."""
+    return Precondition(id="QM_POTENTIAL_TABLE_INVALID", message=message, needs=["pp_info"],
+                        suggestion="pass pp_info pointing to a 6-column whitespace table: "
+                                   "<El> <pp_name> <pp_bound_name|-> <labels> <lmax> <loc|-> "
+                                   "(e.g. 'C C_MT_BLYP C_CAP_BLYP_KOMIN KLEINMAN-BYLANDER P -')")
+
+
+def refusal_for(exc: ValueError) -> Precondition:
+    """The refusal that names the input a validation error is about: the table or the cut."""
+    make = potential_table_refusal if isinstance(exc, PotentialTableError) else boundary_refusal
+    return make(str(exc))
+
+
+def assignment_refusals(read: Reading[dict]) -> list[Precondition]:
+    """One refusal per input the written deck contradicts: the table, then the cut."""
+    table = "; ".join(u.reason for u in read.unread if u.section == POTENTIAL_TABLE)
+    cut = "; ".join(u.reason for u in read.unread if u.section != POTENTIAL_TABLE)
+    return [make(text) for make, text in ((potential_table_refusal, table),
+                                          (boundary_refusal, cut)) if text]
+
+
 def validate_boundary(request: PartitionRequest, graph: TopologyGraph,
                       potentials: dict[str, str]) -> BoundaryState:
     """Validate source identities, complete cuts and original cap membership before prepqm."""
@@ -60,7 +86,8 @@ def validate_boundary(request: PartitionRequest, graph: TopologyGraph,
     if manifest is None or len(pairs) != len(request.boundaries) or not pairs:
         raise ValueError("boundary endpoints or core atom identity are unresolved")
     if not potentials.get("C.pp_bound_name") or not potentials.get("C.pp_name"):
-        raise ValueError("explicit normal and boundary carbon potential filenames are required")
+        raise PotentialTableError(
+            "explicit normal and boundary carbon potential filenames are required")
     if request.charge is None or request.multiplicity is None:
         raise ValueError("a covalent boundary needs explicit physical charge and multiplicity")
     for i, (name, charge) in enumerate(zip(graph.names, graph.charges, strict=True), 1):
@@ -137,17 +164,15 @@ def boundary_assignment(request: PartitionRequest, state: BoundaryState,
         held = manifest.atom(ordinal) if manifest else None
         element = held[1].element if held else None
         if metadata is None or metadata["atomic_number"] != ATOMIC_NUMBERS.get(element):
-            read.skip("boundary assignment", str(ordinal),
-                      "potential atomic number differs from atom")
+            read.skip(POTENTIAL_TABLE, str(ordinal), "potential atomic number differs from atom")
             continue
         cap = ordinal in caps
         key = "C.pp_bound_name" if cap else f"{element}.pp_name"
         if row["name"] != state.potentials.get(key):
-            read.skip("boundary assignment", str(ordinal),
+            read.skip(POTENTIAL_TABLE, str(ordinal),
                       "potential filename differs from selected core/cap table")
         if cap and metadata["valence"] != 1:
-            read.skip("boundary assignment", str(ordinal),
-                      "carbon boundary potential requires ZV=1")
+            read.skip(POTENTIAL_TABLE, str(ordinal), "carbon boundary potential requires ZV=1")
         assignments.append({"atom": ordinal, "role": "cap" if cap else "core",
                             "potential": row["name"], "valence": metadata["valence"]})
     total = counts["valence_sum"]
