@@ -1,8 +1,9 @@
 """Biochemical process metrics a script computes on an MDAnalysis Universe or on arrays it
 already holds: proton-transfer and bond-alternation coordinates, smooth coordination
 numbers, out-of-plane displacements and pyramidalization, near-attack populations, a
-two-dimensional free-energy surface, metal-polyhedron indices, the solvent margin of a
-quantum region, and ring puckering and folding.
+two-dimensional free-energy surface and sampled occupancy, the proton sharing of a
+hydrogen bond, metal-polyhedron indices, the solvent margin of a quantum region, ring
+puckering and folding, and the paired contrasts of two arms run from matched starts.
 
     from myrmidon_study import metrics
 
@@ -221,6 +222,132 @@ def free_energy_2d(x, y, temperature_k: float, *, bins: int | tuple[int, int] = 
     pmf = np.where(counts > 0, pmf, np.nan)
     return {"x_edges": x_edges, "y_edges": y_edges, "counts": counts,
             "pmf_kj_mol": pmf - np.nanmin(pmf)}
+
+
+def occupancy_2d(x, y, *, bins: int | tuple[int, int] = 40, x_range=None, y_range=None,
+                 y_is_polar_angle_deg: bool = False) -> dict[str, np.ndarray | int]:
+    """The sampled occupancy of two coordinates, with no claim of equilibrium: ``x_edges``,
+    ``y_edges``, ``counts``, ``fraction`` (a bin's count over ``n_samples``, the number of
+    samples finite in both coordinates) and ``density`` (its fraction over its area), all
+    of shape ``(nx, ny)``; ``fraction`` and ``density`` are nan in a bin no sample fell in.
+
+    With ``y_is_polar_angle_deg`` (``y`` an angle between two directions, within 0 to 180
+    degrees) the ``y`` bins are uniform in ``cos(theta)`` and a bin's area is its width in
+    ``x`` times its width in ``cos(theta)``, so directions distributed isotropically fill
+    every angular bin equally. ``cos_theta_edges`` then holds the ascending bin edges and
+    ``y_edges`` the same edges in degrees, descending from 180 to 0 over the full range;
+    the columns of ``counts`` follow them. ``y_range`` stays in degrees."""
+    x, y = np.asarray(x, dtype=float), np.asarray(y, dtype=float)
+    finite = np.isfinite(x) & np.isfinite(y)
+    n_samples = int(finite.sum())
+    if not n_samples:
+        raise ValueError("at least one sample finite in both coordinates is needed")
+    x, y = x[finite], y[finite]
+    if y_is_polar_angle_deg:
+        lo, hi = (0.0, 180.0) if y_range is None else y_range
+        if min(y.min(), lo) < -1e-9 or max(y.max(), hi) > 180.0 + 1e-9:
+            raise ValueError("a polar angle lies within 0 to 180 degrees; the samples and "
+                             f"range span {min(y.min(), lo):g} to {max(y.max(), hi):g}")
+        y = np.cos(np.radians(np.clip(y, 0.0, 180.0)))
+        y_range = (-1.0, 1.0) if y_range is None else tuple(
+            float(np.cos(np.radians(np.clip(angle, 0.0, 180.0)))) for angle in (hi, lo))
+    counts, x_edges, y_edges = np.histogram2d(x, y, bins=bins, range=[x_range, y_range])
+    area = np.diff(x_edges)[:, None] * np.diff(y_edges)[None, :]
+    fraction = np.where(counts > 0, counts / n_samples, np.nan)
+    found = {"x_edges": x_edges, "y_edges": y_edges, "counts": counts, "fraction": fraction,
+             "density": fraction / area, "n_samples": n_samples}
+    if y_is_polar_angle_deg:
+        found["cos_theta_edges"] = y_edges
+        found["y_edges"] = np.degrees(np.arccos(np.clip(y_edges, -1.0, 1.0)))
+    return found
+
+
+def proton_sharing_summary(r_da_a, delta_a) -> dict[str, float | int]:
+    """Where the proton of a hydrogen bond stays and how often it transfers, over the
+    frames whose donor-acceptor distance and proton-sharing coordinate
+    ``delta_a = d(donor, proton) - d(proton, acceptor)`` are both finite (``n_frames``):
+    ``donor_side_fraction`` (``delta_a < 0``) and ``acceptor_side_fraction``
+    (``delta_a > 0``), ``sign_changes`` (the changes of sign of ``delta_a`` along the
+    frames, a frame at exactly zero counting for neither side), ``recrossings`` (the sign
+    changes after the first: none for a single transfer, one for a transfer and its
+    return), and ``r_da_min_a``, ``r_da_median_a`` and ``delta_median_a``."""
+    r_da, delta = np.asarray(r_da_a, dtype=float), np.asarray(delta_a, dtype=float)
+    finite = np.isfinite(r_da) & np.isfinite(delta)
+    n_frames = int(finite.sum())
+    if not n_frames:
+        raise ValueError("at least one frame finite in both coordinates is needed")
+    r_da, delta = r_da[finite], delta[finite]
+    signs = np.sign(delta[delta != 0.0])
+    sign_changes = int(np.sum(signs[1:] != signs[:-1]))
+    return {"n_frames": n_frames,
+            "donor_side_fraction": float((delta < 0.0).sum() / n_frames),
+            "acceptor_side_fraction": float((delta > 0.0).sum() / n_frames),
+            "sign_changes": sign_changes, "recrossings": max(0, sign_changes - 1),
+            "r_da_min_a": float(np.min(r_da)), "r_da_median_a": float(np.median(r_da)),
+            "delta_median_a": float(np.median(delta))}
+
+
+def paired_contrasts(starts, arm_a: str, arm_b: str, *,
+                     min_starts_for_interval: int = 3) -> dict[str, object]:
+    """The contrast ``arm_a - arm_b`` of one quantity between two arms run from matched
+    starts. Each of ``starts`` is a mapping with its ``start`` name, its ``independence``
+    (``"independent_conformer"`` where it states none) and the value of each arm under the
+    arm's name; an arm that is absent, None or not finite did not complete.
+
+    Every start given counts in ``attempted_starts``; one with both arms complete adds its
+    ``start``, ``independence``, two arm values and ``contrast`` to ``per_start``
+    (``completed_starts``), and any other is named in ``incomplete_starts``.
+    ``mean_contrast`` is the mean over the independent-conformer starts
+    (``independent_starts``), over every completed start where there is none, and None
+    where no start completed. ``consistent_direction`` is whether every completed contrast
+    has the same strict sign.
+
+    ``across_start_interval`` is the 95 % Student-t confidence interval ``[lo, hi]`` of
+    the mean contrast over the independent-conformer starts, ``mean -+ t(0.975, k - 1) *
+    s / sqrt(k)`` with ``s`` their sample standard deviation. It is None, with the cause in
+    ``interval_reason``, where no start completed (``no_completed_pairs``), none of the
+    completed starts is an independent conformer (``shared_or_velocity_starts_only``),
+    one is (``single_paired_start``), or fewer than ``min_starts_for_interval`` are
+    (``fewer_than_min_independent_starts``): starts that share a conformer sample its
+    thermal noise, not the spread between conformers."""
+    def value(row, arm):
+        found = row.get(arm)
+        return float(found) if found is not None and np.isfinite(float(found)) else None
+
+    per_start, incomplete = [], []
+    for row in starts:
+        a, b = value(row, arm_a), value(row, arm_b)
+        if a is None or b is None:
+            incomplete.append(row["start"])
+            continue
+        per_start.append({"start": row["start"],
+                          "independence": row.get("independence", "independent_conformer"),
+                          arm_a: a, arm_b: b, "contrast": a - b})
+    contrasts = [p["contrast"] for p in per_start]
+    independent = [p["contrast"] for p in per_start
+                   if p["independence"] == "independent_conformer"]
+    k = len(independent)
+    interval, reason = None, ""
+    if not per_start:
+        reason = "no_completed_pairs"
+    elif k == 0:
+        reason = "shared_or_velocity_starts_only"
+    elif k == 1:
+        reason = "single_paired_start"
+    elif k < min_starts_for_interval:
+        reason = "fewer_than_min_independent_starts"
+    else:
+        from scipy import stats
+
+        half = float(stats.t.ppf(0.975, k - 1) * np.std(independent, ddof=1) / np.sqrt(k))
+        interval = [float(np.mean(independent)) - half, float(np.mean(independent)) + half]
+    return {"contrast": f"{arm_a}_minus_{arm_b}", "attempted_starts": len(starts),
+            "completed_starts": len(per_start), "incomplete_starts": incomplete,
+            "independent_starts": k, "per_start": per_start,
+            "mean_contrast": float(np.mean(independent or contrasts)) if contrasts else None,
+            "consistent_direction": bool(contrasts) and (
+                all(c > 0 for c in contrasts) or all(c < 0 for c in contrasts)),
+            "across_start_interval": interval, "interval_reason": reason}
 
 
 def qmmm_solvent_margin(u, center, qm_solvent, mm_solvent):

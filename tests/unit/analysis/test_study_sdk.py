@@ -292,6 +292,9 @@ def test_a_geometry_index_takes_its_ideal_values(metric, arguments, expected):
     (metrics.tau5, ([90] * 9 + [np.nan],)),
     (metrics.octahedral_distortion, ([90] * 12 + [180] * 3, [2.0] * 5)),
     (lambda: metrics.free_energy_2d([0.5], [190.0], 300.0, y_is_polar_angle_deg=True), ()),
+    (lambda: metrics.occupancy_2d([0.5], [190.0], y_is_polar_angle_deg=True), ()),
+    (lambda: metrics.occupancy_2d([0.5, np.nan], [np.nan, 90.0]), ()),
+    (metrics.proton_sharing_summary, ([2.6, np.nan], [np.nan, -0.4])),
 ])
 def test_a_metric_refuses_values_that_are_not_its_geometry(metric, arguments):
     with pytest.raises(ValueError):
@@ -308,3 +311,102 @@ def test_isotropic_directions_are_a_flat_free_energy_only_by_solid_angle(polar, 
         np.tile([0.25, 0.75], len(theta)), np.repeat(theta, 2), 300.0, bins=(2, 12),
         x_range=(0, 1), y_range=(0, 180), y_is_polar_angle_deg=polar)
     assert np.nanmax(surface["pmf_kj_mol"]) == pytest.approx(highest_kj_mol, abs=0.05)
+
+
+_UNIFORM = (np.arange(1200) + 0.5) / 1200
+
+#: (the angles sampled, whether they are binned as a polar angle, the density of every
+#: visited bin, the first and last angular edge in degrees)
+OCCUPANCY = [
+    (np.degrees(np.arccos(2 * _UNIFORM - 1)), True, 1.0, (180.0, 0.0)),
+    (180 * _UNIFORM, False, 1 / 90, (0.0, 180.0)),
+]
+
+
+@pytest.mark.parametrize(("theta", "polar", "density", "ends"), OCCUPANCY)
+def test_sampled_occupancy_is_flat_in_the_measure_its_bins_are_uniform_in(
+        theta, polar, density, ends):
+    """Angles uniform in their cosine fill bins uniform in the cosine equally, as angles
+    uniform in degrees fill bins uniform in degrees; the half of ``x`` no sample visited
+    holds no fraction and no density."""
+    found = metrics.occupancy_2d(np.full(len(theta), 0.25), theta, bins=(2, 12),
+                                 x_range=(0, 1), y_range=(0, 180), y_is_polar_angle_deg=polar)
+    assert (found["n_samples"], found["counts"].tolist(), "cos_theta_edges" in found) == (
+        1200, [[100.0] * 12, [0.0] * 12], polar)
+    np.testing.assert_allclose(found["density"], [[density] * 12, [np.nan] * 12])
+    np.testing.assert_allclose(found["fraction"], [[1 / 12] * 12, [np.nan] * 12])
+    np.testing.assert_allclose(found["y_edges"][[0, -1]], ends, atol=1e-9)
+
+
+#: (donor-acceptor distances, proton-sharing coordinates, the summary): a proton that stays
+#: on its donor, one that transfers once through the midpoint, and one that returns
+PROTON_SHARING = [
+    ([2.8, 2.6, 2.7], [-0.5, -0.4, -0.6],
+     {"n_frames": 3, "donor_side_fraction": 1.0, "acceptor_side_fraction": 0.0,
+      "sign_changes": 0, "recrossings": 0, "r_da_min_a": 2.6, "r_da_median_a": 2.7,
+      "delta_median_a": -0.5}),
+    ([2.6, 2.4, 2.5, np.nan], [-0.4, 0.0, 0.3, 0.5],
+     {"n_frames": 3, "donor_side_fraction": 1 / 3, "acceptor_side_fraction": 1 / 3,
+      "sign_changes": 1, "recrossings": 0, "r_da_min_a": 2.4, "r_da_median_a": 2.5,
+      "delta_median_a": 0.0}),
+    ([2.5, 2.4, 2.6, 2.5], [-0.3, 0.2, 0.4, -0.1],
+     {"n_frames": 4, "donor_side_fraction": 0.5, "acceptor_side_fraction": 0.5,
+      "sign_changes": 2, "recrossings": 1, "r_da_min_a": 2.4, "r_da_median_a": 2.5,
+      "delta_median_a": 0.05}),
+]
+
+
+@pytest.mark.parametrize(("r_da", "delta", "summary"), PROTON_SHARING)
+def test_a_proton_sharing_summary_counts_transfers_and_returns(r_da, delta, summary):
+    assert metrics.proton_sharing_summary(r_da, delta) == pytest.approx(summary)
+
+
+def _starts(*rows):
+    """Matched starts ``s1``, ``s2``, ... of ``(independence, a, b)``; an independence of
+    None is left unstated."""
+    return [{"start": f"s{i}", "a": a, "b": b,
+             **({} if independence is None else {"independence": independence})}
+            for i, (independence, a, b) in enumerate(rows, 1)]
+
+
+#: (the matched starts, attempted, completed, the incomplete starts, independent starts,
+#: each completed contrast, their mean, whether they agree in sign, the across-start
+#: interval, why there is none)
+PAIRED_CONTRASTS = {
+    "one_paired_start": (
+        _starts((None, 3.0, 1.0)), 1, 1, [], 1, [2.0], 2.0, True, None, "single_paired_start"),
+    "velocity_seeds_of_one_conformer": (
+        _starts(*[("velocity_seed", a, 1.0) for a in (2.0, 3.0, 4.0)]),
+        3, 3, [], 0, [1.0, 2.0, 3.0], 2.0, True, None, "shared_or_velocity_starts_only"),
+    "two_opposing_conformers": (
+        _starts((None, 3.0, 1.0), ("independent_conformer", 1.0, 2.0)),
+        2, 2, [], 2, [2.0, -1.0], 0.5, False, None, "fewer_than_min_independent_starts"),
+    # the velocity seed is in neither the mean nor the interval of the three conformers
+    "three_agreeing_conformers": (
+        _starts((None, 2.0, 1.0), (None, 3.0, 1.0), (None, 4.0, 1.0),
+                ("velocity_seed", 9.0, 1.0)),
+        4, 4, [], 3, [1.0, 2.0, 3.0, 8.0], 2.0, True,
+        pytest.approx([2.0 - 2.48414, 2.0 + 2.48414], abs=1e-4), ""),
+    "failed_arms_stay_attempted": (
+        _starts((None, 3.0, 1.0), (None, 2.0, None), (None, np.nan, 1.0)),
+        3, 1, ["s2", "s3"], 1, [2.0], 2.0, True, None, "single_paired_start"),
+    "no_completed_pair": (
+        _starts((None, None, 1.0)), 1, 0, ["s1"], 0, [], None, False, None,
+        "no_completed_pairs"),
+}
+
+
+@pytest.mark.parametrize(
+    ("starts", "attempted", "completed", "incomplete", "independent", "contrasts", "mean",
+     "consistent", "interval", "reason"), PAIRED_CONTRASTS.values(), ids=PAIRED_CONTRASTS)
+def test_paired_contrasts_withhold_an_interval_independent_conformers_do_not_support(
+        starts, attempted, completed, incomplete, independent, contrasts, mean, consistent,
+        interval, reason):
+    found = metrics.paired_contrasts(starts, "a", "b")
+    assert (found["contrast"], found["attempted_starts"], found["completed_starts"],
+            found["incomplete_starts"], found["independent_starts"],
+            [p["contrast"] for p in found["per_start"]], found["mean_contrast"],
+            found["consistent_direction"], found["interval_reason"]) == (
+        "a_minus_b", attempted, completed, incomplete, independent, contrasts, mean,
+        consistent, reason)
+    assert found["across_start_interval"] == interval
