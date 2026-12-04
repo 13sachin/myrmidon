@@ -329,9 +329,8 @@ def test_a_pinned_reference_is_read_only_as_its_pin_holds_it(system, pin, edit, 
 
 def _donor_system(where, hydrogens, beside, unknown):
     """A donor carbon C4 bonded to ``hydrogens`` and the two atoms ``beside`` it, with a ring
-    nitrogen, and an acceptor carbon in a second molecule 0.3 nm above the ring's plane, on
-    the side of H41: the topology, the structure and the manifest read of them, which
-    states no element for the atom named ``unknown``."""
+    nitrogen, and an acceptor carbon in a second molecule: the topology, the structure and
+    the manifest read of them, which states no element for the atom named ``unknown``."""
 
     at = {"N1": (1.00, 1.24, 1.00), beside[0]: (0.88, 1.07, 1.00), "C4": (1.00, 1.00, 1.00),
           beside[1]: (1.12, 1.07, 1.00), "H41": (1.00, 0.94, 1.09), "H42": (1.00, 0.94, 0.91),
@@ -369,35 +368,31 @@ def _donor_system(where, hydrogens, beside, unknown):
 
 
 _RING = ("C3", "C5")
-_PLANE = ["cofactor C3", "cofactor C5", "cofactor N1"]
 
 # (the donor carbon's hydrogens, the two atoms beside it, the atom the manifest states no
 # element for, what the roles state beyond a hydride from C4 to the acceptor; the refusal's
-# reason, else the hydrogen transferred, the donor's other hydrogens and the side of the
-# donor plane the acceptor faces). A reduced dihydropyridine carbon gives the hydrogen
-# facing the acceptor; an oxidized one, bonded to one hydrogen and two carbons, gives none
-# as a hydride, though it relays a proton, and a carbon between two oxygens is left to its
-# one hydrogen; a bonded atom of no stated element is not read as one by its name
+# reason, else the hydrogens the donor may give). A reduced dihydropyridine carbon may give
+# either of its two, or the one the roles name; an oxidized one, bonded to one hydrogen and
+# two carbons, gives none as a hydride, though it transfers a proton, and a carbon between
+# two oxygens is left to its one hydrogen; a bonded atom of no stated element is not read
+# as one by its name
 ROLES = [
-    (["H41", "H42"], _RING, "", {"donor_plane": _PLANE}, (None, 5, [6], 1)),
-    (["H41", "H42"], _RING, "", {"donor_plane": [_PLANE[1], _PLANE[0], _PLANE[2]]},
-     (None, 5, [6], -1)),
-    (["H41", "H42"], _RING, "", {"proton": "cofactor H42"}, (None, 6, [5], None)),
-    (["H41"], _RING, "", {}, ("oxidized_or_unsaturated_carbon_donor", None, None, None)),
-    (["H41"], _RING, "", {"kind": "proton_relay"}, (None, 5, [], None)),
-    (["H41"], ("O1", "O2"), "", {}, (None, 5, [], None)),
-    ([], _RING, "", {}, ("missing_transferable_hydrogen", None, None, None)),
-    ([], _RING, "", {"kind": "nucleophilic_attack"}, (None, None, [], None)),
+    (["H41", "H42"], _RING, "", {}, (None, [5, 6])),
+    (["H41", "H42"], _RING, "", {"proton": "cofactor H42"}, (None, [6])),
+    (["H41"], _RING, "", {}, ("oxidized_or_unsaturated_carbon_donor", None)),
+    (["H41"], _RING, "", {"kind": "proton_transfer"}, (None, [5])),
+    (["H41"], ("O1", "O2"), "", {}, (None, [5])),
+    ([], _RING, "", {}, ("missing_transferable_hydrogen", None)),
+    ([], _RING, "", {"kind": "nucleophilic_attack"}, (None, [])),
     (["H41", "H42"], _RING, "", {"proton": "cofactor N1"},
-     ("proton_not_bonded_to_donor", None, None, None)),
-    (["H41", "H42"], _RING, "", {"acceptor": "substrate CX"},
-     ("endpoint_unresolved", None, None, None)),
-    (["H41", "H42"], _RING, "H42", {}, ("connectivity_unread", None, None, None)),
+     ("proton_not_bonded_to_donor", None)),
+    (["H41", "H42"], _RING, "", {"acceptor": "substrate CX"}, ("endpoint_unresolved", None)),
+    (["H41", "H42"], _RING, "H42", {}, ("connectivity_unread", None)),
 ]
 
 
 @pytest.mark.parametrize("hydrogens,beside,unknown,stated,expected", ROLES)
-def test_reaction_roles_resolve_to_the_hydrogen_the_topology_bonds_to_the_donor(
+def test_reaction_roles_resolve_to_the_hydrogens_the_topology_bonds_to_the_donor(
         ctx, tmp_path, hydrogens, beside, unknown, stated, expected):
     from myrmidon.analysis.selection import resolve_reaction_roles
     from myrmidon.core.simulation import ReactionRoleSpec
@@ -408,9 +403,6 @@ def test_reaction_roles_resolve_to_the_hydrogen_the_topology_bonds_to_the_donor(
         **{"kind": "hydride_transfer", "donor": "cofactor C4", "acceptor": "substrate CS",
            **stated}))
 
-    refused = getattr(found, "id", None)
-    assert (refused, getattr(found, "details", {}).get("reason"),
-            getattr(found, "transferable_hydrogen", None),
-            getattr(found, "spectator_hydrogens", None),
-            getattr(found, "reacting_face", None)) == (
+    assert (getattr(found, "id", None), getattr(found, "details", {}).get("reason"),
+            getattr(found, "transferable_hydrogens", None)) == (
         "REACTION_ROLE_UNRESOLVED" if expected[0] else None, *expected)

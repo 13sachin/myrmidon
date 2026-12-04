@@ -243,7 +243,7 @@ def _partition(ws: Workspace, ev) -> QuantumPartitionState:
         event_id=ev.event_id)
 
 
-def _built_system(ws: Workspace, ev, residues: list[ResidueState],
+def _built_system(ev, residues: list[ResidueState],
                   ligands: list[LigandState]) -> BuiltSystemState:
     """A build as its ledger event records it, with the structure and topology it wrote."""
     wrote = {}
@@ -291,7 +291,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
                 kept = ws.relpath(ws.resolve(kept)) if kept else ""
                 at = next((i for i, b in enumerate(systems) if b.topology == kept),
                           len(systems) - 1)
-                wrote = _built_system(ws, ev, [], []).model_dump(
+                wrote = _built_system(ev, [], []).model_dump(
                     include={"structure", "topology", "box_type", "event_id"})
                 systems[at] = systems[at].model_copy(update={
                     k: v for k, v in wrote.items() if v})
@@ -303,7 +303,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
                      "neutralize": params.get("neutralize"),
                      "concentration_mol_l": params.get("concentration_mol_l"),
                      "event_id": ev.event_id}
-            systems.append(_built_system(ws, ev, residues, list(ligands.values())))
+            systems.append(_built_system(ev, residues, list(ligands.values())))
         elif ev.tool == ligand_step and not params.get("preview"):
             ligand = _ligand(params, ev.result, ev.event_id)
             ligands.pop(ligand.label, None)

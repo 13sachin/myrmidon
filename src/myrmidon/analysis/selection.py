@@ -565,19 +565,15 @@ def stage_restraints(ctx, spec, restraints: list, manifest: Manifest | None = No
 
 class ResolvedReactionRoles(BaseModel):
     """The atoms a comparison's reaction roles denote in one built system, as 1-based
-    ordinals: the donor and the acceptor, the hydrogen transferred and the donor's other
-    hydrogens, the donor plane's atoms and the side of it the acceptor faces (+1 where
-    ``(p1 - p0) x (p2 - p0)`` points, -1 opposite)."""
+    ordinals: the donor, the acceptor, and the hydrogens the donor may give — the one the
+    roles name, else every hydrogen the topology bonds to the donor; none for an attack."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["hydride_transfer", "proton_relay", "nucleophilic_attack"]
+    kind: Literal["hydride_transfer", "proton_transfer", "nucleophilic_attack"]
     donor: int
     acceptor: int
-    transferable_hydrogen: int | None = None
-    spectator_hydrogens: list[int] = Field(default_factory=list)
-    donor_plane: list[int] = Field(default_factory=list)
-    reacting_face: Literal[1, -1] | None = None
+    transferable_hydrogens: list[int] = Field(default_factory=list)
 
 
 def _is_element(manifest: Manifest, ordinal: int, symbol: str) -> bool:
@@ -596,14 +592,14 @@ def resolve_reaction_roles(ctx: ToolContext, topology: Path, structure: Path,
     refusal that says why they are not the reaction's.
 
     A hydride or a proton is given by a donor the topology bonds a hydrogen to: the one
-    ``spec.proton`` names, which must be such a hydrogen, else the bonded hydrogen nearest
-    the acceptor in ``structure``. A hydride donor that is a carbon bonded to one hydrogen
-    and two carbons and nothing else (an aromatic or vinylic C-H, as the C4 of an oxidized
-    pyridinium ring is) holds no hydride to give, whatever its residue is called: the
-    reduced form is four-coordinate. The bonds are the topology's and the elements the
-    manifest's: where either is not read for the donor and the atoms bonded to it, the
-    roles are refused, not guessed from atom names. With a donor plane, the side of it the
-    acceptor faces is read from ``structure``."""
+    ``spec.proton`` names, which must be such a hydrogen, else every hydrogen bonded to
+    it; which of several transfers is not chosen here. A hydride donor that is a carbon
+    bonded to one hydrogen and two carbons and nothing else (an aromatic or vinylic C-H, as
+    the C4 of an oxidized pyridinium ring is) holds no hydride to give, whatever its
+    residue is called: the reduced form is four-coordinate. The bonds are the topology's
+    and the elements the manifest's: where either is not read for the donor and the atoms
+    bonded to it, the roles are refused, not guessed from atom names. No coordinate is
+    read."""
     from myrmidon.engines.registry import adapter_with
 
     def unresolved(reason: str, message: str, suggestion: str, **details) -> Precondition:
@@ -614,8 +610,7 @@ def resolve_reaction_roles(ctx: ToolContext, topology: Path, structure: Path,
     restate = ("protocol_write with comparisons naming one atom of the built system for "
                "each role, as the manifest names its components, residues and atoms")
     stated = {"donor": spec.donor, "acceptor": spec.acceptor,
-              **({"proton": spec.proton} if spec.proton is not None else {}),
-              **{f"donor_plane[{i}]": atom for i, atom in enumerate(spec.donor_plane)}}
+              **({"proton": spec.proton} if spec.proton is not None else {})}
     at: dict[str, int] = {}
     for role, endpoint in stated.items():
         found = resolve(manifest, endpoint if isinstance(endpoint, int)
@@ -630,9 +625,6 @@ def resolve_reaction_roles(ctx: ToolContext, topology: Path, structure: Path,
                    else f"{len(atoms)} atoms of the system, not one"), restate, role=role)
         at[role] = atoms[0]
     donor, acceptor = at["donor"], at["acceptor"]
-    plane = [at[f"donor_plane[{i}]"] for i in range(len(spec.donor_plane))]
-    resolved = ResolvedReactionRoles(kind=spec.kind, donor=donor, acceptor=acceptor,
-                                     donor_plane=plane)
     hydrogens: list[int] = []
     if spec.kind != "nucleophilic_attack":
         partner = adapter_with("partner")
@@ -680,48 +672,6 @@ def resolve_reaction_roles(ctx: ToolContext, topology: Path, structure: Path,
                 "establish the redox state", "ligand_parametrize the donor molecule in "
                 "its reduced state, with both hydrogens on the donor carbon, and "
                 "system_build again", donor=donor, bonded_hydrogens=hydrogens, bonded_heavy=heavy)
-    if (len(hydrogens) > 1 and "proton" not in at) or plane:
-        try:
-            geometry = _role_geometry(structure, manifest.n_atoms, acceptor, hydrogens, plane)
-        except (OSError, ValueError) as exc:
-            return unresolved(
-                "coordinates_unread", f"{structure.name} does not give the positions the "
-                f"roles are read from: {exc}", "protocol_write with system_files naming "
-                "the built system's structure")
-        nearest, face = geometry
-    else:
-        nearest, face = (hydrogens[0] if hydrogens else None), None
-    given = at.get("proton", nearest)
-    return resolved.model_copy(update={
-        "transferable_hydrogen": given,
-        "spectator_hydrogens": [h for h in hydrogens if h != given],
-        "reacting_face": face})
-
-
-def _role_geometry(structure: Path, n_atoms: int, acceptor: int, hydrogens: list[int],
-                   plane: list[int]) -> tuple[int | None, int | None]:
-    """(the hydrogen of ``hydrogens`` nearest ``acceptor``, the side of ``plane`` the
-    acceptor is on) in ``structure``, by minimum image; None for no hydrogens, and for no
-    plane or an acceptor in it. ValueError where the file does not hold the system's
-    atoms."""
-    import numpy as np
-    from MDAnalysis import Universe
-    from MDAnalysis.lib.distances import distance_array
-
-    from myrmidon_study.metrics import plane_displacement
-
-    u = Universe(str(structure))
-    if len(u.atoms) != n_atoms:
-        raise ValueError(f"it holds {len(u.atoms)} atoms, the system {n_atoms}")
-    nearest = None
-    if hydrogens:
-        apart = distance_array(u.atoms[acceptor - 1].position,
-                               u.atoms[np.array(hydrogens) - 1].positions,
-                               box=u.dimensions)[0]
-        nearest = hydrogens[int(np.argmin(apart))]
-    face = None
-    if plane:
-        side = float(plane_displacement(u, u.atoms[acceptor - 1],
-                                        u.atoms[np.array(plane) - 1])[1][0])
-        face = 1 if side > 0 else -1 if side < 0 else None
-    return nearest, face
+    return ResolvedReactionRoles(
+        kind=spec.kind, donor=donor, acceptor=acceptor,
+        transferable_hydrogens=[at["proton"]] if "proton" in at else hydrogens)

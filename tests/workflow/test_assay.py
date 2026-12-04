@@ -82,7 +82,8 @@ def states(starts, followup=""):
             "geometry more of the time", "observable": "nac", "arms": list(ARMS),
             "competing_explanation": "the starting conformer, not the lysine's state, sets "
             "the geometry", "matched_starts": [
-                {"id": f"conformer_{s}", "stages": {arm: f"{arm}_{s}" for arm in ARMS},
+                {"id": f"conformer_{s}", "independence": "independent_conformer",
+                 "stages": {arm: f"{arm}_{s}" for arm in ARMS},
                  **({"followup": FOLLOWUP["id"]} if s == followup else {})}
                 for s in starts], "allowed_followups": [FOLLOWUP]}})
 

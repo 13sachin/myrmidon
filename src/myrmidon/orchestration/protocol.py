@@ -225,17 +225,11 @@ class ProtocolStatement(BaseModel):
         default=None, description="what the report will contain, by name, in physical terms")
     comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
         default=None, description="the comparisons between arms the study will draw, by "
-        "name, stated before they run: {hypothesis, competing_explanation, observable: the "
-        "measurement each arm is read by (over an arm's stage, a deliverable or recorded "
-        "measurement named <observable> or <observable>_<arm>_<start>), roles: {kind: "
-        "hydride_transfer|proton_relay|nucleophilic_attack, donor, acceptor, proton, "
-        "donor_plane: [three atoms]} with each atom as {of, residue, name} or a 1-based "
-        "ordinal, arms: [names], contrast: <arm>_minus_<arm>, matched_starts: [{id, "
-        "independence: independent_conformer|velocity_seed|shared_start, stages: {arm: "
-        "stage}}], meaningful_effect, allowed_followups: [{id, trigger, max_core_h}]}. "
-        "Once a run of a matched start is submitted the comparison stands as written; one "
-        "matched start may then be added, stating followup: the id of the allowed "
-        "follow-up it is taken under")
+        "name, stated before they run. Each arm of a matched start is read from a "
+        "deliverable or recorded measurement named <observable> or "
+        "<observable>_<arm>_<start> over that arm's stage. Once a run of a matched start "
+        "is submitted the design stands as written, and one matched start may be added, "
+        "naming in followup the allowed follow-up it is taken under")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""

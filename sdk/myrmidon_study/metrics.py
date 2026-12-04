@@ -291,8 +291,9 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
                      min_starts_for_interval: int = 3) -> dict[str, object]:
     """The contrast ``arm_a - arm_b`` of one quantity between two arms run from matched
     starts. Each of ``starts`` is a mapping with its ``start`` name, its ``independence``
-    (``"independent_conformer"`` where it states none) and the value of each arm under the
-    arm's name; an arm that is absent, None or not finite did not complete.
+    (one that states none is no independent conformer: it counts as ``"shared_start"``)
+    and the value of each arm under the arm's name; an arm that is absent, None or not
+    finite did not complete.
 
     Every start given counts in ``attempted_starts``; one with both arms complete adds its
     ``start``, ``independence``, two arm values and ``contrast`` to ``per_start``
@@ -321,7 +322,7 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
             incomplete.append(row["start"])
             continue
         per_start.append({"start": row["start"],
-                          "independence": row.get("independence", "independent_conformer"),
+                          "independence": row.get("independence", "shared_start"),
                           arm_a: a, arm_b: b, "contrast": a - b})
     contrasts = [p["contrast"] for p in per_start]
     independent = [p["contrast"] for p in per_start

@@ -798,7 +798,7 @@ COMPARED = [
 @pytest.mark.parametrize("starts,effective_samples,claim,refused,evidence", COMPARED)
 def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
         ws_ctx, starts, effective_samples, claim, refused, evidence):
-    """The record states each start's values and contrast, and no statistic over starts."""
+    """The record states each start's recorded arm values, and no number computed of them."""
     from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
 
     ws = ws_ctx.workspace

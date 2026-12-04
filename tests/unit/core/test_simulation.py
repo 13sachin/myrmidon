@@ -277,29 +277,30 @@ _ARMS = [{**_MD, "ensemble": "NVE", "name": name} for name in ("prot_a", "deprot
 _COMPARISON = {"hypothesis": "the protonated arm holds the near-attack geometry more often",
                "competing_explanation": "the two arms sample different starting conformers",
                "observable": "nac", "arms": ["prot", "deprot"],
-               "matched_starts": [{"id": "a", "stages": {"prot": "prot_a",
-                                                         "deprot": "deprot_a"}}]}
+               "matched_starts": [{"id": "a", "independence": "independent_conformer",
+                                   "stages": {"prot": "prot_a", "deprot": "deprot_a"}}]}
 
 # (what a comparison states beyond _COMPARISON, whether a protocol of the two arm stages
 # holds it): its arms and matched starts are each named once, every start runs each arm on a
-# stage of the protocol and no two arms on one, its contrast is between two of its arms, a
-# start is of a follow-up it allows, and its roles name a whole plane and a proton only
-# where one transfers
+# stage of the protocol and no two arms on one and states how independent it is, its
+# contrast is between two of its arms, a start is of a follow-up it allows, and its roles
+# name a proton only where one transfers
+_START = _COMPARISON["matched_starts"][0]
+
 COMPARISONS = [
     ({}, True),
     ({"contrast": "deprot_minus_prot"}, True),
     ({"contrast": "prot_minus_apo"}, False),
     ({"arms": ["prot", "prot"]}, False),
     ({"arms": ["prot", "deprot", "apo"]}, False),
-    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a"}}]}, False),
-    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a", "deprot": "prot_a"}}]},
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a"}}]}, False),
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a", "deprot": "prot_a"}}]},
      False),
-    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a", "deprot": "deprot_b"}}]},
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a", "deprot": "deprot_b"}}]},
      False),
-    ({"matched_starts": [_COMPARISON["matched_starts"][0]] * 2}, False),
-    ({"matched_starts": [{**_COMPARISON["matched_starts"][0], "followup": "repeat"}]}, False),
-    ({"roles": {"kind": "proton_relay", "donor": "protein A:57 NE2", "acceptor": 12,
-                "donor_plane": ["protein A:57 CE1", "protein A:57 CD2"]}}, False),
+    ({"matched_starts": [{"id": "a", "stages": _START["stages"]}]}, False),
+    ({"matched_starts": [_START] * 2}, False),
+    ({"matched_starts": [{**_START, "followup": "repeat"}]}, False),
     ({"roles": {"kind": "nucleophilic_attack", "donor": "protein A:195 OG", "acceptor": 12,
                 "proton": "protein A:195 HG"}}, False),
 ]

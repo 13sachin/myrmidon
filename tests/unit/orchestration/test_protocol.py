@@ -303,8 +303,8 @@ def test_seed_files_of_two_stages_remain_independent(ws_ctx):
 
 
 def _matched(start: str, **more) -> dict:
-    return {"id": start, "stages": {arm: f"{arm}_{start}" for arm in ("prot", "deprot")},
-            **more}
+    return {"id": start, "independence": "independent_conformer",
+            "stages": {arm: f"{arm}_{start}" for arm in ("prot", "deprot")}, **more}
 
 
 def _write(ctx, call: dict, system: dict | None = None):

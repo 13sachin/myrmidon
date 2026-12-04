@@ -26,7 +26,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core.mandate import holding
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
+from myrmidon.core.tool import ToolContext
 from myrmidon.errors import MyrmidonError
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.session import build_loop
@@ -138,9 +138,8 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
 
 
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
-               prompt: str = RECORDED_QUESTION, registry: ToolRegistry = REGISTRY,
-               completion_fn=None, endpoint=None, transcript_dir: Path,
-               max_turns: int = 6) -> CriticVerdict:
+               prompt: str = RECORDED_QUESTION, completion_fn=None, endpoint=None,
+               transcript_dir: Path, max_turns: int = 6) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
@@ -148,7 +147,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     own = dataclasses.replace(
         ctx, config=ctx.config.model_copy(update={"tool_profile": CRITIC_PROFILE}),
         unattended=True)
-    loop = build_loop(own, model, endpoint=endpoint, registry=registry,
+    loop = build_loop(own, model, endpoint=endpoint,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir)
     return _verdict(checkpoint, loop.run(prompt, system_prompt=_CRITIC_PROMPTS[checkpoint]))

@@ -755,7 +755,7 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 #: the fewest uncorrelated samples a mean rests on for a claim to call it supported or
 #: refuted: below it the statistical inefficiency itself is too poorly estimated to trust
 FEWEST_EFFECTIVE_SAMPLES = 10.0
-#: the fewest independent-conformer starts a primary claim on a comparison rests on to be
+#: the fewest independent-conformer starts a claim on a comparison rests on to be
 #: called supported or refuted: one start cannot tell the arms' effect from its conformer's
 FEWEST_INDEPENDENT_STARTS = 2
 

@@ -517,20 +517,16 @@ def parameter_set_problems(stages: list[Stage], files: list[SystemFile]) -> list
 class ReactionRoleSpec(_Strict):
     """The atoms that react, by their role: the donor and the acceptor of a hydride or a
     proton, or the nucleophile (``donor``) and the electrophile (``acceptor``) of an attack.
-    ``proton`` names the hydrogen transferred where the donor carries several; unset, it is
-    read from the donor's covalent bonds. ``donor_plane`` names three atoms of the donor's
-    ring or carbonyl plane, against which the side the acceptor faces is read."""
+    ``proton`` names the hydrogen transferred where the donor carries several; unset, the
+    hydrogens the donor may give are read from its covalent bonds."""
 
-    kind: Literal["hydride_transfer", "proton_relay", "nucleophilic_attack"]
+    kind: Literal["hydride_transfer", "proton_transfer", "nucleophilic_attack"]
     donor: AtomEndpoint
     acceptor: AtomEndpoint
     proton: AtomEndpoint | None = None
-    donor_plane: list[AtomEndpoint] = Field(default_factory=list)
 
     @model_validator(mode="after")
-    def _plane(self) -> ReactionRoleSpec:
-        if len(self.donor_plane) not in (0, 3):
-            raise ValueError("donor_plane names the three atoms of a plane, or none")
+    def _transfers(self) -> ReactionRoleSpec:
         if self.kind == "nucleophilic_attack" and self.proton is not None:
             raise ValueError("a nucleophilic attack transfers no proton to name")
         return self
@@ -541,8 +537,7 @@ class MatchedStartSpec(_Strict):
     samples from it and how independent it is of the other starts."""
 
     id: str = Field(min_length=1)
-    independence: Literal["independent_conformer", "velocity_seed",
-                          "shared_start"] = "independent_conformer"
+    independence: Literal["independent_conformer", "velocity_seed", "shared_start"]
     #: arm -> the stage that samples it from this start
     stages: dict[str, str]
     #: the allowed follow-up this start is taken under, which a start added once the
