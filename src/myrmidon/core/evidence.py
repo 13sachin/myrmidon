@@ -44,7 +44,8 @@ class Reference(BaseModel):
 #: the two spellings a call may give a basis in
 BASIS_FORMS = ("what the choice rests on: one sentence as a plain string, or {says: one "
                "sentence, references: [{kind, ref, claim}]}; the researcher's verbatim words "
-               "belong in said, never inside a reference")
+               "belong in said, never inside a reference; pass the object directly, not as a "
+               "JSON string")
 
 
 class Basis(BaseModel):
@@ -65,6 +66,13 @@ class Basis(BaseModel):
             if text and text.lower() not in ("none", "null") and not text.startswith("{"):
                 return {"says": text}
         return value
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, core_schema, handler):
+        """The published schema admits the sentence alone beside the object, as the
+        validator does."""
+        obj = handler.resolve_ref_schema(handler(core_schema))
+        return {"anyOf": [{"type": "string", "minLength": 1}, obj]}
 
 
 class SelectedLigand(BaseModel):

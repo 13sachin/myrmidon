@@ -131,6 +131,24 @@ def test_a_basis_spelled_as_its_sentence_alone_reads_as_that_sentence(spelled, r
         assert Basis.model_validate(spelled).model_dump() == read
 
 
+# (a basis as a call spells it, whether the published schema admits it)
+@pytest.mark.parametrize("spelled, admitted", [
+    ("one sentence", True),
+    ({"says": "one sentence",
+      "references": [{"kind": "source", "ref": "a paper, 2001", "claim": "a pKa of 12"}]}, True),
+    ("", False), (42, False),
+])
+def test_the_published_basis_schema_admits_both_spellings(spelled, admitted):
+    from jsonschema import Draft202012Validator
+
+    from myrmidon.tools.study import DecisionRecordParams
+
+    call = {"category": "analysis", "subject": "production window",
+            "choice": "discard the first 2 ns", "basis": spelled}
+    schema = DecisionRecordParams.model_json_schema()
+    assert Draft202012Validator(schema).is_valid(call) is admitted
+
+
 @pytest.mark.parametrize("spelled", ["null", ""])
 def test_a_ligand_basis_spelled_as_no_value_is_none(spelled):
     from myrmidon.core.tool import lenient
