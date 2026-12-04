@@ -45,7 +45,7 @@ convergence elsewhere.
 ## Workflow
 
 0. A request that gives a structure, a focal site (residues, a ligand, a metal, a cofactor)
-   and a process question, or asks for `qmmm_active_site`: load
+   and a process question: load
    `skill_lookup(topic="active-site-assay")` now, before any system call, and follow it
    from the deposit to the report.
 1. State what the region is to explain and which observable tests it;

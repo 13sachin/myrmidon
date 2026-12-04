@@ -122,11 +122,10 @@ _CITED = {"says": "one sentence",
 
 
 # (a basis as a call spells it; what it reads as, None for a refusal). A plain sentence is
-# the basis's own, a string holding the JSON object is that object; an empty or no-value
-# spelling, or broken JSON, is no basis.
+# the basis's own; an empty or no-value spelling, or broken JSON, is no basis.
 @pytest.mark.parametrize("spelled, read", [
     ("one sentence", {"says": "one sentence", "references": []}),
-    (json.dumps(_CITED), _CITED), (_CITED, _CITED), ('{"text": "wrong"}', None),
+    (_CITED, _CITED), ('{"text": "wrong"}', None),
     ("", None), ("null", None), ("None", None), ('{"bad', None),
 ])
 def test_a_basis_spelled_as_its_sentence_alone_reads_as_that_sentence(spelled, read):

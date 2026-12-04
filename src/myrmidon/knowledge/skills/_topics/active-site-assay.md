@@ -1,7 +1,7 @@
 # Active-site assay
 
 A request that names a structure, a focal site and a process question is a whole study,
-the assay also asked for as `qmmm_active_site`: an inhibitor in its pocket, an acid–base
+an active-site assay: an inhibitor in its pocket, an acid–base
 dyad, a metal with its cofactor and substrate. Carry it from the deposit to the report
 without asking for an engine setting.
 
@@ -70,7 +70,8 @@ it stands as written.
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
   record the decision (`decision_record`), then add its start naming that `followup`.
-- The keys are exactly these (`contrast` and `roles` may be left out); for one state,
+- No key but these and `meaningful_effect` (`contrast`, `roles` and `meaningful_effect`
+  may be left out); for one state,
   coupled against its classical baseline:
 
   ```json

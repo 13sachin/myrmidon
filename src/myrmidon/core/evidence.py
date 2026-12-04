@@ -10,7 +10,6 @@ does). References are checked for existence, never for truth."""
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -61,17 +60,11 @@ class Basis(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _one_sentence(cls, value):
-        """A basis spelled as its sentence alone, or as a string holding the JSON object;
-        an empty or no-value spelling, or text that opens an object and does not parse, is
-        left to fail or to read as no basis."""
+        """A basis spelled as its sentence alone; an empty or no-value spelling, or text
+        meant as a JSON object, is left to fail or to read as no basis."""
         if isinstance(value, str):
             text = value.strip()
-            if text.startswith("{"):
-                try:
-                    return json.loads(text)
-                except ValueError:
-                    return value
-            if text and text.lower() not in ("none", "null"):
+            if text and text.lower() not in ("none", "null") and not text.startswith("{"):
                 return {"says": text}
         return value
 
