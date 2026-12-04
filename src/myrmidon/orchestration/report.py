@@ -23,7 +23,12 @@ from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
-from myrmidon.orchestration.position import LedgerView, deliverable_measurement, measured_of
+from myrmidon.orchestration.position import (
+    LedgerView,
+    deliverable_measurement,
+    measured_of,
+    measures,
+)
 from myrmidon.orchestration.study import summarize
 
 #: the backend of a run nothing ran (``--mock``)
@@ -234,10 +239,13 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     fitted, fit_record = force_matching_rows(ws, spec, events, since)
     s["results"] += fitted
     values += found
-    # what a script or a call naming no deliverable measured, its numbers not stated above
+    # what a script or a call naming no deliverable measured, its numbers not stated above:
+    # one of a deliverable's own definition is that deliverable's, the latest or an earlier
     stated = {row["event"] for row in delivered.values() if row["quantities"]}
     extra = [ev for ev in recorded_measurements(events, digests, since)
-             if ev.event_id not in stated and not measured_of(ev).get("deliverable")]
+             if ev.event_id not in stated and not measured_of(ev).get("deliverable")
+             and not any(d.property and measures(measured_of(ev), n, d)
+                         for n, d in spec.observables.items())]
     table, found = measurement_rows(extra)
     if found:
         s["results"] += ["", "### Additional measurements", "", *table]
@@ -825,7 +833,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     (under an approved mandate, where one is), on a quantity measured from fewer than
     ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
     finding no person accepted. A recorded measurement the protocol does not name is held
-    to the same two rules as a deliverable."""
+    to the same two rules as a deliverable, the second over the stage it states, or over
+    every stage of the protocol where it states none."""
     from myrmidon.core.mandate import approvals
 
     spec = read_protocol(ws) or SimulationSpec()
@@ -857,9 +866,13 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
                 f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
                 + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
-        if over and (left := open_findings(view, spec, over)):
-            overstates(at, c, name, "open_finding", f"is measured over stage {over}, "
-                       "whose provenance left " + ", ".join(
+        # a measurement that states no stage may rest on any: every stage's findings hold it
+        left = (open_findings(view, spec, over) if over else
+                [(s.name, f) for s in spec.stages for f in _stage_findings(view, s.name)])
+        if left:
+            overstates(at, c, name, "open_finding", (
+                f"is measured over stage {over}, whose provenance" if over
+                else "states no stage, and the study's stages") + " left " + ", ".join(
                            f"{st}:{f.id}" if st != over else f.id for st, f in left)
                        + " unaccepted", stage=left[0][0])
 

@@ -480,8 +480,7 @@ def _render_kind(resolution, output: str | None) -> str | None:
 
 def _check_invariants(ctx: ToolContext, inputset, resolution, method=None,
                       stage: str | None = None):
-    """The input set's or template's own rules, over the values it resolves to; a rule across
-    a protocol's stages is the compiler's (``compile_protocol``, ``stage_prepare``)."""
+    """The input set's or template's own rules, over the values it resolves to."""
     from myrmidon.knowledge.inputsets import evaluate_invariants
 
     own = [*inputset.invariants, *(method.invariants if method is not None else [])]

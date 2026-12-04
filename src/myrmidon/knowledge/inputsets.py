@@ -195,7 +195,7 @@ class InputSet(BaseModel):
             if invariant.crosses_scopes:
                 raise ValueError(
                     f"{self.id}: invariant {invariant.id} relates values from different "
-                    "steps, which is procedure — declare it on the protocol, not the input set"
+                    "steps; an input set's rule relates its own values only"
                 )
         if self.axis is not None:
             self.engine = self.engine or rendering_engine(self.renders)

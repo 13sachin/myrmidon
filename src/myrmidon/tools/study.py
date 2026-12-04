@@ -98,7 +98,8 @@ class StudyReportParams(StudyReportRequest):
     claims: list[ClaimVerdict] = Field(
         default_factory=list,
         description="your verdict on each conclusion the study question asks for, citing "
-        "the protocol deliverables it rests on. 'supported' or 'refuted' needs every cited "
+        "the protocol deliverables or recorded measurements it rests on. 'supported' or "
+        "'refuted' needs every cited "
         "deliverable measured, sampled well enough and over a stage that left no "
         "unaccepted finding; otherwise say 'under_sampled' or 'inconclusive' and put the "
         "limitation in caveats.",

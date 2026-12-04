@@ -469,7 +469,8 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
         measurements=[{"name": "proton_delta", "stage": "production", "unit": "Å",
                        "statistics": {"mean": -0.54,
-                                      "effective_samples": effective_samples}}])))
+                                      "effective_samples": effective_samples}},
+                      {"name": "stageless", "statistics": {"mean": 1.0}}])))
     for name in clean_inspected:
         (ws.root / f"{name}.inspect.json").write_text("{}")
         ws.ledger.append(ProvenanceEvent(
@@ -517,6 +518,9 @@ CLAIMS = [
     ({"status": "supported", "deliverables": ["production:proton_delta"]}, 4.2, None,
      [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")]),
     ({"status": "supported", "deliverables": ["proton_delta"]}, 42.0, "open",
+     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
+    ({"status": "supported", "deliverables": ["stageless"]}, 42.0, None, []),
+    ({"status": "supported", "deliverables": ["stageless"]}, 42.0, "open",
      [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
 ]
 
@@ -649,8 +653,8 @@ def test_a_report_notes_a_deliverable_of_a_run_stage_nothing_measured(
 def test_a_report_under_a_mandate_states_the_measurements_that_name_no_deliverable(
         ws_ctx, complex_system):
     """A measurement of a deliverable's own definition over its stage stands for it though
-    it names none; a script's measurement follows the deliverables, unless its call failed,
-    preceded the approval or was made under another mandate."""
+    it names none, the latest of them; a script's measurement follows the deliverables,
+    unless its call failed, preceded the approval or was made under another mandate."""
     from datetime import UTC, datetime
 
     from myrmidon.core.observable import Measurement, Quantity, ScriptMeasurements
@@ -663,6 +667,8 @@ def test_a_report_under_a_mandate_states_the_measurements_that_name_no_deliverab
                                              "over": "production"}})
     unnamed = Measurement.of(read_protocol(ws).observables["energy"], quantities=[
         Quantity(name="potential_energy", unit="kJ/mol", statistics={"mean": -1.5e5})])
+    ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=held.digest,
+                                     result=unnamed))  # the earlier one of two: superseded
     measured = ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=held.digest,
                                                 result=unnamed))
 

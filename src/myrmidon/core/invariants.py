@@ -5,18 +5,12 @@ GROMACS output pace must equal the CPMD force-matching pace, or the frames desyn
 and the fit silently pairs QM forces with the wrong geometry. Left in a comment, such a
 relation is not checked; here it is.
 
-The same machinery serves both objects that hold values, and which one an invariant
-belongs to follows one rule:
+An invariant relates values **within one scope** — ``$tcoupl`` against a literal, or two
+keys of the same parameter set: a constraint between parameters, which is knowledge, and it
+lives on the input set or the stage template that resolves them.
 
-- **within one scope** — ``$tcoupl`` against a literal, or two keys of the same parameter
-  set — is a constraint between parameters, which is knowledge, and it lives on the
-  inputset.
-- **across scopes** — ``$mimic_mdp.dt`` against ``$production.&CPMD/TIMESTEP`` — is a
-  constraint between steps, which is procedure, and it lives on the protocol.
-
-An invariant whose references are not all known yet is **deferred, not failed**: steps
-render one at a time, and a rule about a value that has not been written is not a
-violation.
+An invariant whose references are not all known yet is **deferred, not failed**: a rule
+about a value that has not been written is not a violation.
 """
 
 from __future__ import annotations
@@ -92,8 +86,8 @@ def evaluate_invariants(
 ) -> list[InvariantResult]:
     """Check invariants against the values known so far.
 
-    ``known`` maps scope to its resolved values — a step name for a protocol, ``""`` for
-    an inputset's own single scope.
+    ``known`` maps scope to its resolved values — ``""`` for an inputset's own single
+    scope.
     """
 
     def lookup(operand: str) -> tuple[bool, Any]:
