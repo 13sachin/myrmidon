@@ -765,14 +765,14 @@ AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
 # (the matched starts with each arm's value, the effective samples each was measured from,
 # the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
 # evidence as report.json states it: starts attempted and completed, the incomplete ones,
-# the stages whose run failed, the starts whose arms state different units). An exploratory
-# claim is not held to the independence of the starts, but to their being complete
+# the stages whose run failed, the starts whose arms state different units). A claim that
+# calls itself exploratory is held to the starts as any other
 COMPARED = [
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], [])),
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [], (1, 1, [], [], [])),
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"}, [],
-     (1, 1, [], [], [])),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], [])),
     ([_start("a", 0.6, 0.2, failed="deprot")], 42.0,
      {"status": "supported", "kind": "exploratory"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
@@ -815,12 +815,12 @@ def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
     assert not {"mean_contrast", "across_start_interval"} & set(stated)
 
 
-# (the matched starts, each completed start's arm values and contrast as the Answer states
-# them): a start whose arm's run failed states no number, though a script measured it
+# (the matched starts, each completed start's arm values as the Answer states them): a
+# start whose arm's run failed states no number, though a script measured it
 ANSWERED = [
-    (AGREEING, [("a", 0.6, 0.2, 0.4), ("b", 0.5, 0.2, 0.3), ("c", 0.7, 0.1, 0.6)]),
+    (AGREEING, [("a", 0.6, 0.2), ("b", 0.5, 0.2), ("c", 0.7, 0.1)]),
     ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")],
-     [("a", 0.6, 0.2, 0.4), ("b", 0.5, 0.2, 0.3)]),
+     [("a", 0.6, 0.2), ("b", 0.5, 0.2)]),
 ]
 
 
@@ -828,7 +828,7 @@ ANSWERED = [
 def test_each_number_the_answer_states_of_a_comparison_is_its_evidences(
         ws_ctx, starts, per_start):
     """Each arm's value under its own arm and start, in its measurement's unit and from its
-    measuring event; each start's contrast the difference of its two; nothing else."""
+    measuring event; no number that no measurement recorded."""
     ws = ws_ctx.workspace
     measured = _compared_study(ws, starts, 42.0)
     obs = REGISTRY.call("study_report", ws_ctx, {"claims": [{
@@ -837,12 +837,10 @@ def test_each_number_the_answer_states_of_a_comparison_is_its_evidences(
     assert obs.ok, obs.summary
     answered = [v for v in obs.values if v.step == "comparison:state"]
     assert ({v.unit for v in answered},
-            sorted((v.quantity, v.label, v.value, v.event) for v in answered if v.event),
-            {(v.quantity, v.label): v.value for v in answered if not v.event}) == (
+            sorted((v.quantity, v.label, v.value, v.event) for v in answered)) == (
         {"fraction"},
-        sorted((start, arm, value, measured[start]) for start, prot, deprot, _ in per_start
-               for arm, value in (("prot", prot), ("deprot", deprot))),
-        {(start, "contrast"): pytest.approx(contrast) for start, _, _, contrast in per_start})
+        sorted((start, arm, value, measured[start]) for start, prot, deprot in per_start
+               for arm, value in (("prot", prot), ("deprot", deprot))))
 
 
 @pytest.mark.parametrize("mandated", [False, True])

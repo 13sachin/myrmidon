@@ -18,7 +18,6 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import canonical
 from myrmidon.core.evidence import PreparedForm, StructurePreparation
-from myrmidon.core.manifest import manifest_location, read_manifest
 from myrmidon.core.simulation import QMBoundary
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.structure.prepare import select_structure
@@ -83,13 +82,12 @@ class QuantumPartitionState(_State):
 
 
 class BuiltSystemState(_State):
-    """One system a study built: its files and the manifest read of them, how it was built,
-    and the residue states and ligands that stood when it was."""
+    """One system a study built: its files, how it was built, and the residue states and
+    ligands that stood when it was."""
 
     event_id: str
     structure: str = ""
     topology: str = ""
-    manifest_digest: str = ""
     forcefield: str = ""
     water: str = ""
     box_type: str = ""
@@ -247,22 +245,15 @@ def _partition(ws: Workspace, ev) -> QuantumPartitionState:
 
 def _built_system(ws: Workspace, ev, residues: list[ResidueState],
                   ligands: list[LigandState]) -> BuiltSystemState:
-    """A build as its ledger event records it: the structure and topology it wrote, and the
-    digest of the manifest beside that topology while it is of the topology's recorded
-    bytes."""
+    """A build as its ledger event records it, with the structure and topology it wrote."""
     wrote = {}
     for ref in ev.outputs:
         wrote.setdefault(canonical(ref.role), ref)
     structure, topology = wrote.get("structure"), wrote.get("topology")
-    manifest = (read_manifest(manifest_location(ws, ws.resolve(topology.path)))
-                if topology is not None else None)
-    current = manifest is not None and any(
-        f.role == "topology" and f.sha256 == topology.sha256 for f in manifest.files)
     params = ev.params
     return BuiltSystemState(
         event_id=ev.event_id, structure=structure.path if structure else "",
         topology=topology.path if topology else "",
-        manifest_digest=manifest.digest if current else "",
         forcefield=params.get("forcefield") or "", water=params.get("water") or "",
         box_type=params.get("box_type") or "", residue_states=list(residues),
         ligands=ligands)
@@ -301,8 +292,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
                 at = next((i for i, b in enumerate(systems) if b.topology == kept),
                           len(systems) - 1)
                 wrote = _built_system(ws, ev, [], []).model_dump(
-                    include={"structure", "topology", "manifest_digest", "box_type",
-                             "event_id"})
+                    include={"structure", "topology", "box_type", "event_id"})
                 systems[at] = systems[at].model_copy(update={
                     k: v for k, v in wrote.items() if v})
         elif ev.tool == build:

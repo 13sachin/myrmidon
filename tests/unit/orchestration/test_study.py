@@ -298,4 +298,3 @@ def test_each_system_a_study_built_is_kept_with_the_residue_states_it_was_built_
         "rebox-prot",
         [("rebox-prot", "prot/topol.top", "prot/rebox-prot.gro", "dodecahedron", ["LYS"]),
          ("build-deprot", "deprot/topol.top", "deprot/build-deprot.gro", "cubic", ["LYN"])])
-

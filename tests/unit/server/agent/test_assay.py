@@ -126,7 +126,6 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
     assert ws_ctx.config.tool_profile == "study"
 
 
-
 def test_a_resumed_assay_restores_the_lead_session_and_carries_on_from_approval(
         ws_ctx, tmp_path):
     eps = tmp_path / "eps"

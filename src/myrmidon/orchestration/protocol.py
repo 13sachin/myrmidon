@@ -9,7 +9,8 @@ a lock or the pinned system is refused, its change the researcher's revision.
 A comparison the protocol states (core/simulation.py::ComparisonSpec) is held to what it
 was when its runs began: the atoms it says react are resolved against the built system
 before anything is priced, its design stands once a run of one of its matched starts was
-submitted, and one follow-up start is added to it under a recorded decision.
+submitted, and one follow-up start is added to it, naming the allowed follow-up it is
+taken under.
 
 A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
 removed afterwards so the study's ledger records none of it: a protocol is written from it

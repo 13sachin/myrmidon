@@ -777,7 +777,7 @@ class ClaimVerdict(BaseModel):
     kind: Literal["primary", "exploratory"] = Field(
         default="primary", exclude_if=lambda v: v == "primary", description="primary: the "
         "claim a comparison was designed to test; exploratory: an observation made along "
-        "the way, which the comparison's starts are not held to")
+        "the way, held to the comparison's starts all the same")
     comparison: str = Field(default="", exclude_if=lambda v: not v, description="the protocol "
                             "comparison this claim draws, by its name: the claim then "
                             "rests on that comparison's per-start measurements")
@@ -921,10 +921,11 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     """Each of the protocol's comparisons as the ledger bears it out, by name: the contrast
     between its two arms at every matched start (``myrmidon_study.metrics.paired_contrasts``:
     the starts attempted, completed and incomplete, each completed start's two recorded
-    values and their difference, how many are independent conformers, whether the contrasts
-    agree in sign, and why no interval across starts is stated), with the comparison's
-    observable, competing explanation and smallest effect that matters. No statistic over
-    the starts is stated: a mean contrast or an interval is a measurement a script records.
+    values, how many are independent conformers, whether the contrasts agree in sign, and
+    in ``interval_reason`` what the independent starts fall short of), with the comparison's
+    observable, competing explanation and smallest effect that matters. No number is stated
+    that no measurement recorded: a start's contrast, their mean or an interval is a
+    measurement a script records.
     ``arms`` states what each number rests on: per start and arm, its stage, how
     that stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of
     a run not yet collected), the measuring event, its value (the one quantity's ``mean``,
@@ -975,7 +976,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
             [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
         out[cid] = {
             **{k: v for k, v in paired.items()
-               if k not in ("mean_contrast", "across_start_interval")}, "arms": arms,
+               if k not in ("mean_contrast", "across_start_interval", "per_start")},
+            "per_start": [{k: v for k, v in p.items() if k != "contrast"}
+                          for p in paired["per_start"]], "arms": arms,
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
             "mixed_unit_starts": mixed,
@@ -999,9 +1002,9 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
 
     A claim on a comparison is called supported or refuted only as far as its matched
     starts carry it (``comparison_evidence``): never while a start it attempted is
-    incomplete or none is complete; and, for a primary claim, not on fewer than
-    ``FEWEST_INDEPENDENT_STARTS`` independent-conformer starts, and not where the completed
-    starts disagree in sign."""
+    incomplete or none is complete, not on fewer than ``FEWEST_INDEPENDENT_STARTS``
+    independent-conformer starts, and not where the completed starts disagree in sign,
+    whatever kind the claim calls itself."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
@@ -1097,7 +1100,7 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                        + (" (" + ", ".join(drawn["mixed_unit_starts"]) + " state their arms "
                           "in different units)" if drawn["mixed_unit_starts"] else "")
                        + ", and every start attempted counts", comparison=cid)
-        if c.kind != "primary" or not drawn["completed_starts"]:
+        if not drawn["completed_starts"]:
             continue
         if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS:
             overstates(at, c, "", drawn["interval_reason"], of
@@ -1163,31 +1166,28 @@ def unmeasured_deliverables(ws) -> list[Finding]:
 def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     """(the lines, their values) of one comparison as its evidence bears it out
     (``drawn``, of ``comparison_evidence``): the contrast taken, whether the completed
-    starts agree in its sign, how many of them are independent conformers and why no
-    interval across starts is stated; each completed start's two arm values and their
-    difference; the starts attempted, completed and incomplete, and the stages whose run
-    failed. No mean or interval over the starts is stated. Every number is the evidence's, in the
-    unit its measurements state; a value's ``quantity`` is its start, and an arm value's
-    event the one that measured it."""
+    starts agree in its sign and how many of them are independent conformers; each
+    completed start's two arm values; the starts attempted, completed and incomplete, and
+    the stages whose run failed. Every number is one a measurement recorded, in the unit
+    it states: a value's ``quantity`` is its start, its label its arm and its event the
+    one that measured it."""
     from myrmidon.core.observation import ReportValue
 
     unit = drawn.get("unit", "")
     measured = {(a["start"], a["arm"]): a["event"] for a in drawn["arms"]}
     values: list = []
 
-    def said(label: str, value: float, start: str = "", sign: str = "") -> str:
-        values.append(ReportValue(step=f"comparison:{cid}", label=label, value=value, unit=unit,
-                                  quantity=start, event=measured.get((start, label), ""),
-                                  file=""))
-        return f"{value:{sign}.4g}"
+    def said(arm: str, value: float, start: str) -> str:
+        values.append(ReportValue(step=f"comparison:{cid}", label=arm, value=value, unit=unit,
+                                  quantity=start, event=measured[start, arm], file=""))
+        return f"{value:.4g}"
 
     starts = []
     for p in drawn["per_start"]:
         kind = p["independence"].replace("_", " ")
-        arms = [k for k in p if k not in ("start", "independence", "contrast")]
+        arms = [k for k in p if k not in ("start", "independence")]
         starts.append(f"{p['start']}" + (f" ({kind})" if kind != "independent conformer" else "")
-                      + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}" for arm in arms)
-                      + f", contrast {said('contrast', p['contrast'], p['start'], '+')}")
+                      + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}" for arm in arms))
     of = " ".join(x for x in (drawn["observable"], f"[{unit}]" if unit else "") if x)
     head = f"- comparison `{cid}`: {of}, {drawn['contrast'].replace('_minus_', ' minus ')}"
     if not drawn["completed_starts"]:
@@ -1197,9 +1197,6 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
                  else "; the sign differs between starts") + (
             f" ({drawn['independent_starts']} independent of {drawn['completed_starts']} "
             "completed start(s))")
-        if drawn["interval_reason"]:
-            head += ("; no interval across starts is stated ("
-                     + drawn["interval_reason"].replace("_", " ") + ")")
     if drawn.get("meaningful_effect") is not None:
         head += f"; smallest effect that matters {_fmt(drawn['meaningful_effect'])}"
     return [head, *(["- per start: " + "; ".join(starts)] if starts else []),
