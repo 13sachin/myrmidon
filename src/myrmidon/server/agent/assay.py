@@ -40,7 +40,7 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
-#: the skill topic that holds what a review looks for, and its section for each checkpoint
+#: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
 
 _CRITIC = """\

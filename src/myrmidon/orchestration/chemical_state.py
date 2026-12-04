@@ -276,11 +276,11 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
             # a new box and solvent around a run's solute: its model and ions stand
             built = {**built, "box_type": params.get("box_type") or "",
                      "event_id": ev.event_id}
-            if systems:  # the system whose topology the solute was run with, else the latest
-                kept = params.get("topology")
-                kept = ws.relpath(ws.resolve(kept)) if kept else ""
-                at = next((i for i, b in enumerate(systems) if b.topology == kept),
-                          len(systems) - 1)
+            # the built system whose topology the solute was run with; none is none's
+            kept = params.get("topology")
+            kept = ws.relpath(ws.resolve(kept)) if kept else ""
+            at = next((i for i, b in enumerate(systems) if b.topology == kept), None)
+            if at is not None:
                 wrote = _built_system(ev).model_dump(
                     include={"structure", "topology", "box_type", "event_id"})
                 systems[at] = systems[at].model_copy(update={
