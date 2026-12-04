@@ -1,8 +1,9 @@
 # Active-site assay
 
-A request that names a structure, a focal site and a process question is a whole study: an
-inhibitor in its pocket, an acid–base dyad, a metal with its cofactor and substrate. Carry it
-from the deposit to the report without asking for an engine setting.
+A request that names a structure, a focal site and a process question is a whole study,
+the assay also asked for as `qmmm_active_site`: an inhibitor in its pocket, an acid–base
+dyad, a metal with its cofactor and substrate. Carry it from the deposit to the report
+without asking for an engine setting.
 
 ## Read the request
 
@@ -69,6 +70,25 @@ it stands as written.
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
   record the decision (`decision_record`), then add its start naming that `followup`.
+- The keys are exactly these (`contrast` and `roles` may be left out); for one state,
+  coupled against its classical baseline:
+
+  ```json
+  {"pocket_geometry": {
+    "hypothesis": "the coupled region holds the donor nearer the acceptor than the force field does",
+    "competing_explanation": "the two runs differ by thermal noise from one shared start",
+    "observable": "donor_acceptor_distance",
+    "arms": ["coupled", "classical"],
+    "contrast": "coupled_minus_classical",
+    "matched_starts": [{"id": "equilibrated", "independence": "shared_start",
+                        "stages": {"coupled": "qmmm_production", "classical": "md_production"}}],
+    "allowed_followups": [{"id": "second_conformer",
+                           "trigger": "the contrast exceeds the spread within either run"}],
+    "roles": {"kind": "proton_transfer", "donor": {"of": "protein", "residue": "A:57", "name": "NE2"},
+              "acceptor": {"of": "ligand", "name": "O1"}}}}
+  ```
+- A claim's own words (`kind`, `scope`, `next_test`) belong to the `study_report` claims,
+  not here.
 - One paired or shared start supports `under_sampled`, never `supported`: the spread
   between conformers is not sampled, and velocity seeds sample thermal noise alone.
 

@@ -27,9 +27,6 @@ metadata:
   adapt, not rules. The study may instead compose a custom protocol directly with
   `protocol_write`.
 - `qm_region` not among your tools: `catalog_lookup kind=tool` names its engine; say so, stop.
-- A request that gives only a structure, a focal site (residues, a ligand, a metal, a
-  cofactor) and a process question: `skill_lookup(topic="active-site-assay")` first; it
-  carries the study from the deposit to the report.
 
 ## Decisions
 
@@ -47,6 +44,10 @@ convergence elsewhere.
 
 ## Workflow
 
+0. A request that gives a structure, a focal site (residues, a ligand, a metal, a cofactor)
+   and a process question, or asks for `qmmm_active_site`: load
+   `skill_lookup(topic="active-site-assay")` now, before any system call, and follow it
+   from the deposit to the report.
 1. State what the region is to explain and which observable tests it;
    `skill_lookup skill=trajectory-analysis` names the outputs the stages must write.
 2. Entry, by what the study holds:

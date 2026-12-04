@@ -10,11 +10,13 @@ does). References are checked for existence, never for truth."""
 
 from __future__ import annotations
 
+import json
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
+from pydantic_core import core_schema
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Result
@@ -41,11 +43,11 @@ class Reference(BaseModel):
     claim: str = Field(description="what this supports, one sentence")
 
 
-#: the two spellings a call may give a basis in
-BASIS_FORMS = ("what the choice rests on: one sentence as a plain string, or {says: one "
-               "sentence, references: [{kind, ref, claim}]}; the researcher's verbatim words "
-               "belong in said, never inside a reference; pass the object directly, not as a "
-               "JSON string")
+#: how a call spells a basis
+BASIS_FORMS = ("what the choice rests on, always a quoted string: one sentence, or to cite "
+               "references a JSON object in that string, {\"says\": one sentence, "
+               "\"references\": [{\"kind\", \"ref\", \"claim\"}]}; the researcher's "
+               "verbatim words belong in said, never inside a reference")
 
 
 class Basis(BaseModel):
@@ -59,20 +61,32 @@ class Basis(BaseModel):
     @model_validator(mode="before")
     @classmethod
     def _one_sentence(cls, value):
-        """A basis spelled as its sentence alone; an empty or no-value spelling, or text
-        meant as a JSON object, is left to fail or to read as no basis."""
+        """A basis spelled as its sentence alone, or as a string holding the JSON object;
+        an empty or no-value spelling, or text that opens an object and does not parse, is
+        left to fail or to read as no basis."""
         if isinstance(value, str):
             text = value.strip()
-            if text and text.lower() not in ("none", "null") and not text.startswith("{"):
+            if text.startswith("{"):
+                try:
+                    return json.loads(text)
+                except ValueError:
+                    return value
+            if text and text.lower() not in ("none", "null"):
                 return {"says": text}
         return value
 
     @classmethod
-    def __get_pydantic_json_schema__(cls, core_schema, handler):
-        """The published schema admits the sentence alone beside the object, as the
-        validator does."""
-        obj = handler.resolve_ref_schema(handler(core_schema))
-        return {"anyOf": [{"type": "string", "minLength": 1}, obj]}
+    def __get_pydantic_core_schema__(cls, source, handler):
+        """The model's schema under a wrapper with no name of its own, so that a schema
+        naming a basis states its type in place and not by reference."""
+        return core_schema.no_info_after_validator_function(lambda basis: basis,
+                                                            handler(source))
+
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema, handler):
+        """A basis is published as a plain string: a call writes a value of any other
+        published type unquoted, and its arguments then do not parse."""
+        return {"type": "string", "minLength": 1}
 
 
 class SelectedLigand(BaseModel):

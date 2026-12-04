@@ -1,3 +1,5 @@
+import json
+
 import pytest
 
 from myrmidon.core.evidence import Basis, Reference, resolves, unresolved
@@ -115,10 +117,16 @@ def test_evidence_availability_enforces_reason_and_distinguishes_uninspected_fro
     assert _valid(**fields) == stands
 
 
+_CITED = {"says": "one sentence",
+          "references": [{"kind": "source", "ref": "a paper, 2001", "claim": "a pKa of 12"}]}
+
+
 # (a basis as a call spells it; what it reads as, None for a refusal). A plain sentence is
-# the basis's own; an empty or no-value spelling, or broken JSON, is no basis.
+# the basis's own, a string holding the JSON object is that object; an empty or no-value
+# spelling, or broken JSON, is no basis.
 @pytest.mark.parametrize("spelled, read", [
     ("one sentence", {"says": "one sentence", "references": []}),
+    (json.dumps(_CITED), _CITED), (_CITED, _CITED), ('{"text": "wrong"}', None),
     ("", None), ("null", None), ("None", None), ('{"bad', None),
 ])
 def test_a_basis_spelled_as_its_sentence_alone_reads_as_that_sentence(spelled, read):
@@ -128,17 +136,15 @@ def test_a_basis_spelled_as_its_sentence_alone_reads_as_that_sentence(spelled, r
         with pytest.raises(ValidationError):
             Basis.model_validate(spelled)
     else:
-        assert Basis.model_validate(spelled).model_dump() == read
+        assert Basis.model_validate(spelled).model_dump(exclude_none=True) == read
 
 
-# (a basis as a call spells it, whether the published schema admits it)
+# (a basis as a call spells it, whether the published schema admits it): a string alone
 @pytest.mark.parametrize("spelled, admitted", [
-    ("one sentence", True),
-    ({"says": "one sentence",
-      "references": [{"kind": "source", "ref": "a paper, 2001", "claim": "a pKa of 12"}]}, True),
-    ("", False), (42, False),
+    ("one sentence", True), (json.dumps(_CITED), True), (_CITED, False), ("", False),
+    (42, False),
 ])
-def test_the_published_basis_schema_admits_both_spellings(spelled, admitted):
+def test_the_published_basis_schema_is_a_plain_string(spelled, admitted):
     from jsonschema import Draft202012Validator
 
     from myrmidon.tools.study import DecisionRecordParams

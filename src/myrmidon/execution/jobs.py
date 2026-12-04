@@ -11,9 +11,9 @@ import uuid
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import ClassVar, Literal, NamedTuple
+from typing import Annotated, ClassVar, Literal, NamedTuple
 
-from pydantic import BaseModel, Field, field_validator, model_validator
+from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import sha256_file
@@ -706,7 +706,8 @@ class LigandRequest(BaseModel):
         description="who chose the state: 'researcher' only for one they named, with their "
         "words in said")
     said: str = Field(default="", description="with by='researcher': their words, verbatim")
-    basis: Basis | None = Field(
+    # published as the plain string a basis is, not as that or null
+    basis: Annotated[Basis | None, WithJsonSchema({"type": "string", "minLength": 1})] = Field(
         default=None,
         description=BASIS_FORMS + "; recorded with the result and shown at approval")
 
