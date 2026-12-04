@@ -27,6 +27,9 @@ metadata:
   adapt, not rules. The study may instead compose a custom protocol directly with
   `protocol_write`.
 - `qm_region` not among your tools: `catalog_lookup kind=tool` names its engine; say so, stop.
+- A request that gives only a structure, a focal site (residues, a ligand, a metal, a
+  cofactor) and a process question: `skill_lookup(topic="active-site-assay")` first; it
+  carries the study from the deposit to the report.
 
 ## Decisions
 
@@ -103,6 +106,7 @@ Stop when:
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 | what the region must hold for the pocket's chemistry, and the coordinate that follows it | `skill_lookup(topic="pocket-and-process-metrics")` |
+| a structure, a focal site and a question, with no engine settings given | `skill_lookup(topic="active-site-assay")` |
 
 ## Reporting
 

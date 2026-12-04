@@ -68,6 +68,8 @@ Stop when:
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 | a proton transfer, attack geometry, metal polyhedron, cofactor or ring pucker, a free-energy surface of two coordinates | `skill_lookup(topic="pocket-and-process-metrics")` |
+| an active-site study's comparison across arms and starts, its figures and its claims | `skill_lookup(topic="active-site-assay")` |
+| reviewing a study independently, before spend or before its report stands | `skill_lookup(topic="study-review")` |
 
 ## Reporting
 
