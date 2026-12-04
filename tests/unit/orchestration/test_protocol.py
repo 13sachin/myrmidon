@@ -300,3 +300,104 @@ def test_seed_files_of_two_stages_remain_independent(ws_ctx):
     assert obs.ok, obs.summary
     pins = [stage.seed.files[0].pin for stage in read_protocol(ws).stages]
     assert [ws.resolve(pin.path).read_bytes() for pin in pins] == [b"first", b"second"]
+
+
+def _matched(start: str, **more) -> dict:
+    return {"id": start, "stages": {arm: f"{arm}_{start}" for arm in ("prot", "deprot")},
+            **more}
+
+
+def _write(ctx, call: dict, system: dict | None = None):
+    """The protocol written from ``call``, over ``system``'s files where given."""
+    files = [{"path": path, "kind": kind} for kind, path in (system or {}).items()]
+    return write_study_protocol(ctx, ProtocolStatement.model_validate(
+        {**call, **({"system_files": files} if files else {})}))
+
+
+def _compared(starts: list[dict], allowed_core_h: float = 5000.0, **stated) -> dict:
+    """A protocol_write call comparing two arms run from each of ``starts``, each arm of a
+    start a production stage of its own, with one follow-up start allowed."""
+    return {"stages": [*STAGES[:3], *(
+        {**STAGES[3], "name": name, "starts_from": "npt"}
+        for start in starts for name in start["stages"].values())],
+        "comparisons": {"state": {
+            "hypothesis": "the protonated arm holds the near-attack geometry more often",
+            "competing_explanation": "the arms differ by the conformer each started from",
+            "observable": "nac", "arms": ["prot", "deprot"], "matched_starts": starts,
+            "allowed_followups": [{"id": "independent_start", "kind": "independent_start",
+                                   "trigger": "one paired start is no interval",
+                                   "max_core_h": allowed_core_h}], **stated}}}
+
+
+A, B, C = _matched("a"), _matched("b"), _matched("c")
+DECIDED = ["independent_start: repeat both arms from a second conformer"]
+
+# (whether a run of start a was submitted, the choices recorded under branch:state, the
+# core-hours the comparison allows a follow-up, the writes made after the first; each
+# write's refusal as (code, reason), None where it is written; the follow-up each matched
+# start is left marked with). Before a run the design is free; after one it stands, one
+# decided start is added within its price, and a second is not
+FROZEN = [
+    (False, [], 5000.0, [_compared([A], observable="distance")], [None], [""]),
+    (True, [], 5000.0, [_compared([A], contrast="deprot_minus_prot")],
+     [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, [], 5000.0, [_compared([A], observable="distance")],
+     [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, [], 5000.0, [_compared([{**A, "discard_ps": 5.0}])],
+     [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, [], 5000.0, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")],
+     [""]),
+    (True, [], 5000.0, [_compared([A, B])], [("COMPARISON_FROZEN", "followup_undecided")],
+     [""]),
+    (True, ["extend the sampling of both arms"], 5000.0, [_compared([A, B])],
+     [("COMPARISON_FROZEN", "followup_undecided")], [""]),
+    (True, DECIDED, 5000.0, [_compared([A, B]), _compared([A, B]), _compared([A, B, C])],
+     [None, None, ("COMPARISON_BRANCH_EXHAUSTED", "second_followup")],
+     ["", "independent_start"]),
+    (True, DECIDED, 5000.0, [_compared([A, B, C])],
+     [("COMPARISON_BRANCH_EXHAUSTED", "second_followup")], [""]),
+    (True, DECIDED, 1e-6, [_compared([A, B], allowed_core_h=1e-6)],
+     [("COMPARISON_BRANCH_EXHAUSTED", "followup_over_budget")], [""]),
+]
+
+
+@pytest.mark.parametrize("ran,decided,allowed_core_h,writes,refused,followups", FROZEN)
+def test_a_comparison_stands_once_run_and_takes_one_decided_followup_start(
+        study, ran, decided, allowed_core_h, writes, refused, followups):
+    from myrmidon.core.evidence import Basis, StudyDecision
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx, system = study
+    ws = ctx.workspace
+    assert _write(ctx, _compared([A], allowed_core_h), system).ok
+    if ran:
+        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+                                                     knowledge_refs=["stage:prot_a"]))
+        ws.ledger.append(ProvenanceEvent(tool="job_collect",
+                                         knowledge_refs=[f"collects:{submitted}"]))
+    for choice in decided:
+        ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
+            category="analysis", subject="branch:state", choice=choice, by="model",
+            basis=Basis(says="one paired start gives no interval across conformers"))))
+
+    written = [_write(ctx, call) for call in writes]
+
+    assert ([(obs.error.code, obs.findings[0].details["reason"]) if not obs.ok else None
+             for obs in written],
+            [s.followup for s in read_protocol(ws).comparisons["state"].matched_starts]) == (
+        refused, followups)
+
+
+# (the atoms a comparison says react, the refusal; None: written with the atoms resolved)
+@pytest.mark.parametrize("roles,code,resolved", [
+    ({"donor": "protein CB", "acceptor": "ligand C1"}, None,
+     {"prot": {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3},
+      "deprot": {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3}}),
+    ({"donor": "protein CB", "acceptor": "ligand C9"}, "REACTION_ROLE_UNRESOLVED", None),
+])
+def test_a_comparisons_reaction_roles_are_resolved_before_its_protocol_is_written(
+        study, roles, code, resolved):
+    ctx, system = study
+    obs = _write(ctx, _compared([A], roles={"kind": "nucleophilic_attack", **roles}), system)
+    assert (obs.error.code if obs.error else None, (obs.reaction_roles or {}).get("state"),
+            read_protocol(ctx.workspace) is None) == (code, resolved, code is not None)

@@ -715,3 +715,93 @@ def test_the_reports_record_states_the_chemical_state_the_ledger_holds(ws_ctx):
     assert record["chemical_state"]["residue_states"] == [
         {"label": "A:ASP25", "target_state": "ASH", "source_tool": "structure_select",
          "event_id": "sel"}]
+
+
+def _start(name: str, prot: float, deprot: float, independence="independent_conformer",
+           failed: str = "") -> dict:
+    return {"id": name, "independence": independence, "prot": prot, "deprot": deprot,
+            "failed": failed}
+
+
+def _compared_study(ws, starts: list[dict], effective_samples: float):
+    """A study with no mandate comparing two arms from each of ``starts``: each arm of a
+    start a stage of its own, measured by a script as ``nac_<arm>_<start>`` from
+    ``effective_samples`` uncorrelated samples; the run of a start's ``failed`` arm collected
+    as failed."""
+    from myrmidon.core.observable import ScriptMeasurements
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+
+    arms = ("prot", "deprot")
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [_stage(f"{arm}_{s['id']}", "NVT") for s in starts for arm in arms],
+        "comparisons": {"state": {
+            "hypothesis": "the protonated arm holds the near-attack geometry more often",
+            "competing_explanation": "the arms differ by the conformer each started from",
+            "observable": "nac", "arms": list(arms),
+            "matched_starts": [{"id": s["id"], "independence": s["independence"],
+                                "stages": {arm: f"{arm}_{s['id']}" for arm in arms}}
+                               for s in starts]}}}))
+    for s in starts:
+        if s["failed"]:
+            submitted = ws.ledger.append(ProvenanceEvent(
+                tool="stage_run", knowledge_refs=[f"stage:{s['failed']}_{s['id']}"]))
+            ws.ledger.append(ProvenanceEvent(tool="job_collect", ok=False,
+                                             knowledge_refs=[f"collects:{submitted}"]))
+        ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
+            measurements=[{"name": f"nac_{arm}_{s['id']}", "stage": f"{arm}_{s['id']}",
+                           "statistics": {"mean": s[arm],
+                                          "effective_samples": effective_samples}}
+                          for arm in arms])))
+
+
+SEEDS = [_start(name, 0.6, 0.2, "velocity_seed") for name in "abc"]
+AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
+
+# (the matched starts with each arm's value, the effective samples each was measured from,
+# the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
+# evidence as report.json states it: starts attempted and completed, the incomplete ones,
+# why there is no interval, whether the contrasts agree in sign, whether there is an
+# interval, the stages whose run failed)
+COMPARED = [
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")],
+     (1, 1, [], "single_paired_start", True, False, [])),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [],
+     (1, 1, [], "single_paired_start", True, False, [])),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"}, [],
+     (1, 1, [], "single_paired_start", True, False, [])),
+    (SEEDS, 42.0, {"status": "supported"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")],
+     (3, 3, [], "shared_or_velocity_starts_only", True, False, [])),
+    ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")],
+     (2, 2, [], "fewer_than_min_independent_starts", False, False, [])),
+    ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")], 42.0, {"status": "supported"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
+     (3, 2, ["c"], "fewer_than_min_independent_starts", True, False, ["deprot_c"])),
+    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], "", True, True, [])),
+    (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], "", True, True, [])),
+    (AGREEING, 42.0, {"status": "inconclusive", "comparison": "pocket"},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], "", True, True, [])),
+]
+
+
+@pytest.mark.parametrize("starts,effective_samples,claim,refused,evidence", COMPARED)
+def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
+        ws_ctx, starts, effective_samples, claim, refused, evidence):
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    ws = ws_ctx.workspace
+    _compared_study(ws, starts, effective_samples)
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest(claims=[{
+        "claim": "protonation favours the near-attack geometry", "comparison": "state",
+        **claim}]))
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    stated = json.loads((ws.root / "report.json").read_text())["claim_evidence"]["state"]
+    assert ([(f.id, f.details["reason"]) for f in found],
+            (stated["attempted_starts"], stated["completed_starts"],
+             stated["incomplete_starts"], stated["interval_reason"],
+             stated["consistent_direction"], stated["across_start_interval"] is not None,
+             stated["failed_runs"])) == (refused, evidence)

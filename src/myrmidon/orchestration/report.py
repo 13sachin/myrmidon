@@ -28,6 +28,7 @@ from myrmidon.orchestration.position import (
     deliverable_measurement,
     measured_of,
     measures,
+    run_positions,
 )
 from myrmidon.orchestration.study import summarize
 
@@ -290,6 +291,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
               **({"force_matching": fit_record} if fit_record else {})}
+    if spec.comparisons:
+        record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
     return s, values, record
 
 
@@ -307,8 +310,8 @@ def ledger_report(ctx, data_file: str = "report.json"
     s["results"], values = measurement_rows(view.calls)
     figures = [a.path for ev in view.calls if ev.ok for a in ev.outputs if a.role == "figure"]
     s["results"] += [f"- figure `{path}`" for path in figures]
-    fitted, fit_record = force_matching_rows(ws, read_protocol(ws) or SimulationSpec(),
-                                             view.events)
+    spec = read_protocol(ws) or SimulationSpec()
+    fitted, fit_record = force_matching_rows(ws, spec, view.events)
     s["results"] += fitted
     s["decisions"], decided = decision_rows(view.events)
     steps = [e for e in view.calls if e.ok and not bookkeeping(e.tool)]
@@ -320,6 +323,8 @@ def ledger_report(ctx, data_file: str = "report.json"
               "figures": figures, "steps": [e.event_id for e in steps],
               "synthetic": any(e.synthetic for e in steps),
               **({"force_matching": fit_record} if fit_record else {})}
+    if spec.comparisons:
+        record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
     return s, values, record
 
 
@@ -718,6 +723,10 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 FEWEST_EFFECTIVE_SAMPLES = 10.0
 
 
+def _unstated(value: str) -> bool:
+    return not value
+
+
 class ClaimVerdict(BaseModel):
     """One conclusion the study draws, how far its evidence carries it, and what it rests on."""
 
@@ -732,6 +741,20 @@ class ClaimVerdict(BaseModel):
                                     "name or stage:name, any by its event id")
     caveats: list[str] = Field(default_factory=list, description="physical or statistical "
                                "qualifications on this claim")
+    kind: Literal["primary", "exploratory"] = Field(
+        default="primary", exclude_if=lambda v: v == "primary", description="primary: the "
+        "claim a comparison was designed to test; exploratory: an observation made along "
+        "the way, which the comparison's starts are not held to")
+    comparison: str = Field(default="", exclude_if=_unstated, description="the protocol "
+                            "comparison this claim draws, by its name: the claim then "
+                            "rests on that comparison's per-start measurements")
+    scope: str = Field(default="", exclude_if=_unstated, description="what the claim holds "
+                       "for: the starts, conformers and conditions sampled")
+    competing_explanation: str = Field(default="", exclude_if=_unstated, description="the "
+                                       "explanation that would give the same result, and "
+                                       "whether the evidence tells them apart")
+    next_test: str = Field(default="", exclude_if=_unstated, description="the measurement "
+                           "or run that would settle what this claim leaves open")
 
 
 class StudyReportRequest(BaseModel):
@@ -826,37 +849,129 @@ def _ledger_measurement(name: str, events, digests, since) -> list[dict]:
     return []
 
 
+def _counted(ws) -> tuple[set[str], datetime | None]:
+    """(the mandate digests, the time) a study's measurements count under and from
+    (``recorded_measurements``): its approved revisions and its first approval; with no
+    approval, a measurement made under no mandate counts from the study's start."""
+    from myrmidon.core.mandate import approvals
+
+    signed = approvals(ws)
+    return ({a.digest for a in signed} or {""},
+            min((a.timestamp for a in signed if a.timestamp), default=None) if signed
+            else datetime.min.replace(tzinfo=UTC))
+
+
+def _arm_measurement(spec: SimulationSpec, events, counted, digests, since, observable: str,
+                     arm: str, start: str, stage: str) -> tuple[str, list[dict]] | None:
+    """(the event, its quantities) of the latest counted measurement of one arm of one
+    matched start, over ``stage``: of the protocol deliverable over that stage named
+    ``<observable>_<arm>_<start>`` or ``<observable>``; else of a recorded measurement
+    named ``<observable>_<arm>_<start>`` that states that stage or none, or named
+    ``<observable>`` over that stage. None when nothing measured it."""
+    named = f"{observable}_{arm}_{start}"
+    for name in (named, observable):
+        d = spec.observables.get(name)
+        if d is not None and d.over == stage and (ev := deliverable_measurement(
+                name, d, events, digests, since)) is not None:
+            return ev.event_id, measured_of(ev).get("quantities", [])
+    for ev in reversed(counted):
+        for m in measurement_records(measured_of(ev)):
+            over = m.get("stage") or ""
+            if ((m.get("property") == named and over in ("", stage))
+                    or (m.get("property") == observable and over == stage)):
+                return ev.event_id, m.get("quantities", [])
+    return None
+
+
+def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
+                        since) -> dict[str, dict]:
+    """Each of the protocol's comparisons as the ledger bears it out, by name: the contrast
+    between its two arms at every matched start (``myrmidon_study.metrics.paired_contrasts``:
+    the starts attempted, completed and incomplete, each start's contrast, their mean,
+    whether they agree in sign, and the interval across independent starts or why there is
+    none), with the comparison's observable, competing explanation and smallest effect that
+    matters. ``arms`` states what each number rests on: per start and arm, its stage, how
+    that stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of
+    a run not yet collected), the measuring event, its value (the one quantity's ``mean``,
+    else ``value``) and effective samples. An arm whose stage's latest run failed, or that
+    nothing measured as one such number, has no value, so its start is incomplete; the
+    stages whose latest run failed are ``failed_runs``. Nothing is recomputed from a run's
+    files."""
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon_study.metrics import paired_contrasts
+
+    store = existing_jobstore(ws)
+    standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
+    runs = {run.stage: standing.get(run.state, run.state)
+            for run in run_positions(view, store.list() if store else [])}
+    counted = recorded_measurements(view.events, digests, since)
+    out: dict[str, dict] = {}
+    for cid, comp in spec.comparisons.items():
+        rows, arms = [], []
+        for start in comp.matched_starts:
+            row = {"start": start.id, "independence": start.independence}
+            for arm in comp.arms:
+                stage = start.stages[arm]
+                run = runs.get(stage, "not run")
+                found = _arm_measurement(spec, view.events, counted, digests, since,
+                                         comp.observable, arm, start.id, stage)
+                stated = [(v, s.get("effective_samples")) for q in (found[1] if found else [])
+                          for s in [q.get("statistics", {})]
+                          if (v := s.get("mean", s.get("value"))) is not None]
+                value, samples = (stated[0] if len(stated) == 1 and run != "failed"
+                                  else (None, None))
+                row[arm] = value
+                arms.append({"start": start.id, "arm": arm, "stage": stage, "run": run,
+                             "event": found[0] if found else "", "value": value,
+                             "effective_samples": samples})
+            rows.append(row)
+        out[cid] = {
+            **paired_contrasts(rows, *comp.contrast_arms()), "arms": arms,
+            "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
+            "observable": comp.observable,
+            "competing_explanation": comp.competing_explanation,
+            "meaningful_effect": comp.meaningful_effect}
+    return out
+
+
 def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """Each claim held to the evidence the study records for it: a deliverable it cites
-    that neither the protocol names nor the ledger records as a measurement; and, for a
-    claim called supported or refuted, one resting on no deliverable, on one not measured
-    (under an approved mandate, where one is), on a quantity measured from fewer than
+    that neither the protocol names nor the ledger records as a measurement, or a
+    comparison the protocol does not state; and, for a claim called supported or refuted,
+    one resting on no deliverable and no comparison, on a deliverable not measured (under
+    an approved mandate, where one is), on a quantity measured from fewer than
     ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
     finding no person accepted. A recorded measurement the protocol does not name is held
     to the same two rules as a deliverable, the second over the stage it states, or over
-    every stage of the protocol where it states none."""
-    from myrmidon.core.mandate import approvals
+    every stage of the protocol where it states none; so is each arm's measurement of a
+    comparison the claim draws.
 
+    A primary claim on a comparison is called supported or refuted only as far as its
+    matched starts carry it (``comparison_evidence``): not while a start it attempted is
+    incomplete, not on fewer than two independent-conformer starts, and not where the
+    completed starts disagree in sign."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
-    signed = approvals(ws)
-    digests = {a.digest for a in signed} or {""}
-    # with no approval, a deliverable stated as a call of its own counts from the study's start
-    since = (min((a.timestamp for a in signed if a.timestamp), default=None) if signed
-             else datetime.min.replace(tzinfo=UTC))
+    digests, since = _counted(ws)
+    evidence = (comparison_evidence(ws, spec, view, digests, since)
+                if any(c.comparison for c in claims) else {})
     out: list[Precondition] = []
 
     def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
-                   stage: str = ""):
+                   stage: str = "", comparison: str = ""):
         out.append(Precondition(
             id="CLAIM_OVERSTATES_EVIDENCE", needs=["claims"],
             message=f"claim {at + 1} ({c.claim!r}) is {c.status}, but "
                     + (f"deliverable {deliverable!r} {why}" if deliverable else why),
             suggestion="downgrade status to 'under_sampled' or 'inconclusive' and state the "
             "limitation in caveats, or extend the run until the deliverable is thermalised "
-            "and adequately sampled",
+            "and adequately sampled" if not comparison else
+            "downgrade status to 'under_sampled' or 'inconclusive', state what the starts "
+            "sampled in scope and what would settle it in next_test, or complete the "
+            "comparison's matched starts",
             details={"claim": at, "deliverable": deliverable, "reason": reason,
-                     **({"stage": stage} if stage else {})}))
+                     **({"stage": stage} if stage else {}),
+                     **({"comparison": comparison} if comparison else {})}))
 
     def held(at: int, c: ClaimVerdict, name: str, quantities: list[dict], over: str):
         thin = [(q["name"], n) for q in quantities
@@ -888,9 +1003,19 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             + "; a recorded measurement by its name, stage:name or event id",
             details={"claim": at, "deliverable": name, "reason": "unknown"})
             for name, cited in recorded.items() if not cited]
+        if c.comparison and c.comparison not in spec.comparisons:
+            out.append(Precondition(
+                id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
+                message=f"claim {at + 1} ({c.claim!r}) draws comparison {c.comparison!r}, "
+                "which the protocol does not state",
+                suggestion="name a comparison the protocol states: "
+                + (", ".join(spec.comparisons) or "it states none"),
+                details={"claim": at, "deliverable": c.comparison,
+                         "reason": "unknown_comparison"}))
         if c.status not in ("supported", "refuted"):
             continue
-        if not c.deliverables:
+        drawn = evidence.get(c.comparison)
+        if not c.deliverables and drawn is None:
             overstates(at, c, "", "no_deliverable", "it rests on no deliverable")
         for name in c.deliverables:
             if name in recorded:
@@ -903,6 +1028,31 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                 overstates(at, c, name, "unmeasured", "was not measured")
                 continue
             held(at, c, name, measured_of(ev).get("quantities", []), d.over)
+        if drawn is None:
+            continue
+        cid, spec_of = c.comparison, spec.comparisons[c.comparison]
+        for arm in drawn["arms"]:
+            if arm["value"] is not None and arm["arm"] in spec_of.contrast_arms():
+                held(at, c, f"{drawn['observable']}_{arm['arm']}_{arm['start']}",
+                     [{"name": drawn["observable"],
+                       "statistics": {"effective_samples": arm["effective_samples"]}}],
+                     arm["stage"])
+        if c.kind != "primary":
+            continue
+        of = (f"comparison {cid!r} has {drawn['completed_starts']} of its "
+              f"{drawn['attempted_starts']} matched start(s) complete")
+        if drawn["incomplete_starts"] or not drawn["completed_starts"]:
+            overstates(at, c, "", "incomplete_comparison", of + ": "
+                       + ", ".join(drawn["incomplete_starts"]) + " lack an arm, and every "
+                       "start attempted counts", comparison=cid)
+        if drawn["completed_starts"] and drawn["independent_starts"] < 2:
+            overstates(at, c, "", drawn["interval_reason"], of
+                       + f", {drawn['independent_starts']} of them an independent conformer: "
+                       "the variation between conformers is not sampled", comparison=cid)
+        if drawn["completed_starts"] and not drawn["consistent_direction"]:
+            overstates(at, c, "", "start_dependent_direction", of + ", and their "
+                       "contrasts differ in sign: the effect depends on the start",
+                       comparison=cid)
     return out
 
 
@@ -957,13 +1107,22 @@ def unmeasured_deliverables(ws) -> list[Finding]:
 
 
 def claim_rows(claims: list[ClaimVerdict]) -> list[str]:
-    """The claims as a table, each cell on one line."""
+    """The claims as a table, each cell on one line: a claim's comparison beside its
+    deliverables, and its kind where not primary, its scope, competing explanation and
+    next test after its caveats."""
     def cell(text: str) -> str:
         return " ".join(text.split()).replace("|", "\\|")
 
+    def qualified(c: ClaimVerdict) -> str:
+        return "; ".join(c.caveats + [f"{label}: {text}" for label, text in (
+            ("kind", c.kind if c.kind != "primary" else ""), ("scope", c.scope),
+            ("competing explanation", c.competing_explanation),
+            ("next test", c.next_test)) if text])
+
     return ["", "| Claim | Status | Deliverables | Caveats |", "|---|---|---|---|",
-            *(f"| {cell(c.claim)} | {c.status} | {cell(', '.join(c.deliverables)) or '—'} | "
-              f"{cell('; '.join(c.caveats)) or '—'} |" for c in claims)]
+            *(f"| {cell(c.claim)} | {c.status} | "
+              f"{cell(', '.join([*c.deliverables, *filter(None, [c.comparison])])) or '—'} | "
+              f"{cell(qualified(c)) or '—'} |" for c in claims)]
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))

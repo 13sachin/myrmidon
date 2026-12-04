@@ -2,8 +2,9 @@
 
 One document per study, ``protocol.yaml``: the system (its files, the manifest every
 reference resolves against, its named selections and the atoms each resolved to), the
-Hamiltonian, the stages as a graph each stage of which starts from an earlier one, and the
-named observables the study measures. Every stage compiles into engine input files
+Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
+named observables the study measures, and the comparisons it draws between arms run from
+matched starts, stated before they run. Every stage compiles into engine input files
 (execution/stage.py); every observable resolves to atoms and files (analysis/resolve.py).
 
 The protocol holds no approval: what a researcher bounds an unattended run by is the
@@ -44,7 +45,7 @@ from myrmidon.core.manifest import (
     read_manifest,
     selection_key,
 )
-from myrmidon.core.observable import Observable, StateRef
+from myrmidon.core.observable import AtomEndpoint, Observable, StateRef
 from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 from myrmidon.text import YAML_LOADER
 
@@ -513,6 +514,107 @@ def parameter_set_problems(stages: list[Stage], files: list[SystemFile]) -> list
     return out
 
 
+class ReactionRoleSpec(_Strict):
+    """The atoms that react, by their role: the donor and the acceptor of a hydride or a
+    proton, or the nucleophile (``donor``) and the electrophile (``acceptor``) of an attack.
+    ``proton`` names the hydrogen transferred where the donor carries several; unset, it is
+    read from the donor's covalent bonds. ``donor_plane`` names three atoms of the donor's
+    ring or carbonyl plane, against which the side the acceptor faces is read."""
+
+    kind: Literal["hydride_transfer", "proton_relay", "nucleophilic_attack"]
+    donor: AtomEndpoint
+    acceptor: AtomEndpoint
+    proton: AtomEndpoint | None = None
+    donor_plane: list[AtomEndpoint] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _plane(self) -> ReactionRoleSpec:
+        if len(self.donor_plane) not in (0, 3):
+            raise ValueError("donor_plane names the three atoms of a plane, or none")
+        if self.kind == "nucleophilic_attack" and self.proton is not None:
+            raise ValueError("a nucleophilic attack transfers no proton to name")
+        return self
+
+
+class MatchedStartSpec(_Strict):
+    """One starting configuration every arm of a comparison is run from: the stage each arm
+    samples from it, how independent it is of the other starts, and the time discarded from
+    each arm's run before it is measured."""
+
+    id: str = Field(min_length=1)
+    independence: Literal["independent_conformer", "velocity_seed",
+                          "shared_start"] = "independent_conformer"
+    #: arm -> the stage that samples it from this start
+    stages: dict[str, str]
+    discard_ps: float = Field(default=0.0, ge=0.0)
+    #: the allowed follow-up this start was added under once the comparison's runs had
+    #: begun, as protocol_write records it; "" for a start of the design as first run
+    followup: str = ""
+
+
+class FollowupSpec(_Strict):
+    """One follow-up a comparison may take once its first runs are read: what it is, the
+    result that calls for it, and the most it may cost."""
+
+    id: str = Field(min_length=1)
+    kind: Literal["independent_start", "qm_tier_snapshot_check", "extend_sampling"]
+    trigger: str = Field(min_length=1)
+    max_core_h: float = Field(gt=0)
+
+
+class ComparisonSpec(_Strict):
+    """A comparison between arms of one study, stated before it is run: the hypothesis and
+    the explanation that competes with it, the observable each arm is measured by, the
+    reacting atoms, the arms, the matched starts each arm is run from, the contrast taken
+    between two arms (``<arm>_minus_<arm>``; unset, the first arm minus the second), the
+    smallest effect that matters and the follow-ups it may take."""
+
+    hypothesis: str = Field(min_length=1)
+    competing_explanation: str = Field(min_length=1)
+    #: the measurement each arm is read by: over an arm's stage of a start, a deliverable
+    #: or recorded measurement named ``<observable>`` or ``<observable>_<arm>_<start>``
+    observable: str = Field(min_length=1)
+    roles: ReactionRoleSpec | None = None
+    arms: list[str] = Field(min_length=2)
+    contrast: str = ""
+    matched_starts: list[MatchedStartSpec] = Field(min_length=1)
+    meaningful_effect: float | None = Field(default=None, gt=0)
+    allowed_followups: list[FollowupSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _design(self) -> ComparisonSpec:
+        said = []
+        if len(set(self.arms)) != len(self.arms):
+            said.append("each arm is named once")
+        self.contrast = self.contrast or f"{self.arms[0]}_minus_{self.arms[1]}"
+        if self.contrast_arms() is None:
+            said.append(f"contrast {self.contrast!r} is <arm>_minus_<arm> over two of "
+                        f"{', '.join(self.arms)}")
+        ids = [start.id for start in self.matched_starts]
+        if len(set(ids)) != len(ids):
+            said.append("each matched start is named once")
+        followups = {f.id for f in self.allowed_followups}
+        for start in self.matched_starts:
+            if set(start.stages) != set(self.arms):
+                said.append(f"matched start {start.id} names a stage for each arm "
+                            f"({', '.join(self.arms)}), not for "
+                            f"{', '.join(start.stages) or 'none'}")
+            elif len(set(start.stages.values())) != len(start.stages):
+                said.append(f"matched start {start.id} runs two arms on one stage")
+            if start.followup and start.followup not in followups:
+                said.append(f"matched start {start.id} is of follow-up {start.followup!r}, "
+                            "which the comparison does not allow")
+        if said:
+            raise ValueError("comparison: " + "; ".join(said))
+        return self
+
+    def contrast_arms(self) -> tuple[str, str] | None:
+        """The two arms the contrast is taken between, the first minus the second; None
+        where it names no two of the comparison's arms."""
+        return next(((a, b) for a in self.arms for b in self.arms
+                     if a != b and self.contrast == f"{a}_minus_{b}"), None)
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -525,14 +627,21 @@ class SimulationSpec(_Strict):
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
     stages: list[Stage] = Field(default_factory=list)
     observables: dict[str, Observable] = Field(default_factory=dict)
+    #: the comparisons between arms the study states before it runs them, by name
+    comparisons: dict[str, ComparisonSpec] = Field(default_factory=dict, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
 
     @model_validator(mode="after")
     def _graph(self, info: ValidationInfo) -> SimulationSpec:
+        names = {s.name for s in self.stages}
         said = [*stage_graph_problems(self.stages),
-                *parameter_set_problems(self.stages, self.system.files)]
+                *parameter_set_problems(self.stages, self.system.files),
+                *(f"comparison {cid}: matched start {start.id} runs arm {arm} on "
+                  f"{stage!r}, which is no stage"
+                  for cid, comp in self.comparisons.items() for start in comp.matched_starts
+                  for arm, stage in start.stages.items() if stage not in names)]
         if said:
             raise ValueError(said[0])
         if (info.context or {}).get("schema", 4) < 3:

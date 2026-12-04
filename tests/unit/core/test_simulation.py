@@ -271,3 +271,66 @@ _MD = {"name": "run", "kind": "molecular_dynamics", "duration_ps": 1.0}
 ])
 def test_a_stage_holds_a_temperature_when_thermostatted_at_a_constant_target(stage, holds):
     assert Stage.model_validate(stage).holds_temperature is holds
+
+
+_ARMS = [{**_MD, "ensemble": "NVE", "name": name} for name in ("prot_a", "deprot_a")]
+_COMPARISON = {"hypothesis": "the protonated arm holds the near-attack geometry more often",
+               "competing_explanation": "the two arms sample different starting conformers",
+               "observable": "nac", "arms": ["prot", "deprot"],
+               "matched_starts": [{"id": "a", "stages": {"prot": "prot_a",
+                                                         "deprot": "deprot_a"}}]}
+
+# (what a comparison states beyond _COMPARISON, whether a protocol of the two arm stages
+# holds it): its arms and matched starts are each named once, every start runs each arm on a
+# stage of the protocol and no two arms on one, its contrast is between two of its arms, a
+# start is of a follow-up it allows, and its roles name a whole plane and a proton only
+# where one transfers
+COMPARISONS = [
+    ({}, True),
+    ({"contrast": "deprot_minus_prot"}, True),
+    ({"contrast": "prot_minus_apo"}, False),
+    ({"arms": ["prot", "prot"]}, False),
+    ({"arms": ["prot", "deprot", "apo"]}, False),
+    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a"}}]}, False),
+    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a", "deprot": "prot_a"}}]},
+     False),
+    ({"matched_starts": [{"id": "a", "stages": {"prot": "prot_a", "deprot": "deprot_b"}}]},
+     False),
+    ({"matched_starts": [_COMPARISON["matched_starts"][0]] * 2}, False),
+    ({"matched_starts": [{**_COMPARISON["matched_starts"][0], "followup": "repeat"}]}, False),
+    ({"roles": {"kind": "proton_relay", "donor": "protein A:57 NE2", "acceptor": 12,
+                "donor_plane": ["protein A:57 CE1", "protein A:57 CD2"]}}, False),
+    ({"roles": {"kind": "nucleophilic_attack", "donor": "protein A:195 OG", "acceptor": 12,
+                "proton": "protein A:195 HG"}}, False),
+]
+
+
+@pytest.mark.parametrize("stated,valid", COMPARISONS)
+def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(stated, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.core.simulation import SimulationSpec
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        SimulationSpec.model_validate({"stages": _ARMS,
+                                       "comparisons": {"state": {**_COMPARISON, **stated}}})
+
+
+def test_a_protocol_without_comparisons_is_written_as_it_was_before_it_could_state_one(ws_ctx):
+    """An empty mapping is no key of the file; a stated comparison reads back with the
+    contrast its arms' order gives it."""
+    import yaml
+
+    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
+    from myrmidon.core.workspace import PROTOCOL_FILE
+
+    ws = ws_ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate({"stages": _ARMS}))
+    bare = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": _ARMS, "comparisons": {"state": _COMPARISON}}))
+    assert ("comparisons" in bare,
+            read_protocol(ws).comparisons["state"].contrast_arms()) == (
+        False, ("prot", "deprot"))

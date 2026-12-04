@@ -6,6 +6,11 @@ The protocol (core/simulation.py) is what is simulated. A protocol written again
 researcher's bounds (orchestration/mandate.py) leaves the approval standing; one that breaks
 a lock or the pinned system is refused, its change the researcher's revision.
 
+A comparison the protocol states (core/simulation.py::ComparisonSpec) is held to what it
+was when its runs began: the atoms it says react are resolved against the built system
+before anything is priced, its design stands once a run of one of its matched starts was
+submitted, and one follow-up start is added to it under a recorded decision.
+
 A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
 removed afterwards so the study's ledger records none of it: a protocol is written from it
 — its stages, observables and Hamiltonian — over the study's own structure, topology and
@@ -40,7 +45,7 @@ from myrmidon.core.observation import Observation, ToolError, failed, refused
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
@@ -217,6 +222,20 @@ class ProtocolStatement(BaseModel):
         default=None, description="what physically happens, stage by stage, in order")
     observables: dict[str, dict] | None = Field(
         default=None, description="what the report will contain, by name, in physical terms")
+    comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
+        default=None, description="the comparisons between arms the study will draw, by "
+        "name, stated before they run: {hypothesis, competing_explanation, observable: the "
+        "measurement each arm is read by (over an arm's stage, a deliverable or recorded "
+        "measurement named <observable> or <observable>_<arm>_<start>), roles: {kind: "
+        "hydride_transfer|proton_relay|nucleophilic_attack, donor, acceptor, proton, "
+        "donor_plane: [three atoms]} with each atom as {of, residue, name} or a 1-based "
+        "ordinal, arms: [names], contrast: <arm>_minus_<arm>, matched_starts: [{id, "
+        "independence: independent_conformer|velocity_seed|shared_start, stages: {arm: "
+        "stage}, discard_ps}], meaningful_effect, allowed_followups: [{id, kind: "
+        "independent_start|qm_tier_snapshot_check|extend_sampling, trigger, max_core_h}]}. "
+        "Once a run of a matched start is submitted the comparison stands as written; one "
+        "matched start may then be added, after decision_record category=analysis "
+        "subject=branch:<name> with a choice that begins with an allowed follow-up's id")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -338,7 +357,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
              ) -> ProtocolStatement:
     """The call over the protocol the study holds: the fields it states, the held protocol's
     for the rest; the parts read from the system files only while the files stay, and the
-    stages only while the call names no other published protocol to take them from."""
+    stages, with the observables and comparisons over them, only while the call names no
+    other published protocol to take them from."""
     s = held.system
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
@@ -352,7 +372,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if "system_files" in stated or other
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
-                             "observables": observables})}
+                             "observables": observables,
+                             "comparisons": held.comparisons})}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
@@ -458,7 +479,6 @@ def _method_evidence(ctx: ToolContext, spec: simulation.SimulationSpec, facts: d
                      rules: Sequence = ()):
     """The method card the protocol's Hamiltonian is computed with, its evidence shown beside
     the energy, refused before anything binds where its methods or potentials are unknown."""
-    from myrmidon.core.validation import Precondition
     from myrmidon.knowledge.methods import MethodStore, methods_for
 
     ff = facts.get("forcefield")
@@ -560,6 +580,167 @@ def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
                  "region's atoms, as the system's manifest holds them"}] if source else []}}))
 
 
+#: what of a comparison stands once a run of one of its matched starts was submitted
+FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
+                 "contrast", "meaningful_effect", "allowed_followups")
+
+
+def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
+                      spec: simulation.SimulationSpec
+                      ) -> tuple[list[Precondition], dict[str, simulation.FollowupSpec]]:
+    """(what refuses the protocol's comparisons, comparison -> the follow-up a matched start
+    was added to it under). A comparison the study holds stands as written once a run of
+    one of its matched starts was submitted: its ``FROZEN_FIELDS`` and each matched start
+    already run are not changed or removed (COMPARISON_FROZEN). One matched start may then
+    be added, named by the one analysis decision recorded under ``branch:<comparison>``
+    whose choice begins with the id of a follow-up the comparison allows; the start is
+    marked with that follow-up. A start added with no such decision is refused
+    (COMPARISON_FROZEN); a second one, several at once, or one under decisions naming two
+    follow-ups is refused (COMPARISON_BRANCH_EXHAUSTED)."""
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.position import LedgerView, run_positions
+
+    if existing is None or not existing.comparisons:
+        return [], {}
+    view = LedgerView.read(ws)
+    store = existing_jobstore(ws)
+    ran = {run.stage for run in run_positions(view, store.list() if store else [])}
+    decisions = study_decisions(view.events, category="analysis", forms=False)
+    refusals: list[Precondition] = []
+    taken: dict[str, simulation.FollowupSpec] = {}
+    for cid, old in existing.comparisons.items():
+        begun = [s for s in old.matched_starts if ran & set(s.stages.values())]
+        if not begun:
+            continue
+        new = spec.comparisons.get(cid)
+        stated = {s.id: s for s in new.matched_starts} if new is not None else {}
+        changed = [f for f in FROZEN_FIELDS
+                   if new is None or getattr(new, f) != getattr(old, f)]
+        changed += [f"matched_starts.{s.id}" for s in begun
+                    if s.id not in stated
+                    or stated[s.id].model_copy(update={"followup": s.followup}) != s]
+        if changed:
+            refusals.append(Precondition(
+                id="COMPARISON_FROZEN", needs=["comparisons"],
+                message=f"comparison {cid} has runs of its matched start(s) "
+                f"{', '.join(s.id for s in begun)} submitted, and this write changes its "
+                f"{', '.join(changed)}: what a comparison tests is stated before it is run",
+                suggestion=f"protocol_write with comparisons.{cid} as the study holds it "
+                "(leave comparisons out to keep it); a new question is a new comparison "
+                "under another name",
+                details={"comparison": cid, "reason": "design_changed", "fields": changed}))
+            continue
+        held = {s.id: s for s in old.matched_starts}
+        new.matched_starts = [s.model_copy(update={"followup": held[s.id].followup})
+                              if s.id in held else s for s in new.matched_starts]
+        added = [s for s in new.matched_starts if s.id not in held]
+        if not added:
+            continue
+        allowed = {f.id: f for f in old.allowed_followups}
+        named = list(dict.fromkeys(
+            fid for _, d in decisions if d.subject == f"branch:{cid}"
+            if (fid := max((i for i in allowed if d.choice.startswith(i)), key=len,
+                           default=None)) is not None))
+        details = {"comparison": cid, "starts": [s.id for s in added]}
+        if not named:
+            refusals.append(Precondition(
+                id="COMPARISON_FROZEN", needs=["comparisons"],
+                message=f"comparison {cid} has runs submitted, and this write adds matched "
+                f"start(s) {', '.join(s.id for s in added)} with no recorded decision for "
+                f"the follow-up: it allows {', '.join(allowed) or 'none'}",
+                suggestion=(f"decision_record category=analysis subject=branch:{cid} with a "
+                            f"choice that begins with one of {', '.join(allowed)} and the "
+                            "result that calls for it as its basis, then protocol_write")
+                if allowed else "study_report the comparison over the matched starts it "
+                "has, with the limitation in the claim's caveats",
+                details={**details, "reason": "followup_undecided"}))
+        elif len(named) > 1 or len(added) > 1 or any(s.followup for s in old.matched_starts):
+            refusals.append(Precondition(
+                id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons"],
+                message=f"comparison {cid} takes one follow-up once its runs are submitted, "
+                f"and this write adds {', '.join(s.id for s in added)}"
+                + (f" beside {', '.join(s.id for s in old.matched_starts if s.followup)}"
+                   if any(s.followup for s in old.matched_starts) else "")
+                + (f" under decisions for {', '.join(named)}" if len(named) > 1 else ""),
+                suggestion="study_report the comparison over the matched starts it has, "
+                "with what remains open as the claim's next_test",
+                details={**details, "reason": "second_followup"}))
+        else:
+            added[0].followup = named[0]
+            taken[cid] = allowed[named[0]]
+    return refusals, taken
+
+
+def _followup_cost(spec: simulation.SimulationSpec,
+                   followups: dict[str, simulation.FollowupSpec], comp, approved
+                   ) -> list[Precondition]:
+    """What refuses a follow-up start for its price (COMPARISON_BRANCH_EXHAUSTED): its
+    stages priced above the follow-up's ``max_core_h``, or the protocol with it priced
+    above the approved mandate's ceiling."""
+    out = []
+    for cid, followup in followups.items():
+        start = next(s for s in spec.comparisons[cid].matched_starts if s.followup)
+        cost = round(sum(comp.prices[name].core_h or 0.0 for name in start.stages.values()
+                         if name in comp.prices), 3)
+        ceiling = approved.ceiling_core_h if approved is not None else 0.0
+        for reason, price, limit, what in (
+                ("followup_over_budget", cost, followup.max_core_h,
+                 f"follow-up {followup.id} allows"),
+                ("over_ceiling", comp.estimate_core_h, ceiling, "the approved ceiling is")):
+            if limit and price > limit:
+                out.append(Precondition(
+                    id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons", "stages"],
+                    message=f"comparison {cid}: matched start {start.id} prices "
+                    + (f"its stages at {price:g} core-h" if reason == "followup_over_budget"
+                       else f"the protocol at {price:g} core-h") + f", and {what} "
+                    f"{limit:g}",
+                    suggestion="protocol_write the follow-up start's stages shorter, "
+                    "within what the comparison allowed for it",
+                    details={"comparison": cid, "reason": reason, "starts": [start.id],
+                             "core_h": price, "limit_core_h": limit}))
+    return out
+
+
+def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
+                    ) -> tuple[list[Precondition], dict[str, dict[str, dict]]]:
+    """(what keeps a comparison's reaction roles from being the reaction's, comparison ->
+    arm -> the atoms its roles resolved to): each comparison's roles resolved against the
+    system's manifest and structure and the topology each arm's stages run on
+    (orchestration/chemical_state.py::resolve_reaction_roles). A protocol with no built
+    system resolves none: nothing of it can run."""
+    from myrmidon.analysis.selection import protocol_manifest
+    from myrmidon.core.lineage import stage_parameters, system_file
+    from myrmidon.orchestration.chemical_state import resolve_reaction_roles
+
+    ws = ctx.workspace
+    stated = {cid: comp for cid, comp in spec.comparisons.items() if comp.roles is not None}
+    manifest = protocol_manifest(ctx, spec) if stated else None
+    if manifest is None:
+        return [], {}
+    refusals: list[Precondition] = []
+    resolved: dict[str, dict[str, dict]] = {}
+    for cid, comp in stated.items():
+        seen: dict[tuple[str, str], object] = {}
+        for arm in comp.arms:
+            for name in dict.fromkeys(start.stages[arm] for start in comp.matched_starts):
+                topology = stage_parameters(ws, spec, spec.stage(name))[0]
+                structure = system_file(ws, spec, "structure", name)
+                if not (topology and structure):
+                    continue
+                if (topology, structure) not in seen:
+                    seen[topology, structure] = found = resolve_reaction_roles(
+                        ctx, ws.resolve(topology), ws.resolve(structure), manifest,
+                        comp.roles, selections=spec.system.selections)
+                    if isinstance(found, Precondition):
+                        found.details.update(comparison=cid, arm=arm, stage=name)
+                        refusals.append(found)
+                found = seen[topology, structure]
+                if not isinstance(found, Precondition):
+                    resolved.setdefault(cid, {})[arm] = found.model_dump(
+                        exclude_defaults=True)
+    return refusals, resolved
+
+
 @recorded("protocol_write")
 def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observation:
     """The study's protocol written from a protocol_write call: the call's fields over the
@@ -590,6 +771,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         system_description=params.system_description or "",
         system_files=params.system_files or [], selections=params.selections or {},
         protocol=params.protocol or "", stages=params.stages or [],
+        comparisons=params.comparisons or {},
         observables={name: {**d, "property": property_named(d["property"])}
                      if d.get("property") else d
                      for name, d in (params.observables or {}).items()}))
@@ -633,7 +815,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages)
+            stages=stages, comparisons=params.comparisons)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
     except (ValidationError, ValueError) as exc:  # the parts do not hold together
@@ -645,6 +827,9 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
+    held_design, followups = _held_comparisons(ws, existing, spec)
+    if held_design:
+        return refused(held_design)
     from myrmidon.execution.gate import protocol_facts
 
     locks = list(held.locks) if held is not None else []
@@ -660,6 +845,9 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     unresolved, manifest_view = _bind(ctx, spec)
     if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
         return incoherent([*mandates.lock_findings(spec, locks), *unresolved])
+    unreactive, roles = _reaction_roles(ctx, spec)
+    if unreactive:  # a comparison over atoms that are not the reaction's measures nothing
+        return refused(unreactive)
     reading = protocol_facts(ctx, spec)
     facts = reading.value
     findings = [*reading.findings("system"), *(Finding.model_validate(f) for f in
@@ -685,6 +873,9 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what would be run cannot be compiled as written
         return incoherent([*unbound, *comp.problems], findings)
+    over = _followup_cost(spec, followups, comp, approved)
+    if over:
+        return refused(over)
     findings += method_findings
     spec = simulation.write_protocol(ws, spec)
     _record_charges(ctx, spec, derived, defaults)
@@ -706,6 +897,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     obs.findings = findings + [Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
     obs.facts = [read, *(what for _, what in derived.values())] if read or derived else []
     obs.manifest = manifest_view
+    if roles:
+        obs.reaction_roles = roles
     obs.method_context = card.compact()
     obs.method_evidence = card.model_dump(mode="json")
     obs.quiet = {"text"}
