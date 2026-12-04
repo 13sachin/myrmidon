@@ -85,3 +85,23 @@ def test_the_guidance_and_skills_name_no_tool_the_model_is_not_shown(hidden):
     named = [f"{f.relative_to(SRC)}: {m}" for f in files
              for m in hidden.findall(f.read_text())]
     assert named == []
+
+
+#: the tools that write a study's files, record in it, prepare a stage or book a run
+CHANGES_A_STUDY = {"protocol_write", "mandate_write", "stage_prepare", "stage_run",
+                   "job_cancel", "file_write", "script_run", "study_report",
+                   "decision_record", "system_build", "ligand_parametrize", "qm_region"}
+
+
+def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
+    from myrmidon.server.agent.assay import (
+        POST_ANALYSIS_REFEREE_PROMPT,
+        PRE_SPEND_CRITIC_PROMPT,
+    )
+
+    critic = shown("critic")
+    assert critic < shown("study") and critic & CHANGES_A_STUDY == set()
+    assert [s.name for s in registry.specs() if s.name in critic and s.expensive] == []
+    unshown = re.compile(r"\b(" + "|".join(
+        sorted({s.name for s in registry.specs()} - critic)) + r")\b")
+    assert unshown.findall(PRE_SPEND_CRITIC_PROMPT + POST_ANALYSIS_REFEREE_PROMPT) == []

@@ -82,3 +82,16 @@ qmmm:
   - file_check
   - script_run
   - doctor
+
+# Reading a study without changing it: what an independent reviewer of a study is shown.
+# Nothing here writes a study's file, records a decision, prepares a stage or books a run.
+critic:
+  - study_open
+  - mandate_show
+  - stage_inspect
+  - file_read
+  - skill_lookup
+  - catalog_lookup
+  - knowledge_search
+  - lookup
+  - doctor
