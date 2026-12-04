@@ -90,10 +90,10 @@ class StudyReportParams(StudyReportRequest):
     narrative: dict[str, str] = Field(
         default_factory=dict,
         description="your prose for each section, keyed results (what the deliverables' "
-        "numbers mean physically), stages (what the stage checks say), methods, decisions, "
-        "deviations, question, record — placed after what the harness writes there (prose "
-        "under another name is a section of its own after them). A value of your own that "
-        "no section states is not in the study.",
+        "numbers mean physically), stages (what the stage checks say), question, answer, "
+        "figures, methods, decisions, deviations, record — placed after what the harness "
+        "writes there (prose under another name is a section of its own after them). A "
+        "value of your own that no section states is not in the study.",
     )
     claims: list[ClaimVerdict] = Field(
         default_factory=list,

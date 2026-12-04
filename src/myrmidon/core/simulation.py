@@ -553,11 +553,10 @@ class MatchedStartSpec(_Strict):
 
 
 class FollowupSpec(_Strict):
-    """One follow-up a comparison may take once its first runs are read: what it is, the
+    """One follow-up a comparison may take once its first runs are read: its name, the
     result that calls for it, and the most it may cost."""
 
     id: str = Field(min_length=1)
-    kind: Literal["independent_start", "qm_tier_snapshot_check", "extend_sampling"]
     trigger: str = Field(min_length=1)
     max_core_h: float = Field(gt=0)
 

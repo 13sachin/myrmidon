@@ -231,8 +231,8 @@ class ProtocolStatement(BaseModel):
         "donor_plane: [three atoms]} with each atom as {of, residue, name} or a 1-based "
         "ordinal, arms: [names], contrast: <arm>_minus_<arm>, matched_starts: [{id, "
         "independence: independent_conformer|velocity_seed|shared_start, stages: {arm: "
-        "stage}, discard_ps}], meaningful_effect, allowed_followups: [{id, kind: "
-        "independent_start|qm_tier_snapshot_check|extend_sampling, trigger, max_core_h}]}. "
+        "stage}, discard_ps}], meaningful_effect, allowed_followups: [{id, trigger, "
+        "max_core_h}]}. "
         "Once a run of a matched start is submitted the comparison stands as written; one "
         "matched start may then be added, after decision_record category=analysis "
         "subject=branch:<name> with a choice that begins with an allowed follow-up's id")
@@ -672,32 +672,25 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
 
 
 def _followup_cost(spec: simulation.SimulationSpec,
-                   followups: dict[str, simulation.FollowupSpec], comp, approved
-                   ) -> list[Precondition]:
+                   followups: dict[str, simulation.FollowupSpec], comp) -> list[Precondition]:
     """What refuses a follow-up start for its price (COMPARISON_BRANCH_EXHAUSTED): its
-    stages priced above the follow-up's ``max_core_h``, or the protocol with it priced
-    above the approved mandate's ceiling."""
+    stages priced above the follow-up's ``max_core_h``. The mandate's ceiling is the
+    submission gate's to hold."""
     out = []
     for cid, followup in followups.items():
         start = next(s for s in spec.comparisons[cid].matched_starts if s.followup)
         cost = round(sum(comp.prices[name].core_h or 0.0 for name in start.stages.values()
                          if name in comp.prices), 3)
-        ceiling = approved.ceiling_core_h if approved is not None else 0.0
-        for reason, price, limit, what in (
-                ("followup_over_budget", cost, followup.max_core_h,
-                 f"follow-up {followup.id} allows"),
-                ("over_ceiling", comp.estimate_core_h, ceiling, "the approved ceiling is")):
-            if limit and price > limit:
-                out.append(Precondition(
-                    id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons", "stages"],
-                    message=f"comparison {cid}: matched start {start.id} prices "
-                    + (f"its stages at {price:g} core-h" if reason == "followup_over_budget"
-                       else f"the protocol at {price:g} core-h") + f", and {what} "
-                    f"{limit:g}",
-                    suggestion="protocol_write the follow-up start's stages shorter, "
-                    "within what the comparison allowed for it",
-                    details={"comparison": cid, "reason": reason, "starts": [start.id],
-                             "core_h": price, "limit_core_h": limit}))
+        if cost > followup.max_core_h:
+            out.append(Precondition(
+                id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons", "stages"],
+                message=f"comparison {cid}: matched start {start.id} prices its stages at "
+                f"{cost:g} core-h, and follow-up {followup.id} allows {followup.max_core_h:g}",
+                suggestion="protocol_write the follow-up start's stages shorter, within "
+                "what the comparison allowed for it",
+                details={"comparison": cid, "reason": "followup_over_budget",
+                         "starts": [start.id], "core_h": cost,
+                         "limit_core_h": followup.max_core_h}))
     return out
 
 
@@ -706,11 +699,10 @@ def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
     """(what keeps a comparison's reaction roles from being the reaction's, comparison ->
     arm -> the atoms its roles resolved to): each comparison's roles resolved against the
     system's manifest and structure and the topology each arm's stages run on
-    (orchestration/chemical_state.py::resolve_reaction_roles). A protocol with no built
+    (analysis/selection.py::resolve_reaction_roles). A protocol with no built
     system resolves none: nothing of it can run."""
-    from myrmidon.analysis.selection import protocol_manifest
+    from myrmidon.analysis.selection import protocol_manifest, resolve_reaction_roles
     from myrmidon.core.lineage import stage_parameters, system_file
-    from myrmidon.orchestration.chemical_state import resolve_reaction_roles
 
     ws = ctx.workspace
     stated = {cid: comp for cid, comp in spec.comparisons.items() if comp.roles is not None}
@@ -873,7 +865,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what would be run cannot be compiled as written
         return incoherent([*unbound, *comp.problems], findings)
-    over = _followup_cost(spec, followups, comp, approved)
+    over = _followup_cost(spec, followups, comp)
     if over:
         return refused(over)
     findings += method_findings

@@ -324,7 +324,7 @@ def _compared(starts: list[dict], allowed_core_h: float = 5000.0, **stated) -> d
             "hypothesis": "the protonated arm holds the near-attack geometry more often",
             "competing_explanation": "the arms differ by the conformer each started from",
             "observable": "nac", "arms": ["prot", "deprot"], "matched_starts": starts,
-            "allowed_followups": [{"id": "independent_start", "kind": "independent_start",
+            "allowed_followups": [{"id": "independent_start",
                                    "trigger": "one paired start is no interval",
                                    "max_core_h": allowed_core_h}], **stated}}}
 

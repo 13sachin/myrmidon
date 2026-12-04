@@ -318,7 +318,7 @@ def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(st
                                        "comparisons": {"state": {**_COMPARISON, **stated}}})
 
 
-def test_a_protocol_without_comparisons_is_written_as_it_was_before_it_could_state_one(ws_ctx):
+def test_a_protocol_file_states_comparisons_only_where_the_protocol_has_one(ws_ctx):
     """An empty mapping is no key of the file; a stated comparison reads back with the
     contrast its arms' order gives it."""
     import yaml

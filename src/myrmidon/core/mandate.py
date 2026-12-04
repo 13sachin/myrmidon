@@ -482,8 +482,12 @@ def _keys(keys: dict[str, Any]) -> str:
 def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                    pad: str = " " * 14) -> list[str]:
     """The protocol as the approval shows it: the system and its parts, how the energy is
-    computed, the stages in physical words with their prices, and the observables with what
-    their stages write for them (``comp``: what the compile said of them)."""
+    computed, the stages in physical words with their prices, the observables with what
+    their stages write for them (``comp``: what the compile said of them), and each
+    comparison the protocol states: its observable, arms and contrast, its hypothesis and
+    the explanation that competes with it, its matched starts with how independent each is
+    and the stage each arm runs on, and the follow-ups it allows with the most each may
+    cost."""
     lines = [f"PROTOCOL      {spec.protocol or '(no published protocol named)'}",
              f"{pad}system: {spec.system.description or '(no description)'}"]
     if detail and spec.system.files:
@@ -528,6 +532,25 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                          + ", ".join(f"{k} {json.dumps(v)}" for k, v in d.params.items()))
         if (detail or d.pairs) and measured.get(name):
             lines.append(f"{pad}      → {measured[name]}")
+    if spec.comparisons:
+        lines.append(pad + "comparisons:")
+    for name, c in spec.comparisons.items():
+        effect = (f", smallest effect that matters {c.meaningful_effect:g}"
+                  if c.meaningful_effect is not None else "")
+        lines += [
+            f"{pad}  {name}: {c.observable} of arms {', '.join(c.arms)}; contrast "
+            + " minus ".join(c.contrast_arms()) + effect,
+            f"{pad}    hypothesis: {c.hypothesis}",
+            f"{pad}    competing explanation: {c.competing_explanation}",
+            f"{pad}    matched starts: " + "; ".join(
+                f"{s.id} ({s.independence.replace('_', ' ')}"
+                + (f", {s.discard_ps:g} ps discarded" if s.discard_ps else "")
+                + (f", of follow-up {s.followup}" if s.followup else "") + ": "
+                + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
+                for s in c.matched_starts),
+            f"{pad}    follow-ups allowed: " + ("; ".join(
+                f"{f.id} (at most {f.max_core_h:g} core-h) when {f.trigger}"
+                for f in c.allowed_followups) or "none")]
     return lines
 
 

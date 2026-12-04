@@ -727,7 +727,7 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
     """A study with no mandate comparing two arms from each of ``starts``: each arm of a
     start a stage of its own, measured by a script as ``nac_<arm>_<start>`` from
     ``effective_samples`` uncorrelated samples; the run of a start's ``failed`` arm collected
-    as failed."""
+    as failed. Returns each start's measuring event."""
     from myrmidon.core.observable import ScriptMeasurements
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
@@ -742,17 +742,21 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
             "matched_starts": [{"id": s["id"], "independence": s["independence"],
                                 "stages": {arm: f"{arm}_{s['id']}" for arm in arms}}
                                for s in starts]}}}))
+    measured = {}
     for s in starts:
         if s["failed"]:
             submitted = ws.ledger.append(ProvenanceEvent(
                 tool="stage_run", knowledge_refs=[f"stage:{s['failed']}_{s['id']}"]))
             ws.ledger.append(ProvenanceEvent(tool="job_collect", ok=False,
                                              knowledge_refs=[f"collects:{submitted}"]))
-        ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
-            measurements=[{"name": f"nac_{arm}_{s['id']}", "stage": f"{arm}_{s['id']}",
-                           "statistics": {"mean": s[arm],
-                                          "effective_samples": effective_samples}}
-                          for arm in arms])))
+        measured[s["id"]] = ws.ledger.append(ProvenanceEvent(
+            tool="script_run", result=ScriptMeasurements(
+                measurements=[{"name": f"nac_{arm}_{s['id']}", "stage": f"{arm}_{s['id']}",
+                               "unit": "fraction",
+                               "statistics": {"mean": s[arm],
+                                              "effective_samples": effective_samples}}
+                              for arm in arms])))
+    return measured
 
 
 SEEDS = [_start(name, 0.6, 0.2, "velocity_seed") for name in "abc"]
@@ -761,36 +765,42 @@ AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
 # (the matched starts with each arm's value, the effective samples each was measured from,
 # the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
 # evidence as report.json states it: starts attempted and completed, the incomplete ones,
-# why there is no interval, whether the contrasts agree in sign, whether there is an
-# interval, the stages whose run failed)
+# why no interval across starts is stated, whether the contrasts agree in sign, the stages
+# whose run failed). An exploratory claim is not held to the independence of the starts,
+# but to their being complete
 COMPARED = [
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")],
-     (1, 1, [], "single_paired_start", True, False, [])),
+     (1, 1, [], "single_paired_start", True, [])),
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [],
-     (1, 1, [], "single_paired_start", True, False, [])),
+     (1, 1, [], "single_paired_start", True, [])),
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"}, [],
-     (1, 1, [], "single_paired_start", True, False, [])),
+     (1, 1, [], "single_paired_start", True, [])),
+    ([_start("a", 0.6, 0.2, failed="deprot")], 42.0,
+     {"status": "supported", "kind": "exploratory"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
+     (1, 0, ["a"], "no_completed_pairs", False, ["deprot_a"])),
     (SEEDS, 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")],
-     (3, 3, [], "shared_or_velocity_starts_only", True, False, [])),
+     (3, 3, [], "shared_or_velocity_starts_only", True, [])),
     ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
      [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")],
-     (2, 2, [], "fewer_than_min_independent_starts", False, False, [])),
+     (2, 2, [], "fewer_than_min_independent_starts", False, [])),
     ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")], 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (3, 2, ["c"], "fewer_than_min_independent_starts", True, False, ["deprot_c"])),
-    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], "", True, True, [])),
+     (3, 2, ["c"], "fewer_than_min_independent_starts", True, ["deprot_c"])),
+    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], "", True, [])),
     (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], "", True, True, [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], "", True, [])),
     (AGREEING, 42.0, {"status": "inconclusive", "comparison": "pocket"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], "", True, True, [])),
+     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], "", True, [])),
 ]
 
 
 @pytest.mark.parametrize("starts,effective_samples,claim,refused,evidence", COMPARED)
 def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
         ws_ctx, starts, effective_samples, claim, refused, evidence):
+    """The record states each start's values and contrast, and no statistic over starts."""
     from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
 
     ws = ws_ctx.workspace
@@ -803,5 +813,63 @@ def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
     assert ([(f.id, f.details["reason"]) for f in found],
             (stated["attempted_starts"], stated["completed_starts"],
              stated["incomplete_starts"], stated["interval_reason"],
-             stated["consistent_direction"], stated["across_start_interval"] is not None,
-             stated["failed_runs"])) == (refused, evidence)
+             stated["consistent_direction"], stated["failed_runs"])) == (refused, evidence)
+    assert not {"mean_contrast", "across_start_interval"} & set(stated)
+
+
+# (the matched starts, each completed start's arm values and contrast as the Answer states
+# them): a start whose arm's run failed states no number, though a script measured it
+ANSWERED = [
+    (AGREEING, [("a", 0.6, 0.2, 0.4), ("b", 0.5, 0.2, 0.3), ("c", 0.7, 0.1, 0.6)]),
+    ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")],
+     [("a", 0.6, 0.2, 0.4), ("b", 0.5, 0.2, 0.3)]),
+]
+
+
+@pytest.mark.parametrize("starts,per_start", ANSWERED)
+def test_each_number_the_answer_states_of_a_comparison_is_its_evidences(
+        ws_ctx, starts, per_start):
+    """Each arm's value under its own arm and start, in its measurement's unit and from its
+    measuring event; each start's contrast the difference of its two; nothing else."""
+    ws = ws_ctx.workspace
+    measured = _compared_study(ws, starts, 42.0)
+    obs = REGISTRY.call("study_report", ws_ctx, {"claims": [{
+        "claim": "protonation favours the near-attack geometry", "comparison": "state",
+        "status": "under_sampled"}]})
+    assert obs.ok, obs.summary
+    answered = [v for v in obs.values if v.step == "comparison:state"]
+    assert ({v.unit for v in answered},
+            sorted((v.quantity, v.label, v.value, v.event) for v in answered if v.event),
+            {(v.quantity, v.label): v.value for v in answered if not v.event}) == (
+        {"fraction"},
+        sorted((start, arm, value, measured[start]) for start, prot, deprot, _ in per_start
+               for arm, value in (("prot", prot), ("deprot", deprot))),
+        {(start, "contrast"): pytest.approx(contrast) for start, _, _, contrast in per_start})
+
+
+@pytest.mark.parametrize("mandated", [False, True])
+def test_a_report_lists_each_figure_a_call_saved_with_the_evidence_kept_for_it(
+        ws_ctx, complex_system, mandated):
+    """With a mandate or without: a figure of a successful call, the sidecar that call kept
+    for it, and none of a call that failed."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    if mandated:
+        _approved(ws_ctx, complex_system)
+
+    def left(path, role):
+        return ArtifactRef(path=path, role=role, sha256="0" * 64, size_bytes=1)
+
+    saved = ws.ledger.append(ProvenanceEvent(tool="script_run", outputs=[
+        left("scripts/a.png", "figure"), left("scripts/a.png.myrmidon.json", "figure_evidence"),
+        left("scripts/b.png", "figure")]))
+    ws.ledger.append(ProvenanceEvent(tool="script_run", ok=False,
+                                     outputs=[left("scripts/c.png", "figure")]))
+    assert REGISTRY.call("study_report", ws_ctx, {}).ok
+    record = json.loads((ws.root / "report.json").read_text())
+    assert (bool(record["mandate_digest"]),
+            [(f["path"], f["event"], f["evidence"]) for f in record["figures"]]) == (
+        mandated, [("scripts/a.png", saved, "scripts/a.png.myrmidon.json"),
+                   ("scripts/b.png", saved, "")])
