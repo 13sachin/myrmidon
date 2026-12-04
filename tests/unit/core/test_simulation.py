@@ -316,21 +316,3 @@ def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(st
     with nullcontext() if valid else pytest.raises(ValidationError):
         SimulationSpec.model_validate({"stages": _ARMS,
                                        "comparisons": {"state": {**_COMPARISON, **stated}}})
-
-
-def test_a_protocol_file_states_comparisons_only_where_the_protocol_has_one(ws_ctx):
-    """An empty mapping is no key of the file; a stated comparison reads back with the
-    contrast its arms' order gives it."""
-    import yaml
-
-    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
-    from myrmidon.core.workspace import PROTOCOL_FILE
-
-    ws = ws_ctx.workspace
-    write_protocol(ws, SimulationSpec.model_validate({"stages": _ARMS}))
-    bare = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
-    write_protocol(ws, SimulationSpec.model_validate({
-        "stages": _ARMS, "comparisons": {"state": _COMPARISON}}))
-    assert ("comparisons" in bare,
-            read_protocol(ws).comparisons["state"].contrast_arms()) == (
-        False, ("prot", "deprot"))

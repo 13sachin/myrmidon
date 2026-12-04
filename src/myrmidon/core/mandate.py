@@ -544,7 +544,6 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             f"{pad}    competing explanation: {c.competing_explanation}",
             f"{pad}    matched starts: " + "; ".join(
                 f"{s.id} ({s.independence.replace('_', ' ')}"
-                + (f", {s.discard_ps:g} ps discarded" if s.discard_ps else "")
                 + (f", of follow-up {s.followup}" if s.followup else "") + ": "
                 + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
                 for s in c.matched_starts),

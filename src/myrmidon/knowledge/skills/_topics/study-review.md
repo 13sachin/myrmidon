@@ -36,7 +36,7 @@ Does each claim state no more than the evidence?
 | Look at | Blocks when |
 |---|---|
 | the comparison | its observable, arms or contrast differ from the one stated before the runs |
-| follow-ups | a matched start was added with no recorded decision, or more than one was |
+| follow-ups | a matched start was added that names no allowed follow-up or has no recorded decision behind it, or more than one was |
 | the count | an attempted start or a failed run is left out of what a claim rests on |
 | generality | a general claim rests on one start, on starts that are not independent, or on starts that disagree in sign |
 | uncertainty | a number is stated without it, or a spread is offered as the uncertainty of a mean |

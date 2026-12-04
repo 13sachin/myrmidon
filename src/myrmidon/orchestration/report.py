@@ -931,7 +931,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     else ``value``) in the unit that measurement states, and effective samples; ``unit`` is
     the one unit every valued arm states, "" where they state several. An arm whose
     stage's latest run failed, or that nothing measured as one such number, has no value,
-    so its start is incomplete; the stages whose latest run failed are ``failed_runs``.
+    so its start is incomplete; the stages whose latest run failed are ``failed_runs``. A
+    start whose two contrasted arms state different units has no contrast and is
+    incomplete too (``mixed_unit_starts``): unlike quantities are not differenced.
     Nothing is recomputed from a run's files."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon_study.metrics import paired_contrasts
@@ -964,12 +966,19 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                              "unit": unit, "effective_samples": samples})
             rows.append(row)
         units = {a["unit"] for a in arms if a["value"] is not None}
-        paired = paired_contrasts(rows, *comp.contrast_arms())
+        pair = comp.contrast_arms()
+        stated_in = {(a["start"], a["arm"]): a["unit"] for a in arms}
+        mixed = [row["start"] for row in rows
+                 if None not in (row[pair[0]], row[pair[1]])
+                 and stated_in[row["start"], pair[0]] != stated_in[row["start"], pair[1]]]
+        paired = paired_contrasts(
+            [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
         out[cid] = {
             **{k: v for k, v in paired.items()
                if k not in ("mean_contrast", "across_start_interval")}, "arms": arms,
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
+            "mixed_unit_starts": mixed,
             "observable": comp.observable,
             "competing_explanation": comp.competing_explanation,
             "meaningful_effect": comp.meaningful_effect}
@@ -1084,8 +1093,10 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
               f"{drawn['attempted_starts']} matched start(s) complete")
         if drawn["incomplete_starts"] or not drawn["completed_starts"]:
             overstates(at, c, "", "incomplete_comparison", of + ": "
-                       + ", ".join(drawn["incomplete_starts"]) + " lack an arm, and every "
-                       "start attempted counts", comparison=cid)
+                       + ", ".join(drawn["incomplete_starts"]) + " lack an arm"
+                       + (" (" + ", ".join(drawn["mixed_unit_starts"]) + " state their arms "
+                          "in different units)" if drawn["mixed_unit_starts"] else "")
+                       + ", and every start attempted counts", comparison=cid)
         if c.kind != "primary" or not drawn["completed_starts"]:
             continue
         if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS:
@@ -1194,7 +1205,10 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     return [head, *(["- per start: " + "; ".join(starts)] if starts else []),
             f"- starts: {drawn['attempted_starts']} attempted, {drawn['completed_starts']} "
             f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
-            f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"], values
+            f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"
+            + ("; arms in different units, so no contrast: "
+               + ", ".join(drawn["mixed_unit_starts"]) if drawn.get("mixed_unit_starts")
+               else "")], values
 
 
 def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict]

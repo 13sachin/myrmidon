@@ -329,42 +329,40 @@ def _compared(starts: list[dict], allowed_core_h: float = 5000.0, **stated) -> d
                                    "max_core_h": allowed_core_h}], **stated}}}
 
 
-A, B, C = _matched("a"), _matched("b"), _matched("c")
-DECIDED = ["independent_start: repeat both arms from a second conformer"]
+A, C = _matched("a"), _matched("c", followup="independent_start")
+B = _matched("b", followup="independent_start")
 
-# (whether a run of start a was submitted, the choices recorded under branch:state, the
-# core-hours the comparison allows a follow-up, the writes made after the first; each
-# write's refusal as (code, reason), None where it is written; the follow-up each matched
-# start is left marked with). Before a run the design is free; after one it stands, one
-# decided start is added within its price, and a second is not
+# (whether a run of start a was submitted, the core-hours the comparison allows a
+# follow-up, the writes made after the first; each write's refusal as (code, reason), None
+# where it is written; the follow-up each matched start is left stating). Before a run the
+# design is free; after one it stands, one start is added as a follow-up the comparison
+# allows within its price, and a second is not
 FROZEN = [
-    (False, [], 5000.0, [_compared([A], observable="distance")], [None], [""]),
-    (True, [], 5000.0, [_compared([A], contrast="deprot_minus_prot")],
+    (False, 5000.0, [_compared([A], observable="distance")], [None], [""]),
+    (True, 5000.0, [_compared([A], contrast="deprot_minus_prot")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, [], 5000.0, [_compared([A], observable="distance")],
+    (True, 5000.0, [_compared([A], observable="distance")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, [], 5000.0, [_compared([{**A, "discard_ps": 5.0}])],
+    (True, 5000.0, [_compared([{**A, "independence": "shared_start"}])],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, [], 5000.0, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")],
-     [""]),
-    (True, [], 5000.0, [_compared([A, B])], [("COMPARISON_FROZEN", "followup_undecided")],
-     [""]),
-    (True, ["extend the sampling of both arms"], 5000.0, [_compared([A, B])],
-     [("COMPARISON_FROZEN", "followup_undecided")], [""]),
-    (True, DECIDED, 5000.0, [_compared([A, B]), _compared([A, B]), _compared([A, B, C])],
+    (True, 5000.0, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, 5000.0, [_compared([A, _matched("b")])],
+     [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, 5000.0, [_compared([A, B]), _compared([A, _matched("b")])],
+     [None, ("COMPARISON_FROZEN", "design_changed")], ["", "independent_start"]),
+    (True, 5000.0, [_compared([A, B]), _compared([A, B]), _compared([A, B, C])],
      [None, None, ("COMPARISON_BRANCH_EXHAUSTED", "second_followup")],
      ["", "independent_start"]),
-    (True, DECIDED, 5000.0, [_compared([A, B, C])],
+    (True, 5000.0, [_compared([A, B, C])],
      [("COMPARISON_BRANCH_EXHAUSTED", "second_followup")], [""]),
-    (True, DECIDED, 1e-6, [_compared([A, B], allowed_core_h=1e-6)],
+    (True, 1e-6, [_compared([A, B], allowed_core_h=1e-6)],
      [("COMPARISON_BRANCH_EXHAUSTED", "followup_over_budget")], [""]),
 ]
 
 
-@pytest.mark.parametrize("ran,decided,allowed_core_h,writes,refused,followups", FROZEN)
-def test_a_comparison_stands_once_run_and_takes_one_decided_followup_start(
-        study, ran, decided, allowed_core_h, writes, refused, followups):
-    from myrmidon.core.evidence import Basis, StudyDecision
+@pytest.mark.parametrize("ran,allowed_core_h,writes,refused,followups", FROZEN)
+def test_a_comparison_stands_once_run_and_takes_one_followup_start_it_allows(
+        study, ran, allowed_core_h, writes, refused, followups):
     from myrmidon.core.provenance import ProvenanceEvent
 
     ctx, system = study
@@ -375,10 +373,6 @@ def test_a_comparison_stands_once_run_and_takes_one_decided_followup_start(
                                                      knowledge_refs=["stage:prot_a"]))
         ws.ledger.append(ProvenanceEvent(tool="job_collect",
                                          knowledge_refs=[f"collects:{submitted}"]))
-    for choice in decided:
-        ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
-            category="analysis", subject="branch:state", choice=choice, by="model",
-            basis=Basis(says="one paired start gives no interval across conformers"))))
 
     written = [_write(ctx, call) for call in writes]
 

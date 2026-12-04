@@ -66,9 +66,9 @@ it stands as written.
 | one state, coupled against its classical baseline | the coupled production and the classical production | one start both continue from, `shared_start` |
 
 - With it: the hypothesis, the strongest competing explanation, the primary observable,
-  the reacting atoms as `roles` where a hydrogen or an attack is followed, the discard
-  window, and the follow-ups allowed, each with its trigger and its core-h bound. One at
-  most is taken, its decision recorded before its start is added.
+  the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
+  follow-ups allowed, each with its trigger and its core-h bound. One at most is taken:
+  record the decision (`decision_record`), then add its start naming that `followup`.
 - One paired or shared start supports `under_sampled`, never `supported`: the spread
   between conformers is not sampled, and velocity seeds sample thermal noise alone.
 

@@ -538,17 +538,15 @@ class ReactionRoleSpec(_Strict):
 
 class MatchedStartSpec(_Strict):
     """One starting configuration every arm of a comparison is run from: the stage each arm
-    samples from it, how independent it is of the other starts, and the time discarded from
-    each arm's run before it is measured."""
+    samples from it and how independent it is of the other starts."""
 
     id: str = Field(min_length=1)
     independence: Literal["independent_conformer", "velocity_seed",
                           "shared_start"] = "independent_conformer"
     #: arm -> the stage that samples it from this start
     stages: dict[str, str]
-    discard_ps: float = Field(default=0.0, ge=0.0)
-    #: the allowed follow-up this start was added under once the comparison's runs had
-    #: begun, as protocol_write records it; "" for a start of the design as first run
+    #: the allowed follow-up this start is taken under, which a start added once the
+    #: comparison's runs had begun states; "" for a start of the design as first run
     followup: str = ""
 
 

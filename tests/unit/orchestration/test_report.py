@@ -718,9 +718,9 @@ def test_the_reports_record_states_the_chemical_state_the_ledger_holds(ws_ctx):
 
 
 def _start(name: str, prot: float, deprot: float, independence="independent_conformer",
-           failed: str = "") -> dict:
+           failed: str = "", deprot_unit: str = "fraction") -> dict:
     return {"id": name, "independence": independence, "prot": prot, "deprot": deprot,
-            "failed": failed}
+            "failed": failed, "units": {"prot": "fraction", "deprot": deprot_unit}}
 
 
 def _compared_study(ws, starts: list[dict], effective_samples: float):
@@ -752,7 +752,7 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
         measured[s["id"]] = ws.ledger.append(ProvenanceEvent(
             tool="script_run", result=ScriptMeasurements(
                 measurements=[{"name": f"nac_{arm}_{s['id']}", "stage": f"{arm}_{s['id']}",
-                               "unit": "fraction",
+                               "unit": s["units"][arm],
                                "statistics": {"mean": s[arm],
                                               "effective_samples": effective_samples}}
                               for arm in arms])))
@@ -765,35 +765,33 @@ AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
 # (the matched starts with each arm's value, the effective samples each was measured from,
 # the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
 # evidence as report.json states it: starts attempted and completed, the incomplete ones,
-# why no interval across starts is stated, whether the contrasts agree in sign, the stages
-# whose run failed). An exploratory claim is not held to the independence of the starts,
-# but to their being complete
+# the stages whose run failed, the starts whose arms state different units). An exploratory
+# claim is not held to the independence of the starts, but to their being complete
 COMPARED = [
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")],
-     (1, 1, [], "single_paired_start", True, [])),
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [],
-     (1, 1, [], "single_paired_start", True, [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], [])),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [], (1, 1, [], [], [])),
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"}, [],
-     (1, 1, [], "single_paired_start", True, [])),
+     (1, 1, [], [], [])),
     ([_start("a", 0.6, 0.2, failed="deprot")], 42.0,
      {"status": "supported", "kind": "exploratory"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (1, 0, ["a"], "no_completed_pairs", False, ["deprot_a"])),
+     (1, 0, ["a"], ["deprot_a"], [])),
     (SEEDS, 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")],
-     (3, 3, [], "shared_or_velocity_starts_only", True, [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")], (3, 3, [], [], [])),
     ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")],
-     (2, 2, [], "fewer_than_min_independent_starts", False, [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")], (2, 2, [], [], [])),
     ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")], 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (3, 2, ["c"], "fewer_than_min_independent_starts", True, ["deprot_c"])),
-    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], "", True, [])),
+     (3, 2, ["c"], ["deprot_c"], [])),
+    ([*AGREEING, _start("d", 0.7, 10.0, deprot_unit="percent")], 42.0,
+     {"status": "supported"}, [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
+     (4, 3, ["d"], [], ["d"])),
+    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], [], [])),
     (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], "", True, [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], [], [])),
     (AGREEING, 42.0, {"status": "inconclusive", "comparison": "pocket"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], "", True, [])),
+     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], [], [])),
 ]
 
 
@@ -812,8 +810,8 @@ def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
     stated = json.loads((ws.root / "report.json").read_text())["claim_evidence"]["state"]
     assert ([(f.id, f.details["reason"]) for f in found],
             (stated["attempted_starts"], stated["completed_starts"],
-             stated["incomplete_starts"], stated["interval_reason"],
-             stated["consistent_direction"], stated["failed_runs"])) == (refused, evidence)
+             stated["incomplete_starts"], stated["failed_runs"],
+             stated["mixed_unit_starts"])) == (refused, evidence)
     assert not {"mean_contrast", "across_start_interval"} & set(stated)
 
 

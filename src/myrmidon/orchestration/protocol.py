@@ -231,11 +231,10 @@ class ProtocolStatement(BaseModel):
         "donor_plane: [three atoms]} with each atom as {of, residue, name} or a 1-based "
         "ordinal, arms: [names], contrast: <arm>_minus_<arm>, matched_starts: [{id, "
         "independence: independent_conformer|velocity_seed|shared_start, stages: {arm: "
-        "stage}, discard_ps}], meaningful_effect, allowed_followups: [{id, trigger, "
-        "max_core_h}]}. "
+        "stage}}], meaningful_effect, allowed_followups: [{id, trigger, max_core_h}]}. "
         "Once a run of a matched start is submitted the comparison stands as written; one "
-        "matched start may then be added, after decision_record category=analysis "
-        "subject=branch:<name> with a choice that begins with an allowed follow-up's id")
+        "matched start may then be added, stating followup: the id of the allowed "
+        "follow-up it is taken under")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -590,22 +589,19 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                       ) -> tuple[list[Precondition], dict[str, simulation.FollowupSpec]]:
     """(what refuses the protocol's comparisons, comparison -> the follow-up a matched start
     was added to it under). A comparison the study holds stands as written once a run of
-    one of its matched starts was submitted: its ``FROZEN_FIELDS`` and each matched start
-    already run are not changed or removed (COMPARISON_FROZEN). One matched start may then
-    be added, named by the one analysis decision recorded under ``branch:<comparison>``
-    whose choice begins with the id of a follow-up the comparison allows; the start is
-    marked with that follow-up. A start added with no such decision is refused
-    (COMPARISON_FROZEN); a second one, several at once, or one under decisions naming two
-    follow-ups is refused (COMPARISON_BRANCH_EXHAUSTED)."""
+    one of its matched starts was submitted: its ``FROZEN_FIELDS``, each matched start
+    already run and the follow-up any held start states are not changed or removed, and a
+    start is added only as a follow-up, naming in its ``followup`` one the comparison
+    allows (COMPARISON_FROZEN). A comparison takes one follow-up start: a second, or
+    several at once, is refused (COMPARISON_BRANCH_EXHAUSTED)."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
     if existing is None or not existing.comparisons:
         return [], {}
-    view = LedgerView.read(ws)
     store = existing_jobstore(ws)
-    ran = {run.stage for run in run_positions(view, store.list() if store else [])}
-    decisions = study_decisions(view.events, category="analysis", forms=False)
+    ran = {run.stage for run in run_positions(LedgerView.read(ws),
+                                              store.list() if store else [])}
     refusals: list[Precondition] = []
     taken: dict[str, simulation.FollowupSpec] = {}
     for cid, old in existing.comparisons.items():
@@ -614,11 +610,15 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
             continue
         new = spec.comparisons.get(cid)
         stated = {s.id: s for s in new.matched_starts} if new is not None else {}
+        held = {s.id: s for s in old.matched_starts}
+        added = [s for s in stated.values() if s.id not in held]
         changed = [f for f in FROZEN_FIELDS
                    if new is None or getattr(new, f) != getattr(old, f)]
-        changed += [f"matched_starts.{s.id}" for s in begun
-                    if s.id not in stated
-                    or stated[s.id].model_copy(update={"followup": s.followup}) != s]
+        changed += [f"matched_starts.{s.id}" for s in begun if stated.get(s.id) != s]
+        changed += [f"matched_starts.{s.id}.followup" for s in old.matched_starts
+                    if s not in begun and s.id in stated
+                    and stated[s.id].followup != s.followup]
+        changed += [f"matched_starts.{s.id}" for s in added if not s.followup]
         if changed:
             refusals.append(Precondition(
                 id="COMPARISON_FROZEN", needs=["comparisons"],
@@ -626,48 +626,27 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                 f"{', '.join(s.id for s in begun)} submitted, and this write changes its "
                 f"{', '.join(changed)}: what a comparison tests is stated before it is run",
                 suggestion=f"protocol_write with comparisons.{cid} as the study holds it "
-                "(leave comparisons out to keep it); a new question is a new comparison "
-                "under another name",
+                "(leave comparisons out to keep it); a matched start is added only with "
+                "its followup naming one of the comparison's allowed_followups ("
+                + (", ".join(f.id for f in old.allowed_followups) or "it allows none")
+                + "), and a new question is a new comparison under another name",
                 details={"comparison": cid, "reason": "design_changed", "fields": changed}))
             continue
-        held = {s.id: s for s in old.matched_starts}
-        new.matched_starts = [s.model_copy(update={"followup": held[s.id].followup})
-                              if s.id in held else s for s in new.matched_starts]
-        added = [s for s in new.matched_starts if s.id not in held]
         if not added:
             continue
-        allowed = {f.id: f for f in old.allowed_followups}
-        named = list(dict.fromkeys(
-            fid for _, d in decisions if d.subject == f"branch:{cid}"
-            if (fid := max((i for i in allowed if d.choice.startswith(i)), key=len,
-                           default=None)) is not None))
-        details = {"comparison": cid, "starts": [s.id for s in added]}
-        if not named:
-            refusals.append(Precondition(
-                id="COMPARISON_FROZEN", needs=["comparisons"],
-                message=f"comparison {cid} has runs submitted, and this write adds matched "
-                f"start(s) {', '.join(s.id for s in added)} with no recorded decision for "
-                f"the follow-up: it allows {', '.join(allowed) or 'none'}",
-                suggestion=(f"decision_record category=analysis subject=branch:{cid} with a "
-                            f"choice that begins with one of {', '.join(allowed)} and the "
-                            "result that calls for it as its basis, then protocol_write")
-                if allowed else "study_report the comparison over the matched starts it "
-                "has, with the limitation in the claim's caveats",
-                details={**details, "reason": "followup_undecided"}))
-        elif len(named) > 1 or len(added) > 1 or any(s.followup for s in old.matched_starts):
+        before = [s.id for s in old.matched_starts if s.followup and s.id in stated]
+        if len(added) > 1 or before:
             refusals.append(Precondition(
                 id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons"],
                 message=f"comparison {cid} takes one follow-up once its runs are submitted, "
                 f"and this write adds {', '.join(s.id for s in added)}"
-                + (f" beside {', '.join(s.id for s in old.matched_starts if s.followup)}"
-                   if any(s.followup for s in old.matched_starts) else "")
-                + (f" under decisions for {', '.join(named)}" if len(named) > 1 else ""),
+                + (f" beside {', '.join(before)}" if before else ""),
                 suggestion="study_report the comparison over the matched starts it has, "
                 "with what remains open as the claim's next_test",
-                details={**details, "reason": "second_followup"}))
+                details={"comparison": cid, "starts": [s.id for s in added],
+                         "reason": "second_followup"}))
         else:
-            added[0].followup = named[0]
-            taken[cid] = allowed[named[0]]
+            taken[cid] = next(f for f in old.allowed_followups if f.id == added[0].followup)
     return refusals, taken
 
 
