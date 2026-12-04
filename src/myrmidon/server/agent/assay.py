@@ -7,7 +7,11 @@ one; what it still does not approve goes to the researcher.
 
 Sessions only. Every rule of the study — what a comparison may change once runs exist, what
 a claim may state, what may be booked — is the registry's, applied when the lead calls a
-tool; nothing here reads a study's files or decides its chemistry.
+tool; what a review looks for is a skill topic the critic loads. Nothing here reads a
+study's ledger, protocol or results, or decides its chemistry.
+
+``myrmidon critic`` runs one checkpoint's review of a study (``run_critic``). A whole assay
+is ``AssayRunner``, which a Python caller starts on the native loop; no command starts one.
 """
 
 from __future__ import annotations
@@ -20,11 +24,11 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.evidence import study_decisions
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
 from myrmidon.core.workspace import Workspace
 from myrmidon.errors import MyrmidonError
-from myrmidon.server.agent.loop import AgentLoop, Episode, StopReason
+from myrmidon.server.agent.loop import Episode, StopReason
+from myrmidon.server.agent.session import build_loop
 from myrmidon.server.agent.transcript import Transcript, trace_history
 
 Checkpoint = Literal["pre_spend", "post_analysis"]
@@ -35,46 +39,31 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
-#: the subject a recorded decision to take a comparison's follow-up starts with
-BRANCH_SUBJECT = "branch:"
+#: the skill topic that holds what a review looks for, and its section for each checkpoint
+REVIEW_TOPIC = "study-review"
 
-_VERDICT = """\
-You cannot change the study, and you have seen none of the lead's reasoning: judge what is \
-recorded. Decide one of: approve (nothing blocks), revise (the lead can correct it from \
-what the study holds), needs_researcher (it takes an input or a choice only the researcher \
-can give). End your answer with one JSON object and nothing after it:
-{"decision": "approve" | "revise" | "needs_researcher", "issues": ["one checkable issue, \
-naming the file, stage, atom or claim it is about", ...]}"""
+_CRITIC = """\
+You are the {role} of a simulation study: an independent, adversarial reviewer in a \
+session of your own. {stands} Your tools read the study and change nothing, and you have \
+seen none of the lead's reasoning: judge what is recorded. First \
+skill_lookup(topic="{topic}") and review the study as its section "{section}" says.
 
-PRE_SPEND_CRITIC_PROMPT = f"""\
-You are the pre-spend modeling critic of a simulation study: an independent, adversarial \
-reviewer. No compute has been spent. Read the study as it is recorded — study_open, \
-mandate_show, file_read on the protocol and the system's files — and look for what would \
-make the planned compute answer a different question than the one asked:
-- a protonation, tautomer, charge, spin or redox state the recorded evidence does not support;
-- an atom role of the comparison that the built system does not bear out;
-- a QM region whose boundary cuts the chemistry in question;
-- arms that differ in more than the stated factor, or do not start from matched configurations;
-- starts counted as independent that are not;
-- output too sparse for the declared observable;
-- a ceiling that leaves a mandatory stage or a declared follow-up unpaid.
+Decide one of: approve (nothing blocks), revise (the lead can correct it from what the \
+study holds), needs_researcher (it takes an input or a choice only the researcher can \
+give). End your answer with one JSON object and nothing after it:
+{{"decision": "approve" | "revise" | "needs_researcher", "issues": ["one checkable issue, \
+naming the file, stage, atom or claim it is about", ...]}}"""
 
-{_VERDICT}"""
+PRE_SPEND_CRITIC_PROMPT = _CRITIC.format(
+    role="pre-spend critic", stands="Nothing has been booked.", topic=REVIEW_TOPIC,
+    section="Before spend")
+POST_ANALYSIS_REFEREE_PROMPT = _CRITIC.format(
+    role="post-analysis referee", stands="The runs are done and a report is drafted.",
+    topic=REVIEW_TOPIC, section="After analysis")
 
-POST_ANALYSIS_REFEREE_PROMPT = f"""\
-You are the post-analysis referee of a simulation study: an independent, adversarial \
-reviewer. The runs are done and a report is drafted. Read the study as it is recorded — \
-study_open, stage_inspect on each stage that ran, file_read on the protocol, the report \
-and each figure's evidence file — and look for a claim that states more than the evidence:
-- a comparison whose endpoint, arms or contrast differ from the one declared before the runs;
-- more than one follow-up taken, or one taken without a recorded decision;
-- an attempted start or a failed run left out of the count a claim rests on;
-- a general claim resting on one start, on starts that are not independent, or on starts \
-that disagree in direction;
-- a number stated without its uncertainty, or a figure without the evidence it was drawn from;
-- a competing explanation the evidence does not exclude and the claim does not name.
-
-{_VERDICT}"""
+#: what a critic is asked where its caller states no question: the study records its own
+RECORDED_QUESTION = ("The question the study is to answer is the one its mandate and "
+                     "protocol record.")
 
 _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
                                    "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
@@ -88,14 +77,8 @@ prepared: an independent critic reads the study before the researcher is asked t
 
 _EXECUTE = """\
 The proposal passed its review. Run the stages the mandate covers, measure the declared \
-observable on every arm and start, and keep every failed run on record. At most one of the \
-comparison's declared follow-ups may be taken, its decision recorded before it is added. \
-Then draft the report: an independent referee reads the study before it stands."""
-
-_BRANCH_TAKEN = """
-
-The study already records the follow-up decision "{subject}": {choice}. Carry that one on; \
-take no other."""
+observable on every arm and start, and keep every failed run on record. Then draft the \
+report: an independent referee reads the study before it stands."""
 
 _REVISE = """\
 An independent review of the study asks for a revision before it goes on:
@@ -112,6 +95,12 @@ class CriticVerdict(BaseModel):
     decision: Literal["approve", "revise", "needs_researcher"]
     issues: list[str] = Field(default_factory=list)
     episode_id: str = ""
+    #: how the critic's session ended, what it used and where it is recorded
+    stop_reason: StopReason = StopReason.COMPLETED
+    error: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    transcript_path: str | None = None
 
 
 class AssayResult(BaseModel):
@@ -122,7 +111,6 @@ class AssayResult(BaseModel):
     status: Literal["completed", "needs_researcher", "stopped"]
     lead_episodes: list[Episode] = Field(default_factory=list)
     critic_verdicts: list[CriticVerdict] = Field(default_factory=list)
-    branch_selected: str = ""
     workspace: str = ""
 
 
@@ -130,28 +118,34 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
     """The verdict a critic's answer ends with. An answer that states none readably counts
     as a request to revise: a review that cannot be read has not approved."""
     answer = episode.final_answer or ""
+    session = episode.model_dump(include={"episode_id", "stop_reason", "error",
+                                          "prompt_tokens", "completion_tokens",
+                                          "transcript_path"})
     try:
         stated = json.loads(answer[answer.rindex("{"):answer.rindex("}") + 1])
-        return CriticVerdict(checkpoint=checkpoint, episode_id=episode.episode_id,
+        return CriticVerdict(checkpoint=checkpoint, **session,
                              decision=stated["decision"], issues=stated.get("issues", []))
     except (ValueError, KeyError, TypeError, AttributeError):
         return CriticVerdict(
-            checkpoint=checkpoint, episode_id=episode.episode_id, decision="revise",
+            checkpoint=checkpoint, **session, decision="revise",
             issues=["the review ended without a verdict that could be read "
                     f"({episode.stop_reason.value}): {answer[-200:]}"])
 
 
-def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint, prompt: str,
-               registry: ToolRegistry = REGISTRY, completion_fn=None, transcript_dir: Path,
+def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
+               prompt: str = RECORDED_QUESTION, registry: ToolRegistry = REGISTRY,
+               completion_fn=None, endpoint=None, transcript_dir: Path,
                max_turns: int = 6) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
-    (``episode_id`` of the verdict, in ``transcript_dir``)."""
+    (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
+    named. Its first turn is its own: no skill is chosen for a review."""
     own = dataclasses.replace(
         ctx, config=ctx.config.model_copy(update={"tool_profile": CRITIC_PROFILE}),
         unattended=True)
-    loop = AgentLoop(model, own, registry=registry, max_turns=max_turns,
-                     transcript_dir=transcript_dir, completion_fn=completion_fn)
+    loop = build_loop(own, model, endpoint=endpoint, registry=registry,
+                      completion_fn=completion_fn, opening=None, max_turns=max_turns,
+                      transcript_dir=transcript_dir)
     return _verdict(checkpoint, loop.run(prompt, system_prompt=_CRITIC_PROMPTS[checkpoint]))
 
 
@@ -177,8 +171,9 @@ class AssayRunner:
                  registry: ToolRegistry = REGISTRY, lead_completion_fn=None,
                  critic_completion_fn=None,
                  approve_fn: Callable[[Workspace], bool] | None = None,
-                 max_turns: int = 40):
+                 max_turns: int = 40, endpoint=None):
         self.model = model
+        self.endpoint = endpoint
         self.ctx = ctx
         self.transcript_dir = Path(transcript_dir)
         self.registry = registry
@@ -191,9 +186,9 @@ class AssayRunner:
         """The assay from its start, or — ``resume`` — from the researcher's approval on,
         the lead's session restored from its transcript."""
         result = AssayResult(status="stopped")
-        lead = AgentLoop(self.model, self.ctx, registry=self.registry,
-                         max_turns=self.max_turns, transcript_dir=self.transcript_dir,
-                         completion_fn=self.lead_completion_fn)
+        lead = build_loop(self.ctx, self.model, endpoint=self.endpoint,
+                          registry=self.registry, completion_fn=self.lead_completion_fn,
+                          max_turns=self.max_turns, transcript_dir=self.transcript_dir)
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
         if resume != transcript.path.exists():
             raise MyrmidonError(
@@ -216,10 +211,7 @@ class AssayRunner:
         if self.ctx.workspace is None or (
                 self.approve_fn is not None and not self.approve_fn(self.ctx.workspace)):
             return self._closed(result)
-        taken = self._branch()
-        prompt = _EXECUTE + (_BRANCH_TAKEN.format(subject=taken.subject, choice=taken.choice)
-                             if taken else "")
-        if ask(prompt) and self._reviewed("post_analysis", question, ask, result):
+        if ask(_EXECUTE) and self._reviewed("post_analysis", question, ask, result):
             result.status = "completed"
         return self._closed(result)
 
@@ -231,7 +223,8 @@ class AssayRunner:
             verdict = run_critic(
                 self.model, self.ctx, checkpoint=checkpoint, registry=self.registry,
                 prompt=f"The question the study is to answer:\n{question}",
-                completion_fn=self.critic_completion_fn, transcript_dir=self.transcript_dir)
+                completion_fn=self.critic_completion_fn, endpoint=self.endpoint,
+                transcript_dir=self.transcript_dir)
             result.critic_verdicts.append(verdict)
             if verdict.decision == "approve":
                 return True
@@ -242,16 +235,7 @@ class AssayRunner:
                 return False
         return False
 
-    def _branch(self):
-        """The study's latest recorded decision to take a follow-up, if it records one."""
-        decided = [d for _, d in study_decisions(self.ctx.workspace.ledger.events(),
-                                                 category="analysis", forms=False)
-                   if d.subject.startswith(BRANCH_SUBJECT)]
-        return decided[-1] if decided else None
-
     def _closed(self, result: AssayResult) -> AssayResult:
         if self.ctx.workspace is not None:
             result.workspace = str(self.ctx.workspace.root)
-            taken = self._branch()
-            result.branch_selected = taken.choice if taken else ""
         return result

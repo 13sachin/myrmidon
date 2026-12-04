@@ -1,5 +1,5 @@
 """The agent commands: an agent client started wired to the harness, one question run
-unattended, and the model endpoints."""
+unattended, one study reviewed by an independent critic, and the model endpoints."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from myrmidon.cli._app import (
     agent_endpoint,
     app,
     config_file,
+    loop_context,
 )
 from myrmidon.client_registry import REGISTRY
 
@@ -134,6 +135,50 @@ def run_exit_code(episode) -> int:
     if episode.stop_reason == StopReason.MODEL_ERROR:
         return 3
     return 0 if episode.stop_reason == StopReason.COMPLETED else 1
+
+
+#: what `myrmidon critic` exits with for each decision of the review
+CRITIC_EXIT_CODES = {"approve": 0, "revise": 1, "needs_researcher": 4}
+
+
+@app.command("critic", hidden=True)
+def agent_critic(
+    checkpoint: str = typer.Option(..., "--checkpoint", help="pre_spend: before anything is "
+                                   "booked; post_analysis: once a report is drafted"),
+    model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
+    endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
+    max_turns: int = typer.Option(20),
+    study: str = typer.Option("", "--study", help="study to review (default: active)"),
+    config: str = typer.Option("", "--config", help=CONFIG_HELP),
+) -> None:
+    """One independent review of a study, unattended (for scripts).
+
+    A fresh session reads the study with tools that change nothing and ends on a verdict,
+    printed as one JSON object: the decision, the issues, how the session ended, the
+    tokens it used and its transcript.
+
+    Exit code: 0 approve; 1 revise (a review that ended without a readable verdict asks
+    for a revision too); 4 the researcher's input is needed; 3 the model or its endpoint
+    failed. 2 is a usage error, as for every command.
+    """
+    from typing import get_args
+
+    from myrmidon.server.agent.assay import Checkpoint, run_critic
+    from myrmidon.server.agent.loop import StopReason
+    from myrmidon.server.agent.session import run_transcripts
+
+    if checkpoint not in get_args(Checkpoint):
+        typer.echo(f"error: --checkpoint is one of {', '.join(get_args(Checkpoint))}")
+        raise typer.Exit(2)
+    chosen = agent_endpoint(endpoint)
+    # a review's model is its own choice: `run` keeps the one it used last
+    model = agent_model(model, chosen, remember=False)
+    ctx = loop_context(study, config, mock=False)
+    verdict = run_critic(model, ctx, checkpoint=checkpoint, endpoint=chosen,
+                         max_turns=max_turns, transcript_dir=run_transcripts(ctx))
+    typer.echo(verdict.model_dump_json())
+    raise typer.Exit(3 if verdict.stop_reason == StopReason.MODEL_ERROR
+                     else CRITIC_EXIT_CODES[verdict.decision])
 
 
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:

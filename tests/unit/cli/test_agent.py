@@ -43,8 +43,9 @@ def test_a_missing_config_file_is_an_error_not_the_defaults(tmp_path):
         MyrmidonConfig.from_file(tmp_path / "nope.toml")
 
 
-def _scripted_run(monkeypatch, tmp_path, args, *replies):
-    """`myrmidon run` with a scripted model, a config file and a fresh HOME."""
+def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a question")):
+    """`myrmidon run` (or ``command``) with a scripted model, a config file and a fresh
+    HOME."""
     from tests.unit.server.agent.test_loop import FakeMessage, scripted
 
     from myrmidon.server.agent import pydantic_adapter
@@ -58,8 +59,8 @@ def _scripted_run(monkeypatch, tmp_path, args, *replies):
     path = tmp_path / "c.toml"
     # no acpype found: neither on PATH nor beside this interpreter, so nothing is run
     path.write_text(f'studies_root = "{tmp_path / "studies"}"\nacpype_bin = "acpype-absent"\n')
-    return CliRunner().invoke(app, ["run", "a question", "--model", "fake",
-                                    "--config", str(path), *args])
+    return CliRunner().invoke(app, [*command, "--model", "fake", "--config", str(path),
+                                    *args])
 
 
 def test_run_writes_its_transcript_into_the_study(monkeypatch, tmp_path):
@@ -87,6 +88,43 @@ def test_run_exits_by_how_it_ended(monkeypatch, tmp_path):
     looking = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
     out = _scripted_run(monkeypatch, tmp_path, ["--max-turns", "1"], looking, looking)
     assert out.exit_code == 1, "a run that stopped short of an answer"
+
+
+def _unreachable(**kw):
+    raise ConnectionError("endpoint down")
+
+
+# (the review's closing reply, or an endpoint that fails; the decision printed; the exit code)
+REVIEWS = [
+    ('{"decision": "approve", "issues": []}', "approve", 0),
+    ('{"decision": "revise", "issues": ["no matched start"]}', "revise", 1),
+    ('{"decision": "needs_researcher", "issues": ["the spin state is unstated"]}',
+     "needs_researcher", 4),
+    (_unreachable, "revise", 3),
+]
+
+
+@pytest.mark.parametrize("reply,decision,code", REVIEWS)
+def test_critic_prints_its_verdict_and_exits_by_it(monkeypatch, tmp_path, reply, decision,
+                                                   code):
+    import json
+    from pathlib import Path
+
+    from tests.unit.server.agent.test_loop import FakeMessage
+
+    from myrmidon.core.workspace import Workspace
+
+    ws = Workspace.create(tmp_path / "studies" / "s1", "s1")
+    out = _scripted_run(
+        monkeypatch, tmp_path, ["--study", str(ws.root), "--checkpoint", "post_analysis"],
+        reply if callable(reply) else FakeMessage(content=reply), command=("critic",))
+    verdict = json.loads(out.output)
+    assert (out.exit_code, verdict["decision"], verdict["checkpoint"]) == (
+        code, decision, "post_analysis")
+    transcript = Path(verdict["transcript_path"])
+    assert transcript.parent == ws.root / ".myrmidon" / "transcripts"
+    assert transcript.stem == verdict["episode_id"]
+    assert (verdict["stop_reason"] == "MODEL_ERROR") is (code == 3)
 
 
 def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path):
