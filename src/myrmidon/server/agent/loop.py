@@ -77,6 +77,11 @@ def transient(exc: BaseException) -> bool:
     return False
 
 
+#: what the model is told on the last turn an episode allows, where it is offered no tool
+CLOSING_NOTE = ("This is your last turn and no tool can be called. Answer now from what you "
+                "have read and done, and say what remains open.")
+
+
 class StopReason(StrEnum):
     COMPLETED = "COMPLETED"
     MAX_TURNS = "MAX_TURNS"
@@ -246,7 +251,10 @@ class AgentLoop:
         self._opening_due = self.opening is not None
 
     def ask(self, prompt: str) -> Episode:
-        """The researcher's next message, worked until an answer or a stop."""
+        """The researcher's next message, worked until an answer or a stop. The last turn
+        ``max_turns`` allows offers no tool and says so, so an episode at its limit ends
+        on the model's account of where it stands, not on a call whose result nobody
+        reads."""
         transcript = self.transcript
         self.messages.append({"role": "user", "content": prompt})
         transcript.emit("user", content=prompt)
@@ -367,8 +375,13 @@ class AgentLoop:
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
             opening, self._opening_due = self._opening_due, False
+            # the last turn the episode allows is the model's to answer on: a tool called
+            # on it would return to nobody
+            closing = not opening and episode.n_turns == self.max_turns - 1
+            if closing:
+                messages.append({"role": "user", "content": CLOSING_NOTE})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
-                else (self._schemas, {})
+                else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._calls + 1)
@@ -429,7 +442,8 @@ class AgentLoop:
                                history_chars=history_chars,
                                tool_calls=len(tool_calls or []),
                                finish_reason=finish_reason,
-                               **({"opening": True} if opening else {}))
+                               **({"opening": True} if opening else {}),
+                               **({"closing": True} if closing else {}))
             if finish_reason == "length":
                 transcript.emit("turn", **turn_record)
                 # the model's outcome, not a transport failure: graded (as a failure, with
@@ -438,6 +452,10 @@ class AgentLoop:
                 transcript.emit("truncated", content=msg.content or "")
                 break
 
+            if tool_calls and closing:  # a call no tool was offered for: no answer
+                transcript.emit("turn", **turn_record)
+                episode.stop_reason = StopReason.MAX_TURNS
+                break
             if tool_calls:
                 tools_started = time.monotonic()
                 messages.append(_dump_message(msg))

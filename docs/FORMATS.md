@@ -376,11 +376,13 @@ How many tools the session shows the model and their size as JSON, once per sess
 
 #### `turn`
 
-Fields: `turn`, `prompt_tokens`, `completion_tokens`, `model_s`, `history_chars`, `tool_calls`, `finish_reason`, `opening`, `tools_s`.
+Fields: `turn`, `prompt_tokens`, `completion_tokens`, `model_s`, `history_chars`, `tool_calls`, `finish_reason`, `opening`, `closing`, `tools_s`.
 
 One model reply: its tokens (null when the adapter reports none), the request's wall time,
 the size of the history sent, how many tool calls it made, and the finish reason. `opening`
-is true on the session's forced first turn; `tools_s` is the time its tool calls took.
+is true on the session's forced first turn; `closing` is true on the last turn the question
+allows, which offers no tool and tells the model so (the note is a `user` message in that
+request's `append`); `tools_s` is the time its tool calls took.
 
 #### `usage`
 

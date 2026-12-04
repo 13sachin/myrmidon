@@ -90,6 +90,39 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
     assert [c.get("error") for c in calls] == ["unknown-tool"]
 
 
+LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
+SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
+# (the reply to a turn that offers tools; the reply to one that offers none; how the
+# episode ends; its answer). The last turn allowed offers no tool, so a model that would
+# call tools to the limit answers on it; a call made there anyway runs nothing
+LIMITS = [
+    (LOOKS, SAYS, StopReason.COMPLETED, SAYS.content),
+    (LOOKS, LOOKS, StopReason.MAX_TURNS, None),
+]
+
+
+@pytest.mark.parametrize("working,closing,stop,answer", LIMITS)
+def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer(
+        ctx, tmp_path, working, closing, stop, answer):
+    from myrmidon.server.agent.transcript import model_calls
+
+    offered = []
+
+    def fn(model, messages, tools, **kw):
+        offered.append(len(tools))
+        return FakeResponse(working if tools else closing)
+
+    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
+                     max_turns=3)
+    episode = loop.run("Which engines are there?")
+    assert (episode.stop_reason, episode.final_answer, episode.n_tool_calls,
+            [bool(n) for n in offered]) == (stop, answer, 2, [True, True, False])
+    last = model_calls(_events(episode))[-1]
+    assert (last["tools"], last["messages"]) == ([], loop.messages[:len(last["messages"])])
+    assert [e.get("closing", False) for e in _events(episode) if e["kind"] == "turn"] \
+        == [False, False, True]
+
+
 def _events(episode):
     from pathlib import Path
 

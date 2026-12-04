@@ -11,6 +11,13 @@ what anyone says about it, and changes nothing.
   `stage_inspect` on a stage that ran.
 - A figure is audited by its evidence file (`<figure>.myrmidon.json`, beside it): the
   measurements, run, frames and sources it names. The image itself is not read.
+- Which atoms a selection or the QM region holds: the resolved selection the protocol
+  names (`system/<digest>.selection.json`) and the system's manifest
+  (`system/<digest>.system.json`). Never by paging through a coordinate file.
+- Read each file once, in order: where `file_read` says a file is truncated, its header
+  gives the `offset` of the next page; never read at a guessed offset. Give the verdict as
+  soon as every row of the table has been looked at: an open doubt is an issue to state,
+  not a reason to keep reading.
 - An issue names the file, stage, atom or claim it is about, and what would resolve it.
   One that takes an input or a choice only the researcher can give is theirs; one the
   study's own record can correct is a revision.
