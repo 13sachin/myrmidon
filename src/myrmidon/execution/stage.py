@@ -29,10 +29,8 @@ engine's own reader (engines/) and passed in.
 
 from __future__ import annotations
 
-import json
 import math
 from dataclasses import dataclass
-from pathlib import Path
 from typing import Any, get_origin
 
 from pydantic import BaseModel, Field
@@ -630,18 +628,15 @@ def solvent_findings(spec: SimulationSpec, manifest) -> list[Finding]:
 
 def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods: Methods,
                      facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
-                     compute, invariants: list = (), sides: dict | None = None,
+                     compute, sides: dict | None = None,
                      manifest=None, ws=None, qm: QMStepPricer | None = None,
                      rules: list = ()) -> ProtocolCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine, each at the step the researcher's ``rules``
-    settle. ``invariants`` relate values of its stages
-    (``$<stage>.<key>``, a protocol's): one its compiled values break is a problem, one on a
-    value only a render supplies is checked then. An observable's sides are the atoms each
-    reference resolved to (``sides``) in ``manifest``; a structure it is measured from is
-    held to that manifest in the study ``ws``."""
-    from myrmidon.core.invariants import evaluate_invariants
+    settle. An observable's sides are the atoms each reference resolved to (``sides``) in
+    ``manifest``; a structure it is measured from is held to that manifest in the study
+    ``ws``."""
     from myrmidon.engines.facts import system_requirements
 
     out = ProtocolCompiled(notes=list(methods.missing),
@@ -654,7 +649,6 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
     # the system's structure is where the first stage starts; a later one starts from what
     # the stage before it leaves, which its render reads
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
-    compiled_values: dict[str, dict] = {}
     framed: dict[str, Compiled] = {}  # stage -> the compile that states its frames
     for at, stage in enumerate(spec.stages):
         view = stage.model_dump(mode="json")
@@ -683,7 +677,6 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
                                 rules=rules)
             if res.frames is not None:
                 framed.setdefault(stage.name, res)
-            compiled_values.setdefault(stage.name, {}).update(res.values)
             forms, _ = flattened(template, templates)
             out.problems += [f"stage {stage.name}: {why}" for why in res.unbuildable.values()]
             later = [k for k in res.missing if k not in res.unbuildable]
@@ -699,9 +692,6 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
         if price.core_h is None:
             out.unpriced.append(stage.name)
         out.estimate_core_h += price.core_h or 0.0
-    out.problems += [f"{r.id}: {r.message} ({r.detail})"
-                     for r in evaluate_invariants(list(invariants), compiled_values)
-                     if r.status == "violated"]
     stages = {s.name for s in spec.stages}
     for name, d in spec.observables.items():
         if d.over and stages and d.over not in stages:
@@ -721,23 +711,3 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
     out.problems = list(dict.fromkeys(out.problems))
     out.estimate_core_h = round(out.estimate_core_h, 3)
     return out
-
-
-def rendered_by_stage(ctx) -> dict[str, dict]:
-    """Stage name -> the values rendered for it in this workspace, every file of it at once,
-    read back from the sidecars: how a rule about two stages, or two files of one stage, sees
-    what is already written. Two renders of one file: the later one stands."""
-    known: dict[str, dict] = {}
-    root = getattr(ctx.workspace, "root", None)
-    if root is None:
-        return known
-    # oldest first, so the latest render of a stage's file is what stands
-    # a stage's own renders, directly in its directory: a run's copy holds what one run read
-    for path in sorted(Path(root).glob("*/*.myrmidon.json"), key=lambda f: f.stat().st_mtime):
-        try:
-            data = json.loads(path.read_text())
-        except (OSError, ValueError):
-            continue
-        if data.get("stage") and "values" in data:  # a stage's render
-            known.setdefault(data["stage"], {}).update(data["values"])
-    return known

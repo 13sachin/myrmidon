@@ -157,13 +157,6 @@ deliverables:
   over: production
   statistics:
   - mean
-invariants:
-- id: DYNAMICS_TIMESTEP_IS_THE_CPMD_ONE
-  not_equal:
-  - $anneal.dt
-  - $production.&CPMD/TIMESTEP
-  message: the GROMACS dt and the CPMD TIMESTEP are in different units and are not the same number;
-    the mdp dt is inert in a MiMiC run and the CPMD one is what advances time
 sources:
 - kind: tutorial
   text: 'MiMiC acetone-in-water tutorial, the input archive published by the MiMiC project. Downloaded

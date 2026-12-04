@@ -984,16 +984,6 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         kind = rendered_files()[template.renders][0]
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
-    checked = _protocol_rules(ctx, spec, stage, values)
-    broken = [r for r in checked if r.status == "violated"]
-    if broken:
-        return _refused(f"{broken[0].id}: {broken[0].message} ({broken[0].detail})",
-                        broken[0].id, [Precondition(
-                            id=r.id, message=f"{r.message} ({r.detail})",
-                            suggestion="state the stage so that the rule holds: "
-                            "protocol_write it again")
-                            for r in broken], files=prepared,
-                        artifacts=partition_artifacts)
     held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology,
                                               own)
     findings += held.get("findings", []) if held else []
@@ -1026,7 +1016,6 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
     obs.values = values
     obs.findings = [*obs.findings, *_handoff_findings(ctx, spec, stage, structure)]
-    obs.invariants = [r.model_dump() for r in checked]
     if partitioned is not None:  # what the selection the harness made holds, to review
         obs.partition = {key: getattr(partitioned, key, None) for key in (
             "selections", "qm_atoms", "declared_charge", "derived_multiplicity", "electrons",
@@ -1052,20 +1041,6 @@ def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> l
         f"{begins.name}'s restart; "
         + (f"{structure} compiles only its MM topology" if structure
            else "its starting structure compiles only its MM topology"))]
-
-
-def _protocol_rules(ctx: ToolContext, spec, stage, values: dict[str, dict]) -> list:
-    """The rules of the published protocol across its stages, over every file this stage
-    just rendered and what the other stages already rendered."""
-    from myrmidon.execution.stage import rendered_by_stage
-    from myrmidon.knowledge.methods import protocol_of
-
-    protocol = protocol_of(ctx, spec)
-    if protocol is None or not protocol.invariants:
-        return []
-    known = rendered_by_stage(ctx)
-    known[stage.name] = {k: v for rendered in values.values() for k, v in rendered.items()}
-    return protocol.check_invariants(known)
 
 
 def _held_system(ctx: ToolContext, spec, stage, params, stage_dir: Path,

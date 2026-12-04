@@ -9,10 +9,9 @@ a lock or the pinned system is refused, its change the researcher's revision.
 A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
 removed afterwards so the study's ledger records none of it: a protocol is written from it
 — its stages, observables and Hamiltonian — over the study's own structure, topology and
-index, the compiler prices each stage for this system on this machine and checks the
-protocol's rules across its stages on what it compiles. Each stage is then prepared on the
-built system as ``stage_prepare`` compiles it (for a run input, the engine's own
-preprocessor); a stage that starts from what an earlier one leaves is prepared on the
+index, and the compiler prices each stage for this system on this machine. Each stage is
+then prepared on the built system as ``stage_prepare`` compiles it (for a run input, the
+engine's own preprocessor); a stage that starts from what an earlier one leaves is prepared on the
 system's structure in its place. With no system, the stages are priced for no system in
 particular (``execution/pace.py::price_protocol``). A length the study sets differently
 scales a stage's price by the steps it adds or takes away. What a stage could not render or
@@ -299,7 +298,7 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
         spec, templates=TemplateStore.default(), methods=methods,
         facts=facts, atoms=count_read.value,
         paces=[*paces, *read_paces(ctx.config.studies_root)],
-        compute=ctx.config.compute, invariants=_protocol_invariants(ctx, spec),
+        compute=ctx.config.compute,
         sides=sides, manifest=manifest, ws=ws,
         qm=owner.qm_method.pricer(ctx, spec, manifest, list(locks))
         if owner is not None and owner.qm_method is not None else None,
@@ -308,13 +307,6 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
                                           *count_read.findings(structure.path if structure
                                                                else "structure")])
     return result
-
-
-def _protocol_invariants(ctx: ToolContext, spec: simulation.SimulationSpec) -> list:
-    from myrmidon.knowledge.methods import protocol_of
-
-    protocol = protocol_of(ctx, spec)
-    return list(protocol.invariants) if protocol is not None else []
 
 
 def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolStatement | None:

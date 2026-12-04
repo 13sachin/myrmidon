@@ -325,14 +325,13 @@ SEQUENCES = [
     ({"stages": [{"name": "a", "kind": "energy_minimization", "starts_from": "b"},
                  {"name": "b", "kind": "molecular_dynamics", "ensemble": "NVE",
                   "steps": 10}]}, False),
-    ({"invariants": [{"id": "X", "equal": ["$a.dt", "$c.dt"], "message": "m"}]}, False),
     ({"deliverables": [{"name": "d", "property": "rmsd", "over": "c"}]}, False),
 ]
 
 
 @pytest.mark.parametrize("over,holds", SEQUENCES)
 def test_an_adapted_sequence_still_has_to_hold_together(tmp_path, over, holds):
-    """A stage starts from an earlier one; a rule and a deliverable name its stages."""
+    """A stage starts from an earlier one; a deliverable names its stages."""
     store = _wf(tmp_path, **over)
     if holds:
         assert store.get("toy").stages

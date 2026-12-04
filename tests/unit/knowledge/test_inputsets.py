@@ -429,9 +429,8 @@ def test_tutorial_mdp_stages_pass_the_harness_mdp_audit(reference):
 
 
 def test_invariants_hold_on_the_protocols_own_values():
-    """Each template's own rules, and the protocol's rule about two different steps."""
+    """Each template's own rules."""
     protocol = ProtocolStore.builtin().get("mimic_qmmm_solvated_solute")
-    rendered: dict[str, dict] = {}
     for physical in protocol.stages:
         stage = physical.name
         ramp = ({"&CPMD/TEMPERATURE RAMP": "1.8 300 20", "&CPMD/BERENDSEN IONS": "1.8 5000"}
@@ -442,9 +441,6 @@ def test_invariants_hold_on_the_protocols_own_values():
             results = evaluate_invariants(template.invariants, {"": resolution.values})
             assert all(r.status == "satisfied" for r in results), [
                 (r.id, r.detail) for r in results]
-            rendered.setdefault(stage, {}).update(resolution.values)
-    across = protocol.check_invariants(rendered)
-    assert across and all(r.status == "satisfied" for r in across)
 
 
 # --- the stages rendered in a study ---------------------------------------------------

@@ -6,11 +6,11 @@ evidence read once for lookup, preview and mandate proposals.
 A stage **template** (``knowledge/stages/<engine>.<kind>.yaml``) says how an
 engine is told one kind of stage, and a **method** what a Hamiltonian's constants are and who
 says so; a **protocol** is what a mandate is written from: its stages in physical terms, the
-deliverables they are measured for, the Hamiltonian they are computed with, the rules across
-its stages no single template can see, and the class of system it holds for. It names no
-tool and no core-hour: how a stage is run is the harness's, and what it costs is this
-machine's. A **mandate** (`core/mandate.py`) is one study's instance — its system, its
-decisions, its ceiling, its approval — and names the protocol it starts from, if one.
+deliverables they are measured for, the Hamiltonian they are computed with, and the class of
+system it holds for. It names no tool and no core-hour: how a stage is run is the harness's,
+and what it costs is this machine's. A **mandate** (`core/mandate.py`) is one study's
+instance — its system, its decisions, its ceiling, its approval — and names the protocol it
+starts from, if one.
 
 **A protocol is a starting point, never a rule.** "Equilibrate classically, then run QM/MM"
 is one published pipeline; it is not a law, and a researcher building a new sequence is
@@ -35,7 +35,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 
 from myrmidon.core.contracts import canonical
-from myrmidon.core.invariants import Invariant, InvariantResult, evaluate_invariants
+from myrmidon.core.invariants import Invariant
 from myrmidon.core.manifest import Manifest, ResolvedSelection
 from myrmidon.core.simulation import (
     QM,
@@ -682,8 +682,6 @@ class Protocol(BaseModel):
     #: each in a deliverable's words: its name, the observable's fields, and the
     #: ``reference_frame`` it is measured from (core/simulation.py::observable_of)
     deliverables: list[dict[str, Any]] = Field(default_factory=list)
-    # rules across its stages, each value as ``$<stage>.<key>`` of what the stage renders
-    invariants: list[Invariant] = Field(default_factory=list)
     sources: list[Source] = Field(min_length=1)  # without a source it is somebody's habit
     pitfalls: list[str] = Field(default_factory=list)  # finding ids that bite this
     validated_by: list[str] = Field(default_factory=list)
@@ -697,16 +695,10 @@ class Protocol(BaseModel):
     def ref(self) -> str:
         return f"{self.id}@v{self.version}"
 
-    def check_invariants(self, values: dict[str, dict]) -> list[InvariantResult]:
-        """The rules relating values its stages render, against what is known of them:
-        ``values`` holds each stage's values by name, every file of it at once. A rule on a
-        stage not rendered yet is deferred."""
-        return evaluate_invariants(self.invariants, values)
-
     @model_validator(mode="after")
     def _holds_together(self) -> Protocol:
         """Its stages as a protocol holds them (each named once, each starting from an
-        earlier one), its deliverables over its stages, its rules on them."""
+        earlier one), its deliverables over its stages."""
         said = stage_graph_problems(self.stages)
         if said:
             raise ValueError(f"{self.id}: {said[0]}")
@@ -726,11 +718,6 @@ class Protocol(BaseModel):
                 observable_of(d, spec)
             except ValueError as exc:
                 raise ValueError(f"{self.id}: deliverable {d.get('name')}: {exc}") from exc
-        for invariant in self.invariants:
-            unknown = sorted(invariant.scopes - {""} - names)
-            if unknown:
-                raise ValueError(f"{self.id}: invariant {invariant.id} names stage(s) not in "
-                                 f"this protocol: {unknown}")
         return self
 
 
