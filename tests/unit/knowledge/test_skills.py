@@ -4,8 +4,10 @@
 the biochemical context, judge diagnostics between stages, branch or recover, and report. A
 numerical constant or tolerance (a box clearance, a QM padding, a convergence criterion)
 belongs in a sourced Method or Input Set (`knowledge/methods/*.yaml`,
-`knowledge/inputsets/*.yaml`), which carries a source, an applicability and a version; the
-lint in `test_no_value_leaks_into_skill_or_topic_prose` enforces that boundary.
+`knowledge/inputsets/*.yaml`), which carries a source, an applicability and a version: a
+`SKILL.md` states none. A topic defines the quantities it teaches, so it may write a formula,
+and it may state a physical regime where the `## ` section stating it cites the literature
+(`doi:`) or the engine's manual. `_leaks` enforces that boundary.
 """
 
 from __future__ import annotations
@@ -42,6 +44,25 @@ UNITS = (r"nm|ps|fs|ns|K\b|bar|core-h|a\.u\.|Å|°|kg/m|steps?|iterations?|frame
          r"|Ry\b|bohr|Ha\b|kJ|kcal")
 NUMBER_WITH_UNIT = re.compile(rf"\d(?:\.\d+)?(?:e-?\d+)?\s*(?:{UNITS})")
 ASSIGNMENT = re.compile(r"(?<!\bZV)\s*=\s*-?\d")
+# what sources a number a topic states: a DOI, or the manual of an engine
+TOPIC_SOURCE = re.compile(
+    r"\bdoi:\s*10\.\d{4,9}/\S+|https://(?:manual\.gromacs\.org|gitlab\.com/mimic-project)/\S+",
+    re.IGNORECASE,
+)
+
+
+def _leaks(name: str, text: str) -> list[str]:
+    """The lines of a skill (`<skill>`) or a topic (`_topics/<topic>`) that state a value
+    with nowhere to source it: in a skill any number with a unit or assigned, in a topic a
+    number with a unit in a `## ` section that cites no source."""
+    if name.startswith("_topics/"):
+        lines = [line for section in re.split(r"(?=^## )", text, flags=re.M)
+                 if not TOPIC_SOURCE.search(section)
+                 for line in section.splitlines() if NUMBER_WITH_UNIT.search(line)]
+    else:
+        lines = [line for line in text.splitlines()
+                 if NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)]
+    return [f"{name}: {line.strip()[:90]}" for line in lines]
 
 
 def _body(path: Path) -> str:
@@ -117,11 +138,25 @@ def test_a_skill_or_topic_read_is_hashed_into_the_call(ctx, skill, topic, code, 
 
 def test_no_value_leaks_into_skill_or_topic_prose(skills):
     """Lint, not proof. A number with a unit, or one assigned, is a value, and a value has a
-    source, an applicability and a version a skill has nowhere to put."""
-    texts = [(name, body) for name, _, body in skills]
-    texts += [(f"_topics/{n}", p.read_text()) for n, p in topics().items()]
-    offenders = [f"{name}: {line.strip()[:90]}" for name, text in texts
-                 for line in text.splitlines()
-                 if NUMBER_WITH_UNIT.search(line) or ASSIGNMENT.search(line)]
-    assert not offenders, "a value is stated in skill prose:\n  " + "\n  ".join(offenders)
+    source, an applicability and a version a skill has nowhere to put; a topic's section
+    puts the source beside the regime it states."""
+    offenders = [o for name, _, body in skills for o in _leaks(name, body)]
+    offenders += [o for n, p in topics().items() for o in _leaks(f"_topics/{n}", p.read_text())]
+    assert not offenders, "a value is stated unsourced:\n  " + "\n  ".join(offenders)
 
+
+SOURCE = "Cleland and Kreevoy, doi:10.1126/science.8016649."
+# (skill or topic, its text, the lines that leak)
+LEAKS = [
+    ("qmmm-simulation", f"## Workflow\n\nA contact under 2.5 Å is short. {SOURCE}\n",
+     [f"qmmm-simulation: A contact under 2.5 Å is short. {SOURCE}"]),
+    ("_topics/metrics", f"## Sourced\n\n{SOURCE}\n\n## Unsourced\n\nUnder 2.5 Å it is short.\n",
+     ["_topics/metrics: Under 2.5 Å it is short."]),
+    ("_topics/metrics", "# Metrics\n\nClosed shell: S = 0.\n\n## Regimes\n\nτ5 = (β - α) / 60\n"
+     f"A low-barrier bond spans 2.45–2.60 Å. {SOURCE}\n", []),
+]
+
+
+@pytest.mark.parametrize("name,text,leaks", LEAKS)
+def test_a_topic_sources_a_regime_in_its_section_and_a_skill_states_none(name, text, leaks):
+    assert _leaks(name, text) == leaks

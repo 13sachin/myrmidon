@@ -67,6 +67,7 @@ Stop when:
 | frame spacing, independent samples, a coupled run's clock | `skill_lookup(topic="snapshot-sampling")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
+| a proton transfer, attack geometry, metal polyhedron, cofactor or ring pucker, a free-energy surface of two coordinates | `skill_lookup(topic="pocket-and-process-metrics")` |
 
 ## Reporting
 

@@ -18,9 +18,23 @@ field and of a closed-shell QM region. Read this whenever such a centre is in th
 
 | Region | Do |
 |---|---|
-| open-shell or radical | state the multiplicity; the stage is spin-polarised |
+| open-shell or radical | state the multiplicity 2S + 1; closed shell is S = 0, anything else runs spin-polarised (`&CPMD/LSD`) |
 | transition metal | state charge and multiplicity explicitly; check pseudopotentials cover the metal with semicore states where the method says |
-| any open shell | verify the converged spin populations sit on the expected atoms |
+| any open shell | verify the converged spin sits where the chemistry puts it, as below |
+
+- `stage_inspect` states `total_spin_density`, N_α − N_β, and `total_abs_spin_density`,
+  ∫|ρ_α − ρ_β| dr. The first is 2S of the multiplicity stated, or the run is not the state
+  asked for. The second equal to the first is one sign of spin throughout; the second well
+  above the first is spin of both signs: spin contamination, or a broken-symmetry state
+  with antiferromagnetically coupled centres (Noodleman, doi:10.1063/1.440939). Which of
+  the two is the researcher's to say, from where the spin sits.
+- Where it sits: a `&CPMD/PROPERTIES` run with `&PROP/POPULATION ANALYSIS MULLIKEN` on the
+  converged `RESTART`; `stage_inspect` reads `population_analysis`, each atom's charge and
+  spin. Spin on the metal and its ligands as expected confirms the state; spin on a
+  distant residue or on solvent is a wrong state or a region too small
+  (https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex#cpmd-lsd).
+- A broken-symmetry energy is not the energy of a pure spin state: report it as
+  broken-symmetry.
 
 `skill_lookup(topic="pseudopotentials-and-cutoff")` for the metal's potential and cutoff.
 

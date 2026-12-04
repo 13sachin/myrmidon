@@ -102,6 +102,7 @@ Stop when:
 | a ligand whose state must match its classical topology | `skill_lookup(topic="ligand-parametrization")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
+| what the region must hold for the pocket's chemistry, and the coordinate that follows it | `skill_lookup(topic="pocket-and-process-metrics")` |
 
 ## Reporting
 

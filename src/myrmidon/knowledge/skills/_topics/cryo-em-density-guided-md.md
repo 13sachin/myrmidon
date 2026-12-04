@@ -31,7 +31,7 @@ The map is in the input coordinates' frame, and boxing moves the atoms. Where
 | Key | Choose |
 |---|---|
 | `density-guided-simulation-group` | the atoms the map resolves; no solvent or ions |
-| `density-guided-simulation-nst` | unset, the forces are evaluated every step, each evaluation gathered across the MPI ranks, which dominates a many-rank CPU run. Every step or every second step for a short test only; tens of steps for a long run. The forces are scaled by the interval: a long one with a large force constant is unstable. `stage_run` sizes the walltime from this key. |
+| `density-guided-simulation-nst` | unset, the forces are evaluated every step, each evaluation gathered across the MPI ranks, which dominates a many-rank CPU run. 1–2 steps for a short alignment check only; 10–20 steps for production refinement, so the gathering does not dominate the runtime (Blau et al., doi:10.1038/s41592-020-0844-7; https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-nst). The forces are scaled by the interval: a long one with a large force constant is unstable. `stage_run` sizes the walltime from this key. |
 | `density-guided-simulation-adaptive-force-scaling` | on when no force constant is known: the constant adapts to keep the similarity rising, so `density_fitting` is not comparable between runs. Off when energies are compared. |
 | similarity measure, spreading width, force constant | by the map's resolution: the researcher's, or sourced (`decision_record`) |
 
