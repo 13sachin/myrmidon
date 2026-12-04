@@ -253,8 +253,8 @@ class AgentLoop:
     def ask(self, prompt: str) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last turn
         ``max_turns`` allows offers no tool and says so, so an episode at its limit ends
-        on the model's account of where it stands, not on a call whose result nobody
-        reads."""
+        ``MAX_TURNS`` with the model's account of where it stands as its answer, not on
+        a call whose result nobody reads."""
         transcript = self.transcript
         self.messages.append({"role": "user", "content": prompt})
         transcript.emit("user", content=prompt)
@@ -501,7 +501,8 @@ class AgentLoop:
             transcript.emit("assistant", content=answer)
             messages.append(_dump_message(msg))
             episode.final_answer = answer
-            episode.stop_reason = StopReason.COMPLETED
+            # an answer on the closing turn is where the episode stood at its limit
+            episode.stop_reason = StopReason.MAX_TURNS if closing else StopReason.COMPLETED
             break
 
     def _execute(self, name: str, args: dict, turn: int, started: float,

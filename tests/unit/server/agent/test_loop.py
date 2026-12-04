@@ -96,7 +96,7 @@ SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
 # episode ends; its answer). The last turn allowed offers no tool, so a model that would
 # call tools to the limit answers on it; a call made there anyway runs nothing
 LIMITS = [
-    (LOOKS, SAYS, StopReason.COMPLETED, SAYS.content),
+    (LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content),
     (LOOKS, LOOKS, StopReason.MAX_TURNS, None),
 ]
 
