@@ -1,9 +1,9 @@
 # Active-site assay
 
 A request that names a structure, a focal site and a process question is a whole study,
-an active-site assay: an inhibitor in its pocket, an acid–base
-dyad, a metal with its cofactor and substrate. Carry it from the deposit to the report
-without asking for an engine setting.
+an active-site assay: an inhibitor in its pocket, an acid–base dyad, a metal with its
+cofactor and substrate. Carry it from the deposit to the report without asking for an
+engine setting.
 
 ## Read the request
 
@@ -35,6 +35,7 @@ the focal site and the question; most pockets have several, in one region.
 | charge | the integer sum of the stated states of what the region holds; the multiplicity stated with it |
 | MM remainder | reported per cut residue; never redistributed, never rounded into the region |
 | size | the smallest region that holds every motif of the question whole and fits the ceiling |
+| holds | every group whose own bonds the question asks about, on both sides of a contact; a charge the researcher states for a ligand is that molecule's, never the region's |
 
 - Price the candidates first (`protocol_preview`; `stage_prepare` on the first coupled stage
   for the partition): a larger region pays in sampled time. Record the trade-off, and what
@@ -55,6 +56,8 @@ the focal site and the question; most pockets have several, in one region.
   remains after conditioning, divided equally among the arms and starts.
 - Reserve the controls first, every arm of every matched start with its conditioning; an
   optional follow-up is priced from what is left.
+- Before `mandate_write`, the estimate `mandate_show` prices is at or under the ceiling:
+  shorten the coupled stages, production last, until it is.
 
 ## The comparison, before production
 
@@ -70,9 +73,12 @@ it stands as written.
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
   record the decision (`decision_record`), then add its start naming that `followup`.
+- Both arms of a start continue from one recorded stage (`starts_from`); conditioning one
+  arm then has alone is named in the competing explanation.
+- Every observable the question names is declared once per arm, `<observable>_<arm>_<start>`
+  over that arm's stage, on the same atoms; `observable` is that stem.
 - No key but these and `meaningful_effect` (`contrast`, `roles` and `meaningful_effect`
-  may be left out); for one state,
-  coupled against its classical baseline:
+  may be left out); for one state, coupled against its classical baseline:
 
   ```json
   {"pocket_geometry": {
