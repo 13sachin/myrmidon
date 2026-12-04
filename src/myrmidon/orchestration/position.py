@@ -92,6 +92,15 @@ def measured_of(ev) -> dict:
     return ev.result.measured() if ev.result is not None else ev.measured
 
 
+def measures(stated: dict, name: str, d) -> bool:
+    """Whether what a measuring event ``stated`` is of the protocol's observable ``name``
+    (``d``): it names that deliverable, or names none and measured the same definition
+    (``observable_digest``) over the same stage."""
+    named = stated.get("deliverable")
+    return named == name if named else (
+        stated.get("observable_digest") == d.digest() and stated.get("stage") == d.over)
+
+
 def deliverable_measurement(name: str, d, events, digests, since):
     """The latest ledger event that measured the protocol's observable ``name`` (``d``) under
     an approved revision of
@@ -99,7 +108,7 @@ def deliverable_measurement(name: str, d, events, digests, since):
     successful call of its tool since the first approval. None when nothing measured it."""
     found = [ev for ev in events if ev.ok and ev.kind == "call"
              and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
-             and (measured_of(ev).get("deliverable") == name and ev.mandate in digests
+             and (measures(measured_of(ev), name, d) and ev.mandate in digests
                   if d.property else ev.tool == d.tool
                   and since is not None and ev.timestamp >= since)]
     return found[-1] if found else None
@@ -307,7 +316,10 @@ def measurement_positions(events: list[ProvenanceEvent], observables: dict, dige
         named = stated.get('deliverable', '')
         if stated and not named and 'measurements' in stated:
             continue  # a script's own measurements stand for no deliverable
-        matches = ([(named, observables.get(named))] if stated else
+        # a measurement that names no deliverable is of each whose definition it measured
+        matches = ([(n, d) for n, d in observables.items()
+                    if d.property and measures(stated, n, d)]
+                   or [(named, observables.get(named))] if stated else
                    [(n, d) for n, d in observables.items()
                     if not d.property and d.tool == event.tool])
         for found, deliverable in matches:

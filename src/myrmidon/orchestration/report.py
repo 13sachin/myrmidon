@@ -11,6 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import named_stage
+from myrmidon.core.observable import measurement_records
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, read_protocol
@@ -184,7 +185,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     for this study's mandate, read from the trace: the deliverables as their measurements
     read them, a row per stage with how far its latest completed run got and its engine's
     headline facts, the system and method, what departed from the approved mandate, and the
-    record. Every run's log facts are values in the record, not lines."""
+    record; a measurement made under the mandate that stands for no deliverable follows the
+    deliverables. Every run's log facts are values in the record, not lines."""
     from myrmidon.core import mandate as mandates
     from myrmidon.core.lineage import lineage, stage_segments
     from myrmidon.core.observation import ReportValue
@@ -232,6 +234,14 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     fitted, fit_record = force_matching_rows(ws, spec, events, since)
     s["results"] += fitted
     values += found
+    # what a script or a call naming no deliverable measured, its numbers not stated above
+    stated = {row["event"] for row in delivered.values() if row["quantities"]}
+    extra = [ev for ev in recorded_measurements(events, digests, since)
+             if ev.event_id not in stated and not measured_of(ev).get("deliverable")]
+    table, found = measurement_rows(extra)
+    if found:
+        s["results"] += ["", "### Additional measurements", "", *table]
+        values += found
     s["stages"], stages = stage_rows(spec, staged, segments)
     s["methods"] = ["```", *method_lines(mandate, spec), "```"]
     s["decisions"], decided = decision_rows(events)
@@ -266,7 +276,10 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "core_h_in_flight": spent.in_flight,
               "core_h_ceiling": mandate.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
-              "deliverables": delivered, "stages": stages, "decisions": decided,
+              "deliverables": delivered,
+              "measurements": [{"event": ev.event_id, **m} for ev in extra
+                               for m in measurement_records(measured_of(ev))],
+              "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
               **({"force_matching": fit_record} if fit_record else {})}
     return s, values, record
@@ -414,8 +427,6 @@ def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
 def measurement_rows(calls) -> tuple[list[str], list]:
     """(the Measurements Table, its values): each quantity a successful measuring call stated,
     as its ledger event states it, in order; nothing is recomputed."""
-    from myrmidon.core.observable import measurement_records
-
     lines = ["| Measurement | Stage | Result | Unit |", "|---|---|---|---|"]
     values: list = []
     for ev in calls:
@@ -428,6 +439,15 @@ def measurement_rows(calls) -> tuple[list[str], list]:
             lines += found[0]
             values += found[1]
     return (lines if values else ["(nothing was measured)"]), values
+
+
+def recorded_measurements(events, digests, since) -> list[ProvenanceEvent]:
+    """The successful calls whose measurements the study counts, in order: one made under
+    a mandate counts under an approved revision (``digests``), one made under none from the
+    first approval on (``since``; from the study's start where nothing is approved)."""
+    return [ev for ev in events if ev.ok and ev.kind == "call" and measured_of(ev)
+            and (ev.mandate in digests if ev.mandate
+                 else since is None or ev.timestamp >= since)]
 
 
 def method_lines(mandate, spec) -> list[str]:
@@ -698,8 +718,10 @@ class ClaimVerdict(BaseModel):
     claim: str = Field(min_length=1, description="one falsifiable scientific conclusion "
                        "answering part of the study question")
     status: Literal["supported", "inconclusive", "refuted", "under_sampled"]
-    deliverables: list[str] = Field(default_factory=list, description="names of protocol "
-                                    "deliverables this claim rests on")
+    deliverables: list[str] = Field(default_factory=list, description="names of the "
+                                    "protocol deliverables this claim rests on, or of "
+                                    "measurements the study recorded: a script's by its "
+                                    "name or stage:name, any by its event id")
     caveats: list[str] = Field(default_factory=list, description="physical or statistical "
                                "qualifications on this claim")
 
@@ -783,12 +805,27 @@ def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
     return found
 
 
+def _ledger_measurement(name: str, events, digests, since) -> list[dict]:
+    """The records of the latest counted measuring call that states a measurement cited as
+    ``name``: its property (a script's measurement by its own name), that after its stage
+    (``stage:property``), or the call's event id. Empty when the ledger records none."""
+    for ev in reversed(recorded_measurements(events, digests, since)):
+        cited = [m for m in measurement_records(measured_of(ev))
+                 if name in (ev.event_id, m.get("property"),
+                             f"{m.get('stage')}:{m.get('property')}")]
+        if cited:
+            return cited
+    return []
+
+
 def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """Each claim held to the evidence the study records for it: a deliverable it cites
-    that the protocol does not name; and, for a claim called supported or refuted, one
-    resting on no deliverable, on one not measured (under an approved mandate, where one
-    is), on a quantity measured from fewer than ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated
-    samples, or on a stage whose run left a finding no person accepted."""
+    that neither the protocol names nor the ledger records as a measurement; and, for a
+    claim called supported or refuted, one resting on no deliverable, on one not measured
+    (under an approved mandate, where one is), on a quantity measured from fewer than
+    ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
+    finding no person accepted. A recorded measurement the protocol does not name is held
+    to the same two rules as a deliverable."""
     from myrmidon.core.mandate import approvals
 
     spec = read_protocol(ws) or SimulationSpec()
@@ -812,40 +849,47 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             details={"claim": at, "deliverable": deliverable, "reason": reason,
                      **({"stage": stage} if stage else {})}))
 
+    def held(at: int, c: ClaimVerdict, name: str, quantities: list[dict], over: str):
+        thin = [(q["name"], n) for q in quantities
+                if (n := q.get("statistics", {}).get("effective_samples")) is not None
+                and n < FEWEST_EFFECTIVE_SAMPLES]
+        if thin:
+            overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
+                f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
+                + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
+        if over and (left := open_findings(view, spec, over)):
+            overstates(at, c, name, "open_finding", f"is measured over stage {over}, "
+                       "whose provenance left " + ", ".join(
+                           f"{st}:{f.id}" if st != over else f.id for st, f in left)
+                       + " unaccepted", stage=left[0][0])
+
     for at, c in enumerate(claims):
-        unknown = [name for name in c.deliverables if name not in spec.observables]
+        recorded = {name: _ledger_measurement(name, view.events, digests, since)
+                    for name in c.deliverables if name not in spec.observables}
         out += [Precondition(
             id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
             message=f"claim {at + 1} ({c.claim!r}) cites {name!r}, which the protocol does "
-            "not name as a deliverable",
+            "not name as a deliverable and the ledger does not record as a measurement",
             suggestion="cite deliverables by their protocol names: "
-            + (", ".join(spec.observables) or "the protocol names none"),
+            + (", ".join(spec.observables) or "the protocol names none")
+            + "; a recorded measurement by its name, stage:name or event id",
             details={"claim": at, "deliverable": name, "reason": "unknown"})
-            for name in unknown]
+            for name, cited in recorded.items() if not cited]
         if c.status not in ("supported", "refuted"):
             continue
         if not c.deliverables:
             overstates(at, c, "", "no_deliverable", "it rests on no deliverable")
         for name in c.deliverables:
-            if name in unknown:
+            if name in recorded:
+                for m in recorded[name]:
+                    held(at, c, name, m.get("quantities", []), m.get("stage") or "")
                 continue
             d = spec.observables[name]
             ev = deliverable_measurement(name, d, view.events, digests, since)
             if ev is None:
                 overstates(at, c, name, "unmeasured", "was not measured")
                 continue
-            thin = [(q["name"], n) for q in measured_of(ev).get("quantities", [])
-                    if (n := q.get("statistics", {}).get("effective_samples")) is not None
-                    and n < FEWEST_EFFECTIVE_SAMPLES]
-            if thin:
-                overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
-                    f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
-                    + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
-            if d.over and (left := open_findings(view, spec, d.over)):
-                overstates(at, c, name, "open_finding", f"is measured over stage {d.over}, "
-                           "whose provenance left " + ", ".join(
-                               f"{st}:{f.id}" if st != d.over else f.id for st, f in left)
-                           + " unaccepted", stage=left[0][0])
+            held(at, c, name, measured_of(ev).get("quantities", []), d.over)
     return out
 
 

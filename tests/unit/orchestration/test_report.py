@@ -437,7 +437,8 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
                    clean_inspected: tuple[str, ...] = ()):
     """A study with no mandate whose protocol names three deliverables over its production
     stage: one measured from ``effective_samples`` uncorrelated samples, one never measured
-    and one stated as a script's call, which ran; its production run inspected
+    and one stated as a script's call, which ran and recorded a measurement of its own over
+    production from as many samples; its production run inspected
     with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
     researcher's decision citing that inspection ('accepted'), with a note that holds no
     claim ('note'), or with nothing found; ``stages`` replaces the protocol's one stage and
@@ -445,7 +446,12 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     inspected with nothing found."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import Basis, Reference, StudyDecision
-    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.observable import (
+        Measurement,
+        Observable,
+        Quantity,
+        ScriptMeasurements,
+    )
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.validation import Finding
@@ -460,7 +466,10 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
                            "mean": 1.5, "effective_samples": effective_samples})])
     ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
                                      result=m))
-    ws.ledger.append(ProvenanceEvent(tool="script_run"))
+    ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
+        measurements=[{"name": "proton_delta", "stage": "production", "unit": "Å",
+                       "statistics": {"mean": -0.54,
+                                      "effective_samples": effective_samples}}])))
     for name in clean_inspected:
         (ws.root / f"{name}.inspect.json").write_text("{}")
         ws.ledger.append(ProvenanceEvent(
@@ -487,7 +496,8 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
 
 
 # (the claim, the effective samples its deliverable was measured from, the production run's
-# finding, what the gate refuses it with: (id, reason))
+# finding, what the gate refuses it with: (id, reason)); a measurement a script recorded is
+# cited by its name or after its stage, and held as a deliverable is
 CLAIMS = [
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, None, []),
     ({"status": "supported", "deliverables": ["contacts"]}, 42.0, None, []),
@@ -503,6 +513,11 @@ CLAIMS = [
      [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, "accepted", []),
     ({"status": "under_sampled", "deliverables": ["rmsd"]}, 4.2, "open", []),
+    ({"status": "supported", "deliverables": ["proton_delta"]}, 42.0, None, []),
+    ({"status": "supported", "deliverables": ["production:proton_delta"]}, 4.2, None,
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")]),
+    ({"status": "supported", "deliverables": ["proton_delta"]}, 42.0, "open",
+     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
 ]
 
 
@@ -629,6 +644,49 @@ def test_a_report_notes_a_deliverable_of_a_run_stage_nothing_measured(
                                                if measured else {})))
     found, _ = study_report_gate(ws_ctx, StudyReportRequest())
     assert [(f.id, f.severity) for f in found] == noted
+
+
+def test_a_report_under_a_mandate_states_the_measurements_that_name_no_deliverable(
+        ws_ctx, complex_system):
+    """A measurement of a deliverable's own definition over its stage stands for it though
+    it names none; a script's measurement follows the deliverables, unless its call failed,
+    preceded the approval or was made under another mandate."""
+    from datetime import UTC, datetime
+
+    from myrmidon.core.observable import Measurement, Quantity, ScriptMeasurements
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+
+    ws = ws_ctx.workspace
+    held = _approved(ws_ctx, complex_system,
+                     observables={"energy": {"property": "potential_energy",
+                                             "over": "production"}})
+    unnamed = Measurement.of(read_protocol(ws).observables["energy"], quantities=[
+        Quantity(name="potential_energy", unit="kJ/mol", statistics={"mean": -1.5e5})])
+    measured = ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=held.digest,
+                                                result=unnamed))
+
+    def script(name, **event):
+        return ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
+            measurements=[{"name": name, "stage": "production", "unit": "Å",
+                           "statistics": {"mean": -0.54}}]), **event))
+
+    kept = script("kept", mandate=held.digest)
+    script("failed", mandate=held.digest, ok=False)
+    script("early", timestamp=datetime.min.replace(tzinfo=UTC))
+    script("elsewhere", mandate="e" * 64)
+    obs = _reported(ws_ctx, {})
+    record = json.loads((ws.root / "report.json").read_text())
+    cells = {cell.strip() for line in (ws.root / "report.md").read_text().splitlines()
+             for cell in line.split("|")}
+    assert (record["deliverables"]["energy"]["event"],
+            [(m["event"], m["property"], m["quantities"][0]["statistics"])
+             for m in record["measurements"]],
+            [(v.step, v.label, v.value, v.event) for v in obs.values
+             if v.step.startswith("measurement:")],
+            cells & {"kept", "failed", "early", "elsewhere"}) == (
+        measured, [(kept, "kept", {"mean": -0.54})],
+        [("measurement:kept", "mean", -0.54, kept)], {"kept"})
 
 
 def test_the_reports_record_states_its_claims(ws_ctx):
