@@ -14,7 +14,7 @@ QUESTION = "Does protonating the lysine tighten the near-attack geometry?"
 COMPARISON = "lys_state_nac"
 ARMS = ("prot", "deprot")
 FILES = {"topology": "01_input/topol.top", "structure": "01_input/conf.gro"}
-FOLLOWUP = {"id": "independent_start", "max_core_h": 1.0,
+FOLLOWUP = {"id": "independent_start",
             "trigger": "one start cannot tell the state's effect from the conformer's"}
 
 #: the lead's analysis: each stage's near-attack fraction recorded as the script's own

@@ -314,7 +314,7 @@ def _write(ctx, call: dict, system: dict | None = None):
         {**call, **({"system_files": files} if files else {})}))
 
 
-def _compared(starts: list[dict], allowed_core_h: float = 5000.0, **stated) -> dict:
+def _compared(starts: list[dict], **stated) -> dict:
     """A protocol_write call comparing two arms run from each of ``starts``, each arm of a
     start a production stage of its own, with one follow-up start allowed."""
     return {"stages": [*STAGES[:3], *(
@@ -325,49 +325,46 @@ def _compared(starts: list[dict], allowed_core_h: float = 5000.0, **stated) -> d
             "competing_explanation": "the arms differ by the conformer each started from",
             "observable": "nac", "arms": ["prot", "deprot"], "matched_starts": starts,
             "allowed_followups": [{"id": "independent_start",
-                                   "trigger": "one paired start is no interval",
-                                   "max_core_h": allowed_core_h}], **stated}}}
+                                   "trigger": "one paired start is no interval"}],
+            **stated}}}
 
 
 A, C = _matched("a"), _matched("c", followup="independent_start")
 B = _matched("b", followup="independent_start")
 
-# (whether a run of start a was submitted, the core-hours the comparison allows a
-# follow-up, the writes made after the first; each write's refusal as (code, reason), None
-# where it is written; the follow-up each matched start is left stating). Before a run the
-# design is free; after one it stands, one start is added as a follow-up the comparison
-# allows within its price, and a second is not
+# (whether a run of start a was submitted, the writes made after the first; each write's
+# refusal as (code, reason), None where it is written; the follow-up each matched start is
+# left stating). Before a run the design is free; after one it stands, one start is added
+# as a follow-up the comparison allows, and a second is not
 FROZEN = [
-    (False, 5000.0, [_compared([A], observable="distance")], [None], [""]),
-    (True, 5000.0, [_compared([A], contrast="deprot_minus_prot")],
+    (False, [_compared([A], observable="distance")], [None], [""]),
+    (True, [_compared([A], contrast="deprot_minus_prot")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, 5000.0, [_compared([A], observable="distance")],
+    (True, [_compared([A], observable="distance")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, 5000.0, [_compared([{**A, "independence": "shared_start"}])],
+    (True, [_compared([{**A, "independence": "shared_start"}])],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, 5000.0, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, 5000.0, [_compared([A, _matched("b")])],
+    (True, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")], [""]),
+    (True, [_compared([A, _matched("b")])],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
-    (True, 5000.0, [_compared([A, B]), _compared([A, _matched("b")])],
+    (True, [_compared([A, B]), _compared([A, _matched("b")])],
      [None, ("COMPARISON_FROZEN", "design_changed")], ["", "independent_start"]),
-    (True, 5000.0, [_compared([A, B]), _compared([A, B]), _compared([A, B, C])],
+    (True, [_compared([A, B]), _compared([A, B]), _compared([A, B, C])],
      [None, None, ("COMPARISON_BRANCH_EXHAUSTED", "second_followup")],
      ["", "independent_start"]),
-    (True, 5000.0, [_compared([A, B, C])],
+    (True, [_compared([A, B, C])],
      [("COMPARISON_BRANCH_EXHAUSTED", "second_followup")], [""]),
-    (True, 1e-6, [_compared([A, B], allowed_core_h=1e-6)],
-     [("COMPARISON_BRANCH_EXHAUSTED", "followup_over_budget")], [""]),
 ]
 
 
-@pytest.mark.parametrize("ran,allowed_core_h,writes,refused,followups", FROZEN)
+@pytest.mark.parametrize("ran,writes,refused,followups", FROZEN)
 def test_a_comparison_stands_once_run_and_takes_one_followup_start_it_allows(
-        study, ran, allowed_core_h, writes, refused, followups):
+        study, ran, writes, refused, followups):
     from myrmidon.core.provenance import ProvenanceEvent
 
     ctx, system = study
     ws = ctx.workspace
-    assert _write(ctx, _compared([A], allowed_core_h), system).ok
+    assert _write(ctx, _compared([A]), system).ok
     if ran:
         submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
                                                      knowledge_refs=["stage:prot_a"]))

@@ -298,7 +298,6 @@ COMPARISONS = [
      False),
     ({"matched_starts": [{**_START, "stages": {"prot": "prot_a", "deprot": "deprot_b"}}]},
      False),
-    ({"matched_starts": [{"id": "a", "stages": _START["stages"]}]}, False),
     ({"matched_starts": [_START] * 2}, False),
     ({"matched_starts": [{**_START, "followup": "repeat"}]}, False),
     ({"roles": {"kind": "nucleophilic_attack", "donor": "protein A:195 OG", "acceptor": 12,

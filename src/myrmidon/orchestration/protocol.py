@@ -581,24 +581,23 @@ FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "
 
 def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec
-                      ) -> tuple[list[Precondition], dict[str, simulation.FollowupSpec]]:
-    """(what refuses the protocol's comparisons, comparison -> the follow-up a matched start
-    was added to it under). A comparison the study holds stands as written once a run of
-    one of its matched starts was submitted: its ``FROZEN_FIELDS``, each matched start
-    already run and the follow-up any held start states are not changed or removed, and a
-    start is added only as a follow-up, naming in its ``followup`` one the comparison
-    allows (COMPARISON_FROZEN). A comparison takes one follow-up start: a second, or
-    several at once, is refused (COMPARISON_BRANCH_EXHAUSTED)."""
+                      ) -> list[Precondition]:
+    """What refuses the protocol's comparisons. A comparison the study holds stands as
+    written once a run of one of its matched starts was submitted: its ``FROZEN_FIELDS``,
+    each matched start already run and the follow-up any held start states are not changed
+    or removed, and a start is added only as a follow-up, naming in its ``followup`` one
+    the comparison allows (COMPARISON_FROZEN). A comparison takes one follow-up start: a second, or
+    several at once, is refused (COMPARISON_BRANCH_EXHAUSTED). What a follow-up costs is
+    the mandate's ceiling's to hold, where every run is priced."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
     if existing is None or not existing.comparisons:
-        return [], {}
+        return []
     store = existing_jobstore(ws)
     ran = {run.stage for run in run_positions(LedgerView.read(ws),
                                               store.list() if store else [])}
     refusals: list[Precondition] = []
-    taken: dict[str, simulation.FollowupSpec] = {}
     for cid, old in existing.comparisons.items():
         begun = [s for s in old.matched_starts if ran & set(s.stages.values())]
         if not begun:
@@ -640,32 +639,7 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                 "with what remains open as the claim's next_test",
                 details={"comparison": cid, "starts": [s.id for s in added],
                          "reason": "second_followup"}))
-        else:
-            taken[cid] = next(f for f in old.allowed_followups if f.id == added[0].followup)
-    return refusals, taken
-
-
-def _followup_cost(spec: simulation.SimulationSpec,
-                   followups: dict[str, simulation.FollowupSpec], comp) -> list[Precondition]:
-    """What refuses a follow-up start for its price (COMPARISON_BRANCH_EXHAUSTED): its
-    stages priced above the follow-up's ``max_core_h``. The mandate's ceiling is the
-    submission gate's to hold."""
-    out = []
-    for cid, followup in followups.items():
-        start = next(s for s in spec.comparisons[cid].matched_starts if s.followup)
-        cost = round(sum(comp.prices[name].core_h or 0.0 for name in start.stages.values()
-                         if name in comp.prices), 3)
-        if cost > followup.max_core_h:
-            out.append(Precondition(
-                id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons", "stages"],
-                message=f"comparison {cid}: matched start {start.id} prices its stages at "
-                f"{cost:g} core-h, and follow-up {followup.id} allows {followup.max_core_h:g}",
-                suggestion="protocol_write the follow-up start's stages shorter, within "
-                "what the comparison allowed for it",
-                details={"comparison": cid, "reason": "followup_over_budget",
-                         "starts": [start.id], "core_h": cost,
-                         "limit_core_h": followup.max_core_h}))
-    return out
+    return refusals
 
 
 def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
@@ -793,7 +767,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design, followups = _held_comparisons(ws, existing, spec)
+    held_design = _held_comparisons(ws, existing, spec)
     if held_design:
         return refused(held_design)
     from myrmidon.execution.gate import protocol_facts
@@ -839,9 +813,6 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     precheck(ctx, comp.requirements)
     if unbound or comp.problems:  # what would be run cannot be compiled as written
         return incoherent([*unbound, *comp.problems], findings)
-    over = _followup_cost(spec, followups, comp)
-    if over:
-        return refused(over)
     findings += method_findings
     spec = simulation.write_protocol(ws, spec)
     _record_charges(ctx, spec, derived, defaults)

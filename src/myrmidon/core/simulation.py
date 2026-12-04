@@ -546,12 +546,11 @@ class MatchedStartSpec(_Strict):
 
 
 class FollowupSpec(_Strict):
-    """One follow-up a comparison may take once its first runs are read: its name, the
-    result that calls for it, and the most it may cost."""
+    """One follow-up a comparison may take once its first runs are read: its name and
+    the result that calls for it."""
 
     id: str = Field(min_length=1)
     trigger: str = Field(min_length=1)
-    max_core_h: float = Field(gt=0)
 
 
 class ComparisonSpec(_Strict):

@@ -1173,7 +1173,7 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     one that measured it."""
     from myrmidon.core.observation import ReportValue
 
-    unit = drawn.get("unit", "")
+    unit = drawn["unit"]
     measured = {(a["start"], a["arm"]): a["event"] for a in drawn["arms"]}
     values: list = []
 
@@ -1204,7 +1204,7 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
             f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
             f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"
             + ("; arms in different units, so no contrast: "
-               + ", ".join(drawn["mixed_unit_starts"]) if drawn.get("mixed_unit_starts")
+               + ", ".join(drawn["mixed_unit_starts"]) if drawn["mixed_unit_starts"]
                else "")], values
 
 

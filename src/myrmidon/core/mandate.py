@@ -486,8 +486,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     their stages write for them (``comp``: what the compile said of them), and each
     comparison the protocol states: its observable, arms and contrast, its hypothesis and
     the explanation that competes with it, its matched starts with how independent each is
-    and the stage each arm runs on, and the follow-ups it allows with the most each may
-    cost."""
+    and the stage each arm runs on, and the follow-ups it allows."""
     lines = [f"PROTOCOL      {spec.protocol or '(no published protocol named)'}",
              f"{pad}system: {spec.system.description or '(no description)'}"]
     if detail and spec.system.files:
@@ -548,7 +547,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                 + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
                 for s in c.matched_starts),
             f"{pad}    follow-ups allowed: " + ("; ".join(
-                f"{f.id} (at most {f.max_core_h:g} core-h) when {f.trigger}"
+                f"{f.id} when {f.trigger}"
                 for f in c.allowed_followups) or "none")]
     return lines
 
