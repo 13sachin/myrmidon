@@ -10,8 +10,9 @@ a claim may state, what may be booked — is the registry's, applied when the le
 tool; what a review looks for is a skill topic the critic loads. Nothing here reads a
 study's ledger, protocol or results, or decides its chemistry.
 
-``myrmidon critic`` runs one checkpoint's review of a study (``run_critic``). A whole assay
-is ``AssayRunner``, which a Python caller starts on the native loop; no command starts one.
+``myrmidon critic`` runs one checkpoint's review of a study (``run_critic``). ``myrmidon
+assay`` runs a whole one on the native loop (``AssayRunner``): it ends once the proposal
+passes its review, for the researcher to approve the mandate, and carries on when resumed.
 """
 
 from __future__ import annotations
@@ -24,8 +25,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.mandate import holding
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
-from myrmidon.core.workspace import Workspace
 from myrmidon.errors import MyrmidonError
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.session import build_loop
@@ -68,24 +69,26 @@ RECORDED_QUESTION = ("The question the study is to answer is the one its mandate
 _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
                                    "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 
-_SETUP = """\
-{question}
+#: the skill topic that holds how the lead carries an assay
+ASSAY_TOPIC = "active-site-assay"
 
-Prepare only: build and check the system, state the protocol with the comparison it is to \
-decide, and propose the mandate. Book nothing. When the proposal is ready, say what you \
+_SETUP = f"""\
+{{question}}
+
+This is the setup phase of an assay; skill_lookup(topic="{ASSAY_TOPIC}") says how one is \
+carried. Prepare the study up to its mandate proposal and book nothing, then say what you \
 prepared: an independent critic reads the study before the researcher is asked to approve."""
 
-_EXECUTE = """\
-The proposal passed its review. Run the stages the mandate covers, measure the declared \
-observable on every arm and start, and keep every failed run on record. Then draft the \
-report: an independent referee reads the study before it stands."""
+_EXECUTE = f"""\
+The proposal passed its review and the researcher approved the mandate. Carry the study \
+on to a drafted report, as the {ASSAY_TOPIC} topic says: an independent referee reads the \
+study before the report stands."""
 
 _REVISE = """\
-An independent review of the study asks for a revision before it goes on:
+An independent review of the study has these issues:
 {issues}
 
-Correct each in the study itself, then say what you changed. This is the only revision: \
-what the review still does not approve goes to the researcher."""
+Correct them in the study, once, then say what you changed."""
 
 
 class CriticVerdict(BaseModel):
@@ -105,12 +108,14 @@ class CriticVerdict(BaseModel):
 
 class AssayResult(BaseModel):
     """How an assay ended: ``completed`` (both reviews approved), ``needs_researcher`` (a
-    review did not), ``stopped`` (the lead did not finish a phase, or approval was
-    withheld)."""
+    review did not, or — ``awaits_approval`` — the proposal passed its review and the
+    mandate is the researcher's to approve), ``stopped`` (the lead did not finish a
+    phase)."""
 
     status: Literal["completed", "needs_researcher", "stopped"]
     lead_episodes: list[Episode] = Field(default_factory=list)
     critic_verdicts: list[CriticVerdict] = Field(default_factory=list)
+    awaits_approval: bool = False
     workspace: str = ""
 
 
@@ -164,22 +169,18 @@ def _saved_history(transcript: Transcript) -> list[dict]:
 class AssayRunner:
     """One study taken from its question to its report: the lead prepares, a critic reviews
     the proposal, the researcher approves, the lead runs and measures, a referee reviews the
-    draft. ``approve_fn`` stands for the researcher's approval where a caller has one to
-    give; without it the mandate's own gate is what holds the lead's runs."""
+    draft. The approval is the researcher's own act, outside any session: an assay whose
+    study holds no approved mandate ends there, and is resumed once it does."""
 
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
-                 registry: ToolRegistry = REGISTRY, lead_completion_fn=None,
-                 critic_completion_fn=None,
-                 approve_fn: Callable[[Workspace], bool] | None = None,
-                 max_turns: int = 40, endpoint=None):
+                 lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
+                 endpoint=None):
         self.model = model
         self.endpoint = endpoint
         self.ctx = ctx
         self.transcript_dir = Path(transcript_dir)
-        self.registry = registry
         self.lead_completion_fn = lead_completion_fn
         self.critic_completion_fn = critic_completion_fn
-        self.approve_fn = approve_fn
         self.max_turns = max_turns
 
     def run(self, question: str, *, resume: bool = False) -> AssayResult:
@@ -187,7 +188,7 @@ class AssayRunner:
         the lead's session restored from its transcript."""
         result = AssayResult(status="stopped")
         lead = build_loop(self.ctx, self.model, endpoint=self.endpoint,
-                          registry=self.registry, completion_fn=self.lead_completion_fn,
+                          completion_fn=self.lead_completion_fn,
                           max_turns=self.max_turns, transcript_dir=self.transcript_dir)
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
         if resume != transcript.path.exists():
@@ -208,8 +209,10 @@ class AssayRunner:
             if not (ask(_SETUP.format(question=question))
                     and self._reviewed("pre_spend", question, ask, result)):
                 return self._closed(result)
-        if self.ctx.workspace is None or (
-                self.approve_fn is not None and not self.approve_fn(self.ctx.workspace)):
+        if self.ctx.workspace is None:
+            return self._closed(result)
+        if holding(self.ctx.workspace) is None:  # the mandate as it stands is not approved
+            result.status, result.awaits_approval = "needs_researcher", True
             return self._closed(result)
         if ask(_EXECUTE) and self._reviewed("post_analysis", question, ask, result):
             result.status = "completed"
@@ -221,7 +224,7 @@ class AssayRunner:
         revision; a refusal that stands sets the result's status."""
         for revision in range(MAX_REVISIONS + 1):
             verdict = run_critic(
-                self.model, self.ctx, checkpoint=checkpoint, registry=self.registry,
+                self.model, self.ctx, checkpoint=checkpoint,
                 prompt=f"The question the study is to answer:\n{question}",
                 completion_fn=self.critic_completion_fn, endpoint=self.endpoint,
                 transcript_dir=self.transcript_dir)

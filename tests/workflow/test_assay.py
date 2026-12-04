@@ -14,12 +14,8 @@ QUESTION = "Does protonating the lysine tighten the near-attack geometry?"
 COMPARISON = "lys_state_nac"
 ARMS = ("prot", "deprot")
 FILES = {"topology": "01_input/topol.top", "structure": "01_input/conf.gro"}
-ALLOWED = {"allowed_followups": [{
-    "id": "independent_start", "max_core_h": 1.0,
-    "trigger": "one start cannot tell the state's effect from the conformer's"}]}
-BRANCH = {"category": "analysis", "subject": f"branch:{COMPARISON}", "by": "model",
-          "choice": "independent_start: repeat both arms from conformer_b",
-          "basis": {"says": "one paired start leaves the conformer's effect unsampled"}}
+FOLLOWUP = {"id": "independent_start", "max_core_h": 1.0,
+            "trigger": "one start cannot tell the state's effect from the conformer's"}
 
 #: the lead's analysis: each stage's near-attack fraction recorded as the script's own
 #: measurement of that run, and the sampled occupancy of a distance and a polar angle drawn
@@ -69,20 +65,13 @@ def complex_ctx(ws_ctx):
     return ws_ctx
 
 
-def approves(ws) -> bool:
-    """The researcher's yes to the mandate the study holds."""
-    from myrmidon.core import mandate as mandates
-
-    return bool(mandates.record_approval(ws, mandates.read_mandate(ws), approver="researcher",
-                                         via="terminal"))
-
-
 def calls(tool, **args):
     return FakeMessage(tool_calls=[FakeToolCall(tool, args)])
 
 
-def states(starts, **design):
-    """The lead's protocol: both arms run from each of ``starts``, and their comparison."""
+def states(starts, followup=""):
+    """The lead's protocol: both arms run from each of ``starts`` (``followup``: the one
+    added under the comparison's allowed follow-up), and their comparison."""
     return calls("protocol_write", hamiltonian={"mm": "amber"}, system_files=[
         {"path": FILES["structure"], "kind": "structure"},
         {"path": FILES["topology"], "kind": "topology"}],
@@ -93,8 +82,9 @@ def states(starts, **design):
             "geometry more of the time", "observable": "nac", "arms": list(ARMS),
             "competing_explanation": "the starting conformer, not the lysine's state, sets "
             "the geometry", "matched_starts": [
-                {"id": f"conformer_{s}", "stages": {arm: f"{arm}_{s}" for arm in ARMS}}
-                for s in starts], **design}})
+                {"id": f"conformer_{s}", "stages": {arm: f"{arm}_{s}" for arm in ARMS},
+                 **({"followup": FOLLOWUP["id"]} if s == followup else {})}
+                for s in starts], "allowed_followups": [FOLLOWUP]}})
 
 
 PROPOSES = calls("mandate_write", question=QUESTION, ceiling_core_h=100.0)
@@ -121,30 +111,40 @@ def says(decision, *issues):
 
 def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up_carries_it(
         complex_ctx, tmp_path):
-    """One paired start; the referee asks for a revision; the lead takes the comparison's
-    one follow-up, both arms from a second conformer, where the contrast reverses; the
-    report states the claim as inconclusive and the referee approves it. Of the lead's
-    calls only the first report, which called the claim supported, is refused."""
+    """The proposal passes its review and the assay ends for the researcher's approval.
+    Resumed: one paired start; the referee asks for a revision; the lead takes the
+    comparison's one follow-up, both arms from a second conformer, where the contrast
+    reverses; the report states the claim as inconclusive and the referee approves it. Of
+    the lead's calls only the first report, which called the claim supported, is refused."""
+    from tests.conftest import sign
+
     eps = tmp_path / "eps"
     a = {"prot_a": 0.62, "deprot_a": 0.31}
     done = FakeMessage(content="Done.")
+    proposed = AssayRunner(
+        "fake", complex_ctx, transcript_dir=eps,
+        lead_completion_fn=scripted(states("a"), PROPOSES, done),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    sign(complex_ctx)
     result = AssayRunner(
-        "fake", complex_ctx, transcript_dir=eps, approve_fn=approves,
+        "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=scripted(
-            states("a", **ALLOWED), PROPOSES, done,
             runs("a"), measures(**a), reports("supported"), done,
-            calls("decision_record", **BRANCH), states("ab", **ALLOWED), runs("b"),
+            states("ab", followup="b"), runs("b"),
             measures(**a, prot_b=0.30, deprot_b=0.55),
             reports("inconclusive", scope="two conformers, opposite in sign",
                     next_test="both arms from further independent conformers"), done),
         critic_completion_fn=scripted(
-            says("approve"), calls("study_open"),
-            says("revise", "the claim rests on one start"), says("approve")),
-    ).run(QUESTION)
+            calls("study_open"), says("revise", "the claim rests on one start"),
+            says("approve")),
+    ).run(QUESTION, resume=True)
     record = json.loads((complex_ctx.workspace.root / "report.json").read_text())
     refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
                if e["kind"] == "tool_result" and not e["ok"]]
-    assert (result.status, refused, [(v.checkpoint, v.decision) for v in result.critic_verdicts],
-            len(result.lead_episodes), [c["status"] for c in record["claims"]]) == (
-        "completed", ["study_report"], [("pre_spend", "approve"), ("post_analysis", "revise"),
-                      ("post_analysis", "approve")], 3, ["inconclusive"])
+    verdicts = [(v.checkpoint, v.decision)
+                for v in proposed.critic_verdicts + result.critic_verdicts]
+    assert (proposed.status, proposed.awaits_approval, result.status, refused, verdicts,
+            [c["status"] for c in record["claims"]]) == (
+        "needs_researcher", True, "completed", ["study_report"],
+        [("pre_spend", "approve"), ("post_analysis", "revise"), ("post_analysis", "approve")],
+        ["inconclusive"])

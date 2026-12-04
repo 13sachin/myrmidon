@@ -1,5 +1,6 @@
 """The agent commands: an agent client started wired to the harness, one question run
-unattended, one study reviewed by an independent critic, and the model endpoints."""
+unattended, one study reviewed by an independent critic or worked between two such reviews,
+and the model endpoints."""
 
 from __future__ import annotations
 
@@ -179,6 +180,64 @@ def agent_critic(
     typer.echo(verdict.model_dump_json())
     raise typer.Exit(3 if verdict.stop_reason == StopReason.MODEL_ERROR
                      else CRITIC_EXIT_CODES[verdict.decision])
+
+
+#: what `myrmidon assay` exits with for each way an assay ends
+ASSAY_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
+
+
+@app.command("assay", hidden=True)
+def agent_assay(
+    question: str,
+    resume: bool = typer.Option(False, "--resume", help="carry on the study's assay from "
+                                "the researcher's approval of its mandate"),
+    model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
+    endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
+    max_turns: int = typer.Option(40),
+    study: str = typer.Option("", "--study", help="study to work in (default: active)"),
+    config: str = typer.Option("", "--config", help=CONFIG_HELP),
+    mock: bool = typer.Option(False, "--mock", help="prepare with this machine's engines and "
+                              "simulate every booked run: nothing is booked"),
+) -> None:
+    """One study from its question to its report, unattended, between two independent
+    reviews (for scripts).
+
+    A lead session prepares the study and a fresh critic reviews the proposal; the run ends
+    there for the researcher to approve the mandate. With --resume the lead carries on to a
+    drafted report, which a fresh referee reviews. Printed as one JSON object: the status,
+    whether it awaits approval, each review's verdict, the lead's phases and the study.
+
+    Exit code: 0 completed; 4 the researcher is needed (the approval, or what a review
+    could not pass); 1 stopped short; 3 the model or its endpoint failed. 2 is a usage
+    error, as for every command.
+    """
+    import json
+
+    from myrmidon.errors import MyrmidonError
+    from myrmidon.server.agent.assay import AssayRunner
+    from myrmidon.server.agent.loop import StopReason
+    from myrmidon.server.agent.session import run_transcripts
+
+    chosen = agent_endpoint(endpoint)
+    model = agent_model(model, chosen)
+    ctx = loop_context(study, config, mock)
+    try:
+        result = AssayRunner(model, ctx, transcript_dir=run_transcripts(ctx),
+                             max_turns=max_turns, endpoint=chosen).run(question, resume=resume)
+    except MyrmidonError as exc:
+        typer.echo(f"error: {exc}")
+        raise typer.Exit(2) from None
+    sessions = [*result.lead_episodes, *result.critic_verdicts]
+    typer.echo(json.dumps({
+        "status": result.status, "awaits_approval": result.awaits_approval,
+        "verdicts": [v.model_dump(include={"checkpoint", "decision", "issues"})
+                     for v in result.critic_verdicts],
+        "lead_episodes": [e.model_dump(mode="json", include={
+            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens"})
+            for e in result.lead_episodes],
+        "workspace": result.workspace}))
+    raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
+                     else ASSAY_EXIT_CODES[result.status])
 
 
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:

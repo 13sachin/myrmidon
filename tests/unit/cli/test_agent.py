@@ -127,6 +127,38 @@ def test_critic_prints_its_verdict_and_exits_by_it(monkeypatch, tmp_path, reply,
     assert (verdict["stop_reason"] == "MODEL_ERROR") is (code == 3)
 
 
+APPROVES = '{"decision": "approve", "issues": []}'
+# (whether the study's mandate is approved; what else the command line says; the lead's and
+# the critics' closing replies in the order asked, or an endpoint that fails; the status
+# printed; the exit code). An assay ends for the approval, and goes on where it holds
+ASSAYS = [
+    (False, [], ["Proposed.", APPROVES], "needs_researcher", 4),
+    (True, [], ["Proposed.", APPROVES, "Drafted.", APPROVES], "completed", 0),
+    (True, ["--max-turns", "0"], [], "stopped", 1),
+    (True, [], [_unreachable], "stopped", 3),
+]
+
+
+@pytest.mark.parametrize("approved,args,replies,status,code", ASSAYS)
+def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path, approved,
+                                                   args, replies, status, code):
+    import json
+
+    from tests.conftest import sign, structure_mandate
+    from tests.unit.server.agent.test_loop import FakeMessage
+
+    structure_mandate(ws_ctx)
+    held = [sign(ws_ctx)] if approved else []
+    out = _scripted_run(
+        monkeypatch, tmp_path, ["--study", str(ws_ctx.workspace.root), *args],
+        *[r if callable(r) else FakeMessage(content=r) for r in replies],
+        command=("assay", "a question"))
+    printed = json.loads(out.output)
+    assert (out.exit_code, printed["status"], printed["awaits_approval"],
+            printed["workspace"]) == (code, status, not held, str(ws_ctx.workspace.root))
+    assert [v["decision"] for v in printed["verdicts"]] == ["approve"] * (len(replies) // 2)
+
+
 def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path):
     import json
 

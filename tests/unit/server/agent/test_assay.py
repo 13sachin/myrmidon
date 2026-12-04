@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 
 import pytest
+from tests.conftest import sign, structure_mandate
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
 
 from myrmidon.server.agent.assay import (
@@ -60,7 +61,7 @@ def test_a_critic_answer_is_read_as_its_verdict_or_as_a_request_to_revise(
         == ("pre_spend", decision, issues)
 
 
-# (each review's decision in order; whether the researcher approves; how the assay ends;
+# (each review's decision in order; whether the study's mandate is approved; how the assay ends;
 # the lead's phases worked; the checkpoint of each review). One revision a checkpoint
 BOUNDS = [
     (["approve", "approve"], True, "completed", 2, ["pre_spend", "post_analysis"]),
@@ -68,7 +69,7 @@ BOUNDS = [
      ["pre_spend", "pre_spend", "post_analysis"]),
     (["revise", "revise"], True, "needs_researcher", 2, ["pre_spend", "pre_spend"]),
     (["needs_researcher"], True, "needs_researcher", 1, ["pre_spend"]),
-    (["approve"], False, "stopped", 1, ["pre_spend"]),
+    (["approve"], False, "needs_researcher", 1, ["pre_spend"]),
     (["approve", "revise", "approve"], True, "completed", 3,
      ["pre_spend", "post_analysis", "post_analysis"]),
     (["approve", "revise", "revise"], True, "needs_researcher", 3,
@@ -81,13 +82,15 @@ BOUNDS = [
 @pytest.mark.parametrize("decisions,approved,status,phases,checkpoints", BOUNDS)
 def test_a_review_gets_one_revision_and_what_it_still_refuses_goes_to_the_researcher(
         ws_ctx, tmp_path, decisions, approved, status, phases, checkpoints):
+    structure_mandate(ws_ctx)
+    held = [sign(ws_ctx)] if approved else []
     runner = AssayRunner(
         "fake", ws_ctx, transcript_dir=tmp_path / "eps",
         lead_completion_fn=scripted(*[did() for _ in range(phases)]),
-        critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions]),
-        approve_fn=lambda ws: approved)
+        critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions]))
     result = runner.run(QUESTION)
-    assert result.status == status and len(result.lead_episodes) == phases
+    assert (result.status, len(result.lead_episodes), result.awaits_approval) \
+        == (status, phases, not held)
     assert [(v.checkpoint, v.decision) for v in result.critic_verdicts] \
         == list(zip(checkpoints, decisions, strict=True))
     assert result.workspace == str(ws_ctx.workspace.root)
@@ -96,6 +99,8 @@ def test_a_review_gets_one_revision_and_what_it_still_refuses_goes_to_the_resear
 def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_changes_a_study(
         ws_ctx, tmp_path):
     eps = tmp_path / "eps"
+    structure_mandate(ws_ctx)
+    sign(ws_ctx)
     before = len(list(ws_ctx.workspace.ledger.events()))
     reach = FakeMessage(tool_calls=[
         FakeToolCall("protocol_write", {"stages": []}, "c1"),
@@ -125,15 +130,18 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
 def test_a_resumed_assay_restores_the_lead_session_and_carries_on_from_approval(
         ws_ctx, tmp_path):
     eps = tmp_path / "eps"
+    structure_mandate(ws_ctx)
     first = AssayRunner(
-        "fake", ws_ctx, transcript_dir=eps, approve_fn=lambda ws: False,
+        "fake", ws_ctx, transcript_dir=eps,
         lead_completion_fn=scripted(did("The proposal is ready.")),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     asked = model_calls(_events(eps, LEAD_EPISODE))
+    sign(ws_ctx)
     resumed = AssayRunner(
         "fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
-    assert (first.status, resumed.status) == ("stopped", "completed")
+    assert (first.status, first.awaits_approval, resumed.status) \
+        == ("needs_researcher", True, "completed")
     assert [v.checkpoint for v in resumed.critic_verdicts] == ["post_analysis"]
     again = model_calls(_events(eps, LEAD_EPISODE))[len(asked)]["messages"]
     assert again[:len(asked[-1]["messages"])] == asked[-1]["messages"]
