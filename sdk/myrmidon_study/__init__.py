@@ -27,6 +27,8 @@ from typing import NamedTuple
 
 import numpy as np
 
+from myrmidon_study import metrics
+
 #: the environment variable that names the context file
 CONTEXT_ENV = "MYRMIDON_STUDY_CONTEXT"
 #: what the script leaves for the harness to read back, beside the context
@@ -449,4 +451,4 @@ def _plain(v):
     return v
 
 
-__all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "open"]
+__all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "metrics", "open"]

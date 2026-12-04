@@ -2,10 +2,11 @@ import ast
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 import myrmidon_study as study_sdk
-from myrmidon_study import StudyError
+from myrmidon_study import StudyError, metrics
 
 #: three residues of two atoms each, one frame
 PDB = "".join(f"ATOM  {i:5d} {name:<4} {res} A{resid:4d}    {x:8.3f}   0.000   0.000  1.00  0.00"
@@ -17,10 +18,11 @@ PDB = "".join(f"ATOM  {i:5d} {name:<4} {res} A{resid:4d}    {x:8.3f}   0.000   0
 
 
 def test_the_sdk_imports_nothing_of_the_harness():
-    tree = ast.parse(Path(study_sdk.__file__).read_text())
-    imported = {alias.name.split(".")[0] for node in ast.walk(tree)
+    nodes = [node for path in Path(study_sdk.__file__).parent.rglob("*.py")
+             for node in ast.walk(ast.parse(path.read_text()))]
+    imported = {alias.name.split(".")[0] for node in nodes
                 if isinstance(node, ast.Import) for alias in node.names}
-    imported |= {node.module.split(".")[0] for node in ast.walk(tree)
+    imported |= {node.module.split(".")[0] for node in nodes
                  if isinstance(node, ast.ImportFrom) and node.module}
     assert "myrmidon" not in imported
 
@@ -62,8 +64,6 @@ def test_an_unknown_subsystem_is_refused_with_the_names_held(view, tmp_path):
 
 
 def test_recorded_values_merge_into_the_results_file(view, tmp_path):
-    import numpy as np
-
     view.record(a=1)
     view.record(b=np.float64(2.5))
     assert json.loads((tmp_path / study_sdk.RESULTS).read_text()) == {"a": 1, "b": 2.5}
@@ -178,3 +178,133 @@ def test_a_coupled_stage_whose_topology_was_refused_is_not_opened_on_its_run_inp
     s = study_sdk.open(tmp_path / "_myrmidon_study.json")
     assert _refusal(lambda: s.universe("production", unwrap=False)) == (
         "ANALYSIS_TOPOLOGY_MISMATCH")
+
+
+def _universe(frames, box=None):
+    """An in-memory Universe of the atom positions of each frame (Å), in a cubic box of
+    edge ``box`` where one is given."""
+    import MDAnalysis as mda
+    from MDAnalysis.coordinates.memory import MemoryReader
+
+    frames = np.array(frames, dtype=np.float32)
+    u = mda.Universe.empty(frames.shape[1], trajectory=True)
+    u.load_new(frames, format=MemoryReader, dimensions=None if box is None else np.array(
+        [[box, box, box, 90, 90, 90]] * len(frames), dtype=np.float32))
+    return u
+
+
+def _ring6(heights):
+    """Six ring atoms wrapped across the faces of a box of edge 10, each at its height
+    above the ring's mean plane on the face the ring's order is clockwise from."""
+    turn = -np.pi * np.arange(6) / 3
+    return (np.c_[1.4 * np.cos(turn), 1.4 * np.sin(turn), heights] + 9.5) % 10.0
+
+
+_J = np.arange(6)
+_C, _S = np.cos(np.radians(120)), np.sin(np.radians(120))
+_SQUARE = [[2, 0, 0], [0, 2, 0], [-2, 0, 0], [0, -2, 0]]
+
+#: (the frames' atom positions, the cubic box edge, the series measured on the atoms ``a``,
+#: the value of each series in each frame)
+TRAJECTORY_METRICS = {
+    # a proton shared equally, then on a donor whose acceptor is across the box face
+    "proton_transfer": (
+        [[[0, 0, 0], [1.3, 0, 0], [2.6, 0, 0]], [[0.5, 0, 0], [9.7, 0, 0], [8.0, 0, 0]]], 10.0,
+        lambda u, a: metrics.proton_transfer_coordinates(u, a[0], a[1], a[[2]])[1:],
+        [[2.6, 2.5], [0.0, -0.9]]),
+    # a path written against the atoms' order is measured in the order written
+    "alternation_of_a_reversed_path": (
+        [[[0, 0, 0], [1.2, 0, 0], [2.5, 0, 0]]], None,
+        lambda u, a: [metrics.bond_length_alternation(u, [a[2], a[1], a[0]])[1],
+                      metrics.bond_length_alternation(u, a)[1]],
+        [[0.1], [-0.1]]),
+    # partners at half, exactly and twice the switching distance; the center is no partner
+    "coordination": (
+        [[[0, 0, 0], [1, 0, 0], [0, 2, 0], [0, 0, 4]]], None,
+        lambda u, a: metrics.continuous_coordination(u, a[[0]], a, 2.0)[1],
+        [[64 / 65 + 0.5 + 1 / 65]]),
+    # an apex leaving a four-atom plane away from, then toward, the atom beneath it
+    "doming": (
+        [[*_SQUARE, [0, 0, 0.4], [0, 0, -2]], [*_SQUARE, [0, 0, -0.3], [0, 0, -2]]], 30.0,
+        lambda u, a: [metrics.plane_displacement(u, a[4], a[:4], away_from=a[5])[1],
+                      metrics.plane_displacement(u, a[4], [a[2], a[1], a[0]])[1]],
+        [[0.4, -0.3], [-0.4, 0.3]]),
+    # a planar center, then an ideal tetrahedral one, in both orders of two substituents
+    "pyramidalization": (
+        [[[0, 0, 0], [1, 0, 0], [_C, _S, 0], [_C, -_S, 0]],
+         [[0, 0, 0], [1, 1, 1], [1, -1, -1], [-1, 1, -1]]], None,
+        lambda u, a: [metrics.improper_pyramidalization(u, a[0], a[1], a[2], a[3])[1],
+                      metrics.improper_pyramidalization(u, a[0], a[2], a[1], a[3])[1]],
+        [[0.0, -60.0], [0.0, 60.0]]),
+    # a classical solvent atom outside, then inside, the quantum solvent shell
+    "solvent_margin": (
+        [[[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 4]],
+         [[0, 0, 0], [2, 0, 0], [0, 3, 0], [0, 0, 2.5]]], None,
+        lambda u, a: metrics.qmmm_solvent_margin(u, a[0], a[1:3], a[[3]])[1:],
+        [[3.0, 3.0], [4.0, 2.5], [1.0, -0.5]]),
+    # the two chairs and a boat of a ring that crosses the box: amplitude and polar angle
+    "ring_pucker": (
+        [_ring6(0.25 * (-1.0) ** _J), _ring6(-0.25 * (-1.0) ** _J),
+         _ring6(0.25 * np.cos(2 * np.pi * _J / 3))], 10.0,
+        lambda u, a: metrics.cremer_pople_ring6(u, a)[1:3],
+        [[0.25 * 6 ** 0.5, 0.25 * 6 ** 0.5, 0.25 * 3 ** 0.5], [0.0, 180.0, 90.0]]),
+    # two wings flat across their hinge, then folded by thirty degrees
+    "ring_fold": (
+        [[[0, 0, 0], [0, 0, 1], [1, 0, 0.5], [-1, 0, 0.5]],
+         [[0, 0, 0], [0, 0, 1], [1, 0, 0.5], [-np.cos(np.pi / 6), 0.5, 0.5]]], None,
+        lambda u, a: metrics.ring_fold_angle(u, a[:3], [a[0], a[1], a[3]])[1],
+        [180.0, 150.0]),
+}
+
+
+@pytest.mark.parametrize(("frames", "box", "measure", "expected"),
+                         TRAJECTORY_METRICS.values(), ids=TRAJECTORY_METRICS)
+def test_a_trajectory_metric_measures_each_frame_of_a_known_geometry(
+        frames, box, measure, expected):
+    u = _universe(frames, box)
+    np.testing.assert_allclose(measure(u, u.atoms), expected, atol=1e-4)
+
+
+#: (the metric, its arguments, what it finds) on ideal polyhedra and counted frames
+POLYHEDRA = [
+    (metrics.tau4, ([metrics.TETRAHEDRAL_DEG] * 6,), (1.0, 1.0)),
+    (metrics.tau4, ([90] * 4 + [180] * 2,), (0.0, 0.0)),
+    (metrics.tau5, ([90] * 6 + [120] * 3 + [180],), 1.0),
+    (metrics.tau5, ([105] * 4 + [86] * 4 + [150] * 2,), 0.0),
+    (metrics.octahedral_distortion, ([90] * 12 + [180] * 3,),
+     {"angle_variance_deg2": 0.0, "mean_trans_deg": 180.0}),
+    (metrics.octahedral_distortion, ([85] * 6 + [95] * 6 + [175] * 3, [2.0] * 4 + [2.4] * 2),
+     {"angle_variance_deg2": 300 / 11, "mean_trans_deg": 175.0,
+      "bond_distortion": 0.0078125, "axial_elongation_a": 0.4}),
+    (lambda d, t: metrics.nac_fraction(d, t, distance_max_a=3.2, angle_range_deg=(90, 120)),
+     ([3.0, 3.5, 2.9, np.nan], [100, 110, 150, 105]),
+     {"fraction": 1 / 3, "n_nac": 1, "n_frames": 3}),
+]
+
+
+@pytest.mark.parametrize(("metric", "arguments", "expected"), POLYHEDRA)
+def test_a_geometry_index_takes_its_ideal_values(metric, arguments, expected):
+    assert metric(*arguments) == pytest.approx(expected, abs=1e-9)
+
+
+@pytest.mark.parametrize(("metric", "arguments"), [
+    (metrics.tau4, ([90] * 5,)),
+    (metrics.tau5, ([90] * 9 + [np.nan],)),
+    (metrics.octahedral_distortion, ([90] * 12 + [180] * 3, [2.0] * 5)),
+    (lambda: metrics.free_energy_2d([0.5], [190.0], 300.0, y_is_polar_angle_deg=True), ()),
+])
+def test_a_metric_refuses_values_that_are_not_its_geometry(metric, arguments):
+    with pytest.raises(ValueError):
+        metric(*arguments)
+
+
+@pytest.mark.parametrize(("polar", "highest_kj_mol"), [(True, 0.0), (False, 5.055)])
+def test_isotropic_directions_are_a_flat_free_energy_only_by_solid_angle(polar, highest_kj_mol):
+    """Angles whose cosines are uniform lie flat under the solid-angle measure; under the
+    bin width, the bins at the poles stand above the equator's by kT ln of their
+    solid-angle ratio."""
+    theta = np.degrees(np.arccos((np.arange(20000) + 0.5) / 10000 - 1))
+    surface = metrics.free_energy_2d(
+        np.tile([0.25, 0.75], len(theta)), np.repeat(theta, 2), 300.0, bins=(2, 12),
+        x_range=(0, 1), y_range=(0, 180), y_is_polar_angle_deg=polar)
+    assert np.nanmax(surface["pmf_kj_mol"]) == pytest.approx(highest_kj_mol, abs=0.05)
