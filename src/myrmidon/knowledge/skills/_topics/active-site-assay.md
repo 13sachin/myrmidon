@@ -56,7 +56,7 @@ the focal site and the question; most pockets have several, in one region.
   remains after conditioning, divided equally among the arms and starts.
 - Reserve the controls first, every arm of every matched start with its conditioning; an
   optional follow-up is priced from what is left.
-- Before `mandate_write`, the estimate `mandate_show` prices is at or under the ceiling:
+- Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
 
 ## The comparison, before production
@@ -73,8 +73,8 @@ it stands as written.
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
   record the decision (`decision_record`), then add its start naming that `followup`.
-- Both arms of a start continue from one recorded stage (`starts_from`); conditioning one
-  arm then has alone is named in the competing explanation.
+- Both arms of a start continue from one recorded stage (`starts_from`); conditioning that
+  only one arm has after that stage is named in the competing explanation.
 - Every observable the question names is declared once per arm, `<observable>_<arm>_<start>`
   over that arm's stage, on the same atoms; `observable` is that stem.
 - No key but these and `meaningful_effect` (`contrast`, `roles` and `meaningful_effect`
