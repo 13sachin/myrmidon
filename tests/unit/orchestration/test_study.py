@@ -262,9 +262,9 @@ def test_opening_a_study_states_its_chemical_state_once_it_has_one(ws_ctx):
                             "source_tool": "structure_select", "event_id": "ev-1"}]})
 
 
-def test_each_system_a_study_built_is_kept_with_the_residue_states_it_was_built_from(ws_ctx):
-    """Two arms built from two selections are two systems, the latest still the polymer; a
-    new box around one arm's solute is that arm's, by the topology it kept."""
+def test_each_system_a_study_built_is_kept_as_its_own_build_records_it(ws_ctx):
+    """Two arms built are two systems, the latest still the polymer; a new box around one
+    arm's solute is that arm's, by the topology it kept."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.orchestration.chemical_state import harvest_chemical_state
@@ -282,9 +282,7 @@ def test_each_system_a_study_built_is_kept_with_the_residue_states_it_was_built_
             outputs=[ArtifactRef.from_path(path, kind, root=ws.root)
                      for kind, path in files.items()]))
 
-    for arm, state in (("prot", "LYS"), ("deprot", "LYN")):
-        ws.ledger.append(ProvenanceEvent(event_id=f"select-{arm}", tool="structure_select",
-                                         params={"mutations": [f"A:LYS12->{state}"]}))
+    for arm in ("prot", "deprot"):
         built(f"build-{arm}", arm, forcefield="amber99sb-ildn", water="tip3p",
               box_type="cubic")
     built("rebox-prot", "prot", rebox_from="prot/md.gro", topology="prot/topol.top",
@@ -293,8 +291,7 @@ def test_each_system_a_study_built_is_kept_with_the_residue_states_it_was_built_
     state = harvest_chemical_state(ws)
 
     assert (state.polymer.event_id,
-            [(b.event_id, b.topology, b.structure, b.box_type,
-              [r.target_state for r in b.residue_states]) for b in state.systems]) == (
+            [(b.event_id, b.topology, b.structure, b.box_type) for b in state.systems]) == (
         "rebox-prot",
-        [("rebox-prot", "prot/topol.top", "prot/rebox-prot.gro", "dodecahedron", ["LYS"]),
-         ("build-deprot", "deprot/topol.top", "deprot/build-deprot.gro", "cubic", ["LYN"])])
+        [("rebox-prot", "prot/topol.top", "prot/rebox-prot.gro", "dodecahedron"),
+         ("build-deprot", "deprot/topol.top", "deprot/build-deprot.gro", "cubic")])

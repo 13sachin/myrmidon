@@ -82,8 +82,8 @@ class QuantumPartitionState(_State):
 
 
 class BuiltSystemState(_State):
-    """One system a study built: its files, how it was built, and the residue states and
-    ligands that stood when it was."""
+    """One system a study built, as its own build event records it: its files, force
+    field, water model and box."""
 
     event_id: str
     structure: str = ""
@@ -91,8 +91,6 @@ class BuiltSystemState(_State):
     forcefield: str = ""
     water: str = ""
     box_type: str = ""
-    residue_states: list[ResidueState] = Field(default_factory=list)
-    ligands: list[LigandState] = Field(default_factory=list)
 
 
 class ChemicalState(_State):
@@ -137,13 +135,7 @@ class ChemicalState(_State):
         out += [f"- system {b.topology or b.structure}: "
                 + "; ".join(x for x in (
                     "/".join(v for v in (b.forcefield, b.water) if v),
-                    f"box {b.box_type}" if b.box_type else "",
-                    "residues " + ", ".join(f"{r.label} -> {r.target_state}"
-                                            for r in b.residue_states)
-                    if b.residue_states else "",
-                    "ligands " + ", ".join(
-                        lig.label + (f" ({lig.net_charge:+d})" if lig.net_charge else "")
-                        for lig in b.ligands) if b.ligands else "") if x)
+                    f"box {b.box_type}" if b.box_type else "") if x)
                 + f" ({b.event_id})" for b in self.systems]
         for q in self.quantum_partitions:
             region = [f"charge {q.declared_charge}" if q.declared_charge is not None
@@ -243,8 +235,7 @@ def _partition(ws: Workspace, ev) -> QuantumPartitionState:
         event_id=ev.event_id)
 
 
-def _built_system(ev, residues: list[ResidueState],
-                  ligands: list[LigandState]) -> BuiltSystemState:
+def _built_system(ev) -> BuiltSystemState:
     """A build as its ledger event records it, with the structure and topology it wrote."""
     wrote = {}
     for ref in ev.outputs:
@@ -255,8 +246,7 @@ def _built_system(ev, residues: list[ResidueState],
         event_id=ev.event_id, structure=structure.path if structure else "",
         topology=topology.path if topology else "",
         forcefield=params.get("forcefield") or "", water=params.get("water") or "",
-        box_type=params.get("box_type") or "", residue_states=list(residues),
-        ligands=ligands)
+        box_type=params.get("box_type") or "")
 
 
 def harvest_chemical_state(ws: Workspace) -> ChemicalState:
@@ -291,7 +281,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
                 kept = ws.relpath(ws.resolve(kept)) if kept else ""
                 at = next((i for i, b in enumerate(systems) if b.topology == kept),
                           len(systems) - 1)
-                wrote = _built_system(ev, [], []).model_dump(
+                wrote = _built_system(ev).model_dump(
                     include={"structure", "topology", "box_type", "event_id"})
                 systems[at] = systems[at].model_copy(update={
                     k: v for k, v in wrote.items() if v})
@@ -303,7 +293,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
                      "neutralize": params.get("neutralize"),
                      "concentration_mol_l": params.get("concentration_mol_l"),
                      "event_id": ev.event_id}
-            systems.append(_built_system(ev, residues, list(ligands.values())))
+            systems.append(_built_system(ev))
         elif ev.tool == ligand_step and not params.get("preview"):
             ligand = _ligand(params, ev.result, ev.event_id)
             ligands.pop(ligand.label, None)

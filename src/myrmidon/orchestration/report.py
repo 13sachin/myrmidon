@@ -931,11 +931,11 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     a run not yet collected), the measuring event, its value (the one quantity's ``mean``,
     else ``value``) in the unit that measurement states, and effective samples; ``unit`` is
     the one unit every valued arm states, "" where they state several. An arm whose
-    stage's latest run failed, or that nothing measured as one such number, has no value,
-    so its start is incomplete; the stages whose latest run failed are ``failed_runs``. A
-    start whose two contrasted arms state different units has no contrast and is
-    incomplete too (``mixed_unit_starts``): unlike quantities are not differenced.
-    Nothing is recomputed from a run's files."""
+    stage no run was submitted of or whose latest run failed, or that nothing measured as
+    one such number, has no value, so its start is incomplete; the stages whose latest run
+    failed are ``failed_runs``. A start whose two contrasted arms state different units has no
+    contrast and is incomplete too (``mixed_unit_starts``): unlike quantities are not
+    differenced. Nothing is recomputed from a run's files."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon_study.metrics import paired_contrasts
 
@@ -959,8 +959,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                           for q in (found[1] if found else [])
                           for s in [q.get("statistics", {})]
                           if (v := s.get("mean", s.get("value"))) is not None]
-                value, samples, unit = (stated[0] if len(stated) == 1 and run != "failed"
-                                        else (None, None, ""))
+                value, samples, unit = (
+                    stated[0] if len(stated) == 1 and run not in ("failed", "not run")
+                    else (None, None, ""))
                 row[arm] = value
                 arms.append({"start": start.id, "arm": arm, "stage": stage, "run": run,
                              "event": found[0] if found else "", "value": value,

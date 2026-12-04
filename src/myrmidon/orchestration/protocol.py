@@ -225,11 +225,7 @@ class ProtocolStatement(BaseModel):
         default=None, description="what the report will contain, by name, in physical terms")
     comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
         default=None, description="the comparisons between arms the study will draw, by "
-        "name, stated before they run. Each arm of a matched start is read from a "
-        "deliverable or recorded measurement named <observable> or "
-        "<observable>_<arm>_<start> over that arm's stage. Once a run of a matched start "
-        "is submitted the design stands as written, and one matched start may be added, "
-        "naming in followup the allowed follow-up it is taken under")
+        "name, stated before they run")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -575,7 +571,7 @@ def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
 
 
 #: what of a comparison stands once a run of one of its matched starts was submitted
-FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
+_FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
                  "contrast", "meaningful_effect", "allowed_followups")
 
 
@@ -583,7 +579,7 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec
                       ) -> list[Precondition]:
     """What refuses the protocol's comparisons. A comparison the study holds stands as
-    written once a run of one of its matched starts was submitted: its ``FROZEN_FIELDS``,
+    written once a run of one of its matched starts was submitted: its ``_FROZEN_FIELDS``,
     each matched start already run and the follow-up any held start states are not changed
     or removed, and a start is added only as a follow-up, naming in its ``followup`` one
     the comparison allows (COMPARISON_FROZEN). A comparison takes one follow-up start: a second, or
@@ -606,7 +602,7 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
         stated = {s.id: s for s in new.matched_starts} if new is not None else {}
         held = {s.id: s for s in old.matched_starts}
         added = [s for s in stated.values() if s.id not in held]
-        changed = [f for f in FROZEN_FIELDS
+        changed = [f for f in _FROZEN_FIELDS
                    if new is None or getattr(new, f) != getattr(old, f)]
         changed += [f"matched_starts.{s.id}" for s in begun if stated.get(s.id) != s]
         changed += [f"matched_starts.{s.id}.followup" for s in old.matched_starts

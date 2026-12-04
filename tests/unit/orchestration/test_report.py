@@ -718,16 +718,18 @@ def test_the_reports_record_states_the_chemical_state_the_ledger_holds(ws_ctx):
 
 
 def _start(name: str, prot: float, deprot: float, independence="independent_conformer",
-           failed: str = "", deprot_unit: str = "fraction") -> dict:
+           failed: str = "", unrun: str = "", deprot_unit: str = "fraction") -> dict:
     return {"id": name, "independence": independence, "prot": prot, "deprot": deprot,
-            "failed": failed, "units": {"prot": "fraction", "deprot": deprot_unit}}
+            "failed": failed, "unrun": unrun,
+            "units": {"prot": "fraction", "deprot": deprot_unit}}
 
 
 def _compared_study(ws, starts: list[dict], effective_samples: float):
     """A study with no mandate comparing two arms from each of ``starts``: each arm of a
-    start a stage of its own, measured by a script as ``nac_<arm>_<start>`` from
-    ``effective_samples`` uncorrelated samples; the run of a start's ``failed`` arm collected
-    as failed. Returns each start's measuring event."""
+    start a stage of its own, run and collected, and measured by a script as
+    ``nac_<arm>_<start>`` from ``effective_samples`` uncorrelated samples; the run of a
+    start's ``failed`` arm collected as failed, and its ``unrun`` arm never submitted.
+    Returns each start's measuring event."""
     from myrmidon.core.observable import ScriptMeasurements
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
@@ -744,10 +746,12 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
                                for s in starts]}}}))
     measured = {}
     for s in starts:
-        if s["failed"]:
+        for arm in arms:
+            if arm == s["unrun"]:
+                continue
             submitted = ws.ledger.append(ProvenanceEvent(
-                tool="stage_run", knowledge_refs=[f"stage:{s['failed']}_{s['id']}"]))
-            ws.ledger.append(ProvenanceEvent(tool="job_collect", ok=False,
+                tool="stage_run", knowledge_refs=[f"stage:{arm}_{s['id']}"]))
+            ws.ledger.append(ProvenanceEvent(tool="job_collect", ok=arm != s["failed"],
                                              knowledge_refs=[f"collects:{submitted}"]))
         measured[s["id"]] = ws.ledger.append(ProvenanceEvent(
             tool="script_run", result=ScriptMeasurements(
@@ -787,6 +791,8 @@ COMPARED = [
     ([*AGREEING, _start("d", 0.7, 10.0, deprot_unit="percent")], 42.0,
      {"status": "supported"}, [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
      (4, 3, ["d"], [], ["d"])),
+    ([*AGREEING, _start("d", 0.7, 0.1, unrun="deprot")], 42.0, {"status": "supported"},
+     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")], (4, 3, ["d"], [], [])),
     (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], [], [])),
     (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
      [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], [], [])),
