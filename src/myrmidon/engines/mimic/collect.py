@@ -18,6 +18,7 @@ from myrmidon.engines.mimic.diagnostics import (
     force_references,
     incomplete_run_note,
     parse_cpmd_output,
+    parse_population_analysis,
     read_local_errors,
     run_completed,
 )
@@ -176,6 +177,8 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     for name, role in (
         (LATEST_NAME, "restart_index"), ("ENERGIES", "energies"), ("GEOMETRY", "geometry"),
         ("TRAJECTORY", "qm_trajectory"),
+        # the dipole series DIPOLE DYNAMICS writes, and the atomic charges of &PROP CHARGES
+        ("DIPOLE", "dipole"), ("CHOUT", "esp_charges"),
     ):
         path = cwd / name
         if path.exists():
@@ -239,6 +242,12 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
     if dipole:
         bits.append(f"QM dipole over {dipole['dipole_steps']} steps: "
                     f"{dipole['dipole_debye_mean']:.3g} ± {dipole['dipole_debye_sd']:.2g} D")
+    pop_read = parse_population_analysis(text, source=str(path))
+    population = pop_read.value
+    if population:
+        bits.append(f"population analysis of {len(population['atoms'])} atom(s)" + (
+            f", largest atomic spin population {population['max_abs_spin']:.3f} e"
+            if "max_abs_spin" in population else ""))
     if converged is False:
         bits.append("wavefunction NOT converged")
     # A log nothing could be read from is not a log that says the run was fine: a
@@ -274,7 +283,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         error=error,
         # a running log trails the frames written beside it: the halves are compared once
         # the run has ended
-        findings=[*dipole_read.findings(str(dipole_path)),
+        findings=[*dipole_read.findings(str(dipole_path)), *pop_read.findings(str(path)),
                   *(halves_agree(path) if facts.get("finished_normally") else [])],
         final_temperature_k=ionic.get("final_temperature_k"),
         tail_mean_temperature_k=ionic.get("tail_mean_temperature_k"),
@@ -306,6 +315,9 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         md_time_ps=facts.get("md_time_ps"),
         eclassic_drift_ha_per_ps=facts.get("eclassic_drift_ha_per_ps"),
         eclassic_fluctuation_ha=facts.get("eclassic_fluctuation_ha"),
+        total_spin_density=facts.get("total_spin_density"),
+        total_abs_spin_density=facts.get("total_abs_spin_density"),
+        population_analysis=population,
         finished_normally=facts.get("finished_normally", False),
         diagnosis=diagnosis,
         cpmd_error=cpmd_error,
@@ -349,6 +361,10 @@ def _summary_bits(facts: dict) -> list[str]:
             f"{facts['eclassic_fluctuation_ha']:.2g} Ha")
     elif facts.get("ion_temperature_control"):
         bits.append(f"ions under {facts['ion_temperature_control']}: ECLASSIC not conserved")
+    if facts.get("total_spin_density") is not None:
+        bits.append(f"integrated spin density {facts['total_spin_density']} e"
+                    + (f" (absolute {facts['total_abs_spin_density']} e)"
+                       if facts.get("total_abs_spin_density") is not None else ""))
     return bits
 
 
@@ -364,8 +380,9 @@ def _abort_message(path: Path, err_text: str) -> str | None:
 
 
 def _has_steps(facts: dict) -> bool:
-    """Whether the log states any actual iteration or dynamics step count."""
-    return any(
+    """Whether the log states any actual iteration or dynamics step count, or the
+    property calculations of a PROPERTIES run, which has neither."""
+    return bool(facts.get("properties_calculated")) or any(
         facts.get(key) is not None
         for key in ("md_steps_completed", "scf_last_iterations", "scf_iterations")
     )

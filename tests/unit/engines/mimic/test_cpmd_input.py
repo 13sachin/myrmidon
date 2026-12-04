@@ -319,7 +319,9 @@ CHECKED = ("&MIMIC\nPATHS\n1\n/tmp/x\nBOX\n 30 30 30\n&END\n&CPMD\nMIMIC\nMAXSTE
 # (a coupled CPMD input, the restart a call names; the findings it raises). The first row
 # raises none. QM atoms with no vacuum around them segfault in the short-range coupling with
 # nothing that names the cause (tests/fixtures/cpmd/segfault_tight_cell.err); a keyword CPMD
-# does not read is run without, one no owner decides is outside the checks.
+# does not read is run without, one no owner decides is outside the checks. A wavefunction
+# optimisation, by either spelling, and a PROPERTIES run take no MD step: neither is told
+# its MAXSTEP is unset, and the first is held to the SCF iterations a MAXSTEP leaves it.
 @pytest.mark.parametrize("text, restart_from, found", [
     (CHECKED, None, []),
     (TIGHT_CELL_INPUT, None, ["QM_CELL_NO_VACUUM"]),
@@ -335,8 +337,15 @@ CHECKED = ("&MIMIC\nPATHS\n1\n/tmp/x\nBOX\n 30 30 30\n&END\n&CPMD\nMIMIC\nMAXSTE
     (CHECKED.replace("&SYSTEM\n", "&SYSTEM\nSTRESS TENSOR\n 1\n"), None,
      ["CPMD_KEYWORD_OUT_OF_SCOPE"]),
     (CHECKED + "&EXTE\n ANY KEYWORD\n  1\n&END\n", None, ["CPMD_KEYWORD_UNVERIFIED"]),
+    (CHECKED.replace("MAXSTEP\n 5\n", "OPTIMIZE WAVEFUNCTION\n"), None, []),
+    (CHECKED.replace("MAXSTEP\n 5\n", "WAVEFUNCTION OPTIMIZATION\n"), None, []),
+    (CHECKED.replace("MAXSTEP\n", "OPTIMIZE WAVEFUNCTION\nMAXSTEP\n"), None,
+     ["CPMD_SCF_LIMIT_TOO_LOW"]),
+    (CHECKED.replace("MAXSTEP\n 5\n", "PROPERTIES\n"), None, ["CPMD_KEYWORD_OUT_OF_SCOPE"]),
 ], ids=["clean", "no_vacuum", "tight_cell", "no_box", "restart_unused", "restraints",
-        "maxstep_unset", "unknown_keyword", "out_of_scope_keyword", "unverified_section"])
+        "maxstep_unset", "unknown_keyword", "out_of_scope_keyword", "unverified_section",
+        "optimisation_without_maxstep", "optimisation_by_its_alias", "optimisation_scf_limit",
+        "properties_without_maxstep"])
 def test_what_cpmd_does_silently_with_an_input_is_said_before_it_runs(text, restart_from, found):
     from myrmidon.engines.mimic.cpmd_input import cpmd_findings
     from myrmidon.knowledge.catalog import load

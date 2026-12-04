@@ -1,6 +1,7 @@
 from pathlib import Path
 
 import pytest
+from tests.unit.engines.mimic.test_diagnostics import OPEN_SHELL, OPEN_SHELL_READ
 
 from myrmidon.engines.mimic.collect import _collect_mimic_job, diagnose_log
 
@@ -130,12 +131,15 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code
 
 
-# (the MM outputs a completed coupled run left under its prefix, what collection says): the
-# QM half is collected either way, and a run whose MM half wrote nothing is said to have
+# (the files a completed coupled run left beside its log, what collection says, the QM
+# files it records by role): the QM half is collected either way, its dipole series and
+# atomic charges where it wrote them, and a run whose MM half wrote nothing is said to have
 # left its trajectory and energies unrecorded
-@pytest.mark.parametrize("written,said", [([], ["MM_OUTPUTS_NOT_FOUND"]),
-                                          (["mimic.log", "mimic.edr"], [])])
-def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written, said):
+@pytest.mark.parametrize("written,said,qm", [
+    ([], ["MM_OUTPUTS_NOT_FOUND"], {"cpmd.out": "qm_log"}),
+    (["mimic.log", "mimic.edr", "DIPOLE", "CHOUT"], [],
+     {"cpmd.out": "qm_log", "DIPOLE": "dipole", "CHOUT": "esp_charges"})])
+def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written, said, qm):
     from types import SimpleNamespace
 
     from myrmidon.core.observation import JobState
@@ -149,7 +153,8 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written,
                              spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
     obs = _collect_mimic_job(ws_ctx, record, JobState.COMPLETED, 0)
     assert [f.id for f in obs.findings if f.id == "MM_OUTPUTS_NOT_FOUND"] == said
-    assert "qm_log" in {a.role for a in obs.artifacts}
+    assert {Path(a.path).name: a.role for a in obs.artifacts
+            if a.role in ("qm_log", "dipole", "esp_charges")} == qm
 
 
 # (the restarts a run left, what its LATEST says, the one it ended in): restarts written in
@@ -223,6 +228,19 @@ FINISHED = (FIXTURES / "cpmd/mimic_nve_finished.out").read_text()  # a real 1000
 SCF_LINE = " ! SELF-CONSISTENCY NOT REACHED IN 100 STEPS\n"
 STRAY = FINISHED.replace(" *                      AVERAGED QUANTITIES",
                          SCF_LINE + " *                      AVERAGED QUANTITIES", 1)
+# CPMD 4.3's lines for an open-shell run's spin density under its electronic density
+# (wrener_utils.mod.F90), and a PROPERTIES run's banner (proppt_utils.mod.F90) over the
+# population analysis it prints, between the lines every run starts and ends with
+R_SPACE = "    IN R-SPACE =                                    24.0000000000\n"
+OPEN_SHELL_POINT = (FIXTURES / "cpmd_singlepoint/converged.out").read_text().replace(
+    R_SPACE, R_SPACE
+    + " TOTAL INTEGRATED SPIN DENSITY                           1.000000\n"
+    " TOTAL INTEGRATED ABSOLUTE VALUE OF SPIN DENSITY         1.124000\n")
+PROPERTIES = (
+    " PROGRAM CPMD STARTED AT: x\n\n " + 64 * "*" + "\n"
+    " *                    PROPERTY CALCULATIONS                     *\n"
+    " " + 64 * "*" + "\n" + OPEN_SHELL
+    + "       CPU TIME :    0 HOURS  0 MINUTES  1.00 SECONDS\n PROGRAM CPMD ENDED AT: x\n")
 NVE = {"md_steps_completed": 1000, "md_steps_requested": 1000,
        "mean_temperature_k": pytest.approx(41.8833, rel=1e-4)}
 # (cpmd.out, the files beside it, what the log reads as): a run that ended normally with every
@@ -231,7 +249,9 @@ NVE = {"md_steps_completed": 1000, "md_steps_requested": 1000,
 # coupled production); a single point by its wavefunction, a finish at its step cap
 # included; a BO-MD table is dynamics, not a wavefunction optimisation; a log that ended
 # normally holding no step is not a run that worked; a heating run's final and tail-mean
-# ionic temperature are the numbers a following stage's ramp starts from
+# ionic temperature are the numbers a following stage's ramp starts from; an open-shell
+# single point states its integrated spin density; a PROPERTIES run, which has no step, is
+# judged by its property calculations, and its population analysis is read
 READ = [
     (FINISHED, {}, {"ok": True, "log_tail": None, **NVE}),
     (FINISHED, {"dipole": FIXTURES / "cpmd/mimic_production.DIPOLE"},
@@ -256,6 +276,12 @@ READ = [
     (FIXTURES / "cpmd/mimic_heating_berendsen.out", {},
      {"final_temperature_k": pytest.approx(95.5, rel=1e-3),
       "tail_mean_temperature_k": pytest.approx(95.1667, rel=1e-3)}),
+    (OPEN_SHELL_POINT, {},
+     {"ok": True, "wavefunction_converged": True, "total_spin_density": 1.0,
+      "total_abs_spin_density": 1.124, "population_analysis": None}),
+    (PROPERTIES, {},
+     {"ok": True, "error": None, "md_steps_completed": None, "total_spin_density": None,
+      "population_analysis": OPEN_SHELL_READ}),
 ]
 
 

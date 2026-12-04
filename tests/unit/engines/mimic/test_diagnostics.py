@@ -6,6 +6,7 @@ from myrmidon.engines.mimic.diagnostics import (
     force_references,
     parse_cpmd_output,
     parse_cpmd_series,
+    parse_population_analysis,
 )
 
 CPMD = Path(__file__).parents[3] / "fixtures" / "cpmd"
@@ -141,3 +142,56 @@ def test_subsystem_temperatures_are_summarised_over_the_steps_that_state_them(te
 
     got = _subsystem_temperatures("t_qm", temps)
     assert got == pytest.approx(expected, abs=1e-3) and ("t_qm_sd" in got) == (len(temps) > 1)
+
+
+# The population analysis of a projected wavefunction as CPMD 4.3 lays it out
+# (prowfn_utils.mod.F90): a spin-polarized run's MULLIKEN(SPIN) column pair, where one
+# unpaired alpha electron prints as a negative population, and a closed-shell run's table.
+_TITLE = "\n POPULATION ANALYSIS FROM PROJECTED WAVEFUNCTIONS\n\n"
+_BOND_ORDERS = "\n MAYER BOND ORDERS FROM PROJECTED WAVEFUNCTIONS\n"
+OPEN_SHELL = (
+    _TITLE
+    + "       ATOM      MULLIKEN(SPIN)      LOWDIN       VALENCE\n"
+    "   1     O     -0.310   -0.842       -0.250        1.105\n"
+    "   2     H      0.316   -0.158        0.248        0.972\n"
+    " ChkSum(POP_MUL) =   0.32010000E+01\n"
+    "  UNASSIGNED CHARGE     0.006        -0.002\n" + _BOND_ORDERS)
+OPEN_SHELL_READ = {
+    "spin_polarized": True,
+    "atoms": [{"index": 1, "element": "O", "mulliken_charge": -0.310, "spin": 0.842,
+               "lowdin_charge": -0.250, "valence": 1.105},
+              {"index": 2, "element": "H", "mulliken_charge": 0.316, "spin": 0.158,
+               "lowdin_charge": 0.248, "valence": 0.972}],
+    "unassigned_mulliken": 0.006, "unassigned_lowdin": -0.002,
+    "spin_sum": pytest.approx(1.0), "max_abs_spin": 0.842}
+_CLOSED_HEADER = "       ATOM          MULLIKEN        LOWDIN       VALENCE\n"
+_OXYGEN = "   1     O             -0.632        -0.500         2.011\n"
+_HYDROGEN = "   2     H              0.316         0.250         0.972\n"
+_OVERFLOWN = "   3     H         **********         0.250         0.972"
+_CLOSED_ATOMS = [{"index": 1, "element": "O", "mulliken_charge": -0.632,
+                  "lowdin_charge": -0.500, "valence": 2.011},
+                 {"index": 2, "element": "H", "mulliken_charge": 0.316,
+                  "lowdin_charge": 0.250, "valence": 0.972}]
+# (a log, what its last population analysis reads as, the rows it leaves unread): a
+# spin population is read as N_alpha - N_beta; a row that is no atom is kept as unread
+# beside the atoms that are; a log with no table reads as none, with nothing unread
+POPULATIONS = [
+    (OPEN_SHELL, OPEN_SHELL_READ, []),
+    (_TITLE + _CLOSED_HEADER + _OXYGEN + _HYDROGEN + " ChkSum(POP_MUL) =   0.46810000E+01\n"
+     "  UNASSIGNED CHARGE     0.000         0.000\n" + _BOND_ORDERS,
+     {"spin_polarized": False, "atoms": _CLOSED_ATOMS, "unassigned_mulliken": 0.0,
+      "unassigned_lowdin": 0.0}, []),
+    (_TITLE + _CLOSED_HEADER + _OXYGEN + _HYDROGEN + _OVERFLOWN + "\n",
+     {"spin_polarized": False, "atoms": _CLOSED_ATOMS, "unassigned_mulliken": None,
+      "unassigned_lowdin": None}, [_OVERFLOWN]),
+    (" TOTAL INTEGRATED ELECTRONIC DENSITY\n", None, []),
+]
+
+
+@pytest.mark.parametrize("log,read,unread", POPULATIONS,
+                         ids=["open_shell", "closed_shell", "malformed_row", "no_table"])
+def test_a_population_analysis_reads_as_atomic_charges_and_spin_populations(log, read, unread):
+    reading = parse_population_analysis(log, source="cpmd.out")
+    assert reading.value == read
+    assert [(u.first_row, u.file) for u in reading.unread] == [(row, "cpmd.out")
+                                                               for row in unread]

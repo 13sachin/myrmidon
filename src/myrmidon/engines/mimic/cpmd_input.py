@@ -327,7 +327,12 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
     geom = geometry.value or {}
     vacuum, cell = geom.get("min_vacuum_bohr"), "x".join(str(v) for v in geom.get("cell_bohr", []))
     maxstep = (value_line(sections, "CPMD", "MAXSTEP") or "").strip()
-    optimising = has_keyword(sections, "CPMD", "WAVEFUNCTION OPTIMIZATION")
+    # a keyword by its identity, however the input spells it: OPTIMIZE WAVEFUNCTION and
+    # WAVEFUNCTION OPTIMIZATION are one, as PROPERTIES and PROPERTY are
+    identities = {catalog.identity(f"&CPMD/{block.keyword}")
+                  for block in section_blocks(sections, "CPMD", catalog) if block.keyword}
+    optimising = "CPMD/OPTIMIZE WAVEFUNCTION" in identities
+    properties = "CPMD/PROPERTIES" in identities
     out: list[Finding] = geometry.findings(source)
     if "MIMIC" in sections and value_line(sections, "MIMIC", "BOX") is None:
         out.append(MIMIC_BOX_MISSING.finding(
@@ -359,7 +364,7 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             "restraint force is first applied, in builds without PLUMED hooks (a candidate: "
             "not yet seen again on a run here)",
             suggestion="displaced single points at the chosen distances"))
-    if not maxstep and not optimising:
+    if not maxstep and not optimising and not properties:
         out.append(MAXSTEP_UNSET.finding(
             "&CPMD has no MAXSTEP, and the run is dynamics",
             assumption="CPMD's compiled default number of MD steps",

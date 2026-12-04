@@ -33,6 +33,8 @@ RUN_FACTS = {
     "t_mm_last": ("last MM-subsystem temperature", "K"),
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
+    "total_spin_density": ("integrated spin density", "e"),
+    "total_abs_spin_density": ("integrated absolute spin density", "e"),
     "finished_normally": ("finished normally", ""),
 }
 #: what says a coupled run of each stage kind did what it asks: an NVE run's conserved-energy
@@ -55,13 +57,16 @@ DIPOLE_FACTS = {
 def run_completed(facts: dict) -> bool:
     """Whether the log's own evidence says the run did what it was asked: it ended
     normally and, for dynamics, reached the step count its input set (``md_steps_requested``
-    from the MAXIMUM NUMBER OF STEPS echo), or, for a wavefunction optimisation, converged.
+    from the MAXIMUM NUMBER OF STEPS echo), or, for a wavefunction optimisation, converged,
+    or, for a PROPERTIES run, which has neither table, reached its property calculations.
     A log that ended without a step count to compare is not known to have completed."""
     if not facts.get("finished_normally"):
         return False
     converged = facts.get("wavefunction_converged")
     if converged is not None:
         return converged is True
+    if facts.get("properties_calculated") is True:
+        return True
     done = facts.get("md_steps_completed")
     requested = facts.get("md_steps_requested")
     if requested is not None:
@@ -155,6 +160,94 @@ def parse_wavefunction_optimisation(text: str) -> dict:
     if "gemax_criterion" in facts:
         facts["wavefunction_converged"] = facts["gemax_last"] <= facts["gemax_criterion"]
     return facts
+
+
+#: an open-shell (LSD) run's integrated spin density, N_alpha - N_beta, and the integral of
+#: its absolute value, in e, as CPMD 4.3 prints them with the energies
+#: (wrener_utils.mod.F90)
+_SPIN_DENSITY_RES = {
+    "total_spin_density": re.compile(rf"TOTAL INTEGRATED SPIN DENSITY\s+({_PLAIN})"),
+    "total_abs_spin_density": re.compile(
+        rf"TOTAL INTEGRATED ABSOLUTE VALUE OF SPIN DENSITY\s+({_PLAIN})"),
+}
+#: the banner a PROPERTIES run prints before the properties it calculates
+#: (proppt_utils.mod.F90)
+_PROPERTIES_RE = re.compile(r"^\s*\*\s+PROPERTY CALCULATIONS\s+\*\s*$", re.MULTILINE)
+_POPULATION_TITLE = "POPULATION ANALYSIS FROM PROJECTED WAVEFUNCTIONS"
+
+
+def parse_population_analysis(text: str, *, source: str | None = None
+                              ) -> Reading[dict | None]:
+    """The atomic charges and spin populations of the last POPULATION ANALYSIS FROM
+    PROJECTED WAVEFUNCTIONS table of a CPMD 4.3 log (&PROP PROJECT WAVEFUNCTION with
+    POPULATION ANALYSIS; prowfn_utils.mod.F90, dist_prowfn_utils.mod.F90), which no
+    external library reads: ``spin_polarized``, each atom of ``atoms`` with its 1-based
+    ``index``, ``element``, ``mulliken_charge``, ``lowdin_charge`` and ``valence``, and the
+    ``unassigned_mulliken`` and ``unassigned_lowdin`` charge of the UNASSIGNED CHARGE line
+    under the table's checksum; None for a log with no such table.
+
+    A spin-polarized (LSD) table carries the Mulliken charge and spin population under
+    MULLIKEN(SPIN). CPMD accumulates that population with the electron's sign
+    (``qa(iat,6)=qa(iat,6)-scr(i)`` in prowfn_utils.mod.F90), so one unpaired alpha
+    electron prints as -1.000 where TOTAL INTEGRATED SPIN DENSITY prints +1.000000. Each
+    atom's ``spin`` is the printed value negated, N_alpha - N_beta, with ``spin_sum`` and
+    ``max_abs_spin`` over the atoms read. A row of the table that does not read as an atom
+    is retained as unread evidence, as is a table under any other column header."""
+    reading: Reading[dict | None] = Reading(None)
+    _, title, table = text.rpartition(_POPULATION_TITLE)
+    if not title:
+        return reading
+    lines = iter(table.splitlines()[1:])
+    header = next((line for line in lines if line.strip()), "")
+    columns = header.split()
+    if columns[:1] != ["ATOM"] or columns[1:2] not in (["MULLIKEN"], ["MULLIKEN(SPIN)"]):
+        reading.skip("population analysis", header,
+                     "expected an ATOM MULLIKEN or ATOM MULLIKEN(SPIN) column header",
+                     file=source)
+        return reading
+    polarized = columns[1] == "MULLIKEN(SPIN)"
+    width = 6 if polarized else 5
+    atoms: list[dict] = []
+    unassigned: list[float | None] = [None, None]
+    for line in lines:
+        words = line.split()
+        if not words or "MAYER BOND ORDERS" in line:
+            break
+        if words[0] == "ChkSum(POP_MUL)":
+            words = next(lines, "").split()
+            if words[:2] == ["UNASSIGNED", "CHARGE"]:
+                try:
+                    unassigned = _finite(words[2:], 2)
+                except ValueError:
+                    reading.skip("population analysis", " ".join(words),
+                                 "expected two finite unassigned charges", file=source)
+            break
+        try:
+            index, numbers = int(words[0]), _finite(words[2:], width - 2)
+        except ValueError:
+            reading.skip("population analysis", line,
+                         f"expected an atom index, an element and {width - 2} finite numbers",
+                         file=source)
+            continue
+        atom = {"index": index, "element": words[1], "mulliken_charge": numbers[0],
+                "lowdin_charge": numbers[-2], "valence": numbers[-1]}
+        if polarized:
+            atom["spin"] = -numbers[1] or 0.0  # a printed 0.000 is no negative zero
+        atoms.append(atom)
+    reading.value = {"spin_polarized": polarized, "atoms": atoms,
+                     "unassigned_mulliken": unassigned[0], "unassigned_lowdin": unassigned[1]}
+    if polarized and atoms:
+        reading.value["spin_sum"] = sum(a["spin"] for a in atoms)
+        reading.value["max_abs_spin"] = max(abs(a["spin"]) for a in atoms)
+    return reading
+
+
+def _finite(words: list[str], count: int) -> list[float]:
+    """``count`` finite numbers of as many words; ValueError for anything else."""
+    numbers = [float(word) for word in words]
+    if len(numbers) != count or not all(map(math.isfinite, numbers)):
+        raise ValueError(f"expected {count} finite numbers")
+    return numbers
 
 
 def seconds_per_step(text: str) -> Reading[float | None]:
@@ -478,6 +571,12 @@ def parse_cpmd_output(text: str) -> dict:
         facts["t_mm_last"] = float(t_mm[-1])
     facts.update(parse_wavefunction_optimisation(text))
     facts.update(nve_drift(text))
+    for key, pattern in _SPIN_DENSITY_RES.items():
+        stated = pattern.findall(text)
+        if stated:
+            facts[key] = float(stated[-1])
+    if _PROPERTIES_RE.search(text):
+        facts["properties_calculated"] = True
     facts["finished_normally"] = bool(
         re.search(r"PROGRAM CPMD ENDED|JOB DONE|CPU TIME", text)
     )
@@ -502,9 +601,9 @@ def is_cpmd_text(text: str) -> bool:
 
 def cpmd_facts(text: str) -> dict:
     """What a coupled run's CPMD log states, by RUN_FACTS key: how the ionic temperature
-    was controlled, how far the dynamics got, the temperature it ran at, and — only for a
-    run whose header says the ions were not thermostatted — the drift of the conserved
-    energy."""
+    was controlled, how far the dynamics got, the temperature it ran at, an open-shell
+    run's integrated spin density, and — only for a run whose header says the ions were not
+    thermostatted — the drift of the conserved energy."""
     parsed = parse_cpmd_output(text)
     series = parse_cpmd_series(text)
     facts: dict = {}
@@ -512,7 +611,8 @@ def cpmd_facts(text: str) -> dict:
         facts["ion_temperature_control"] = (parsed.get("ion_temperature_control")
                                             or "none (energy conserved)")
     for key in ("md_steps_completed", "md_time_ps", "eclassic_drift_ha_per_ps",
-                "eclassic_fluctuation_ha", *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
+                "eclassic_fluctuation_ha", "total_spin_density", "total_abs_spin_density",
+                *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
                                              for stat in ("mean", "sd", "tail_mean", "last"))):
         if parsed.get(key) is not None:
             facts[key] = parsed[key]
