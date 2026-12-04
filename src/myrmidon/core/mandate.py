@@ -344,6 +344,8 @@ def lock_findings(spec: SimulationSpec, locks: list[LockRule]) -> list[str]:
                 if on == "*" and value is None:
                     continue  # every stage's lock binds the stages that have the field
                 if not holds(value, constraint):
+                    if isinstance(value, list | dict):
+                        value = json.dumps(simulation._canonical(value), sort_keys=True)
                     out.append(f"\"{rule.said}\" locks {path} to "
                                f"{constraint_words(constraint, field)}, and stage "
                                f"{stage.name} has {value}: make them agree")

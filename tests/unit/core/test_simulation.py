@@ -225,6 +225,11 @@ LIST_LOCKS = [
      True),
     ([{"target": "protein", "atoms": "heavy"}], ["protein"], True),
     ([{"target": "protein", "atoms": None}], [{"target": "protein"}], True),
+    ([{"target": "protein", "atoms": "heavy", "k_kj_mol_nm2": 1000.0}],
+     [{"atoms": "heavy", "k_kj_mol_nm2": 1000, "target": "protein"}], True),
+    ([1000.0], [1000], True),
+    ([{"target": "protein", "atoms": "heavy", "k_kj_mol_nm2": 1000.0}],
+     [{"target": "protein", "atoms": "heavy", "k_kj_mol_nm2": 500}], False),
 ]
 
 

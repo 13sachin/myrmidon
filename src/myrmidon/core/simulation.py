@@ -643,12 +643,14 @@ def holds(value, constraint) -> bool:
 
 
 def _canonical(item):
-    """An item with every mapping's keys in order and its unset values left out, so two
-    spellings of one thing compare equal."""
+    """An item with every mapping's keys in order, its unset values left out and a whole
+    number as an integer, so two spellings of one thing compare equal."""
     if isinstance(item, dict):
         return {k: _canonical(v) for k, v in sorted(item.items()) if v is not None}
     if isinstance(item, list):
         return [_canonical(v) for v in item]
+    if isinstance(item, float) and item.is_integer():
+        return int(item)
     return item
 
 
@@ -661,8 +663,8 @@ def _item(item, among: list | None = None) -> str:
     if among is not None and any(isinstance(v, dict) and "target" in v for v in among):
         found = next((v for v in among if isinstance(v, dict) and v.get("target") == item),
                      None)
-        return _item(found) if found is not None else str(item)
-    return str(item)
+        return _item(found) if found is not None else str(_canonical(item))
+    return str(_canonical(item))
 
 
 def locks_on(spec: SimulationSpec | None, rules: list, stage: str | None
