@@ -48,7 +48,8 @@ the focal site and the question; most pockets have several, in one region.
    curated structure, differing only in the stated state.
 2. Coupled conditioning per arm: quench, the energy-conservation check, heating, then
    equilibration with the QM atoms on their own thermostat. Production starts only on
-   evidence the QM subsystem is thermalised (`stage_inspect`: `qm_temperature`, findings).
+   evidence the QM subsystem is thermalised (`stage_inspect`: `qm_temperature`, findings);
+   where it is not, extend the equilibration first.
 3. Production, writing what the declared observables read, at the interval their fastest
    coordinate needs.
 
@@ -60,11 +61,9 @@ the focal site and the question; most pockets have several, in one region.
   shorten the coupled stages, production last, until it is.
 - A coupled price marked unmeasured is a guess. Once approved, walk to the first coupled
   stage only (`stage_run` with `through=<the quench>`): collecting it measures the step.
-  Then give the coupled equilibration and both productions the lengths the ceiling now
+  Then give the coupled equilibration and every production the lengths the ceiling now
   holds (`protocol_write`, an unlocked length under the standing approval) and walk on to
   the coupled equilibration, never past it in the same call.
-- Production is submitted only after `stage_inspect` shows the QM subsystem at its target
-  temperature; where it is not, extend the equilibration first.
 
 ## The comparison, before production
 
