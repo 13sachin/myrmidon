@@ -58,6 +58,13 @@ the focal site and the question; most pockets have several, in one region.
   optional follow-up is priced from what is left.
 - Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
+- A coupled price marked unmeasured is a guess. Once approved, walk to the first coupled
+  stage only (`stage_run` with `through=<the quench>`): collecting it measures the step.
+  Then give the coupled equilibration and both productions the lengths the ceiling now
+  holds (`protocol_write`, an unlocked length under the standing approval) and walk on to
+  the coupled equilibration, never past it in the same call.
+- Production is submitted only after `stage_inspect` shows the QM subsystem at its target
+  temperature; where it is not, extend the equilibration first.
 
 ## The comparison, before production
 
@@ -135,6 +142,7 @@ frames and sources, so it carries its evidence file.
 
 ## Report
 
+- `study_report` comes after the figures are saved: an assay with no figure is unfinished.
 - `study_report` `claims`: each with its `comparison`, `kind` (the designed contrast is
   `primary`; anything noticed along the way `exploratory`), `scope`,
   `competing_explanation` and `next_test`.
