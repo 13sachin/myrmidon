@@ -36,6 +36,7 @@ from myrmidon.analysis.viz.session import (
     open_viz,
     run_viz_command,
 )
+from myrmidon.core.mandate import approvals
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 
@@ -63,15 +64,20 @@ class MeasureParams(MeasurementSpec):
 
 @tool(
     execute_measurement,
-    report_params=('deliverable', 'property', 'stage', 'selection', 'pairs', 'topology'),
-    description="Measure any observable: deliverable=<name> as the protocol states it, or "
-    "stage=<name> property=<name> on that stage's latest run, its subsystems named as a "
-    "deliverable's (target, ...), or over files you name. Harness-computed statistics, kept on "
+    report_params=('deliverable', 'deliverables', 'property', 'stage', 'selection', 'pairs',
+                   'topology'),
+    description="Measure any observable: deliverable=<name> as the protocol states it "
+    "(deliverables=['*']: every one owed, in one call), or stage=<name> property=<name> on "
+    "that stage's latest run, or over files you name. Harness-computed statistics, kept on "
     "the ledger with the file read: the report states them.",
     tags={"analysis"},
 )
 def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
-    return execute_measurement(ctx, params)
+    # the approvals a batch's earlier results count under: the study's, read here
+    signed = approvals(ctx.workspace)
+    return execute_measurement(
+        ctx, params, approved_digests={a.digest for a in signed},
+        approved_since=min((a.timestamp for a in signed if a.timestamp), default=None))
 
 
 class SnapshotSelectParams(SnapshotSelectRequest):

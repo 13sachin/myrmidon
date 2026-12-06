@@ -1,5 +1,6 @@
 import json
 import shutil
+from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,6 +13,7 @@ from myrmidon.analysis.measure import (
     execute_measurement,
     resolve_measurement,
 )
+from myrmidon.core.simulation import read_protocol
 
 
 def _energy(ctx, rel, times, value):
@@ -333,3 +335,187 @@ def test_a_run_input_is_measured_in_the_system_it_was_compiled_on(ws_ctx, held, 
     assert (params._refusal.code if params._refusal else None,
             (params._selections["ligand"]["manifest"], params.selection)) == (
         refused, resolved[resolved_in])
+
+
+#: the quantities each collected run's energy file states, by the property that reads them
+STATED = {"density": "Density", "temperature": "Temperature", "volume": "Volume"}
+#: the six deliverables a batch measures, in the protocol's order: three over each stage
+SIX = [f"{stage} {name}" for stage in ("warm", "hold") for name in STATED]
+
+
+def _collected(ctx, stage, n=0, stated=STATED):
+    """One more collected run of ``stage``, its energy file stating ``stated``."""
+    from myrmidon.engines.synthetic import SYNTHETIC
+
+    rel = f"{stage}/{n}/{stage}.edr"
+    path = ctx.workspace.root / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.with_name(path.name + ".myrmidon.json").write_text(json.dumps(
+        {**SYNTHETIC, "time_ps": [0.0, 1.0, 2.0],
+         "terms": {term: [1.0 + n, 2.0 + n, 3.0 + n] for term in stated.values()}}))
+    planted_segments(ctx, stage, [{"energy": (rel, f"energy of {stage}, run {n}")}])
+
+
+def _two_stages(ctx, approve=False, hold=STATED, **restated):
+    """A study of three stages, two of them run and collected, whose protocol states three
+    properties over each of those, one over the stage not run, and one a script measures;
+    ``restated`` deliverables as given; the mandate approved before the runs with
+    ``approve``."""
+    from tests.conftest import sign, write_study
+
+    (ctx.workspace.stage("input") / "conf.gro").write_text("a box of water\n")
+    observables = {**{f"{stage} {name}": {"property": name, "over": stage}
+                      for stage in ("warm", "hold") for name in STATED},
+                   "shape": {"tool": "script_run", "over": "hold"},
+                   "late density": {"property": "density", "over": "later"}, **restated}
+    assert write_study(ctx, {
+        "question": "Is the box at its density", "ceiling_core_h": 10.0,
+        "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": name, "kind": "molecular_dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "duration_ps": 100}
+                   for name in ("warm", "hold", "later")],
+        "observables": observables}).ok
+    if approve:
+        sign(ctx)
+    _collected(ctx, "warm")
+    _collected(ctx, "hold", stated=hold)
+
+
+def _measuring(ctx):
+    """The study's measuring calls, oldest first."""
+    return [ev for ev in ctx.workspace.ledger.events() if ev.tool == "observable_measure"]
+
+
+def _named(rows):
+    return [row["deliverable"] for row in rows]
+
+
+def test_a_batch_records_each_deliverable_as_a_measurement_of_its_own(ws_ctx):
+    """Six deliverables over two stages: six measuring events, each with its own resolved
+    parameters, inputs and typed measurement, and one summary that measures nothing."""
+    _two_stages(ws_ctx)
+    obs = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]),
+                              approved_digests=set())
+    *children, summary = _measuring(ws_ctx)
+    assert (obs.ok, _named(obs.measured), _named(obs.scripted), _named(obs.uncollected)) == (
+        True, SIX, ["shape"], ["late density"])
+    assert [(ev.event_id, ev.params["deliverable"], ev.measured["deliverable"],
+             ev.result.observable.over, [i.path for i in ev.inputs],
+             bool(ev.result.quantities)) for ev in children] == [
+        (row["event"], name, name, row["stage"], [f"{row['stage']}/0/{row['stage']}.edr"], True)
+        for name, row in zip(SIX, obs.measured, strict=True)]
+    assert (summary.event_id, summary.params["deliverables"], summary.measured,
+            summary.result) == (obs.provenance_id, ["*"], {}, None)
+    assert not {"approved_digests", "approved_since"} & {
+        key for ev in (*children, summary) for key in ev.params}
+
+
+def _nothing(ctx):
+    pass
+
+
+def _warm_ran_again(ctx):
+    _collected(ctx, "warm", n=1)
+
+
+def _warm_density_restated(ctx):
+    from tests.conftest import write_study
+
+    spec = read_protocol(ctx.workspace)
+    assert write_study(ctx, {"observables": {
+        **{name: d.model_dump(mode="json", exclude_defaults=True)
+           for name, d in spec.observables.items()},
+        "warm density": {"property": "density", "over": "warm",
+                         "window": {"from_ps": 1.0}}}}).ok
+
+
+FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
+# (whether the mandate is approved, what happens after the first batch, the approval scope
+# the second is given, what the second measures again): a current result is kept; with no
+# scope none is known to count; a result of an earlier run of its stage, or of an earlier
+# definition under the same name, is stale; one made under a mandate counts only under an
+# approved revision, one made under none only from the first approval on
+AGAIN = [
+    (False, _nothing, {"approved_digests": set()}, []),
+    (False, _nothing, {}, SIX),
+    (False, _warm_ran_again, {"approved_digests": set()}, SIX[:3]),
+    (False, _warm_density_restated, {"approved_digests": set()}, ["warm density"]),
+    (True, _nothing, {"approved_digests": {"0" * 64}}, SIX),
+    (False, _nothing, {"approved_digests": set(), "approved_since": FAR_FUTURE}, SIX),
+]
+
+
+@pytest.mark.parametrize("approve,then,scope,again", AGAIN)
+def test_a_batch_measures_again_what_holds_no_current_result(ws_ctx, approve, then, scope,
+                                                             again):
+    _two_stages(ws_ctx, approve=approve)
+    first = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]))
+    then(ws_ctx)
+    before = len(_measuring(ws_ctx))
+    obs = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]), **scope)
+    kept = {row["deliverable"]: row["event"] for row in first.measured
+            if row["deliverable"] not in again}
+    assert (_named(obs.measured), {row["deliverable"]: row["event"] for row in obs.current},
+            len(_measuring(ws_ctx)) - before) == (again, kept, len(again) + 1)
+
+
+def test_a_batch_with_a_failed_measurement_keeps_the_others_and_retries_it_alone(ws_ctx):
+    _two_stages(ws_ctx, hold={k: v for k, v in STATED.items() if k != "volume"})
+    first = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]),
+                                approved_digests=set())
+    recorded = {ev.event_id: ev for ev in _measuring(ws_ctx)}
+    assert (first.ok, first.error.code, _named(first.measured),
+            [(row["deliverable"], row["code"], recorded[row["event"]].ok)
+             for row in first.failed]) == (
+        False, "MEASURE_BATCH_INCOMPLETE", SIX[:5],
+        [("hold volume", recorded[first.failed[0]["event"]].error.code, False)])
+    again = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]),
+                                approved_digests=set())
+    assert (_named(again.current), _named(again.measured), _named(again.failed),
+            len(_measuring(ws_ctx)) - len(recorded)) == (SIX[:5], [], ["hold volume"], 2)
+
+
+# (the call, why it is refused): a batch beside a single deliverable, beside a call's own
+# property, files, or a wildcard beside names; a name the protocol does not state; a
+# selection none of which is a property over a collected run
+NO_BATCH = [
+    ({"deliverables": ["warm density"], "deliverable": "warm density"}, "MEASURE_BATCH_MIXED"),
+    ({"deliverables": ["*"], "stage": "warm", "property": "density"}, "MEASURE_BATCH_MIXED"),
+    ({"deliverables": ["warm density"], "energy_file": "warm/0/warm.edr"},
+     "MEASURE_BATCH_MIXED"),
+    ({"deliverables": ["*", "warm density"]}, "MEASURE_BATCH_MIXED"),
+    ({"deliverables": ["warm density", "cold density"]}, "MEASURE_DELIVERABLE_UNKNOWN"),
+    ({"deliverables": ["shape", "late density"]}, "MEASURE_BATCH_EMPTY"),
+]
+
+
+@pytest.mark.parametrize("call,code", NO_BATCH)
+def test_a_batch_that_cannot_be_made_measures_nothing(ws_ctx, call, code):
+    _two_stages(ws_ctx)
+    obs = execute_measurement(ws_ctx, MeasurementSpec.model_validate(call))
+    assert (obs.ok, obs.error.code, [ev.event_id for ev in _measuring(ws_ctx)]) == (
+        False, code, [obs.provenance_id])
+
+
+def test_the_tool_hands_a_batch_the_studys_approvals(ws_ctx):
+    """Results recorded under the approved mandate, which a call stating no approvals
+    measures again, are current to the tool's call; each is the event the report reads."""
+    from myrmidon.core.mandate import approvals
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration.position import deliverable_measurement
+
+    _two_stages(ws_ctx, approve=True)
+    first = execute_measurement(ws_ctx, MeasurementSpec(deliverables=["*"]))
+    obs = REGISTRY.call("observable_measure", ws_ctx, {"deliverables": ["*"]})
+    signed = approvals(ws_ctx.workspace)
+    events = list(ws_ctx.workspace.ledger.events())
+    observables = read_protocol(ws_ctx.workspace).observables
+    reported = [deliverable_measurement(name, observables[name], events,
+                                        {a.digest for a in signed}, signed[0].timestamp)
+                for name in SIX]
+    assert (_named(obs.measured), [row["event"] for row in obs.current],
+            [ev.event_id for ev in reported], {ev.mandate for ev in reported},
+            "approved_digests" in events[-1].params) == (
+        [], [row["event"] for row in first.measured],
+        [row["event"] for row in first.measured], {signed[0].digest}, False)

@@ -6,7 +6,9 @@ engine's reader that states the property, its quantities built from the declarat
 
 from __future__ import annotations
 
+from collections.abc import Collection
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
@@ -63,6 +65,11 @@ class MeasurementSpec(BaseModel):
         default=None, description="a deliverable the protocol names: measured as approved — "
         "its subsystems, superposition and statistics from the protocol, over the files its "
         "stage's run wrote, found in the ledger")
+    deliverables: list[str] = Field(
+        default_factory=list, description="several deliverables in one call, each measured "
+        "and recorded as deliverable=<name> is: their names, or ['*'] for every one the "
+        "protocol states as a property over a stage whose run is collected and that holds "
+        "no current result; nothing else is set beside it")
     stage: str = Field(default="", description="the stage whose run is measured (with property); "
                        "a deliverable's is its own")
     property: str = Field(default="", description="what to measure: " + schema_words())
@@ -173,7 +180,8 @@ def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> Measuremen
     stage's run wrote."""
     named = property_named(params.property)
     out = params.model_copy(update={"property": named}) if named != params.property else params
-    if out.deliverable or out.property in offered():
+    # a batch names measurements, each resolved as its own call
+    if not out.deliverables and (out.deliverable or out.property in offered()):
         out = _resolved(ctx, out)
     out = out.model_copy() if out is params else out
     out._sized = True
@@ -617,9 +625,15 @@ _FAILED = {
     "structure": ("structure", "tpr"), "trajectory": "trajectory",
     "reference_structure": "structure", "reference": "trajectory", "energy_file": "energy",
     "topology": "topology", "log_file": "qm_log"}))
-def execute_measurement(ctx: ToolContext, params: MeasurementSpec) -> Observation:
+def execute_measurement(ctx: ToolContext, params: MeasurementSpec, *,
+                        approved_digests: Collection[str] | None = None,
+                        approved_since: datetime | None = None) -> Observation:
     """The measurement a resolved call states: its quantities on the files it was bound
-    to, every file read an input; the refusal its resolution set, when it set one."""
+    to, every file read an input; the refusal its resolution set, when it set one. A call
+    naming ``deliverables`` is each of them measured as a call of its own
+    (:func:`_measure_batch`); the approval scope is read only there."""
+    if params.deliverables:
+        return _measure_batch(ctx, params, approved_digests, approved_since)
     if params._refusal:
         why = params._refusal
         return failed(why.code, why.message, why.hint, findings=params._said)
@@ -668,6 +682,85 @@ def execute_measurement(ctx: ToolContext, params: MeasurementSpec) -> Observatio
         obs.summary = (f"{params.deliverable}: " + "; ".join(q.words() for q in quantities)
                        + ". " + obs.summary)
     return obs
+
+
+def _measure_batch(ctx: ToolContext, params: MeasurementSpec,
+                   approved_digests: Collection[str] | None,
+                   approved_since: datetime | None) -> Observation:
+    """Each deliverable named (``["*"]``: every one the protocol states) measured as a
+    recorded call of its own, in the protocol's order: those stated as a property over a
+    stage whose latest run is collected and that hold no current result. A result is current
+    when a successful call named the deliverable, measured its definition as the protocol
+    states it now, over its stage's latest collected run, and counts under the approval scope
+    given: made under a mandate, under one of ``approved_digests``; under none, from
+    ``approved_since`` on. With no scope (``approved_digests`` None) none is known to
+    count, and every eligible deliverable is measured again. What it returns lists each
+    deliverable once and carries no measurement: the numbers are the calls' own."""
+    spec = read_protocol(ctx.workspace)
+    declared = spec.observables if spec else {}
+    beside = sorted(set(params.model_dump(exclude_defaults=True)) - {"deliverables"})
+    if beside or ("*" in params.deliverables and len(params.deliverables) > 1):
+        return failed("MEASURE_BATCH_MIXED", "deliverables is stated alone, as names or as "
+                      "['*']: " + (f"the call also sets {', '.join(beside)}" if beside
+                                   else "'*' stands beside names"),
+                      "set deliverables alone; a property, a stage or files are a call of "
+                      "their own")
+    unknown = [n for n in params.deliverables if n != "*" and n not in declared]
+    if unknown:
+        return failed("MEASURE_DELIVERABLE_UNKNOWN", "the protocol names no deliverable "
+                      + ", ".join(map(repr, unknown))
+                      + (f"; it names: {', '.join(declared)}" if declared else ""),
+                      "set deliverables to names the protocol states, or to ['*']")
+    wanted = set(declared if params.deliverables == ["*"] else params.deliverables)
+    events = [ev for ev in ctx.workspace.ledger.events()
+              if ev.tool == "observable_measure" and ev.ok and ev.kind == "call"
+              and ev.measured.get("deliverable") in wanted
+              and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
+              and approved_digests is not None
+              and (ev.mandate in approved_digests if ev.mandate
+                   else approved_since is None or ev.timestamp >= approved_since)]
+    listed: dict[str, list[dict]] = {key: [] for key in (
+        "measured", "current", "failed", "scripted", "uncollected")}
+    for name, observable in declared.items():  # the protocol's order
+        if name not in wanted:
+            continue
+        if not observable.property:
+            listed["scripted"].append({"deliverable": name, "tool": observable.tool})
+            continue
+        try:
+            run = StageRun.of(ctx.workspace, observable.over).run_id
+        except StageRunError:
+            listed["uncollected"].append({"deliverable": name, "stage": observable.over})
+            continue
+        own = {"deliverable": name, "stage": observable.over, "run": run}
+        held = next((ev for ev in reversed(events) if ev.measured.get("deliverable") == name
+                     and ev.measured.get("observable_digest") == observable.digest()
+                     and ev.measured.get("stage") == observable.over
+                     and (ev.measured.get("context") or {}).get("run_id") == run), None)
+        if held is not None:
+            listed["current"].append({**own, "event": held.event_id})
+            continue
+        # a call of its own: resolved, measured and recorded as deliverable=<name> is
+        obs = execute_measurement(ctx, MeasurementSpec(deliverable=name))
+        own["event"] = obs.provenance_id
+        listed["measured" if obs.ok else "failed"].append(
+            own if obs.ok else {**own, "code": obs.error.code if obs.error else ""})
+    counts = ", ".join(f"{len(rows)} {key}" for key, rows in listed.items() if rows)
+    out = Observation(ok=True, summary=f"deliverables: {counts}", **listed)
+    if listed["failed"]:
+        out.ok = False
+        out.error = ToolError(
+            code="MEASURE_BATCH_INCOMPLETE", message=f"deliverables: {counts}",
+            hint="each failed measurement states its own reason on its event; the same call "
+            "again measures those and keeps the current ones")
+    elif not (listed["measured"] or listed["current"]):
+        out.ok = False
+        out.error = ToolError(
+            code="MEASURE_BATCH_EMPTY", message="none of the deliverables named is stated "
+            f"as a property over a stage whose run is collected ({counts or 'none stated'})",
+            hint="collect the stage's run with job_status first; a deliverable stated as a "
+            "call of its own is made as that call")
+    return out
 
 
 def measurement_context(ctx: ToolContext, params: MeasurementSpec,
