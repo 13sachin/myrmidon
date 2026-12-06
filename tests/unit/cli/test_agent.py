@@ -144,11 +144,11 @@ def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path
                                                    args, replies, status, code):
     import json
 
-    from tests.conftest import sign, structure_mandate
+    from tests.unit.server.agent.test_assay import _drafted
     from tests.unit.server.agent.test_loop import FakeMessage
 
-    structure_mandate(ws_ctx)
-    held = [sign(ws_ctx)] if approved else []
+    _drafted(ws_ctx, monkeypatch, approved)
+    held = [True] if approved else []
     out = _scripted_run(
         monkeypatch, tmp_path, ["--study", str(ws_ctx.workspace.root), *args],
         *[r if callable(r) else FakeMessage(content=r) for r in replies],

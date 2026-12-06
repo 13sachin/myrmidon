@@ -1,14 +1,33 @@
 """Every request to the model is in the transcript, and rebuilds exactly."""
 
 import copy
+import hashlib
 import json
 from types import SimpleNamespace
 
 import pytest
+from pydantic_ai.messages import BinaryContent, ModelResponse, TextPart, UserPromptPart
+from pydantic_ai.models.function import FunctionModel
 
-from myrmidon.server.agent.loop import AgentLoop
-from myrmidon.server.agent.pydantic_adapter import _Function, _Message, _ToolCall
-from myrmidon.server.agent.transcript import TraceError, model_calls
+from myrmidon.core.tool import Refused
+from myrmidon.server.agent import pydantic_adapter
+from myrmidon.server.agent.loop import AgentLoop, StopReason
+from myrmidon.server.agent.pydantic_adapter import (
+    PydanticCompletion,
+    _Function,
+    _Message,
+    _ToolCall,
+    to_pydantic_messages,
+)
+from myrmidon.server.agent.session import build_loop
+from myrmidon.server.agent.transcript import (
+    TraceError,
+    Transcript,
+    image_part,
+    model_calls,
+    trace_history,
+)
+from myrmidon.server.endpoints import Endpoint
 
 
 class Recorder:
@@ -71,3 +90,118 @@ def test_the_key_never_reaches_the_transcript(ws_ctx, tmp_path):
     assert key not in text and "x.invalid" not in text
     (call,) = model_calls(loop.transcript.events())
     assert call["error"] == "401: bad key [api_key]"
+
+
+PNG = b"\x89PNG\r\n\x1a\n" + bytes(range(64))
+SVG = b'<svg xmlns="http://www.w3.org/2000/svg"/>'
+FIGURE = "workspace/figures/trace.png"
+
+
+def _held(ctx, data, path=FIGURE):
+    """A file of the study, and its digest."""
+    target = ctx.workspace.root / path
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return hashlib.sha256(data).hexdigest()
+
+
+class Provider:
+    """A model behind the PydanticAI adapter that keeps the images each request carried."""
+
+    def __init__(self):
+        self.images = []
+        self.completion = PydanticCompletion(model=FunctionModel(self._answer))
+
+    def _answer(self, messages, info):
+        self.images.append([
+            (item.data, item.media_type) for message in messages for part in message.parts
+            if isinstance(part, UserPromptPart) and not isinstance(part.content, str)
+            for item in part.content if isinstance(item, BinaryContent)])
+        return ModelResponse(parts=[TextPart(content="Read.")])
+
+
+@pytest.mark.parametrize("n_images", [0, 1], ids=["text_only", "image"])
+def test_a_history_resumes_with_the_images_its_messages_refer_to(ws_ctx, tmp_path, n_images):
+    """The image reaches the provider as its bytes and media type; the history, each
+    rebuilt request and the trace hold its reference as plain JSON, and a session resumed
+    from them sends the same bytes again. A history of texts alone resumes as it is."""
+    parts = [image_part(FIGURE, "image/png", _held(ws_ctx, PNG))] * n_images
+    provider = Provider()
+    loop = AgentLoop("m", ws_ctx, transcript_dir=tmp_path, images=True,
+                     completion_fn=provider.completion)
+    first = loop.run("Review the trace.", attachments=parts)
+    assert first.stop_reason is StopReason.COMPLETED, first.error
+    assert provider.images == [[(PNG, "image/png")] * n_images]
+    assert [p for m in loop.messages if isinstance(m["content"], list)
+            for p in m["content"] if p["type"] == "image"] == parts
+    assert json.loads(json.dumps(loop.messages)) == loop.messages  # no provider object
+    events = loop.transcript.events()
+    asked = loop.messages[:2]
+    assert model_calls(events)[0]["messages"] == asked
+    assert trace_history(events) == asked
+
+    resumed = AgentLoop("m", ws_ctx, transcript_dir=tmp_path, images=True,
+                        completion_fn=provider.completion)
+    resumed.start(transcript=Transcript(tmp_path, episode_id=loop.transcript.episode_id),
+                  messages=json.loads(json.dumps(loop.messages)))
+    again = resumed.ask("And its axes?")
+    assert again.stop_reason is StopReason.COMPLETED, again.error
+    assert provider.images[1] == [(PNG, "image/png")] * n_images
+    events = resumed.transcript.events()
+    assert model_calls(events)[-1]["messages"] == resumed.messages[:-1]
+    assert trace_history(events)[:3] == loop.messages
+
+
+OTHER, VECTOR = "workspace/figures/other.png", "workspace/figures/trace.svg"
+# (what the study holds and where; the part's path, media type and the content its digest is
+# of; whether the session's model reads images; the size a request carries; the refusal)
+UNSHOWN = [
+    ("digest", PNG, FIGURE, FIGURE, "image/png", PNG + b"edited", True, 1024,
+     "ATTACHMENT_DIGEST_MISMATCH"),
+    ("oversize", PNG, FIGURE, FIGURE, "image/png", PNG, True, len(PNG) - 1,
+     "ATTACHMENT_TOO_LARGE"),
+    ("vector", SVG, VECTOR, VECTOR, "image/svg+xml", SVG, True, 1024,
+     "ATTACHMENT_TYPE_UNSUPPORTED"),
+    ("text_named_png", SVG, FIGURE, FIGURE, "image/png", SVG, True, 1024,
+     "ATTACHMENT_TYPE_UNSUPPORTED"),
+    ("absent", PNG, FIGURE, OTHER, "image/png", PNG, True, 1024, "FILE_NOT_FOUND"),
+    ("outside_session", PNG, FIGURE, "../../../trace.png", "image/png", PNG, True, 1024,
+     "ACCESS_OUTSIDE_SESSION"),
+    ("text_only_session", PNG, FIGURE, FIGURE, "image/png", PNG, False, 1024,
+     "VISUAL_INSPECTION_UNAVAILABLE"),
+]
+
+
+@pytest.mark.parametrize("held,at,path,media_type,attached,vision,limit,code",
+                         [row[1:] for row in UNSHOWN], ids=[row[0] for row in UNSHOWN])
+def test_an_image_that_cannot_be_shown_is_refused_before_the_model_is_asked(
+        ws_ctx, tmp_path, monkeypatch, held, at, path, media_type, attached, vision, limit,
+        code):
+    _held(ws_ctx, held, at)
+    monkeypatch.setattr(pydantic_adapter, "MAX_ATTACHMENT_BYTES", limit)
+    monkeypatch.setenv("STUB_KEY", "stub")
+    provider = Provider()
+    loop = build_loop(ws_ctx, "m", completion_fn=provider.completion, opening=None,
+                      transcript_dir=tmp_path,
+                      endpoint=Endpoint(name="stub", api_base="https://stub.invalid/v1",
+                                        key_env="STUB_KEY", vision=vision))
+    part = image_part(path, media_type, hashlib.sha256(attached).hexdigest())
+    with pytest.raises(Refused) as refused:
+        loop.run("Review the trace.", attachments=[part])
+    assert [f.id for f in refused.value.findings] == [code]
+    assert [m["role"] for m in loop.messages] == ["system"]
+    assert provider.images == []
+
+
+def test_an_image_replaced_since_it_was_attached_is_not_sent_in_its_place(ws_ctx, tmp_path):
+    part = image_part(FIGURE, "image/png", _held(ws_ctx, PNG))
+    provider = Provider()
+    loop = AgentLoop("m", ws_ctx, transcript_dir=tmp_path, images=True,
+                     completion_fn=provider.completion)
+    loop.run("Review the trace.", attachments=[part])
+    _held(ws_ctx, PNG + b"redrawn")
+    with pytest.raises(Refused) as refused:
+        to_pydantic_messages(loop.messages, ws_ctx)
+    assert [f.id for f in refused.value.findings] == ["ATTACHMENT_DIGEST_MISMATCH"]
+    assert loop.ask("And its axes?").stop_reason is StopReason.MODEL_ERROR
+    assert len(provider.images) == 1

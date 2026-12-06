@@ -7,6 +7,11 @@ Every request to the model is in it verbatim (``model_call``): the messages adde
 the previous request, the hash of the tool schemas offered (each set written once, as
 ``tool_schemas``), the settings, and the reply — reasoning included — or the error.
 :func:`model_calls` rebuilds exactly what each request carried.
+
+A message's ``content`` is JSON: a text, or — a user message that shows the model an image —
+a list of parts, ``{"type": "text", "text": ...}`` and :func:`image_part` references. An
+image is recorded by its path and digest, never as bytes or as a provider's object, so a
+history read back is the one that was sent.
 """
 
 from __future__ import annotations
@@ -53,6 +58,13 @@ class Transcript:
 #: session. Adding an optional field keeps it; removing, renaming or changing the meaning of
 #: an event or a field moves it.
 TRANSCRIPT_FORMAT = 1
+
+
+def image_part(path: str, media_type: str, sha256: str) -> dict:
+    """The content part by which a user message shows the model an image the study holds:
+    its path within the study, its media type and the SHA-256 of its content. The model's
+    adapter reads the file as each request is made, and sends it only as that content."""
+    return {"type": "image", "path": path, "media_type": media_type, "sha256": sha256}
 
 
 class TraceError(ValueError):

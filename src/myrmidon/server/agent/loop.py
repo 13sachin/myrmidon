@@ -9,14 +9,17 @@ from __future__ import annotations
 import hashlib
 import json
 import time
+from collections.abc import Sequence
 from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import model_view
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry
+from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
+from myrmidon.core.validation import Precondition
 from myrmidon.server.agent.prompts import default_system_prompt
+from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.tools.profiles import exposed
 
@@ -175,8 +178,12 @@ class AgentLoop:
         on_event=None,
         opening: dict | None = None,
         retry_waits: tuple[float, ...] | None = None,
+        images: bool = False,
     ):
         self.model = model
+        # whether the model reads an image (session.image_capable): one that does not is
+        # never sent one
+        self.images = images
         self.retry_waits = tuple(MODEL_RETRY_WAITS_S if retry_waits is None else retry_waits)
         # where the calls go (api_base, api_key): passed on every call, never recorded —
         # unlike `sampling`, which the episode and the report carry
@@ -218,10 +225,11 @@ class AgentLoop:
         self._schema_hashes: set[str] = set()
         self._calls = 0
 
-    def run(self, task_prompt: str, system_prompt: str | None = None) -> Episode:
+    def run(self, task_prompt: str, system_prompt: str | None = None,
+            attachments: Sequence[dict] = ()) -> Episode:
         """One question, one episode: what `myrmidon run` asks."""
         self.start(system_prompt)
-        return self.ask(task_prompt)
+        return self.ask(task_prompt, attachments)
 
     def start(self, system_prompt: str | None = None, transcript: Transcript | None = None,
               messages: list[dict] | None = None) -> None:
@@ -250,14 +258,31 @@ class AgentLoop:
         self._schemas = None
         self._opening_due = self.opening is not None
 
-    def ask(self, prompt: str) -> Episode:
+    def ask(self, prompt: str, attachments: Sequence[dict] = ()) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last turn
         ``max_turns`` allows offers no tool and says so, so an episode at its limit ends
         ``MAX_TURNS`` with the model's account of where it stands as its answer, not on
-        a call whose result nobody reads."""
+        a call whose result nobody reads.
+
+        ``attachments`` are images of the study shown with the message
+        (``transcript.image_part``): the history holds each as that reference, and the
+        model's adapter reads the file whenever the message is sent. One the session may
+        not show — its model reads no image (``VISUAL_INSPECTION_UNAVAILABLE``), or the
+        file is not the image the reference names (``read_attachment``) — is refused here,
+        before the message joins the history."""
         transcript = self.transcript
-        self.messages.append({"role": "user", "content": prompt})
-        transcript.emit("user", content=prompt)
+        attachments = list(attachments)
+        if attachments and not self.images:
+            raise Refused([Precondition(
+                id="VISUAL_INSPECTION_UNAVAILABLE",
+                message=f"{self.model} reads no image: {len(attachments)} attached",
+                suggestion="ask without the images and say that none was inspected")])
+        for part in attachments:
+            read_attachment(self.ctx, part)
+        content = [{"type": "text", "text": prompt}, *attachments] if attachments else prompt
+        self.messages.append({"role": "user", "content": content})
+        transcript.emit("user", content=prompt,
+                        **({"attachments": attachments} if attachments else {}))
         if self._schemas is None:
             self._schemas = tool_schemas(self.registry, self.ctx.engines,
                                          self.ctx.config.tool_profile)
@@ -387,13 +412,16 @@ class AgentLoop:
             sent, n_stubbed = stubbed(messages, self._briefs, self._calls + 1)
             if n_stubbed:
                 request["stubbed"] = n_stubbed
+            # an image a message refers to is read from the study by the model's adapter
+            study = {"ctx": self.ctx} if any(
+                isinstance(m.get("content"), list) for m in sent) else {}
             waits = list(self.retry_waits)
             while True:
                 called = time.monotonic()
                 try:
                     response = self.completion_fn(
                         model=self.model, messages=sent, tools=tools,
-                        **self.sampling, **self.connection, **forced,
+                        **self.sampling, **self.connection, **forced, **study,
                     )
                     error = None
                 except Exception as exc:

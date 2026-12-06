@@ -29,11 +29,24 @@ def run_transcripts(ctx) -> Path:
     return sessions_root(ctx.config.studies_root) / "runs"
 
 
+def image_capable(endpoint=None) -> bool:
+    """Whether the models of a session on ``endpoint`` (a name from endpoints.toml, or an
+    ``Endpoint``) read images: what the endpoint's entry states (``vision``); with none,
+    the provider's own server, whose models do. A session whose model does not is shown
+    no image (``AgentLoop.images``), and what it reviews it has not seen."""
+    if isinstance(endpoint, str):
+        from myrmidon.server.endpoints import get_endpoint
+
+        endpoint = get_endpoint(endpoint)
+    return endpoint.vision if endpoint else True
+
+
 def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None,
                call_timeout_s: float | None = None, **loop_kwargs) -> AgentLoop:
     """The unattended loop on the PydanticAI adapter, reaching ``endpoint`` (a name from
     endpoints.toml, or an ``Endpoint``) when one is given; ``loop_kwargs`` are the
-    caller's hooks and limits (``on_event``, ``max_turns``, ``token_budget``, ...)."""
+    caller's hooks and limits (``on_event``, ``max_turns``, ``token_budget``, ...). The
+    loop shows its model images where ``image_capable`` says the endpoint's read them."""
     from myrmidon.core.tool import REGISTRY
 
     connection = name = None
@@ -43,6 +56,7 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
 
             endpoint = get_endpoint(endpoint)
         connection, name = endpoint.call_kwargs(), endpoint.name
+    loop_kwargs.setdefault("images", image_capable(endpoint))
     if completion_fn is None:
         from myrmidon.server.agent.pydantic_adapter import CALL_TIMEOUT_S, PydanticCompletion
 

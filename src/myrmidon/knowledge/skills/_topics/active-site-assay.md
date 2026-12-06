@@ -10,8 +10,8 @@ engine setting.
 | The researcher gave | It is |
 |---|---|
 | a structure (a deposit id or a file); the focal site in residue labels, ligand ids, a metal, a cofactor | the system and the centre of the region; resolved by the manifest, never renumbered by hand |
-| the process question | the hypothesis, the motifs and the primary observable |
-| chemical-state variants (a protonation, a tautomer, a metal, a redox or spin state) | the arms of the comparison; a state stated or declared as a variant is never asked again |
+| the process question | the design that answers it (next section), the motifs and the primary observable |
+| chemical states (a protonation, a tautomer, a metal, a redox or spin state) | one state to characterize, or the arms of a comparison; a state stated or declared as a variant is never asked again |
 | conditions; a compute ceiling | the stages' temperature and pressure, locked in their words; the mandate's ceiling |
 
 - What they gave binds. What they did not give (functional, pseudopotentials, cutoff,
@@ -22,6 +22,30 @@ engine setting.
   is unstated and reads two ways: `lookup` and the deposit's contacts around the group
   first, then ask that one state, with those contacts, and end the turn. A state the
   evidence settles is a recorded decision, not a question.
+
+## Choose the design
+
+The question selects the evidence, before anything is priced. Record the choice as a
+`protocol` decision (`decision_record`) and state it as `protocol_write` `active_site`.
+
+| The question asks | Design (`kind`) | Production it needs |
+|---|---|---|
+| what one state does: which atoms coordinate, where a proton sits, how a contact holds | `single_state` | coupled production of that state; no reference arm, no comparison |
+| what a chemical state changes | `chemical_state_comparison` | one coupled production per state, from matched starts |
+| what the coupled description changes against the force field | `classical_baseline_comparison` | a coupled and a classical production, from matched starts |
+| a reaction pathway, a barrier, an activation free energy | none of these | nothing: say the gap (below) |
+
+- Classical conditioning prepares a starting configuration for every design. It is not a
+  classical production arm: only a force-field question pays for one.
+- Several independent starts of one state characterize that state more broadly; they draw
+  no comparison.
+- A pathway needs a defined reaction coordinate and a path protocol; an activation free
+  energy needs, with those, a sampling method suited to the coordinate, an estimator, and
+  checks of convergence and uncertainty. An unbiased trajectory supplies none of them. Say
+  which of these the request needs and that no validated workflow here provides it, name
+  the narrower question the assay can answer (the sampled geometry or proton sharing of
+  the states), and end the turn: the researcher agrees to the narrower objective before it
+  replaces theirs. Until then nothing is written to the protocol and nothing is booked.
 
 ## From motifs to the region
 
@@ -44,41 +68,77 @@ the focal site and the question; most pockets have several, in one region.
 
 ## Sequence and lengths
 
-1. Classical conditioning (`skill_lookup skill=classical-md`), every variant from the same
+1. Classical conditioning (`skill_lookup skill=classical-md`), every state from the same
    curated structure, differing only in the stated state.
-2. Coupled conditioning per arm: quench, the energy-conservation check, heating, then
-   equilibration with the QM atoms on their own thermostat. Production starts only on
-   evidence the QM subsystem is thermalised (`stage_inspect`: `qm_temperature`, findings);
-   where it is not, extend the equilibration first.
-3. Production, writing what the declared observables read, at the interval their fastest
+2. Coupled conditioning per coupled production: quench, the energy-conservation check,
+   heating, then equilibration with the QM atoms on their own thermostat.
+3. The QM temperature, read after conditioning (`stage_inspect`: `qm_temperature`,
+   findings). Production starts only on evidence the QM subsystem is thermalised; where it
+   is not, extend the equilibration first.
+4. Production, writing what the declared observables read, at the interval their fastest
    coordinate needs.
 
 - Lengths come from what the ceiling prices (`protocol_preview`), not from habit: what
-  remains after conditioning, divided equally among the arms and starts.
-- Reserve the controls first, every arm of every matched start with its conditioning; an
-  optional follow-up is priced from what is left.
+  remains after conditioning, divided equally among the productions the design needs.
+- Reserve what the design owes first, with its conditioning: one state's production, or
+  every arm of every matched start.
 - Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
 - A coupled price marked unmeasured is a guess. Once approved, walk to the first coupled
   stage only (`stage_run` with `through=<the quench>`): collecting it measures the step.
-  Then give the coupled equilibration and every production the lengths the ceiling now
-  holds (`protocol_write`, an unlocked length under the standing approval) and walk on to
-  the coupled equilibration, never past it in the same call.
+  Then give the coupled equilibration and every production the lengths the ceiling holds
+  at the measured pace (`protocol_write`, an unlocked length under the standing approval)
+  and walk on to the coupled equilibration, never past it in the same call.
+- A follow-up is taken only where the result calls for it scientifically (a comparison's
+  stated trigger; a single state's coverage too short for its primary observable), never
+  to use up the ceiling. Price it from the measured pace before taking it, and record the
+  decision with that price.
 
-## The comparison, before production
+## The design, before approval
 
-State it in `protocol_write` `comparisons` before production; once a run of it is submitted
-it stands as written.
+State the design in `protocol_write` `active_site` with the observables it binds, before
+`mandate_write`; the proposal shows the resolved design beside the prices. Once a
+production of it is submitted it stands as written.
 
-| Study | Arms | Matched starts |
+- One state names its label, its coupled production stages and, per stage, the primary
+  deliverable read over it:
+
+  ```json
+  {"kind": "single_state", "state": "metal_bound",
+   "production": ["qmmm_production"],
+   "primary": [{"stage": "qmmm_production", "deliverable": "metal_donor_distance"}]}
+  ```
+  A binding adds `quantity` (and its `unit`) where the deliverable holds several.
+- A comparison design names a `comparisons` entry and binds, for each matched start, each
+  arm to the deliverable that measures the primary observable over that arm's stage. State
+  `expected_sign` where the hypothesis gives the contrast a direction and
+  `meaningful_effect` where a smallest effect matters; both stand with the design.
+
+  ```json
+  {"kind": "classical_baseline_comparison", "comparison": "pocket_geometry",
+   "bindings": {"equilibrated": {
+     "coupled": {"stage": "qmmm_production",
+                 "deliverable": "donor_acceptor_distance_coupled_equilibrated"},
+     "classical": {"stage": "md_production",
+                   "deliverable": "donor_acceptor_distance_classical_equilibrated"}}},
+   "expected_sign": "negative"}
+  ```
+- A binding names one declared deliverable on one stage: never a list in prose, never a
+  stage of the other arm. A measurement a script records is bound by its name, stage and
+  `quantity`. A different primary contrast is a design of its own.
+
+The comparison a comparison design names:
+
+| Design | Arms | Matched starts |
 |---|---|---|
-| chemical-state variants | one arm per variant | each start a configuration every arm is run from; `independent_conformer` only where separately prepared |
-| one state, coupled against its classical baseline | the coupled production and the classical production | one start both continue from, `shared_start` |
+| `chemical_state_comparison` | one coupled arm per state | each start a configuration every arm is run from; `independent_conformer` only where separately prepared |
+| `classical_baseline_comparison` | the coupled production and the classical production | one start both continue from, `shared_start` |
 
 - With it: the hypothesis, the strongest competing explanation, the primary observable,
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
-  record the decision (`decision_record`), then add its start naming that `followup`.
+  record the decision (`decision_record`), then add its start naming that `followup` and
+  bind its arms.
 - Both arms of a start continue from one recorded stage (`starts_from`); conditioning that
   only one arm has after that stage is named in the competing explanation.
 - Every observable the question names is declared once per arm, `<observable>_<arm>_<start>`
@@ -100,21 +160,23 @@ it stands as written.
     "roles": {"kind": "proton_transfer", "donor": {"of": "protein", "residue": "A:57", "name": "NE2"},
               "acceptor": {"of": "ligand", "name": "O1"}}}}
   ```
-- A claim's own words (`kind`, `scope`, `next_test`) belong to the `study_report` claims,
-  not here.
 - One paired or shared start supports `under_sampled`, never `supported`: the spread
   between conformers is not sampled, and velocity seeds sample thermal noise alone.
 
 ## Measure
 
-Per motif, the coordinate the metrics topic names, on every arm and start: same atoms, fit
-and window.
+Per motif, the coordinate the metrics topic names, on every production of the design: same
+atoms, fit and window across arms.
 
-- `observable_measure` wherever it offers the quantity, named in the protocol as
-  `<observable>_<arm>_<start>`.
-- Otherwise `script_run` with `myrmidon_study.metrics`, each number through
-  `record_measurement` under that same name, with its stage. `metrics.paired_contrasts`
-  gives the per-start contrasts, and no across-start interval the starts do not support.
+- Every deliverable the protocol declares, in one call once the productions are collected:
+  `observable_measure` with `deliverables=["*"]`, or a list of names. Each is recorded as
+  a measurement of its own; a repeat measures only what holds no current result.
+- A quantity `observable_measure` does not offer: `script_run` with
+  `myrmidon_study.metrics`, each number through `record_measurement` under its declared
+  name, with its stage. `metrics.paired_contrasts` gives the per-start contrasts, and no
+  across-start interval the starts do not support.
+- A metal's coordinating atoms: the shell count is per residue; name a donor atom only
+  from a measured metal–atom distance to it.
 - Polarisation of a charged ligand or region: bond lengths and bond-length alternation
   along the path that carries the charge, not the dipole, which depends on its origin.
 - A hydrogen bond or proton relay: the sampled occupancy in the donor–acceptor distance and
@@ -124,16 +186,23 @@ and window.
 
 ## Three figures and a view
 
-Each is saved with `save_figure(fig, name, evidence={...})`, naming its measurements, run,
-frames and sources, so it carries its evidence file.
+Plot from the measured deliverables by name, never from an array picked by position:
+`s.deliverables()` lists each with its data file, axis, quantities and units;
+`s.deliverable_series(name, quantity)` reads one time series; `s.plot_deliverable(name)`
+draws and saves its standard trace with its evidence. A custom plot is saved with
+`save_figure(fig, name, evidence={...})`, naming its measurements, run, frames and sources.
+A figure saved any other way is reported `SCRIPT_FIGURE_UNPROVENANCED` and counts toward
+nothing.
 
-| Figure | Shows |
-|---|---|
-| primary comparison | the primary observable per arm for each start, with its spread; arms labelled, starts paired |
-| process landscape | the sampled occupancy of the motif's coordinate pair, one panel per arm on shared axes; an angle between two directions binned by its cosine (`y_is_polar_angle_deg`); empty bins masked, not coloured |
-| polarisation and coordination | the bond-length reporter or the shell's geometry across arms |
+| Figure | One state | A comparison |
+|---|---|---|
+| primary | the primary deliverable's trace or occupancy over the production window | the primary observable per arm for each start, with its spread; arms labelled, starts paired |
+| process landscape | the sampled occupancy of the motif's coordinate pair | the same, one panel per arm on shared axes |
+| polarisation and coordination | the bond-length reporter or the shell's geometry | the same across arms |
 
-- Physical units on every axis; arms and variants in a legend, by the protocol's names;
+- An angle between two directions is binned by its cosine (`y_is_polar_angle_deg`); empty
+  bins are masked, not coloured.
+- Physical units on every axis; arms and states in a legend, by the protocol's names;
   fonts readable at the size shown; `constrained_layout`, so no text overlaps or is
   clipped; one message per panel.
 - One pocket view of the region and the focal contacts (`viz_open`) where the machine has a
@@ -141,13 +210,24 @@ frames and sources, so it carries its evidence file.
 
 ## Report
 
-- `study_report` comes after the figures are saved: an assay with no figure is unfinished.
-- `study_report` `claims`: each with its `comparison`, `kind` (the designed contrast is
-  `primary`; anything noticed along the way `exploratory`), `scope`,
-  `competing_explanation` and `next_test`.
-- The `results` narrative is a few sentences in physical units: the answer, the contrast
-  start by start, what remains under-sampled. Engine health stays in the `stages` section,
-  where the harness writes the instrument's numbers: the answer does not repeat them.
+- `study_report` comes after the figures are saved: an assay without the three figures
+  of its design, each with its evidence, is unfinished.
+- `study_report` `claims`: each names the evidence it rests on — an observation within
+  one state's production, or the design's declared contrast — with its `kind` (the
+  design's primary result is `primary`; anything noticed along the way `exploratory`),
+  `scope`, `competing_explanation` and `next_test`.
+- A claim's `evidence` is `{"kind": "within_state", "state": ..., "stage": ...,
+  "deliverable": ...}` (with `quantity` where the deliverable holds several), or
+  `{"kind": "contrast", "comparison": ...}` naming the design's comparison.
+- The harness writes the quantitative sentence of each claim from that evidence: one
+  state's estimate over its sampled window with the uncertainty the measurement has, or
+  the signed contrast start by start with each arm's window, set against `expected_sign`
+  and `meaningful_effect`. Never restate or re-derive those numbers; the interpretation is
+  yours, and one that contradicts the stated sign is an error the review finds.
+- The `results` narrative is a few sentences: the answer, what the evidence supports for
+  the design chosen, what remains under-sampled. Engine health stays in the `stages`
+  section, where the harness writes the instrument's numbers: the answer does not repeat
+  them.
 - Say what the sampled time lets one conclude and what it does not: a geometry or an
   occupancy over the window sampled, in the states simulated; no population at a pH, no
   rate, no barrier, no affinity.

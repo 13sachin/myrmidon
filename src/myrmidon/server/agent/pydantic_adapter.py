@@ -9,16 +9,23 @@ answers in the shape the loop reads (``choices[0].message``, ``finish_reason``,
 replayed the same whatever answers it.
 
 No domain logic lives here: no tool is executed, nothing is validated, no number is
-judged. A named endpoint (``server/endpoints.py``) becomes PydanticAI's OpenAI-compatible
-provider; without one, the model string is PydanticAI's own (``anthropic:claude-sonnet-5-5``,
-``openai:gpt-4o``; ``openai/gpt-4o`` is accepted).
+judged. An image a user message refers to (``transcript.image_part``) becomes the
+provider's binary content here and nowhere else (``read_attachment``): the history and the
+transcript hold the reference. A named endpoint (``server/endpoints.py``) becomes
+PydanticAI's OpenAI-compatible provider; without one, the model string is PydanticAI's own
+(``anthropic:claude-sonnet-5-5``, ``openai:gpt-4o``; ``openai/gpt-4o`` is accepted).
 """
 
 from __future__ import annotations
 
+import hashlib
 from types import SimpleNamespace
 
 from pydantic import BaseModel
+
+from myrmidon.core.access import SessionPolicy, authorize
+from myrmidon.core.tool import Refused
+from myrmidon.core.validation import Precondition
 
 #: how long one model request may take before it is abandoned; without it a hung request
 #: holds a session for the OpenAI client's own default (ten minutes, then retries).
@@ -33,6 +40,54 @@ _FINISH = {"tool_call": "tool_calls"}
 #: sampling keys PydanticAI's ModelSettings takes; anything else is refused, not dropped
 _SETTINGS = {"max_tokens", "temperature", "top_p", "seed", "timeout", "presence_penalty",
              "frequency_penalty", "stop_sequences", "parallel_tool_calls"}
+
+#: the image media types a request carries, each with the bytes a file of it starts with: a
+#: raster image a model's server reads as pixels. A vector drawing is text to it, so none is
+#: sent as an image
+IMAGE_SIGNATURES = {"image/png": b"\x89PNG\r\n\x1a\n"}
+#: the largest image one request carries, in bytes
+MAX_ATTACHMENT_BYTES = 5 * 1024 * 1024
+
+
+def read_attachment(ctx, part: dict) -> bytes:
+    """The content of the image ``part`` refers to (``transcript.image_part``), when the
+    session may read the file, it is an image of the stated type within the size a request
+    carries, and its content is the one the part's digest names; else a refusal with the
+    reason as its finding's id."""
+    path, media_type = part["path"], part["media_type"]
+
+    def refuse(code: str, message: str, suggestion: str):
+        return Refused([Precondition(id=code, message=f"{path}: {message}",
+                                     suggestion=suggestion)])
+
+    signature = IMAGE_SIGNATURES.get(media_type)
+    if signature is None:
+        raise refuse("ATTACHMENT_TYPE_UNSUPPORTED",
+                     f"an image of type {media_type} is not shown to a model "
+                     f"({', '.join(IMAGE_SIGNATURES)} is)", "attach the figure's PNG")
+    if ctx.workspace is None:
+        raise refuse("FILE_NOT_FOUND", "no study is open to hold the image",
+                     "open the study the figure belongs to")
+    target = authorize(SessionPolicy.of(ctx), ctx.workspace.root / path, "read", named=path)
+    if not target.is_file():
+        raise refuse("FILE_NOT_FOUND", "the study holds no such file",
+                     "attach a figure the study's report lists")
+    size = target.stat().st_size
+    if size > MAX_ATTACHMENT_BYTES:
+        raise refuse("ATTACHMENT_TOO_LARGE",
+                     f"{size} bytes, over the {MAX_ATTACHMENT_BYTES} one request carries",
+                     "save the figure at a lower resolution")
+    data = target.read_bytes()
+    if not data.startswith(signature):
+        raise refuse("ATTACHMENT_TYPE_UNSUPPORTED",
+                     f"the file's content is not {media_type}", "attach the figure's PNG")
+    found = hashlib.sha256(data).hexdigest()
+    if found != part["sha256"]:
+        raise refuse("ATTACHMENT_DIGEST_MISMATCH",
+                     f"its content ({found[:12]}) is not the one attached "
+                     f"({str(part['sha256'])[:12]})",
+                     "attach the figure as the study holds it")
+    return data
 
 
 class _Function(BaseModel):
@@ -63,11 +118,13 @@ def pydantic_model_name(model: str) -> str:
     return model
 
 
-def to_pydantic_messages(messages: list[dict]) -> list:
+def to_pydantic_messages(messages: list[dict], ctx=None) -> list:
     """OpenAI-shaped history -> PydanticAI messages. Consecutive system, user and tool
     messages form one request, as PydanticAI expects; a tool result is matched to its
-    call's tool name by id."""
+    call's tool name by id. A user message's image part is read from the study ``ctx`` is
+    in (``read_attachment``) and sent as binary content."""
     from pydantic_ai.messages import (
+        BinaryContent,
         ModelRequest,
         ModelResponse,
         SystemPromptPart,
@@ -86,12 +143,19 @@ def to_pydantic_messages(messages: list[dict]) -> list:
             out.append(ModelRequest(parts=list(pending)))
             pending.clear()
 
+    def shown(content):
+        if isinstance(content, str):
+            return content
+        return [part["text"] if part["type"] == "text" else BinaryContent(
+                    data=read_attachment(ctx, part), media_type=part["media_type"])
+                for part in content]
+
     for msg in messages:
         role = msg["role"]
         if role == "system":
             pending.append(SystemPromptPart(content=msg["content"]))
         elif role == "user":
-            pending.append(UserPromptPart(content=msg["content"]))
+            pending.append(UserPromptPart(content=shown(msg["content"])))
         elif role == "tool":
             call_id = msg["tool_call_id"]
             pending.append(ToolReturnPart(tool_name=names.get(call_id, ""),
@@ -182,7 +246,8 @@ class PydanticCompletion:
         return self._built[key]
 
     def __call__(self, *, model: str, messages: list[dict], tools: list[dict],
-                 api_base: str | None = None, api_key: str | None = None, **sampling):
+                 api_base: str | None = None, api_key: str | None = None, ctx=None,
+                 **sampling):
         from pydantic_ai.direct import model_request_sync
         from pydantic_ai.models import ModelRequestParameters
 
@@ -199,7 +264,7 @@ class PydanticCompletion:
         def request(required: bool):
             return model_request_sync(
                 self._resolve(model, api_base, api_key),
-                to_pydantic_messages(messages),
+                to_pydantic_messages(messages, ctx),
                 model_settings=settings or None,
                 model_request_parameters=ModelRequestParameters(
                     function_tools=tool_definitions(tools), allow_text_output=not required),
