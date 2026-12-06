@@ -192,7 +192,8 @@ Plot from the measured deliverables by name, never from an array picked by posit
 draws and saves its standard trace with its evidence. A custom plot is saved with
 `save_figure(fig, name, evidence={...})`, naming its measurements, run, frames and sources.
 A figure saved any other way is reported `SCRIPT_FIGURE_UNPROVENANCED` and counts toward
-nothing.
+nothing. Save each of the assay's figures as PNG: only a PNG figure can be shown to the
+referee.
 
 | Figure | One state | A comparison |
 |---|---|---|

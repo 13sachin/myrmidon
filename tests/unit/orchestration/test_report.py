@@ -1083,8 +1083,8 @@ OBSERVED = {"kind": "within_state", "state": "resting", "stage": "sample",
 PRIMARY = {"claim": "six donors hold the ion", "status": "supported", "evidence": OBSERVED}
 
 
-def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", finding=None
-                        ) -> str:
+def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", finding=None,
+                        extended=False) -> str:
     """A study with no mandate whose guided design characterizes one state (``resting``)
     over the coupled stage ``sample``, continued from the classical ``settle``: the shell
     count ``shell`` its primary deliverable, the same count declared over ``settle``
@@ -1092,7 +1092,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
     ``shell`` is measured over ``sample``'s run (or the run ``on_run`` names) as
     ``measured_as`` defines it, with ``statistics``, into the archive its extractor lays
     out, and ``settling`` over ``settle``'s; a script recorded ``donor_gap`` over
-    ``sample``. ``finding`` is what an inspection of ``sample`` left (``_claimed_study``).
+    ``sample``. ``finding`` is what an inspection of ``sample`` left (``_claimed_study``);
+    with ``extended``, ``sample``'s run is continued after it was measured.
     Returns ``sample``'s run."""
     import numpy as np
     from tests.conftest import planted_segments
@@ -1152,6 +1153,9 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
                                            ws.root)],
             findings=[Finding(id=finding, message="T(QM) below its target",
                               holds_claims=True)]))
+    if extended:
+        planted_segments(ctx, "sample", [{"trajectory": ("sample/sample.part0002.trr", "")}],
+                         [{"continue_run": True}])
     return runs["sample"]
 
 
@@ -1161,8 +1165,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
 # window and frames sampled, why it states no result, the findings it carries). The numbers
 # are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
 # evidence of the state, nor is another state's label, a deliverable nothing measured, a
-# measurement of another definition or of an earlier run, too few samples or an unthermalised
-# QM subsystem
+# measurement of another definition, of an earlier run or of the run before it was extended,
+# too few samples or an unthermalised QM subsystem
 WITHIN = [
     ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
     ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
@@ -1178,6 +1182,8 @@ WITHIN = [
      [(OVERSTATED, "stale_measurement")],
      (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
     ({"on_run": "sample@ev-earlier"}, {}, [(OVERSTATED, "stale_measurement")],
+     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
+    ({"extended": True}, {}, [(OVERSTATED, "stale_measurement")],
      (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
     ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {},
      [(OVERSTATED, "under_sampled")], (5.6, None, (0.0, 4.0), 5, "", [])),

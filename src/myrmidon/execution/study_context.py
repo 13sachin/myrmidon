@@ -376,31 +376,34 @@ def _layout(root: Path, ev, m: Measurement) -> dict | None:
 def measured_deliverables(ws, spec) -> dict[str, dict]:
     """Each property the protocol names as a deliverable, as its data stands: resolved to the
     latest successful measuring event of its definition as it stands (``observable_digest``)
-    over its stage's collected run, with that event, run, data file and hash, the file's
+    over its stage's collected run as it stands (``StageRun.read_by``), with that event,
+    run, data file and hash, the file's
     layout (:func:`_layout`), the frames and the window it covers. A time series has the
     axis ``time_ps``, a profile over atoms ``atom_index``, and what is tabulated off the
     axis (a coordinator's occupancy) is a column. One with no such measurement, or whose
     data cannot be read as recorded, is ``available`` False with its ``reason_code``."""
-    events = [ev for ev in ws.ledger.events() if ev.ok and ev.kind == "call"
+    ledger = list(ws.ledger.events())
+    order = {ev.event_id: n for n, ev in enumerate(ledger)}
+    events = [ev for ev in ledger if ev.ok and ev.kind == "call"
               and isinstance(ev.result, Measurement)
               and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs]
-    runs: dict[str, str] = {}
+    runs: dict[str, StageRun | None] = {}
     out: dict[str, dict] = {}
     for name, d in (spec.observables if spec is not None else {}).items():
         if not d.property:
             continue
         if d.over not in runs:
             try:
-                runs[d.over] = StageRun.of(ws, d.over).run_id
+                runs[d.over] = StageRun.of(ws, d.over)
             except StageRunError:
-                runs[d.over] = ""
+                runs[d.over] = None
         run, digest = runs[d.over], d.digest()
-        said = {"property": d.property, "stage": d.over, "run": run,
+        said = {"property": d.property, "stage": d.over, "run": run.run_id if run else "",
                 "observable_digest": digest}
         found = [ev for ev in events if ev.result.deliverable in ("", name)
                  and ev.result.observable_digest == digest and ev.result.observable.over == d.over
-                 and run and ev.result.context is not None
-                 and ev.result.context.run_id == run]
+                 and run is not None and ev.result.context is not None
+                 and run.read_by(ev.result.context.run_id, ev.event_id, order)]
         if not found:
             out[name] = {"available": False, **said, "reason_code": "DELIVERABLE_NOT_MEASURED",
                          "reason": f"no successful measurement of {name} as the protocol "

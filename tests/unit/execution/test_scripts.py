@@ -78,11 +78,15 @@ TIMES = [0.0, 2.0, 4.0, 6.0]
 DISTANCES = [[3.1, 2.7], [3.3, 2.6], [3.0, 2.9], [3.2, 2.8]]
 _ON_TIME = {"axis": "time_ps"}
 #: (each deliverable's property; the archive its measurement wrote, None where the latest
-#: was of an earlier run; what its extractor states of it; its quantities and units): named
-#: distances, a coordination number beside its per-coordinator occupancies, a fluctuation
+#: was of an earlier run; what its extractor states of it; its quantities and units): a
+#: drift measured before the run was continued, named distances, a coordination number
+#: beside its per-coordinator occupancies, a fluctuation
 #: per atom, a deviation whose archive was rewritten after it was measured, and a gyration
 #: radius measured on an earlier run alone
 MEASURED = {
+    "drift": ({"property": "rmsd", "target": "MOL", "window": {"from_ps": 2.0}},
+              {"time_ps": TIMES, "rmsd": [0.0, 0.2, 0.3, 0.3]},
+              {**_ON_TIME, "metric": "rmsd"}, [("rmsd", "Å")]),
     "distance": ({"property": "pair_distance", "pairs": {"a": [1, 2], "b": [2, 3]}},
                  {"time_ps": TIMES, "pair_distance": DISTANCES, "pairs": ["a", "b"]},
                  {**_ON_TIME, "metric": "pair_distance"}, [("a", "Å"), ("b", "Å")]),
@@ -105,7 +109,8 @@ MEASURED = {
 def _measured_study(ctx, **left) -> str:
     """A study whose protocol names the deliverables of ``MEASURED`` over a stage with a
     collected run (which also left ``left``, by role), each measured on that run into an
-    archive laid out as its extractor writes it; the run."""
+    archive laid out as its extractor writes it, ``drift`` before the run was continued and
+    the others after; the run."""
     import numpy as np
     from tests.conftest import planted_segments, planted_system, write_study
 
@@ -142,6 +147,9 @@ def _measured_study(ctx, **left) -> str:
                     run_id=run if arrays else "md@ev-earlier",
                     coverage=CoverageSpan(observed_start_ps=TIMES[0],
                                           observed_end_ps=TIMES[-1], frames=len(TIMES))))))
+        if name == "drift":
+            planted_segments(ctx, "md", [{"trajectory": ("md/md.part0002.xtc", "more")}],
+                             [{"continue_run": True}])
     np.savez(ws.stage("analysis") / "md_fold.npz", time_ps=TIMES, rmsd=[9.0] * len(TIMES))
     return run
 
@@ -181,7 +189,8 @@ def test_each_measured_deliverable_is_handed_with_its_data_and_recorded_layout(w
                    ["first_serial", "occupancy"], 4, run, covered),
          "flex": ({"key": "atom_index", "unit": ""}, {"rmsf": {"key": "rmsf", "unit": "Å"}},
                   "", [], 4, run, covered)},
-        {"fold": "DELIVERABLE_DATA_UNREAD", "size": "DELIVERABLE_NOT_MEASURED"},
+        {"drift": "DELIVERABLE_NOT_MEASURED", "fold": "DELIVERABLE_DATA_UNREAD",
+         "size": "DELIVERABLE_NOT_MEASURED"},
         {d["file"]: sha256_file(root / d["file"]) for d in available.values()},
         {sha256_file(Path(myrmidon_study.__file__))},
         [row[1] for row in DISTANCES])

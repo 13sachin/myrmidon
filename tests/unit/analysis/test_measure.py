@@ -419,6 +419,17 @@ def _warm_ran_again(ctx):
     _collected(ctx, "warm", n=1)
 
 
+def _warm_continued(ctx):
+    from myrmidon.engines.synthetic import SYNTHETIC
+
+    path = ctx.workspace.root / "warm/0/warm.part0002.edr"
+    path.with_name(path.name + ".myrmidon.json").write_text(json.dumps(
+        {**SYNTHETIC, "time_ps": [3.0, 4.0, 5.0],
+         "terms": {term: [4.0, 5.0, 6.0] for term in STATED.values()}}))
+    planted_segments(ctx, "warm", [{"energy": ("warm/0/warm.part0002.edr", "continued")}],
+                     [{"continue_run": True}])
+
+
 def _warm_density_restated(ctx):
     from tests.conftest import write_study
 
@@ -433,13 +444,15 @@ def _warm_density_restated(ctx):
 FAR_FUTURE = datetime.max.replace(tzinfo=UTC)
 # (whether the mandate is approved, what happens after the first batch, the approval scope
 # the second is given, what the second measures again): a current result is kept; with no
-# scope none is known to count; a result of an earlier run of its stage, or of an earlier
-# definition under the same name, is stale; one made under a mandate counts only under an
-# approved revision, one made under none only from the first approval on
+# scope none is known to count; a result of an earlier run of its stage, of its run before
+# that was continued, or of an earlier definition under the same name, is stale; one made
+# under a mandate counts only under an approved revision, one made under none only from the
+# first approval on
 AGAIN = [
     (False, _nothing, {"approved_digests": set()}, []),
     (False, _nothing, {}, SIX),
     (False, _warm_ran_again, {"approved_digests": set()}, SIX[:3]),
+    (False, _warm_continued, {"approved_digests": set()}, SIX[:3]),
     (False, _warm_density_restated, {"approved_digests": set()}, ["warm density"]),
     (True, _nothing, {"approved_digests": {"0" * 64}}, SIX),
     (False, _nothing, {"approved_digests": set(), "approved_since": FAR_FUTURE}, SIX),

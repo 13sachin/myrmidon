@@ -1000,8 +1000,9 @@ def _counted(ws) -> tuple[set[str], datetime | None]:
             else datetime.min.replace(tzinfo=UTC))
 
 
-def bound_measurement(spec: SimulationSpec, events, counted, digests, since, name: str,
-                      stage: str, quantity: str = "", run: str = "") -> dict:
+def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, since,
+                      name: str, stage: str, quantity: str = "",
+                      run: StageRun | None = None) -> dict:
     """One measurement an evidence reference binds, as the ledger records it: the latest
     counted measurement of the protocol's deliverable ``name`` over ``stage``, else of a
     recorded measurement of that name that states that stage. Its ``event`` and ``run``;
@@ -1010,14 +1011,15 @@ def bound_measurement(spec: SimulationSpec, events, counted, digests, since, nam
     ``standard_error``; None where the measurement estimated none), ``effective_samples``,
     the ``window`` it covers (``sampled_window``) and its ``frames``. ``reason`` says why it
     gives no estimate: ``unmeasured``; ``stale_measurement`` for one of another definition
-    than the protocol states of that deliverable, or of another run of the stage than its
-    latest collected one (``run``); ``quantity_unbound`` where it states no one such
+    than the protocol states of that deliverable, or that does not read the stage's latest
+    collected run (``run``) as it stands (``StageRun.read_by``: another run, or that run
+    before its last segment was collected); ``quantity_unbound`` where it states no one such
     number. No other stage is read and nothing is recomputed."""
     d = spec.observables.get(name)
     ev, stated, stale = None, {}, False
     if d is not None and d.property:
-        ev = (deliverable_measurement(name, d, events, digests, since) if d.over == stage
-              else None)
+        ev = (deliverable_measurement(name, d, view.events, digests, since)
+              if d.over == stage else None)
         stated = measured_of(ev) if ev is not None else {}
         stale = stated.get("observable_digest", d.digest()) != d.digest()
     else:
@@ -1026,7 +1028,8 @@ def bound_measurement(spec: SimulationSpec, events, counted, digests, since, nam
                            if m.get("property") == name and m.get("stage") == stage),
                           (None, {}))
     measured_on = (stated.get("context") or {}).get("run_id") or ""
-    stale = stale or bool(run and measured_on and measured_on != run)
+    stale = stale or bool(run and measured_on
+                          and not run.read_by(measured_on, ev.event_id, view.order))
     # a script's record states one quantity, under the measurement's own name
     named = quantity if d is not None and d.property else ""
     valued = [(q, s) for q in stated.get("quantities", [])
@@ -1091,10 +1094,11 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     (``mean_contrast``), how many starts are independent conformers, whether the differences
     agree in sign, the interval across independent starts and, in ``interval_reason``, what
     the starts fall short of for one. A start whose arms state different units has no
-    difference and is incomplete (``mixed_unit_starts``); one whose arms sample durations
-    that differ by more than ``MATCHED_WINDOW_TOLERANCE`` keeps its difference as a
-    description and is named in ``unequal_window_starts``. ``measured_sign`` is the sign of
-    the mean beside the design's ``expected_sign``, and ``exceeds_meaningful_effect``
+    difference and is incomplete (``mixed_unit_starts``); windows are matched by sampled
+    duration, so one whose arms sample durations that differ by more than
+    ``MATCHED_WINDOW_TOLERANCE`` keeps its difference as a description and is named in
+    ``unequal_window_starts``. ``measured_sign`` is the sign of the mean beside the design's
+    ``expected_sign``, and ``exceeds_meaningful_effect``
     whether its size reaches the smallest effect that matters, None where none is stated.
     ``statement`` says all of it in one sentence. Every difference is of two recorded
     values; nothing is recomputed from a run's files."""
@@ -1105,7 +1109,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
     runs = {run.stage: standing.get(run.state, run.state)
             for run in run_positions(view, store.list() if store else [])}
-    current = {run.stage: run.run_id for run in StageRun.all(ws)}
+    current = {run.stage: run for run in StageRun.all(ws)}
     counted = recorded_measurements(view.events, digests, since)
     named = [(m.get("property") or "", m["stage"]) for ev in counted
              for m in measurement_records(measured_of(ev)) if m.get("stage")]
@@ -1120,9 +1124,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                 stage = start.stages[arm]
                 run = runs.get(stage, "not run")
                 at = bound.get((start.id, arm))
-                cell = (bound_measurement(spec, view.events, counted, digests, since,
+                cell = (bound_measurement(spec, view, counted, digests, since,
                                           at["deliverable"], stage, at["quantity"],
-                                          current.get(stage, ""))
+                                          current.get(stage))
                         if at is not None else {"reason": "unbound"})
                 ran = run not in ("failed", "not run")
                 row[arm] = cell.get("estimate") if ran else None
@@ -1221,9 +1225,9 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
     the stage, so conditioning is no evidence of the state. With no design and no
     comparison the state is the claim's own label."""
     counted = recorded_measurements(view.events, digests, since)
-    current = {run.stage: run.run_id for run in StageRun.all(ws)}
-    cell = bound_measurement(spec, view.events, counted, digests, since, ref.deliverable,
-                             ref.stage, ref.quantity, current.get(ref.stage, ""))
+    current = {run.stage: run for run in StageRun.all(ws)}
+    cell = bound_measurement(spec, view, counted, digests, since, ref.deliverable,
+                             ref.stage, ref.quantity, current.get(ref.stage))
     design = spec.active_site
     arms = {arm for _, arm in arms_of(spec, ref.stage)}
     if design is not None and design.kind == "single_state":

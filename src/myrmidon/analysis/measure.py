@@ -21,7 +21,13 @@ from myrmidon.analysis.observables import (
     reads_of,
     schema_words,
 )
-from myrmidon.analysis.resolve import resolve, resolve_deliverable, side_names, sides_of
+from myrmidon.analysis.resolve import (
+    MEASURE_TOOL,
+    resolve,
+    resolve_deliverable,
+    side_names,
+    sides_of,
+)
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import protocol_manifest
 from myrmidon.analysis.series import DEFAULT_STATISTICS
@@ -691,9 +697,10 @@ def _measure_batch(ctx: ToolContext, params: MeasurementSpec,
     recorded call of its own, in the protocol's order: those stated as a property over a
     stage whose latest run is collected and that hold no current result. A result is current
     when a successful call named the deliverable, measured its definition as the protocol
-    states it now, over its stage's latest collected run, and counts under the approval scope
-    given: made under a mandate, under one of ``approved_digests``; under none, from
-    ``approved_since`` on. With no scope (``approved_digests`` None) none is known to
+    states it now, over its stage's latest collected run as it stands (``StageRun.read_by``:
+    after its last segment was collected), and counts under the approval scope given: made
+    under a mandate, under one of ``approved_digests``; under none, from ``approved_since``
+    on. With no scope (``approved_digests`` None) none is known to
     count, and every eligible deliverable is measured again. What it returns lists each
     deliverable once and carries no measurement: the numbers are the calls' own."""
     spec = read_protocol(ctx.workspace)
@@ -712,8 +719,10 @@ def _measure_batch(ctx: ToolContext, params: MeasurementSpec,
                       + (f"; it names: {', '.join(declared)}" if declared else ""),
                       "set deliverables to names the protocol states, or to ['*']")
     wanted = set(declared if params.deliverables == ["*"] else params.deliverables)
-    events = [ev for ev in ctx.workspace.ledger.events()
-              if ev.tool == "observable_measure" and ev.ok and ev.kind == "call"
+    ledger = list(ctx.workspace.ledger.events())
+    order = {ev.event_id: n for n, ev in enumerate(ledger)}
+    events = [ev for ev in ledger
+              if ev.tool == MEASURE_TOOL and ev.ok and ev.kind == "call"
               and ev.measured.get("deliverable") in wanted
               and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
               and approved_digests is not None
@@ -728,15 +737,16 @@ def _measure_batch(ctx: ToolContext, params: MeasurementSpec,
             listed["scripted"].append({"deliverable": name, "tool": observable.tool})
             continue
         try:
-            run = StageRun.of(ctx.workspace, observable.over).run_id
+            run = StageRun.of(ctx.workspace, observable.over)
         except StageRunError:
             listed["uncollected"].append({"deliverable": name, "stage": observable.over})
             continue
-        own = {"deliverable": name, "stage": observable.over, "run": run}
+        own = {"deliverable": name, "stage": observable.over, "run": run.run_id}
         held = next((ev for ev in reversed(events) if ev.measured.get("deliverable") == name
                      and ev.measured.get("observable_digest") == observable.digest()
                      and ev.measured.get("stage") == observable.over
-                     and (ev.measured.get("context") or {}).get("run_id") == run), None)
+                     and run.read_by((ev.measured.get("context") or {}).get("run_id"),
+                                     ev.event_id, order)), None)
         if held is not None:
             listed["current"].append({**own, "event": held.event_id})
             continue

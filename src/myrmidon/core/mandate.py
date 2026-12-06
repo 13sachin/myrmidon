@@ -325,24 +325,10 @@ def protocol_baseline(ws) -> dict | None:
                        for s in spec.stages}}
 
 
-def applicable_approval(ws, *, event_id: str = "", revision: int | None = None
-                        ) -> MandateApproval | None:
-    """The approval a study is held to: the one of ``event_id``; else the latest of
-    ``revision``; else the latest of the mandate on disk, by its digest. None when the
-    ledger records no such approval."""
-    signed = approvals(ws)
-    if event_id:
-        return next((a for a in signed if a.event_id == event_id), None)
-    if revision is not None:
-        return next((a for a in reversed(signed) if a.revision == revision), None)
-    mandate = read_mandate(ws)
-    return next((a for a in reversed(signed)
-                 if mandate is not None and a.digest == mandate.digest), None)
-
-
-def approval_deviations(ws, *, event_id: str = "", revision: int | None = None) -> dict:
+def approval_deviations(ws) -> dict:
     """How the protocol on disk differs from the one the applicable approval was given
-    over (``applicable_approval``), as a resumed study and its report read it:
+    over (the latest approval of the mandate on disk, by its digest), as a resumed study and
+    its report read it:
 
     - ``approval``, ``revision``: the approval event compared with ("" and None: none).
     - ``baseline``: ``recorded``; ``not_recorded`` for an approval that kept none, whose
@@ -354,7 +340,9 @@ def approval_deviations(ws, *, event_id: str = "", revision: int | None = None) 
       and ``current`` ``steps`` and ``duration_ps`` (None for a stage one of them lacks)
       and ``within_locks``, whether the stage as it stands keeps every researcher's lock on
       it. Whether the study still fits its ceiling is the priced protocol's to say."""
-    approval = applicable_approval(ws, event_id=event_id, revision=revision)
+    mandate = read_mandate(ws)
+    approval = next((a for a in reversed(approvals(ws))
+                     if mandate is not None and a.digest == mandate.digest), None)
     out = {"approval": approval.event_id if approval else "",
            "revision": approval.revision if approval else None,
            "baseline": "not_approved" if approval is None else

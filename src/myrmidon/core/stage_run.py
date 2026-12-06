@@ -211,6 +211,14 @@ class StageRun:
             raise StageRunError(f"no run of stage {stage} has been collected")
         return cls(stage=stage, root=Path(ws.root), segments=(Segment("", tuple(left)),))
 
+    def read_by(self, run_id: str, event: str, order: dict[str, int]) -> bool:
+        """Whether a measurement reads the run as it stands: it states this run
+        (``run_id``) and its ``event`` is later in the ledger (``order``: each event's
+        place) than the collection of the run's last segment. One taken before the run was
+        continued or extended read fewer segments than the run holds."""
+        return run_id == self.run_id and (
+            order.get(event, -1) > order.get(self.segments[-1].collection, -1))
+
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` the run's last segment holds, as recorded; None for none."""
         return self.segments[-1].file(role)

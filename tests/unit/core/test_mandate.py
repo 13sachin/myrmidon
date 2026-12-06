@@ -210,10 +210,9 @@ def test_a_resumed_study_reads_its_protocol_against_the_one_approved(ws_ctx, app
     resumed = mandates.approval_deviations(ws)
     steps = [(d["stage"], (d["approved"] or {}).get("steps"), d["current"]["steps"],
               d["within_locks"]) for d in resumed["stage_lengths"]]
-    assert (resumed["approval"], mandates.applicable_approval(ws, revision=1).event_id,
-            mandates.holding(ws) is not None,
+    assert (resumed["approval"], mandates.holding(ws) is not None,
             (resumed["baseline"], resumed["design_changed"], resumed["protocol_changed"],
-             steps)) == (event, event, True, read)
+             steps)) == (event, True, read)
 
 
 #: the atoms a protocol's references resolved to: a named selection, and two the stages
