@@ -1245,8 +1245,6 @@ def _figures(ws, run: str, kinds: tuple[str, ...]) -> dict[str, str]:
 
 
 THREE_FIGURES = ("trace", "occupancy", "gap")
-NO_PRIMARY = "ASSAY_PRIMARY_CLAIM_MISSING"
-NO_FIGURES = "ASSAY_FIGURES_MISSING"
 
 # (the claims of a single state's report, the figures saved before it; what the report
 # still owes: (id, the reason, or the figure roles missing)). A guided design's report rests
@@ -1254,15 +1252,16 @@ NO_FIGURES = "ASSAY_FIGURES_MISSING"
 # the first shows the primary measurement, and a figure with no evidence, or one that states
 # the measured count in another unit, takes no role
 OWED = [
-    ([], (), [(NO_PRIMARY, "no_primary_claim"),
-              (NO_FIGURES, ["primary", "process", "motif"])]),
+    ([], (), [("ASSAY_PRIMARY_CLAIM_MISSING", "no_primary_claim"),
+              ("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])]),
     ([PRIMARY], THREE_FIGURES, []),
-    ([{**PRIMARY, "kind": "exploratory"}], THREE_FIGURES, [(NO_PRIMARY, "no_primary_claim")]),
+    ([{**PRIMARY, "kind": "exploratory"}], THREE_FIGURES,
+     [("ASSAY_PRIMARY_CLAIM_MISSING", "no_primary_claim")]),
     ([{"claim": "six donors hold the ion", "status": "supported", "deliverables": ["shell"]}],
-     THREE_FIGURES, [(NO_PRIMARY, "primary_claim_unbound")]),
-    ([PRIMARY], ("trace", "occupancy", "raw"), [(NO_FIGURES, ["motif"])]),
-    ([PRIMARY], ("gap",), [(NO_FIGURES, ["primary", "motif"])]),
-    ([PRIMARY], ("trace_in_nm", "occupancy", "gap"), [(NO_FIGURES, ["motif"])]),
+     THREE_FIGURES, [("ASSAY_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]),
+    ([PRIMARY], ("trace", "occupancy", "raw"), [("ASSAY_FIGURES_MISSING", ["motif"])]),
+    ([PRIMARY], ("gap",), [("ASSAY_FIGURES_MISSING", ["primary", "motif"])]),
+    ([PRIMARY], ("trace_in_nm", "occupancy", "gap"), [("ASSAY_FIGURES_MISSING", ["motif"])]),
 ]
 
 
