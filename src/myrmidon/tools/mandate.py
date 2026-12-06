@@ -21,7 +21,15 @@ from myrmidon.analysis.observables import schema_words
 from myrmidon.core import mandate as mandates
 from myrmidon.core import simulation
 from myrmidon.core.manifest import SelectionDefinition
-from myrmidon.core.observable import Align, AtomFilter, AtomPair, Statistic, Window
+from myrmidon.core.observable import (
+    Align,
+    AtomFilter,
+    AtomPair,
+    AtomQuad,
+    AtomTriple,
+    Statistic,
+    Window,
+)
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.orchestration.mandate import (
@@ -118,6 +126,12 @@ class ObservableIn(BaseModel):
     tool: str = ""
     params: dict[str, Any] = Field(default_factory=dict)
     pairs: dict[str, AtomPair] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    angles: dict[str, AtomTriple] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    dihedrals: dict[str, AtomQuad] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    #: the distance (Å) and D–H···A angle (deg) that define the number, where stated
+    cutoff_angstrom: float | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
+    angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180,
+                                           exclude_if=lambda v: v is None)
     #: the part of the stage's run its statistics reduce; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 
@@ -162,7 +176,8 @@ class ProtocolWriteParams(ProtocolStatement):
         "<another> for a relation, atoms: heavy|backbone|ca|all (on every side alike), "
         "align_to: {subsystem: <component, group or selection>, atoms}, reference_frame: "
         "stage_start|<an earlier stage, where it ended>|minimised|<structure file>, over: "
-        "<stage>, statistics: [...], window: {last_ps} or {from_ps}}. " + schema_words()
+        "<stage>, statistics: [...], window: {last_ps} or {from_ps}, cutoff_angstrom: the "
+        "shell or contact distance a coordination_number states}. " + schema_words()
         + ". The harness compiles the call that measures it. pair_distance uses pairs: "
         "{label: [{of: ligand, name: N1}, {of: protein, residue: A:42A, name: OG}]}; "
         "endpoints may also be "
