@@ -241,3 +241,78 @@ def test_the_researchers_mandate_shows_named_atoms_and_each_subjects_latest_deci
     assert ([name for name in _RESOLVED if any(line.startswith(f"{name}:") for line in shown)],
             superseded(decided), len(decision_lines(decided, detail=detail))) == (
         pins, [True, False, False], listed)
+
+
+#: a method card's approval lines: its coverage and cutoff, the protocol's bare id, its
+#: validation block, and the cutoff's citation
+_EVIDENCE = ["blyp_mt: compatible for C,H,Mg; cutoff 70 Ry (tutorial)",
+             "protocol:qmmm_solvated_solute@v1", "Validation:",
+             "cutoff_ry,functional: Tutorial with a 10-atom light-element solute in water; "
+             "broader validation is not stated.",
+             "pseudopotential_species: not stated; harness choice",
+             "method:blyp_mt#cutoff_ry: CPMD tutorial (section 3)"]
+
+_PINNED = "  ".join(f"system/{n}.itp" for n in "abcde")
+_CHOICE = "Six-coordinate (e.g. 2 waters in the shell). The waters complete the shell."
+_REASON = "The critic asked for a longer anneal. It also asked for a second start."
+_FULL = [f"modeling, Mg: {_CHOICE} (model) — its contacts",
+         'modeling, A:HIS12: HID (you: "keep it HID")']
+
+# (whether the mandate is rendered in detail, whether concise; its pinned system, how each
+# coupled stage ends, the method evidence shown, whether a deliverable's measuring call is
+# shown, the decisions, what follows the digest): a person at the terminal reads more than
+# three pins as a count, a QM region the stage before stated once, the method's coverage,
+# cutoff and citations without its validation boilerplate, each decision and the revision's
+# reason as their first sentence, and how to read the rest; every other rendering is whole,
+# a report's and a client's as the detail is but for the pins' bytes and the engines' inputs
+RENDERED = [
+    (False, True, "system: 5 files pinned (a.itp, b.itp, c.itp, +2 more)",
+     ["charge 0", "same QM region"], [_EVIDENCE[0], _EVIDENCE[3], _EVIDENCE[5]], False,
+     ["modeling, Mg: Six-coordinate (e.g. 2 waters in the shell) (model)",
+      "modeling, A:HIS12: HID (you)"],
+     "The critic asked for a longer anneal  (pass --detail for full files, engine inputs & "
+     "rationale)"),
+    (False, False, f"system: {_PINNED}", ["charge 0", "charge 0"], _EVIDENCE, True, _FULL,
+     _REASON),
+    (True, False, "system: " + "  ".join(f"system/{n}.itp [{'0' * 12}]" for n in "abcde"),
+     ["charge 0", "charge 0"], _EVIDENCE, True, _FULL, _REASON),
+]
+
+
+@pytest.mark.parametrize("detail,concise,system,regions,evidence,measured,decisions,footer",
+                         RENDERED)
+def test_the_researchers_approval_reads_each_choice_once_and_the_rest_all_of_it(
+        detail, concise, system, regions, evidence, measured, decisions, footer):
+    from types import SimpleNamespace
+
+    from myrmidon.core.evidence import Basis, StudyDecision
+    from myrmidon.core.mandate import render
+    from myrmidon.core.simulation import Pin, SimulationSpec
+
+    coupled = {"kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+               "qm_region": {"components": ["ligand"], "charge": 0}}
+    spec = SimulationSpec.model_validate({
+        "hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
+                        "coupling": {"scheme": "mimic"}, "evidence": _EVIDENCE},
+        "stages": [{"name": "heat", **coupled}, {"name": "anneal", **coupled}],
+        "observables": {"Mg-O": {"property": "distance", "pairs": {"Mg-O": [1, 2]},
+                                 "over": "anneal"}}})
+    mandate = Mandate(question="q", status="ready", revision=2, reason=_REASON,
+                      digest="d" * 64, system_pins=[Pin(path=f"system/{n}.itp", sha256="0" * 64)
+                                                    for n in "abcde"])
+    decided = [StudyDecision(category="modeling", subject="Mg", by="model", choice=_CHOICE,
+                             basis=Basis(says="its contacts")),
+               StudyDecision(category="modeling", subject="A:HIS12", choice="HID",
+                             by="researcher", said="keep it HID", basis=Basis(says="asked"))]
+    comp = SimpleNamespace(estimate_core_h=1.0, unpriced=[], sampled_words=lambda: {},
+                           measured={"Mg-O": "observable_measure distance"})
+    lines = [line.strip() for line in render(mandate, spec, comp=comp, detail=detail,
+                                             decided=decided, concise=concise).splitlines()]
+    after = lines.index("DECISIONS     recorded in the study") + 1
+    assert (next(line for line in lines if line.startswith("system: ")),
+            [line.rsplit(", ", 1)[-1] for line in lines if line.startswith(("heat:", "anneal:"))],
+            [line for line in _EVIDENCE if line in lines],
+            "→ observable_measure distance" in lines,
+            lines[after:lines.index("", after)],
+            lines[-1].split(" · ", 2)[2]) == (
+        system, regions, evidence, measured, decisions, footer)

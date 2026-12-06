@@ -134,3 +134,67 @@ def test_a_compiled_seed_runs_only_on_its_unchanged_prepared_copies(ws_ctx, adde
         copy.write(added)
     _, findings = stage_inputs(ws_ctx, None, stage, prepared, False)
     assert [f.id for f in findings] == said
+
+
+def _its_selection(ws, index: str) -> None:
+    """The approved selection as the conftest's study pins it: the partition's sele.dat."""
+
+
+def _its_index(ws, index: str) -> str:
+    """The approved selection's partition pinned by the index it wrote."""
+    return index
+
+
+def _a_copy_of_its_index(ws, index: str) -> str:
+    """The approved atoms in an index file no call of the study wrote."""
+    copy = ws.root / "01_input" / "qm_atoms.ndx"
+    copy.write_text(ws.resolve(index).read_text())
+    return ws.relpath(copy)
+
+
+def _a_topology(ws, index: str) -> str:
+    """A file no call wrote that is no index: its groups hold no atom numbers."""
+    itp = ws.root / "01_input" / "qm.itp"
+    itp.write_text("[ moleculetype ]\n; name nrexcl\nACT 3\n")
+    return ws.relpath(itp)
+
+
+# (what the mandate pins as the QM selection, whether the stage's partition resolved other
+# QMatoms than the approved one, what stops it): a file a partition wrote stands for all that
+# partition selected, so its index and its sele.dat approve the same commands resolving to the
+# same atoms; the same commands resolving to other atoms are another region; a file no call
+# wrote is its QMatoms group, or else its commands, which a topology's lines are not
+APPROVED_SELECTIONS = [
+    (_a_topology, False, ["QM_SELECTION_NOT_APPROVED"]),
+    (_its_selection, False, []),
+    (_its_index, False, []),
+    (_a_copy_of_its_index, False, []),
+    (_its_selection, True, ["QM_SELECTION_NOT_APPROVED"]),
+    (_its_index, True, ["QM_SELECTION_NOT_APPROVED"]),
+    (_a_copy_of_its_index, True, ["QM_SELECTION_NOT_APPROVED"]),
+]
+
+
+@pytest.mark.parametrize("pinned,other_atoms,said", APPROVED_SELECTIONS)
+def test_qm_selection_checks_both_commands_and_resolved_qmatoms(
+        ws_ctx, pinned, other_atoms, said):
+    from tests.conftest import _qmmm, _select_on, coupled_study
+
+    from myrmidon.core.simulation import SystemFile, read_protocol
+    from myrmidon.engines.mimic.preparation import prepare_findings
+
+    coupled_study(ws_ctx, [_qmmm("first")])
+    ws = ws_ctx.workspace
+    first = next(ev for ev in ws.ledger.events() if ev.tool == "qm_region" and ev.ok)
+    path = pinned(ws, next(a.path for a in first.outputs if a.role == "index"))
+    selected = _select_on(ws_ctx, GRO, selections=ACT)
+    if other_atoms:
+        ndx = ws.resolve(next(a.path for a in selected.artifacts if a.role == "index"))
+        ndx.write_text("[ System ]\n1 2 3\n[ QMatoms ]\n999\n")
+    spec = read_protocol(ws)
+    if path is not None:
+        spec.system.files = [SystemFile(path=path, kind="qm_selection")
+                             if f.kind == "qm_selection" else f for f in spec.system.files]
+    found = prepare_findings(ws_ctx, spec, spec.stages[0], _selected_on(ws_ctx))
+    assert [f.id for f in found] == said
+

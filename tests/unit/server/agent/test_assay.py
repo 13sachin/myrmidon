@@ -284,18 +284,62 @@ def _design_stated(ctx, paths):
     (ctx.workspace.root / PROTOCOL_FILE).write_text(paths["protocol"])
 
 
-def _lead(phases, then=None):
+def _lead(phases, then=None, at=2):
     """A lead that closes each of its ``phases``; ``then`` is what happens to the study as
-    it works the second."""
+    it works the ``at``-th."""
     answers, asked = scripted(*[did() for _ in range(phases)]), []
 
     def fn(model, messages, tools, **kw):
         asked.append(model)
-        if then is not None and len(asked) == 2:
+        if then is not None and len(asked) == at:
             then()
         return answers(model, messages, tools, **kw)
 
     return fn
+
+
+def _mandate_revised(ctx):
+    """The mandate revised by the lead as it carries the study out: a revision no approval
+    holds."""
+    from myrmidon.core import mandate as mandates
+
+    held = mandates.read_mandate(ctx.workspace)
+    mandates.write_mandate(ctx.workspace, held.model_copy(update={
+        "revision": held.revision + 1, "ceiling_core_h": held.ceiling_core_h + 1,
+        "reason": "the lead's revision"}))
+
+
+# (the lead's phase in which it revises the mandate, each review's decision, the reviews the
+# assay ran): a mandate the lead revised as it carried the study out, or as it revised its
+# draft for the referee, holds no approval, so the assay is the researcher's and no referee's
+# approval completes it; once they approve the revision, the resumed assay carries it on
+REVISED = [
+    (2, ["approve"], ["pre_spend"]),
+    (3, ["approve", "revise", "approve"], ["pre_spend", "post_analysis", "post_analysis"]),
+]
+
+
+@pytest.mark.parametrize("phase,decisions,checkpoints", REVISED)
+def test_a_mandate_the_lead_revised_is_the_researchers_and_carried_on_once_approved(
+        ws_ctx, tmp_path, monkeypatch, phase, decisions, checkpoints):
+    from myrmidon.core.mandate import holding
+
+    eps = tmp_path / "eps"
+    _drafted(ws_ctx, monkeypatch)
+    first = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=_lead(phase, lambda: _mandate_revised(ws_ctx), at=phase),
+        critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions])).run(QUESTION)
+    held = holding(ws_ctx.workspace)
+    _approved(ws_ctx)
+    resumed = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+    assert (first.status, first.awaits_approval, len(first.lead_episodes),
+            [v.checkpoint for v in first.critic_verdicts], held) == (
+        "needs_researcher", True, phase, checkpoints, None)
+    assert (resumed.status, [v.checkpoint for v in resumed.critic_verdicts]) == (
+        "completed", ["post_analysis"])
 
 
 def _unreported(ctx, monkeypatch):

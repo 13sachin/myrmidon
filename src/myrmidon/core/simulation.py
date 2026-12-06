@@ -116,9 +116,12 @@ class QM(_Strict):
 
     def describe(self) -> str:
         """The choices as the approval reads them."""
+        def _val(v: Any) -> str:
+            return ", ".join(f"{el}={x}" for el, x in v.items()) if isinstance(v, dict) else str(v)
+
         stated = self.model_dump(exclude={"method", "cutoff_ry"}, exclude_none=True)
         return " ".join([*filter(None, [self.method]), *(
-            f"{k.removeprefix('pseudopotential_')} {v}" for k, v in stated.items() if v)]) + (
+            f"{k.removeprefix('pseudopotential_')} {_val(v)}" for k, v in stated.items() if v)]) + (
             f" at {self.cutoff_ry:g} Ry" if self.cutoff_ry else "")
 
     @model_validator(mode="after")
@@ -950,7 +953,7 @@ def _supplied(stage: Stage) -> list[SuppliedFile]:
     return list(stage.seed.files) if stage.seed else []
 
 
-def stage_words(stage: Stage) -> str:
+def stage_words(stage: Stage, *, same_qm: bool = False) -> str:
     """A stage in physical words: ``dynamics NPT, 300 K, 1 bar, 1000 ps, restrained:
     protein, ligand``."""
     bits = [f"{stage.kind}" + (f" {stage.ensemble}" if stage.ensemble else "")
@@ -974,11 +977,14 @@ def stage_words(stage: Stage) -> str:
     bits.append("restrained: " + ", ".join(restraint_words(r) for r in stage.restraints)
                 if stage.restraints else "unrestrained")
     if stage.qm_region is not None:
-        q = stage.qm_region
-        names = [c if isinstance(c, str) else selection_words(c) for c in q.components]
-        bits.append(f"QM: {', '.join(names)}, charge {q.charge}"
-                    + (f", multiplicity {q.multiplicity}" if q.multiplicity is not None else "")
-                    + (f", padding {q.padding_nm:g} nm" if q.padding_nm is not None else ""))
+        if same_qm:
+            bits.append("same QM region")
+        else:
+            q = stage.qm_region
+            names = [c if isinstance(c, str) else selection_words(c) for c in q.components]
+            bits.append(f"QM: {', '.join(names)}, charge {q.charge}"
+                        + (f", multiplicity {q.multiplicity}" if q.multiplicity is not None else "")
+                        + (f", padding {q.padding_nm:g} nm" if q.padding_nm is not None else ""))
     if stage.scan is not None:
         bits.append(f"scanning {stage.scan.parameter} over "
                     + ", ".join(str(v) for v in stage.scan.values))

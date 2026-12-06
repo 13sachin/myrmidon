@@ -201,6 +201,39 @@ def test_a_stages_own_partition_is_not_the_system_a_later_write_resizes_under(st
         True, True, ["structure", "topology"])
 
 
+# (the file of the QM selection's that the study's QM selection is, whether the call states
+# it or the held protocol carries it, why it is refused): the selection's index names the same
+# atoms as its sele.dat, but a run reads a selection as commands; a held protocol's files
+# stood when it was written, so a call that re-times its stages is not refused for them
+SELECTION_KINDS = [("qm_selection", True, None),
+                   ("index", True, "MANDATE_SYSTEM_FILE_KIND_MISMATCH"),
+                   ("index", False, None)]
+
+
+@pytest.mark.parametrize("wrote_as,stated,code", SELECTION_KINDS)
+def test_a_file_the_study_wrote_is_its_system_only_as_the_kind_it_was_written(
+        ws_ctx, wrote_as, stated, code):
+    from tests.conftest import QM_HAMILTONIAN, _qmmm, coupled_study
+
+    from myrmidon.core.simulation import SystemFile, write_protocol
+
+    coupled_study(ws_ctx, [_qmmm("first")])
+    ws = ws_ctx.workspace
+    selected = next(ev for ev in ws.ledger.events() if ev.tool == "qm_region" and ev.ok)
+    path = next(a.path for a in selected.outputs if a.role == wrote_as)
+    held = read_protocol(ws)
+    files = [{"path": f.path, "kind": f.kind} for f in held.system.files
+             if f.kind in ("structure", "topology")] + [{"path": path, "kind": "qm_selection"}]
+    if stated:
+        call = {"system_files": files, "hamiltonian": QM_HAMILTONIAN}
+    else:
+        write_protocol(ws, held.model_copy(update={"system": held.system.model_copy(update={
+            "files": [SystemFile(**f) for f in files]})}))
+        call = {"stages": [_qmmm("first", steps=20)]}
+    obs = write_study_protocol(ws_ctx, ProtocolStatement.model_validate(call))
+    assert (obs.ok, obs.error.code if obs.error else None) == (code is None, code)
+
+
 def test_the_discovery_cache_beside_the_topology_is_not_what_an_approval_binds(study):
     ctx, system = study
     ws = ctx.workspace

@@ -294,6 +294,30 @@ def _selection_files(ws, stated: set[str], stages: set[str]) -> list[simulation.
             for kind in engine.qm.kinds if kind in wrote and kind not in stated]
 
 
+def _mismatched_system_kinds(ws, system_files: Sequence) -> list[str]:
+    """Each system file stated as a system or QM-partition kind that a call of the study
+    wrote as another of those kinds, as "path was recorded as kind, not stated": an index
+    the QM selection wrote is not its selection, though both name the same atoms."""
+    from myrmidon.core.contracts import canonical
+    from myrmidon.engines.registry import adapters
+
+    checked = {*SYSTEM_KINDS, *(k for e in adapters() if e.qm is not None for k in e.qm.kinds)}
+    recorded: dict[str, set[str]] = {}
+    for ev in ws.ledger.events():
+        if ev.ok and ev.kind == "call":
+            for a in ev.outputs:
+                if canonical(a.role) in checked:
+                    recorded.setdefault(a.path, set()).add(canonical(a.role))
+    out: list[str] = []
+    for f in system_files:
+        rel = ws.relpath(ws.resolve(f.path))
+        wrote = recorded.get(rel, set())
+        if canonical(f.kind) in checked and wrote and canonical(f.kind) not in wrote:
+            out.append(f"{rel} was recorded as {' or '.join(sorted(wrote))!r}, "
+                       f"not {f.kind!r}")
+    return out
+
+
 def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: list = (),
              facts: dict | None = None):
     """The protocol's stages compiled and priced (execution/stage.py) under the researcher's
@@ -988,6 +1012,9 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     existing = read_protocol(ws)
     params = _as_stated(params)
     named_protocol = "protocol" in params.model_fields_set
+    # the files a held protocol carries stood when it was written; only a call's own are held
+    # to how the study recorded them
+    files_stated = "system_files" in params.model_fields_set
     if existing is not None:
         params = _carried(params, existing)
     stated = params
@@ -1017,6 +1044,13 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if missing:
         return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
                       + ", ".join(missing), "system_files: files the study holds")
+    mismatched = _mismatched_system_kinds(ws, params.system_files) if files_stated else []
+    if mismatched:
+        return failed("MANDATE_SYSTEM_FILE_KIND_MISMATCH",
+                      "system_files kind disagrees with how the study recorded the file: "
+                      + "; ".join(mismatched),
+                      "pass each ledger-written file under the artifact kind that wrote it, "
+                      "or omit derived QM selection files so protocol_write attaches them")
     unknown = _unknown_params(params.observables)
     if unknown:
         return failed("MANDATE_DELIVERABLE_PARAM_UNKNOWN", "an observable's params are its "

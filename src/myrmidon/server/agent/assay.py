@@ -326,10 +326,18 @@ class AssayRunner:
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
-        if holding(self.ctx.workspace) is None:  # the mandate as it stands is not approved
+
+        def unapproved() -> bool:
+            """Whether the mandate as it stands, the lead's revision of it included, holds no
+            approval: the study then waits on the researcher's."""
+            if holding(self.ctx.workspace) is not None:
+                return False
             result.status, result.awaits_approval = "needs_researcher", True
+            return True
+
+        if unapproved() or not ask(_EXECUTE) or unapproved():
             return self._closed(result)
-        if ask(_EXECUTE) and reviewed("post_analysis"):
+        if reviewed("post_analysis") and not unapproved():
             result.status = "completed"
         return self._closed(result)
 

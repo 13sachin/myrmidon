@@ -43,7 +43,8 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
                      "qm_region, a charge in a decision locking qm_region.charge")
         for question in chemistry.questions] + list(chemistry.findings)
     merged = system_file(ws, spec, "cpmd_input", stage.name)
-    selected = next((ev for ev in reversed(list(ws.ledger.events()))
+    events = list(ws.ledger.events())
+    selected = next((ev for ev in reversed(events)
                      if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
                      and any(a.path == merged for a in ev.outputs)), None)
     if selected is None:
@@ -67,8 +68,7 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
     approved = [f.path for f in spec.system.files if f.kind == "qm_selection"
                 and ws.resolve(f.path).is_file()]
     wrote = next((a for a in selected.outputs if a.role == "qm_selection"), None)
-    if approved and wrote and ws.resolve(wrote.path).read_text() not in {
-            ws.resolve(path).read_text() for path in approved}:
+    if approved and wrote and not _selection_agrees(ws, events, selected, approved):
         found.append(Precondition(
             id="QM_SELECTION_NOT_APPROVED",
             message=f"the QM selection this stage reads ({wrote.path}) is none the approved "
@@ -101,6 +101,57 @@ def _sidecar_charge(ws, partition) -> tuple[int | None, list[Finding]]:
         return None, []
     reading = _read_chemistry(ws.resolve(side))
     return reading.value.get("charge"), reading.findings(side)
+
+
+def _commands(path) -> tuple[str, ...]:
+    """A selection file's commands, one a line, blank lines and margins dropped."""
+    return tuple(s for raw in path.read_text().splitlines() if (s := raw.strip()))
+
+
+def _qmatoms(path) -> tuple[int, ...] | None:
+    """The serials of an index file's ``QMatoms`` group, None where it holds no such group:
+    a selection file, or a file that is no index (a topology's ``[ moleculetype ]``)."""
+    from myrmidon.engines.gromacs.index import ndx_groups
+
+    try:
+        atoms = dict(ndx_groups(path.read_text())).get("QMatoms")
+    except (OSError, ValueError):  # UnicodeDecodeError is a ValueError
+        # No data lost: a file read as no index is compared by its commands instead
+        return None
+    return tuple(sorted(atoms)) if atoms else None
+
+
+def _selected(ws, partition) -> tuple[tuple[str, ...] | None, tuple[int, ...] | None]:
+    """What a partition call selected: the commands of the selection it wrote and the
+    ``QMatoms`` of the index it wrote, each None where it wrote no such file."""
+    wrote = {a.role: ws.resolve(a.path) for a in partition.outputs}
+    sele, ndx = wrote.get("qm_selection"), wrote.get("index")
+    return (_commands(sele) if sele is not None and sele.is_file() else None,
+            _qmatoms(ndx) if ndx is not None and ndx.is_file() else None)
+
+
+def _selection_agrees(ws, events: list, selected, approved: list[str]) -> bool:
+    """Whether the partition ``selected`` selected what one approved QM selection file holds:
+    a file a partition call wrote (its selection or its index) stands for everything that call
+    selected, and the two agree on the commands and on the ``QMatoms`` where both hold them; a
+    file no call wrote is its ``QMatoms`` group, or else its commands."""
+    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
+
+    ours = _selected(ws, selected)
+    for path in approved:
+        wrote = next((ev for ev in reversed(events)
+                      if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
+                      and any(a.path == path for a in ev.outputs)), None)
+        if wrote is not None:
+            theirs = _selected(ws, wrote)
+        else:
+            atoms = _qmatoms(ws.resolve(path))
+            theirs = (None, atoms) if atoms else (_commands(ws.resolve(path)), None)
+        held = [(a, b) for a, b in zip(ours, theirs, strict=True)
+                if a is not None and b is not None]
+        if held and all(a == b for a, b in held):
+            return True
+    return False
 
 
 def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool

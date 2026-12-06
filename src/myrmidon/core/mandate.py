@@ -36,6 +36,7 @@ import hashlib
 import json
 import re
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Any, Literal
 
 import yaml
@@ -542,14 +543,39 @@ def superseded(decided: list) -> list[bool]:
     return [latest[d.category, d.subject] != at for at, d in enumerate(decided)]
 
 
-def decision_lines(decided: list, indent: str = "  ", detail: bool = False) -> list[str]:
+#: where a sentence ends: a full stop before the next one's capital or number, not the
+#: stop of an "e.g." or an "i.e."
+_SENTENCE_END = re.compile(r"(?<!\be\.g)(?<!\bi\.e)\.\s+(?=[A-Z0-9])")
+
+
+def _brief(text: str, limit: int = 140) -> str:
+    """The first sentence of ``text``, cut to one line of at most ``limit`` characters."""
+    head = _SENTENCE_END.split(text, maxsplit=1)[0].rstrip(".")
+    return head if len(head) <= limit else head[:limit - 1].rstrip() + "…"
+
+
+def _read_by_the_researcher(line: str) -> bool:
+    """Whether a method evidence line says what the method covers, its cutoff or a citation:
+    not the validation block's header, a value stated nowhere, or a bare preset id."""
+    return not (line == "Validation:" or ": not stated" in line
+                or re.fullmatch(r"[\w:.-]+@v\d+", line))
+
+
+def decision_lines(decided: list, indent: str = "  ", detail: bool = False,
+                   concise: bool = False) -> list[str]:
     """The study's recorded decisions (each a ``StudyDecision``, oldest first) a line each,
     those whose subject or choice names a charge, a protonation or a force field first:
     the latest decision of each category and subject; with ``detail`` every one, an earlier
-    one marked as superseded."""
+    one marked as superseded; ``concise``, each as its choice's first sentence and who made
+    it, without the researcher's words or the model's basis."""
     kept = [(d, old) for d, old in zip(decided, superseded(decided), strict=True)
             if detail or not old]
     ordered = sorted(kept, key=lambda k: not _READ_FIRST.search(f"{k[0].subject} {k[0].choice}"))
+    if concise:
+        return [f"{indent}{d.category}, {d.subject}: {_brief(d.choice)} "
+                + ("(you)" if d.by == "researcher" else f"({d.by})")
+                + (" [superseded]" if old else "")
+                for d, old in ordered]
     return [f"{indent}{d.category}, {d.subject}: {d.choice} ("
             + (f'you: "{d.said}"' if d.by == "researcher" else d.by) + ")"
             + (f" — {d.basis.says}" if d.by != "researcher" and d.basis.says else "")
@@ -566,7 +592,7 @@ def _keys(keys: dict[str, Any]) -> str:
 
 
 def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
-                   pad: str = " " * 14) -> list[str]:
+                   pad: str = " " * 14, concise: bool = False) -> list[str]:
     """The protocol as the approval shows it: the system and its parts, how the energy is
     computed, the stages in physical words with their prices, the observables with what
     their stages write for them (``comp``: what the compile said of them; the atoms a
@@ -575,7 +601,9 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     the explanation that competes with it, its matched starts with how independent each is
     and the stage each arm runs on, and the follow-ups it allows; then the guided design,
     where it states one: the state or comparison it answers by and the deliverable each
-    production stage or arm is read by."""
+    production stage or arm is read by. ``concise`` is the researcher's screen: the method's
+    evidence without its validation block, a QM region the stage before stated said once,
+    and no deliverable's measuring call."""
     lines = [f"PROTOCOL      {spec.protocol or '(no published protocol named)'}",
              f"{pad}system: {spec.system.description or '(no description)'}"]
     if detail and spec.system.files:
@@ -599,12 +627,17 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             f"MM {ham.mm}" if ham.mm else "",
             f"QM {ham.qm.describe()}" if ham.qm else "",
             f"coupled by {ham.coupling.scheme}" if ham.coupling else "") if x))
-    lines.extend(pad + line for line in ham.evidence)
+    lines.extend(pad + line for line in ham.evidence
+                 if not concise or _read_by_the_researcher(line))
     prices = getattr(comp, "prices", {}) or {}
+    prior_qm = None
     for stage in spec.stages:
         core_h = prices[stage.name].core_h if stage.name in prices else None
         price = "" if detail or core_h is None else f"  [{core_h:g} core-h]"
-        lines.append(f"{pad}{stage.name}: {stage_words(stage)}{price}")
+        same_qm = concise and stage.qm_region is not None and stage.qm_region == prior_qm
+        if stage.qm_region is not None:
+            prior_qm = stage.qm_region
+        lines.append(f"{pad}{stage.name}: {stage_words(stage, same_qm=same_qm)}{price}")
         for line in (getattr(comp, "lines", {}) or {}).get(stage.name, []) if detail else []:
             lines.append(f"{pad}    → {line}")
     sampled = comp.sampled_words() if comp is not None else {}
@@ -620,7 +653,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
         if detail and d.params:
             lines.append(f"{pad}    measured as "
                          + ", ".join(f"{k} {json.dumps(v)}" for k, v in d.params.items()))
-        if (detail or d.pairs) and measured.get(name):
+        if (detail or (d.pairs and not concise)) and measured.get(name):
             lines.append(f"{pad}      → {measured[name]}")
     if spec.comparisons:
         lines.append(pad + "comparisons:")
@@ -659,7 +692,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
 
 
 def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, spent=None,
-           detail: bool = False, decided: list | None = None) -> str:
+           detail: bool = False, decided: list | None = None, concise: bool = False) -> str:
     """The mandate as the researcher reads it: the question; the GUARDRAILS the approval signs
     — the ceiling against the protocol's estimate and what the study's jobs used and hold in
     flight (``spent``), the pinned system, the locks in the researcher's words —; the PROTOCOL
@@ -668,16 +701,26 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     the revision and short digest the approval binds to. ``detail`` adds what the model and
     an auditor read: the decisions since superseded, each pin's bytes, what each
     lock holds, the recovery terms, the system's files, what the engines are told per stage,
-    each stage's price basis, the call that measures each observable and the full digest."""
+    each stage's price basis, the call that measures each observable and the full digest.
+    ``concise`` is a person's screen at the terminal: more than three pins as their count,
+    the protocol and the decisions as ``protocol_lines`` and ``decision_lines`` give them
+    concise, the revision's reason as its first sentence, and how to read the rest; every
+    other rendering (a report's, a client's, the model's) is whole."""
     pad = " " * 14
     lines = [f"QUESTION      {mandate.question}", "",
              f"GUARDRAILS    {cost_words(mandate, comp, spent)}."]
     for name, basis in (getattr(comp, "priced", {}) or {}).items():
         if detail or name in comp.unpriced:
             lines.append(f"{pad}{name}: {basis}")
-    lines.append(pad + "system: " + ("  ".join(
-        p.path + (f" [{p.sha256[:12]}]" if detail else "") for p in mandate.system_pins)
-        or "(no files pinned)"))
+    pins = mandate.system_pins
+    if not pins:
+        pinned = "(no files pinned)"
+    elif not concise or len(pins) <= 3:
+        pinned = "  ".join(p.path + (f" [{p.sha256[:12]}]" if detail else "") for p in pins)
+    else:
+        shown = ", ".join(Path(p.path).name for p in pins[:3])
+        pinned = f"{len(pins)} files pinned ({shown}, +{len(pins) - 3} more)"
+    lines.append(pad + "system: " + pinned)
     lines.append(pad + "locks:" + ("" if mandate.locks else " (none: the researcher locked "
                                    "nothing of the protocol)"))
     for rule in mandate.locks:
@@ -692,23 +735,27 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
         lines.append(f"{pad}recovery: {r.reruns} identical rerun(s) of a failed job; up to "
                      f"{r.model_fixes} change(s) by the model outside your locks; {deadline}.")
     lines.append("")
-    lines += (protocol_lines(spec, comp, detail, pad) if spec is not None
+    lines += (protocol_lines(spec, comp, detail, pad, concise) if spec is not None
               else ["PROTOCOL      (none written: protocol_write states the stages)"])
     lines += ["", "DECISIONS     " + ("recorded in the study" if decided else "(none recorded)")]
-    lines += decision_lines(decided or [], pad + "  ", detail)
+    lines += decision_lines(decided or [], pad + "  ", detail, concise)
     if mandate.status == "needs_input":
         lines += ["", "QUESTIONS     " + (mandate.questions[0] if mandate.questions else "")]
         lines += [pad + q for q in mandate.questions[1:]]
+    reason = _brief(mandate.reason) if concise else mandate.reason
     lines += ["", f"revision {mandate.revision} · digest "
               + (mandate.digest if detail else mandate.digest[:12])
-              + (f" · {mandate.reason}" if mandate.reason else "")]
+              + (f" · {reason}" if reason else "")
+              + ("  (pass --detail for full files, engine inputs & rationale)" if concise
+                 else "")]
     return "\n".join(lines)
 
 
-def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = False) -> dict:
+def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = False,
+         concise: bool = False) -> dict:
     """What an approval surface shows and checks: the rendering (the researcher's, or with
-    ``detail`` the model's and an auditor's), the numbers, the digest, and what keeps it
-    from being approved now ("" when nothing does)."""
+    ``detail`` the model's and an auditor's; ``concise``, a person's screen), the numbers,
+    the digest, and what keeps it from being approved now ("" when nothing does)."""
     blocked = ""
     used, in_flight = (spent.used, spent.in_flight) if spent is not None else (0.0, 0.0)
     if mandate is None:
@@ -728,7 +775,7 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, read_protocol(ws), comp=comp, spent=spent, detail=detail,
-                       decided=decided),
+                       decided=decided, concise=concise),
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,

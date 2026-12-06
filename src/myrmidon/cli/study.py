@@ -94,7 +94,8 @@ def plan_show(
         spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                      ctx.config.compute)
         typer.echo(mandates.render(mandate, spec, comp=comp, spent=spent, detail=detail,
-                                   decided=[d for _, d in study_decisions(ws.ledger.events())]))
+                                   decided=[d for _, d in study_decisions(ws.ledger.events())],
+                                   concise=not detail))
     typer.echo("")
     typer.echo("TRACE")
     for line in trace_lines(ws.ledger.events()) or ["(nothing has run)"]:

@@ -330,3 +330,29 @@ def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(st
     with nullcontext() if valid else pytest.raises(ValidationError):
         SimulationSpec.model_validate({"stages": _ARMS,
                                        "comparisons": {"state": {**_COMPARISON, **stated}}})
+
+
+# (the QM part as stated, as the approval reads it): a choice per element reads element=value
+QM_WORDS = [
+    ({"functional": "BLYP", "cutoff_ry": 70}, "functional BLYP at 70 Ry"),
+    ({"method": "blyp_mt", "pseudopotential_species": {"Mg": "Mg_MT.psp", "O": "O_MT.psp"}},
+     "blyp_mt species Mg=Mg_MT.psp, O=O_MT.psp"),
+]
+
+
+@pytest.mark.parametrize("stated,words", QM_WORDS)
+def test_the_qm_part_reads_each_elements_choice_as_element_and_value(stated, words):
+    from myrmidon.core.simulation import QM
+
+    assert QM.model_validate(stated).describe() == words
+
+
+def test_a_qm_region_the_stage_before_stated_reads_as_the_same_region():
+    from myrmidon.core.simulation import stage_words
+
+    stage = Stage.model_validate({"name": "anneal", "kind": "molecular_dynamics",
+                                  "regime": "qmmm", "ensemble": "NVE", "steps": 10,
+                                  "qm_region": {"components": ["ligand"], "charge": 0}})
+    alone = stage_words(stage.model_copy(update={"qm_region": None}))
+    assert (stage_words(stage).startswith(alone + ", QM: ligand, charge 0"),
+            stage_words(stage, same_qm=True)) == (True, alone + ", same QM region")

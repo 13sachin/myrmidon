@@ -75,7 +75,8 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     from myrmidon.orchestration.protocol import compiled
 
     comp = compiled(ctx, read_protocol(ws), mandate.locks) if mandate is not None else None
-    view = mandates.view(ws, mandate, comp, spent, detail=detail)
+    view = mandates.view(ws, mandate, comp, spent, detail=detail,
+                         concise=not (detail or as_json))
     if mandate is None:
         typer.echo(f"✗ {view['blocked']}")
         raise typer.Exit(1)

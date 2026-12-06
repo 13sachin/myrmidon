@@ -231,6 +231,22 @@ def test_a_reported_deliverable_carries_its_observables_digest_frames_and_sample
         {"start_ps": 50.0, "end_ps": 250.0, "sampled_ps": 200.0})
 
 
+def test_a_reports_methods_hold_every_pin_and_the_methods_whole_evidence():
+    """The record states what the approval signed whole, however a person's screen shows it."""
+    from myrmidon.core.mandate import Mandate
+    from myrmidon.core.simulation import Pin, SimulationSpec
+    from myrmidon.orchestration.report import method_lines
+
+    pins = [f"system/{n}.itp" for n in "abcde"]
+    evidence = ["blyp_mt: compatible for C,H; cutoff 70 Ry (tutorial)",
+                "protocol:qmmm_solvated_solute@v1", "Validation:", "functional: not stated"]
+    lines = [line.strip() for line in method_lines(
+        Mandate(question="q", system_pins=[Pin(path=p, sha256="0" * 64) for p in pins]),
+        SimulationSpec(hamiltonian={"mm": "amber", "evidence": evidence}))]
+    assert (lines[0], [line for line in evidence if line in lines]) == (
+        "system: " + "  ".join(pins), evidence)
+
+
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
     """Nothing ran: the study's record, the stage read from its run, and the run's
     collection on the ledger each say so."""
