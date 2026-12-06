@@ -3,9 +3,11 @@
 One document per study, ``protocol.yaml``: the system (its files, the manifest every
 reference resolves against, its named selections and the atoms each resolved to), the
 Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
-named observables the study measures, and the comparisons it draws between arms run from
-matched starts, stated before they run. Every stage compiles into engine input files
-(execution/stage.py); every observable resolves to atoms and files (analysis/resolve.py).
+named observables the study measures, the comparisons it draws between arms run from
+matched starts, stated before they run, and, for a guided active-site study, the design
+that says which declared measurement answers its question. Every stage compiles into
+engine input files (execution/stage.py); every observable resolves to atoms and files
+(analysis/resolve.py).
 
 The protocol holds no approval: what a researcher bounds an unattended run by is the
 mandate's (core/mandate.py), which this module never reads. A study written before the
@@ -606,6 +608,51 @@ class ComparisonSpec(_Strict):
                      if a != b and self.contrast == f"{a}_minus_{b}"), None)
 
 
+class PrimaryBinding(_Strict):
+    """Where a design's primary observable is measured: a deliverable the protocol
+    declares, the stage whose run it is measured over, the quantity of it that is read and
+    that quantity's unit. ``quantity`` unset is the one quantity the deliverable states; a
+    measurement a script records states its quantity here."""
+
+    stage: str = Field(min_length=1)
+    deliverable: str = Field(min_length=1)
+    quantity: str = ""
+    unit: str = ""
+
+
+class SingleStateDesign(_Strict):
+    """One chemical state characterized by itself: its label, the production stages that
+    sample it, the primary deliverables measured over each, and the reacting atoms where
+    the question names a reaction. It draws no comparison."""
+
+    kind: Literal["single_state"]
+    state: str = Field(min_length=1)
+    production: list[str] = Field(min_length=1)
+    primary: list[PrimaryBinding] = Field(min_length=1)
+    roles: ReactionRoleSpec | None = None
+
+
+class ComparisonDesign(_Strict):
+    """A signed effect between two arms of a comparison the protocol states: two chemical
+    states both sampled with the coupled Hamiltonian (``chemical_state_comparison``), or
+    one state sampled with the coupled and with the classical Hamiltonian
+    (``classical_baseline_comparison``). Each matched start binds each arm to the
+    deliverable its primary observable is measured by; the sign expected of the contrast
+    and the smallest effect that matters are stated before any arm runs."""
+
+    kind: Literal["chemical_state_comparison", "classical_baseline_comparison"]
+    #: the protocol comparison whose arms, matched starts and contrast this design measures
+    comparison: str = Field(min_length=1)
+    #: matched start -> arm -> where that arm's primary observable is measured
+    bindings: dict[str, dict[str, PrimaryBinding]]
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+
+
+#: the evidence design a guided active-site study selects, by its ``kind``
+ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discriminator="kind")]
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -620,6 +667,9 @@ class SimulationSpec(_Strict):
     observables: dict[str, Observable] = Field(default_factory=dict)
     #: the comparisons between arms the study states before it runs them, by name
     comparisons: dict[str, ComparisonSpec] = Field(default_factory=dict, exclude_if=_unset)
+    #: the design a guided active-site study answers its question by; unset for a protocol
+    #: a researcher composes freely, and for every protocol written before it was stated
+    active_site: ActiveSiteDesign | None = Field(default=None, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
@@ -677,6 +727,16 @@ class SimulationSpec(_Strict):
         out += [endpoint.selection() for s in self.stages if s.qm_region
                 for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
         return out
+
+    def guided_design(self) -> dict | None:
+        """The guided design as an approval keeps it: the design as stated and the
+        comparison it references, each without what it leaves unset; None for a protocol
+        that states none."""
+        if self.active_site is None:
+            return None
+        compared = self.comparisons.get(getattr(self.active_site, "comparison", ""))
+        return pruned({"design": self.active_site.model_dump(mode="json"),
+                       "comparison": compared.model_dump(mode="json") if compared else None})
 
     def simulation_digest(self) -> str:
         """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,

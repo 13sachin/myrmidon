@@ -1,6 +1,7 @@
 """What a protocol written over a planted system holds: the references it pins with their
 atoms, the files an approval of its mandate binds, the stages it prices, the supplied seeds it
-pins by their bytes, and the study it refuses to put to the researcher. No engine is called:
+pins by their bytes, the comparisons and the guided design it holds to what they were when
+their runs began, and the study it refuses to put to the researcher. No engine is called:
 the system's manifest is planted beside it."""
 
 import shutil
@@ -21,8 +22,13 @@ from tests.conftest import COMPLEX_STAGES as STAGES
 
 from myrmidon.analysis.selection import protocol_selection
 from myrmidon.core import mandate as mandates
-from myrmidon.core.simulation import read_protocol
-from myrmidon.orchestration.protocol import ProtocolStatement, compiled, write_study_protocol
+from myrmidon.core.simulation import SimulationSpec, read_protocol
+from myrmidon.orchestration.protocol import (
+    ProtocolStatement,
+    compiled,
+    resolved_design,
+    write_study_protocol,
+)
 
 QMMM_WRITE = {"hamiltonian": {"mm": "amber", "qm": {"method": "blyp_mt"},
                               "coupling": {"scheme": "mimic"}},
@@ -379,16 +385,234 @@ def test_a_comparison_stands_once_run_and_takes_one_followup_start_it_allows(
         refused, followups)
 
 
-# (the atoms a comparison says react, the refusal; None: written with the atoms resolved)
-@pytest.mark.parametrize("roles,code,resolved", [
-    ({"donor": "protein CB", "acceptor": "ligand C1"}, None,
-     {"prot": {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3},
-      "deprot": {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3}}),
-    ({"donor": "protein CB", "acceptor": "ligand C9"}, "REACTION_ROLE_UNRESOLVED", None),
-])
-def test_a_comparisons_reaction_roles_are_resolved_before_its_protocol_is_written(
-        study, roles, code, resolved):
+ARMS = ("prot", "deprot")
+RMSD = {"property": "rmsd", "target": "ligand"}
+PAIRS = {"property": "pair_distance", "pairs": {
+    "near": [{"of": "protein", "name": "CB"}, {"of": "ligand", "name": "C1"}],
+    "far": [{"of": "protein", "name": "CA"}, {"of": "ligand", "name": "C1"}]}}
+SCRIPTED = {"tool": "script_run"}
+
+
+def _effect(kind: str = "chemical_state_comparison", **stated) -> dict:
+    """A design of the effect between the two arms of ``_compared([A])``, each arm read by
+    the deliverable named after it over its stage of start a."""
+    return {"kind": kind, "comparison": "state", "bindings": {"a": {
+        arm: {"stage": f"{arm}_a", "deliverable": f"primary_{arm}"} for arm in ARMS}}, **stated}
+
+
+def _one_state(*primary: dict, **stated) -> dict:
+    """A design of the protonated state alone, read over its one production stage."""
+    return {"kind": "single_state", "state": "prot", "production": ["prot_a"],
+            "primary": list(primary) or [{"stage": "prot_a", "deliverable": "primary_prot"}],
+            **stated}
+
+
+def _designed(design: dict | None, coupled: tuple = ("prot_a", "deprot_a"),
+              measured: dict = RMSD, **stated) -> dict:
+    """A protocol_write call of ``_compared([A])`` stating ``design``: classical
+    conditioning, then each arm's stage, those in ``coupled`` sampled with the coupled
+    Hamiltonian, and ``measured`` declared over each arm's stage as ``primary_<arm>``."""
+    call = _compared([A])
+    return {**call, "hamiltonian": QMMM_WRITE["hamiltonian"], "active_site": design,
+            "stages": [{**QMMM_WRITE["stages"][0], "name": s["name"], "starts_from": "npt"}
+                       if s["name"] in coupled else s for s in call["stages"]],
+            "observables": {f"primary_{arm}": {**measured, "over": f"{arm}_a"}
+                            for arm in ARMS}, **stated}
+
+
+def _bindings(**arms) -> dict:
+    """Start a's bindings, each arm's stated otherwise by ``arms``."""
+    stated = _effect()["bindings"]["a"]
+    return {"a": {arm: {**stated[arm], **arms.get(arm, {})} for arm in ARMS}}
+
+
+def _observables(**arms) -> dict:
+    """The RMSD each arm is read by, each arm's stated otherwise by ``arms``."""
+    return {f"primary_{arm}": {**RMSD, "over": f"{arm}_a", **arms.get(arm, {})}
+            for arm in ARMS}
+
+
+COMPARED = _compared([A])["comparisons"]["state"]
+
+# (a protocol_write call stating a guided design; why the design is refused, by reason; the
+# quantity and unit each primary binding resolved to where it is written). One state needs
+# coupled production and no classical arm; an effect needs each arm of each matched start
+# bound to one declared measurement of one observable on the stage that start runs it on,
+# and arms whose Hamiltonians are the ones its kind compares
+DESIGNS = [
+    (_designed(_effect()), [], [("rmsd", "Å")] * 2),
+    (_designed(_effect("classical_baseline_comparison"), coupled=("prot_a",)), [],
+     [("rmsd", "Å")] * 2),
+    (_designed(_one_state(), coupled=("prot_a",), comparisons={}), [], [("rmsd", "Å")]),
+    (_designed(_effect(bindings=_bindings(prot={"quantity": "near"},
+                                          deprot={"quantity": "near"})), measured=PAIRS),
+     [], [("near", "Å")] * 2),
+    (_designed(_effect(bindings=_bindings(prot={"quantity": "gap", "unit": "Å"},
+                                          deprot={"quantity": "gap", "unit": "Å"})),
+               measured=SCRIPTED), [], [("gap", "Å")] * 2),
+    (_designed(_effect(), measured=SCRIPTED), ["measurement_undeclared"], []),
+    (_designed(_effect(), coupled=("prot_a",)), ["regime_mismatch"], []),
+    (_designed(_effect("classical_baseline_comparison")), ["regime_mismatch"], []),
+    (_designed(_one_state(), coupled=("deprot_a",), comparisons={}), ["regime_mismatch"], []),
+    (_designed(_effect(), comparisons={}), ["comparison_unknown"], []),
+    (_designed(_effect(bindings={"a": {"prot": _bindings()["a"]["prot"]}})),
+     ["binding_missing"], []),
+    (_designed(_effect(bindings={**_bindings(), "z": _bindings()["a"]})),
+     ["binding_unmatched"], []),
+    (_designed(_one_state(production=["prot_a", "deprot_a"]), comparisons={}),
+     ["binding_missing"], []),
+    (_designed(_effect(bindings=_bindings(prot={"stage": "npt"}))), ["stage_mismatch"], []),
+    (_designed(_effect(), observables=_observables(prot={"over": "npt"})),
+     ["stage_mismatch"], []),
+    (_designed(_one_state({"stage": "npt", "deliverable": "primary_prot"}), comparisons={}),
+     ["binding_missing", "stage_mismatch"], []),
+    (_designed(_effect(bindings=_bindings(prot={"deliverable": "primary_prot, pocket"}))),
+     ["prose_list"], []),
+    (_designed(_effect(), comparisons={"state": {**COMPARED, "observable": "nac, rmsd"}}),
+     ["prose_list"], []),
+    (_designed(_effect(bindings=_bindings(prot={"deliverable": "pocket"}))),
+     ["deliverable_unknown"], []),
+    (_designed(_one_state(*[{"stage": "prot_a", "deliverable": "primary_prot"}] * 2),
+               comparisons={}), ["ambiguous_binding"], []),
+    (_designed(_effect(), measured=PAIRS), ["quantity_ambiguous"], []),
+    (_designed(_effect(bindings=_bindings(prot={"quantity": "gap"}))),
+     ["quantity_unknown"], []),
+    (_designed(_effect(bindings=_bindings(prot={"unit": "nm"}))), ["unit_mismatch"], []),
+    (_designed(_effect(), observables=_observables(deprot={"target": "protein"})),
+     ["definition_mismatch"], []),
+    (_designed(_effect(meaningful_effect=0.2),
+               comparisons={"state": {**COMPARED, "meaningful_effect": 0.1}}),
+     ["effect_mismatch"], []),
+]
+
+
+@pytest.mark.parametrize("call,reasons,bound", DESIGNS)
+def test_a_guided_design_binds_each_primary_measurement_before_its_protocol_is_written(
+        study, call, reasons, bound):
     ctx, system = study
-    obs = _write(ctx, _compared([A], roles={"kind": "nucleophilic_attack", **roles}), system)
-    assert (obs.error.code if obs.error else None, (obs.reaction_roles or {}).get("state"),
+    obs = _write(ctx, call, system)
+    resolved = getattr(obs, "active_site", None) or {"bindings": []}
+    assert (sorted({f.details["reason"] for f in obs.findings
+                    if f.id == "ACTIVE_SITE_DESIGN_UNRESOLVED"}),
+            [(b["quantity"], b["unit"]) for b in resolved["bindings"]],
+            read_protocol(ctx.workspace) is None) == (reasons, bound, bool(reasons))
+
+
+# (the design the study holds; whether a production run it reads was submitted; a later
+# write; the refusal's fields, None where it is written; whether the protocol then states a
+# design). A write that leaves the design out keeps it; stating none removes it only before
+# a run; once a run was submitted the design and the primary bindings of that start stand,
+# a stage's length and the same binding spelled out are still written
+HELD_DESIGNS = [
+    (_effect(), False, {"system_description": "the complex, restated"}, None, True),
+    (_effect(), False, {"active_site": None}, None, False),
+    (_effect(), True, {"system_description": "the complex, restated"}, None, True),
+    (_effect(), True, {"stages": [{**s, "steps": 400} if s["name"] == "prot_a" else s
+                                  for s in _designed(None)["stages"]]}, None, True),
+    (_effect(), True, {"active_site": _effect(bindings=_bindings(
+        prot={"quantity": "rmsd", "unit": "Å"}))}, None, True),
+    (_effect(), True, {"active_site": None},
+     ["kind", "comparison", "bindings"], True),
+    (_effect(), True, {"active_site": _effect(expected_sign="negative")},
+     ["expected_sign"], True),
+    (_effect(), True, {"active_site": _effect(bindings=_bindings(
+        prot={"deliverable": "other_prot"}))}, ["bindings"], True),
+    (_one_state(), True, {"active_site": _one_state(state="apo")}, ["state", "bindings"],
+     True),
+]
+
+
+@pytest.mark.parametrize("design,ran,write,frozen,designed", HELD_DESIGNS)
+def test_a_guided_design_is_kept_by_a_partial_write_and_stands_once_production_ran(
+        study, design, ran, write, frozen, designed):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx, system = study
+    ws = ctx.workspace
+    held = _designed(design, observables={**_observables(),
+                                          "other_prot": {**RMSD, "atoms": "all",
+                                                         "over": "prot_a"}})
+    assert _write(ctx, held, system).ok
+    for _ in range(ran):
+        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+                                                     knowledge_refs=["stage:prot_a"]))
+        ws.ledger.append(ProvenanceEvent(tool="job_collect",
+                                         knowledge_refs=[f"collects:{submitted}"]))
+
+    obs = _write(ctx, write)
+
+    assert ((obs.error.code, obs.findings[0].details["fields"]) if not obs.ok else None,
+            read_protocol(ws).active_site is not None) == (
+        ("ACTIVE_SITE_DESIGN_FROZEN", frozen) if frozen else None, designed)
+
+
+def _legacy(observable: str, declared: dict[str, str], shared: bool = False
+            ) -> SimulationSpec:
+    """A protocol comparing two arms from starts a and b with no design stated, its
+    measurements named ``declared`` (name -> stage); ``shared``: both starts run the
+    protonated arm on one stage."""
+    stage = {"kind": "molecular_dynamics", "ensemble": "NVE", "steps": 10}
+    starts = [{"id": start, "independence": "independent_conformer",
+               "stages": {"prot": "prot_a" if shared else f"prot_{start}",
+                          "deprot": f"deprot_{start}"}} for start in "ab"]
+    return SimulationSpec.model_validate({
+        "stages": [{**stage, "name": f"{arm}_{start}"} for arm in ARMS for start in "ab"],
+        "observables": {name: {"property": "potential_energy", "over": over}
+                        for name, over in declared.items()},
+        "comparisons": {"state": {**COMPARED, "observable": observable,
+                                  "matched_starts": starts, "allowed_followups": []}}})
+
+
+_FULL = {f"nac_{arm}_{start}": f"{arm}_{start}" for arm in ARMS for start in "ab"}
+
+# (the comparison's observable, the deliverables declared by stage, the measurements only
+# the ledger records, whether two starts share a stage; the deliverable each start and arm
+# resolved to, why the rest did not). The fully qualified name is taken before the arm's,
+# the arm's before the bare one, each only over the stage the start designates
+LEGACY_NAMES = [
+    ("nac", _FULL, [], False, list(_FULL), []),
+    ("nac", {**_FULL, "nac_prot": "prot_a"}, [("nac", "prot_a")], False, list(_FULL), []),
+    ("nac", {k: v for k, v in _FULL.items() if k != "nac_prot_a"} | {"nac_prot": "prot_a"},
+     [("nac", "prot_a")], False, ["nac_prot", *list(_FULL)[1:]], []),
+    ("nac", {k: v for k, v in _FULL.items() if k != "nac_prot_a"}, [("nac", "prot_a")],
+     False, ["nac", *list(_FULL)[1:]], []),
+    ("nac", {**_FULL, "nac_prot_a": "deprot_a"}, [("nac", "deprot_b")], False,
+     list(_FULL)[1:], ["binding_missing"]),
+    ("nac, rmsd", _FULL, [], False, [], ["prose_list"] * 4),
+    ("nac", {k: v for k, v in _FULL.items() if "deprot" in k}, [("nac", "prot_a")], True,
+     ["nac", "nac", "nac_deprot_a", "nac_deprot_b"], ["ambiguous_binding"] * 2),
+]
+
+
+@pytest.mark.parametrize("observable,declared,measured,shared,bound,reasons", LEGACY_NAMES)
+def test_a_comparison_without_a_design_resolves_by_name_on_its_designated_stage_only(
+        observable, declared, measured, shared, bound, reasons):
+    spec = _legacy(observable, declared, shared)
+    written = spec.model_dump(mode="json")
+    design = resolved_design(spec, "state", measured)
+    assert (design["guided"], sorted(b["deliverable"] for b in design["bindings"]),
+            [u["reason"] for u in design["unresolved"]], spec.model_dump(mode="json")) == (
+        False, sorted(bound), reasons, written)
+
+
+ATTACK = {"kind": "nucleophilic_attack", "donor": "protein CB", "acceptor": "ligand C1"}
+ATTACKING = {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3}
+
+
+# (a call stating the atoms that react, of a comparison or of one state's design; what they
+# are resolved under; the refusal, None where it is written with the atoms resolved)
+@pytest.mark.parametrize("call,under,code,resolved", [
+    (_compared([A], roles=ATTACK), "state", None, {"prot": ATTACKING, "deprot": ATTACKING}),
+    (_compared([A], roles={**ATTACK, "acceptor": "ligand C9"}), "state",
+     "REACTION_ROLE_UNRESOLVED", None),
+    (_designed(_one_state(roles=ATTACK), coupled=("prot_a",), comparisons={}), "active_site",
+     None, {"prot": ATTACKING}),
+    (_designed(_one_state(roles={**ATTACK, "acceptor": "ligand C9"}), coupled=("prot_a",),
+               comparisons={}), "active_site", "REACTION_ROLE_UNRESOLVED", None),
+])
+def test_the_reaction_roles_stated_are_resolved_before_the_protocol_is_written(
+        study, call, under, code, resolved):
+    ctx, system = study
+    obs = _write(ctx, call, system)
+    assert (obs.error.code if obs.error else None, (obs.reaction_roles or {}).get(under),
             read_protocol(ctx.workspace) is None) == (code, resolved, code is not None)

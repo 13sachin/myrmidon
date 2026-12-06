@@ -15,7 +15,11 @@ Its digest covers the file without the digest and the current contents of every 
 an edited mandate or a replaced system file is a different mandate, and an approval given for
 the old digest does not hold for it. An approval is a ledger event (``mandate_approve``)
 recorded by the researcher's own act — `myrmidon approve`, a client's dialog, Hermes's
-`/approve` — never by a tool the model is handed.
+`/approve` — never by a tool the model is handed. The event keeps the protocol as it was
+when approved (:func:`protocol_baseline`): the guided design, each stage's planned length and
+the protocol file's hash. That record is history; the protocol on disk governs what runs,
+under the pins, the locks and the ceiling, and :func:`approval_deviations` says how it has
+moved since.
 
 A schema 2 or 3 mandate stated the protocol inside it, with the decisions and the deliverables:
 it is history, read with its protocol (core/simulation.py::read_protocol), its digest verified
@@ -51,6 +55,7 @@ from myrmidon.core.simulation import (
     file_hash,
     holds,
     lock_path,
+    locks_on,
     observable_words,
     pruned,
     read_protocol,
@@ -59,7 +64,7 @@ from myrmidon.core.simulation import (
     stage_words,
 )
 from myrmidon.core.validation import Finding, Locks, Precondition
-from myrmidon.core.workspace import MANDATE_FILE
+from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 from myrmidon.text import YAML_LOADER
 
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -245,6 +250,10 @@ class MandateApproval(BaseModel):
     approver: str
     via: str = ""
     timestamp: datetime | None = None
+    revision: int | None = None
+    #: the protocol as it was when approved (``protocol_baseline``); None for an approval
+    #: recorded before one was kept, whose protocol at that moment is not recoverable
+    baseline: dict | None = None
 
 
 def approvals(ws) -> list[MandateApproval]:
@@ -253,7 +262,9 @@ def approvals(ws) -> list[MandateApproval]:
         return []
     return [MandateApproval(event_id=ev.event_id, digest=str(ev.params.get("digest", "")),
                             approver=str(ev.params.get("approver", "")),
-                            via=str(ev.params.get("via", "")), timestamp=ev.timestamp)
+                            via=str(ev.params.get("via", "")), timestamp=ev.timestamp,
+                            revision=ev.params.get("revision"),
+                            baseline=ev.params.get("baseline"))
             for ev in ws.ledger.events()
             if ev.tool == APPROVE_EVENT and ev.ok and ev.kind == "call"]
 
@@ -300,10 +311,80 @@ def why_not_holding(ws) -> str:
     return ""
 
 
+def protocol_baseline(ws) -> dict | None:
+    """The study's protocol as an approval keeps it, read from the file as it is now: the
+    hash of its bytes (``protocol_sha256``), the guided design with the comparison it
+    references (``design``; None where it states none) and each stage's planned length
+    (``stages``: name -> ``steps`` and ``duration_ps``). None without a protocol."""
+    spec = read_protocol(ws)
+    if spec is None:
+        return None
+    return {"protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
+            "design": spec.guided_design(),
+            "stages": {s.name: {"steps": s.steps, "duration_ps": s.duration_ps}
+                       for s in spec.stages}}
+
+
+def applicable_approval(ws, *, event_id: str = "", revision: int | None = None
+                        ) -> MandateApproval | None:
+    """The approval a study is held to: the one of ``event_id``; else the latest of
+    ``revision``; else the latest of the mandate on disk, by its digest. None when the
+    ledger records no such approval."""
+    signed = approvals(ws)
+    if event_id:
+        return next((a for a in signed if a.event_id == event_id), None)
+    if revision is not None:
+        return next((a for a in reversed(signed) if a.revision == revision), None)
+    mandate = read_mandate(ws)
+    return next((a for a in reversed(signed)
+                 if mandate is not None and a.digest == mandate.digest), None)
+
+
+def approval_deviations(ws, *, event_id: str = "", revision: int | None = None) -> dict:
+    """How the protocol on disk differs from the one the applicable approval was given
+    over (``applicable_approval``), as a resumed study and its report read it:
+
+    - ``approval``, ``revision``: the approval event compared with ("" and None: none).
+    - ``baseline``: ``recorded``; ``not_recorded`` for an approval that kept none, whose
+      approved design and lengths are unknown and are never rebuilt from the file as it is
+      today; ``not_approved`` without an applicable approval.
+    - ``design_changed``, ``protocol_changed``: whether the guided design, and the protocol
+      file's bytes, differ from the approved ones; None where no baseline says.
+    - ``stage_lengths``: each stage whose planned length changed, with its ``approved``
+      and ``current`` ``steps`` and ``duration_ps`` (None for a stage one of them lacks)
+      and ``within_locks``, whether the stage as it stands keeps every researcher's lock on
+      it. Whether the study still fits its ceiling is the priced protocol's to say."""
+    approval = applicable_approval(ws, event_id=event_id, revision=revision)
+    out = {"approval": approval.event_id if approval else "",
+           "revision": approval.revision if approval else None,
+           "baseline": "not_approved" if approval is None else
+           "recorded" if approval.baseline else "not_recorded",
+           "design_changed": None, "protocol_changed": None, "stage_lengths": []}
+    if approval is None or not approval.baseline:
+        return out
+    approved, current = approval.baseline, protocol_baseline(ws) or {}
+    spec, rules = read_protocol(ws), researcher_locks(ws)
+    was, now = approved.get("stages") or {}, current.get("stages") or {}
+    for name in dict.fromkeys([*was, *now]):
+        if was.get(name) == now.get(name):
+            continue
+        stage = spec.stage(name) if spec is not None else None
+        out["stage_lengths"].append({
+            "stage": name, "approved": was.get(name), "current": now.get(name),
+            "within_locks": stage is None or all(
+                holds(field_value(stage, field), constraint)
+                for field, constraint, _ in locks_on(spec, rules, name))})
+    out["design_changed"] = approved.get("design") != current.get("design")
+    out["protocol_changed"] = approved.get("protocol_sha256") != current.get(
+        "protocol_sha256")
+    return out
+
+
 def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: str = "",
                     myrmidon_version: str = "") -> str:
     """The researcher's yes, in the ledger: the mandate file and every pinned file, hashed,
-    under the digest they read. Returns the event id."""
+    under the digest they read, with the protocol as it is at that moment
+    (``protocol_baseline``). Returns the event id."""
     inputs = [ArtifactRef.from_path(ws.root / MANDATE_FILE, MANDATE_ROLE, ws.root)]
     for pin in mandate.system_pins:
         path = ws.resolve(pin.path)
@@ -313,7 +394,8 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
         tool=APPROVE_EVENT,
         params={"digest": mandate.digest, "approver": approver, "via": via,
                 "origin": origin, "revision": mandate.revision,
-                "ceiling_core_h": mandate.ceiling_core_h},
+                "ceiling_core_h": mandate.ceiling_core_h,
+                "baseline": protocol_baseline(ws)},
         inputs=inputs, myrmidon_version=myrmidon_version, kind="call", ok=True,
         timestamp=datetime.now(UTC), mandate=mandate.digest)
     return ws.ledger.append(event)
@@ -486,7 +568,9 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     their stages write for them (``comp``: what the compile said of them), and each
     comparison the protocol states: its observable, arms and contrast, its hypothesis and
     the explanation that competes with it, its matched starts with how independent each is
-    and the stage each arm runs on, and the follow-ups it allows."""
+    and the stage each arm runs on, and the follow-ups it allows; then the guided design,
+    where it states one: the state or comparison it answers by and the deliverable each
+    production stage or arm is read by."""
     lines = [f"PROTOCOL      {spec.protocol or '(no published protocol named)'}",
              f"{pad}system: {spec.system.description or '(no description)'}"]
     if detail and spec.system.files:
@@ -549,6 +633,21 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             f"{pad}    follow-ups allowed: " + ("; ".join(
                 f"{f.id} when {f.trigger}"
                 for f in c.allowed_followups) or "none")]
+    design = spec.active_site
+    if design is not None:
+        cells = ([("", b) for b in design.primary] if design.kind == "single_state" else
+                 [(f"{start} {arm}: ", b) for start, arms in design.bindings.items()
+                  for arm, b in arms.items()])
+        lines += [
+            f"{pad}design: {design.kind.replace('_', ' ')} of "
+            + (design.state if design.kind == "single_state" else design.comparison)
+            + "".join(f", {word} {value}" for word, value in (
+                ("production", ", ".join(getattr(design, "production", []))),
+                ("expected sign", getattr(design, "expected_sign", None)),
+                ("smallest effect that matters", getattr(design, "meaningful_effect", None)))
+                if value),
+            *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
+              + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
     return lines
 
 

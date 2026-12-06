@@ -1,5 +1,6 @@
-"""The mandate as the guardrails an approval signs: what it reads, what its digest binds, and
-an older study's mandate read as the history it is."""
+"""The mandate as the guardrails an approval signs: what it reads, what its digest binds, the
+protocol an approval keeps as it was when given, and an older study's mandate read as the
+history it is."""
 
 from pathlib import Path
 
@@ -144,3 +145,72 @@ def test_every_revision_written_is_kept_beside_the_mandate(ws_ctx):
         write_mandate(ws, Mandate(question="q", revision=revision, ceiling_core_h=revision))
     assert sorted(p.name.split("-")[0] for p in (ws.state_dir / ARCHIVE_DIR).iterdir()) == [
         "r1", "r2"]
+
+
+_SAMPLE = {"name": "sample", "kind": "molecular_dynamics", "ensemble": "NVE", "steps": 100}
+_APPROVED = {
+    "stages": [{"name": "condition", "kind": "molecular_dynamics", "ensemble": "NVE",
+                "steps": 10}, _SAMPLE],
+    "observables": {"gap": {"property": "potential_energy", "over": "sample"}},
+    "active_site": {"kind": "single_state", "state": "bound", "production": ["sample"],
+                    "primary": [{"stage": "sample", "deliverable": "gap"}]}}
+
+
+def _approved_before_baselines(ws, mandate, **who):
+    """An approval as a release that kept no baseline recorded it."""
+    from myrmidon.core.mandate import APPROVE_EVENT
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    return ws.ledger.append(ProvenanceEvent(
+        tool=APPROVE_EVENT, kind="call", ok=True, mandate=mandate.digest,
+        params={"digest": mandate.digest, "revision": mandate.revision, **who}))
+
+
+def _approved_now(ws, mandate, **who):
+    from myrmidon.core.mandate import record_approval
+
+    return record_approval(ws, mandate, **who)
+
+
+# (how the approval was recorded, the protocol's part written again after it; what a resumed
+# study reads against that approval: whether it kept a baseline, whether the design and the
+# file moved, and each stage length changed as (stage, approved steps, steps now, whether the
+# researcher's locks still hold)). A stage lengthened outside the locks is a permitted
+# adjustment reported apart from a changed design; a length a lock holds is not; an approval
+# that kept no baseline says so and nothing is rebuilt from the file as it is now
+RESUMED = [
+    (_approved_now, {}, ("recorded", False, False, [])),
+    (_approved_now, {"stages": [_APPROVED["stages"][0], {**_SAMPLE, "steps": 400}]},
+     ("recorded", False, True, [("sample", 100, 400, True)])),
+    (_approved_now, {"stages": [{**_APPROVED["stages"][0], "steps": 20}, _SAMPLE]},
+     ("recorded", False, True, [("condition", 10, 20, False)])),
+    (_approved_now, {"stages": [*_APPROVED["stages"], {**_SAMPLE, "name": "repeat"}]},
+     ("recorded", False, True, [("repeat", None, 100, True)])),
+    (_approved_now, {"active_site": {**_APPROVED["active_site"], "state": "free"}},
+     ("recorded", True, True, [])),
+    (_approved_before_baselines, {"stages": [_APPROVED["stages"][0],
+                                             {**_SAMPLE, "steps": 400}]},
+     ("not_recorded", None, None, [])),
+]
+
+
+@pytest.mark.parametrize("approve,rewritten,read", RESUMED)
+def test_a_resumed_study_reads_its_protocol_against_the_one_approved(ws_ctx, approve,
+                                                                     rewritten, read):
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+
+    ws = ws_ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate(_APPROVED))
+    held = mandates.write_mandate(ws, Mandate(question="q", status="ready", locks=[
+        {"said": "ten steps of conditioning", "locks": {"condition.steps": 10}}]))
+    event = approve(ws, held, approver="researcher", via="terminal")
+    write_protocol(ws, SimulationSpec.model_validate({**_APPROVED, **rewritten}))
+
+    resumed = mandates.approval_deviations(ws)
+    steps = [(d["stage"], (d["approved"] or {}).get("steps"), d["current"]["steps"],
+              d["within_locks"]) for d in resumed["stage_lengths"]]
+    assert (resumed["approval"], mandates.applicable_approval(ws, revision=1).event_id,
+            mandates.holding(ws) is not None,
+            (resumed["baseline"], resumed["design_changed"], resumed["protocol_changed"],
+             steps)) == (event, event, True, read)

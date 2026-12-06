@@ -160,7 +160,18 @@ def test_an_older_study_reads_its_protocol_from_its_mandate(ws_ctx, schema, rest
         ["energy_minimization", "molecular_dynamics"], restrained, "amber", "em")
 
 
-def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_ctx):
+ONE_STATE = {"kind": "single_state", "state": "bound", "production": ["sampled"],
+             "primary": [{"stage": "sampled", "deliverable": "energy"}]}
+
+
+# (the guided design a protocol states): the file names a design only where one is stated,
+# so a protocol written before designs were is the same file, and either reads back whole
+@pytest.mark.parametrize("design", [None, {**ONE_STATE, "production": ["em"],
+                                           "primary": [{"stage": "em",
+                                                        "deliverable": "energy"}]}])
+def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_ctx, design):
+    import yaml
+
     from myrmidon.core.observable import Observable
     from myrmidon.core.simulation import (
         SimulationSpec,
@@ -168,15 +179,17 @@ def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_
         read_protocol,
         write_protocol,
     )
-    from myrmidon.core.workspace import MANDATE_FILE
+    from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 
     (ws_ctx.workspace.root / MANDATE_FILE).write_text(
         "schema: 3\nquestion: q\nmethod: {stages: [{name: other, kind: energy_minimization}]}\n")
     written = write_protocol(ws_ctx.workspace, SimulationSpec(
         hamiltonian=Hamiltonian(mm="amber"),
         stages=[Stage(name="em", kind="energy_minimization", restraints=["protein"])],
-        observables={"energy": Observable(property="potential_energy", over="em")}))
-    assert read_protocol(ws_ctx.workspace) == written
+        observables={"energy": Observable(property="potential_energy", over="em")},
+        active_site=design))
+    on_file = yaml.safe_load((ws_ctx.workspace.root / PROTOCOL_FILE).read_text())
+    assert (read_protocol(ws_ctx.workspace), on_file.get("active_site")) == (written, design)
 
 
 def _pin(name: str, digit: str) -> dict:
@@ -193,8 +206,9 @@ HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin(
 # (the protocol's part written again, as it is then; whether a stage prepared before stands):
 # what is measured over a stage that states its sampling, the atoms only a measurement
 # names, or the question asked, is not what is run; an observable over a stage that states
-# none sets its frames
+# none sets its frames; the guided design says what answers the question, not what is run
 @pytest.mark.parametrize("part,written,stands", [
+    ("active_site", ONE_STATE, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
     ("system", {"selections": {"pocket": {"of": "protein", "residues": ["57"]}},

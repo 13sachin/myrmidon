@@ -12,6 +12,15 @@ before anything is priced, its design stands once a run of one of its matched st
 submitted, and one follow-up start is added to it, naming the allowed follow-up it is
 taken under.
 
+A guided active-site study states its design (core/simulation.py::ActiveSiteDesign): one
+state characterized by itself, or a signed effect between the arms of a comparison. The
+design is resolved against the completed protocol before anything is priced
+(:func:`resolved_design`): each primary observable binds one declared deliverable on the
+stage that samples it, and a design that does not is refused. It stands, with its primary
+bindings, once a production run it reads was submitted. A comparison stated without a
+design is resolved by the names its measurements were given, and stays unresolved where
+those name nothing on the stage it designates.
+
 A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
 removed afterwards so the study's ledger records none of it: a protocol is written from it
 — its stages, observables and Hamiltonian — over the study's own structure, topology and
@@ -34,7 +43,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from myrmidon.analysis.observables import property_named
+from myrmidon.analysis.observables import OBSERVABLES, property_named
 from myrmidon.core import mandate as mandates
 from myrmidon.core import simulation
 from myrmidon.core.access import SessionPolicy
@@ -226,6 +235,16 @@ class ProtocolStatement(BaseModel):
     comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
         default=None, description="the comparisons between arms the study will draw, by "
         "name, stated before they run")
+    active_site: simulation.ActiveSiteDesign | None = Field(
+        default=None, description="the design a guided active-site study answers its "
+        "question by, stated before approval. One state: {kind: single_state, state: "
+        "<label>, production: [<coupled stage>], primary: [{stage, deliverable: <an "
+        "observable's name>, quantity, unit}], roles}. A signed effect between two arms: "
+        "{kind: chemical_state_comparison (both arms coupled) | "
+        "classical_baseline_comparison (one coupled arm, one classical), comparison: <a "
+        "comparison's name>, bindings: {<matched start>: {<arm>: {stage, deliverable, "
+        "quantity, unit}}}, expected_sign: positive|negative, meaningful_effect}. A "
+        "deliverable a script measures states its quantity and its stage (over)")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -347,8 +366,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
              ) -> ProtocolStatement:
     """The call over the protocol the study holds: the fields it states, the held protocol's
     for the rest; the parts read from the system files only while the files stay, and the
-    stages, with the observables and comparisons over them, only while the call names no
-    other published protocol to take them from."""
+    stages, with the observables, the comparisons and the guided design over them, only
+    while the call names no other published protocol to take them from."""
     s = held.system
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
@@ -363,7 +382,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables,
-                             "comparisons": held.comparisons})}
+                             "comparisons": held.comparisons,
+                             "active_site": held.active_site})}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
@@ -588,7 +608,7 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
-    if existing is None or not existing.comparisons:
+    if existing is None or not (existing.comparisons or existing.active_site):
         return []
     store = existing_jobstore(ws)
     ran = {run.stage for run in run_positions(LedgerView.read(ws),
@@ -635,30 +655,306 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                 "with what remains open as the claim's next_test",
                 details={"comparison": cid, "starts": [s.id for s in added],
                          "reason": "second_followup"}))
-    return refusals
+    return [*refusals, *_held_design(existing, spec, ran)]
+
+
+#: the one refusal of a guided design that does not bind its primary observable
+DESIGN_UNRESOLVED = "ACTIVE_SITE_DESIGN_UNRESOLVED"
+#: what two arms' deliverables agree on to be one observable: the property, the atoms and
+#: the cutoffs that define the number; the stage is what the comparison varies
+_MATCHED_FIELDS = frozenset({"property", "target", "reference", "atoms", "pairs", "angles",
+                             "dihedrals", "cutoff_angstrom", "angle_cutoff_deg"})
+#: what marks a deliverable's name as several things listed in words
+_LISTED = (",", ";", "\n")
+
+
+def _bound(spec: simulation.SimulationSpec, binding: simulation.PrimaryBinding,
+           where: dict, unresolved: list[dict]) -> dict:
+    """One primary binding as it resolves on the protocol: its row, with the quantity and
+    unit the deliverable's property declares where the binding leaves them unset; what
+    keeps it from binding one measurement is added to ``unresolved``."""
+    row = {**where, "stage": binding.stage, "deliverable": binding.deliverable,
+           "quantity": binding.quantity, "unit": binding.unit}
+
+    def no(reason: str, message: str) -> dict:
+        unresolved.append({"reason": reason, **where, "stage": binding.stage,
+                           "deliverable": binding.deliverable,
+                           "message": f"{binding.deliverable!r} over {binding.stage}: "
+                           + message})
+        return row
+
+    o = spec.observables.get(binding.deliverable)
+    if o is None:
+        if any(mark in binding.deliverable for mark in _LISTED):
+            return no("prose_list", "a list in words names no one deliverable")
+        return no("deliverable_unknown", "the protocol declares no such observable ("
+                  + (", ".join(spec.observables) or "it declares none") + ")")
+    if o.over != binding.stage:
+        return no("stage_mismatch", f"that observable is measured over {o.over or 'no stage'}")
+    declared = OBSERVABLES.get(o.property)
+    if declared is None:  # a tool's or a script's own measurement: nothing declares its parts
+        return row if binding.quantity else no(
+            "measurement_undeclared", "a measurement no property declares states the "
+            "quantity read of it")
+    names = (list(getattr(o, declared.named_atoms)) if declared.named_atoms
+             else [declared.name] if declared.stated_by == "extractor" else [])
+    if binding.quantity and names and binding.quantity not in names:
+        return no("quantity_unknown", f"it states {', '.join(names)}, not {binding.quantity}")
+    if not binding.quantity and len(names) > 1:
+        return no("quantity_ambiguous", f"it states {', '.join(names)}: name one")
+    if binding.unit and declared.unit and binding.unit != declared.unit:
+        return no("unit_mismatch", f"it is stated in {declared.unit}, not {binding.unit}")
+    return {**row, "quantity": binding.quantity or (names[0] if names else ""),
+            "unit": binding.unit or declared.unit}
+
+
+def _compared_rows(spec: simulation.SimulationSpec, design: simulation.ComparisonDesign,
+                   comp: simulation.ComparisonSpec, unresolved: list[dict]) -> list[dict]:
+    """The rows of a comparison design, one per matched start and arm it binds, held to the
+    comparison it references: a binding for every arm of every start and for no other, on
+    the stage that start runs the arm on, all of one observable in one unit, and the arms'
+    Hamiltonians the ones its kind compares."""
+    def no(reason: str, message: str, **where) -> None:
+        unresolved.append({"reason": reason, **where, "message": message})
+
+    rows: list[dict] = []
+    bound: list[dict] = []  # the rows nothing keeps from binding, compared with each other
+    starts = {start.id: start for start in comp.matched_starts}
+    for sid, arms in design.bindings.items():
+        for arm in arms if sid in starts else [""]:
+            if sid not in starts or arm not in comp.arms:
+                no("binding_unmatched", f"the comparison has no matched start {sid!r}"
+                   + (f" with an arm {arm!r}" if arm else ""), start=sid, arm=arm)
+    for sid, start in starts.items():
+        for arm in comp.arms:
+            binding = design.bindings.get(sid, {}).get(arm)
+            where = {"start": sid, "arm": arm}
+            if binding is None:
+                no("binding_missing", f"matched start {sid} binds no deliverable for arm "
+                   f"{arm}", **where)
+            elif binding.stage != start.stages[arm]:
+                no("stage_mismatch", f"matched start {sid} runs arm {arm} on "
+                   f"{start.stages[arm]}, not {binding.stage}", **where, stage=binding.stage,
+                   deliverable=binding.deliverable)
+            else:
+                open_before = len(unresolved)
+                rows.append(_bound(spec, binding, where, unresolved))
+                bound += rows[-1:] if len(unresolved) == open_before else []
+    stated = [(row, spec.observables[row["deliverable"]].model_dump(
+        mode="json", include=_MATCHED_FIELDS)) for row in bound]
+    for row, definition in stated[1:]:
+        first, reference = stated[0]
+        where = {"start": row["start"], "arm": row["arm"], "deliverable": row["deliverable"]}
+        if definition != reference or row["quantity"] != first["quantity"]:
+            no("definition_mismatch", f"{row['deliverable']!r} is not the observable "
+               f"{first['deliverable']!r} is: an effect is taken between two measurements "
+               "of one property of the same atoms", **where)
+        elif row["unit"] and first["unit"] and row["unit"] != first["unit"]:
+            no("unit_mismatch", f"{row['deliverable']!r} is stated in {row['unit']} and "
+               f"{first['deliverable']!r} in {first['unit']}", **where)
+    if any(mark in comp.observable for mark in _LISTED):
+        no("prose_list", f"comparison {design.comparison} names its observable as a list "
+           "in words; a design measures one", deliverable=comp.observable)
+    if None not in (design.meaningful_effect, comp.meaningful_effect) \
+            and design.meaningful_effect != comp.meaningful_effect:
+        no("effect_mismatch", f"the design's smallest effect that matters is "
+           f"{design.meaningful_effect:g} and comparison {design.comparison}'s "
+           f"{comp.meaningful_effect:g}")
+    coupled = {arm: {spec.stage(start.stages[arm]).regime != "mm" for start in starts.values()}
+               for arm in comp.arms}
+    pair = comp.contrast_arms()
+    held = (all(c == {True} for c in coupled.values())
+            if design.kind == "chemical_state_comparison" else
+            sorted(map(sorted, (coupled[arm] for arm in pair))) == [[False], [True]])
+    if not held:
+        no("regime_mismatch", "two chemical states are both sampled with the coupled "
+           "Hamiltonian at every matched start"
+           if design.kind == "chemical_state_comparison" else
+           f"a classical baseline contrasts one arm sampled with the coupled Hamiltonian "
+           f"and one with the classical at every matched start, and {' and '.join(pair)} "
+           "are not that")
+    return rows
+
+
+def _named_rows(spec: simulation.SimulationSpec, cid: str, comp: simulation.ComparisonSpec,
+                measured: Sequence[tuple[str, str]], unresolved: list[dict]) -> list[dict]:
+    """The rows of a comparison stated without a design, by the names its measurements
+    were given: per matched start and arm, the deliverable declared, or the measurement
+    recorded (``measured``: name and stage), over the stage that start runs the arm on, as
+    ``<observable>_<arm>_<start>``, else ``<observable>_<arm>``, else ``<observable>``. No
+    other stage is read; a start and arm nothing names stays unresolved."""
+    rows = []
+    for start in comp.matched_starts:
+        for arm in comp.arms:
+            stage = start.stages[arm]
+            on_stage = {name for name, o in spec.observables.items() if o.over == stage} | {
+                name for name, over in measured if over == stage}
+            found = next((name for name in (f"{comp.observable}_{arm}_{start.id}",
+                                            f"{comp.observable}_{arm}", comp.observable)
+                          if name in on_stage), None)
+            if found is None:
+                listed = any(mark in comp.observable for mark in _LISTED)
+                unresolved.append({
+                    "reason": "prose_list" if listed else "binding_missing",
+                    "start": start.id, "arm": arm, "stage": stage,
+                    "message": f"comparison {cid}: nothing measured over {stage} is named "
+                    f"for arm {arm} of matched start {start.id} by {comp.observable!r}"})
+                continue
+            rows.append({"start": start.id, "arm": arm, "stage": stage, "deliverable": found,
+                         "quantity": "", "unit": ""})
+    return rows
+
+
+def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
+                    measured: Sequence[tuple[str, str]] = ()) -> dict | None:
+    """The evidence design of a protocol as it resolves on that protocol, never on another
+    stage than the one it designates and never by rewriting it: the guided design it
+    states (``comparison`` unset, or the comparison that design references), else the
+    comparison named, read by its measurements' names (``_named_rows``; ``measured``: the
+    name and stage of each recorded measurement the protocol does not declare). None for a
+    protocol that states neither.
+
+    - ``kind``: the design's, or ``legacy_comparison``; ``guided`` whether it was stated.
+    - ``state``, ``comparison``, ``contrast``, ``expected_sign``, ``meaningful_effect``: of
+      the state or the comparison it answers by ("" or None where it has none).
+    - ``bindings``: per primary measurement its ``start`` and ``arm`` (a single state: ""
+      and the state's label), ``stage``, ``deliverable``, ``quantity`` and ``unit`` ("" where
+      nothing declares them).
+    - ``unresolved``: what keeps it from binding one measurement each, by ``reason`` with
+      its ``message`` and where it is; empty for a design that resolves."""
+    design = spec.active_site
+    unresolved: list[dict] = []
+    guided = design is not None and comparison in ("", getattr(design, "comparison", None))
+    if guided and design.kind == "single_state":
+        rows = []
+        for name in design.production:
+            stage = spec.stage(name)
+            reason = ("stage_mismatch" if stage is None else
+                      "regime_mismatch" if stage.regime == "mm" else
+                      "binding_missing" if all(b.stage != name for b in design.primary)
+                      else "")
+            if reason:
+                unresolved.append({"reason": reason, "stage": name, "message": {
+                    "stage_mismatch": f"production stage {name!r} is no stage of the protocol",
+                    "regime_mismatch": f"production stage {name} is classical: one state is "
+                    "characterized over stages sampled with the coupled Hamiltonian",
+                    "binding_missing": f"production stage {name} binds no primary "
+                    "deliverable"}[reason]})
+        for binding in design.primary:
+            where = {"start": "", "arm": design.state}
+            if binding.stage not in design.production:
+                unresolved.append({
+                    "reason": "stage_mismatch", **where, "stage": binding.stage,
+                    "deliverable": binding.deliverable,
+                    "message": f"{binding.deliverable!r} is bound over {binding.stage}, "
+                    "which is none of the design's production stages"})
+            else:
+                rows.append(_bound(spec, binding, where, unresolved))
+        compared = None
+    elif guided:
+        compared = spec.comparisons.get(design.comparison)
+        if compared is None:
+            unresolved.append({
+                "reason": "comparison_unknown", "message": f"the protocol states no "
+                f"comparison {design.comparison!r} ("
+                + (", ".join(spec.comparisons) or "it states none") + ")"})
+        rows = _compared_rows(spec, design, compared, unresolved) if compared else []
+    elif comparison in spec.comparisons:
+        compared = spec.comparisons[comparison]
+        rows = _named_rows(spec, comparison, compared, measured, unresolved)
+    else:
+        return None
+    cells = [(row["stage"], row["deliverable"], row["quantity"]) for row in rows]
+    unresolved += [{"reason": "ambiguous_binding", **row,
+                    "message": f"{row['deliverable']!r} over {row['stage']} is bound more "
+                    "than once: each state, start and arm is read by a measurement of its "
+                    "own"} for row, cell in zip(rows, cells, strict=True)
+                   if cells.count(cell) > 1]
+    return {
+        "kind": design.kind if guided else "legacy_comparison", "guided": guided,
+        "state": getattr(design, "state", "") if guided else "",
+        "comparison": (getattr(design, "comparison", "") if guided else comparison),
+        "contrast": compared.contrast if compared else "",
+        "expected_sign": getattr(design, "expected_sign", None) if guided else None,
+        "meaningful_effect": (getattr(design, "meaningful_effect", None) if guided else None)
+        or (compared.meaningful_effect if compared else None),
+        "bindings": rows, "unresolved": unresolved}
+
+
+def _held_design(existing: simulation.SimulationSpec, spec: simulation.SimulationSpec,
+                 ran: set[str]) -> list[Precondition]:
+    """What refuses a change to the guided design the study holds, given the stages a run
+    was submitted of (``ran``): one state's design stands whole once one of its production
+    stages ran; a comparison design's kind, comparison, expected sign and smallest effect,
+    and the primary bindings of each matched start already run, stand once one of those
+    starts ran (ACTIVE_SITE_DESIGN_FROZEN). A follow-up start binds its own arms."""
+    old = existing.active_site
+    if old is None:
+        return []
+    if old.kind == "single_state":
+        begun = {""} if ran & set(old.production) else set()
+    else:
+        compared = existing.comparisons.get(old.comparison)
+        begun = {start.id for start in (compared.matched_starts if compared else [])
+                 if ran & set(start.stages.values())}
+    if not begun:
+        return []
+
+    def standing(of: simulation.SimulationSpec) -> dict:
+        resolved = resolved_design(of) if of.active_site is not None else None
+        if resolved is None:
+            return {}
+        return {**{k: resolved[k] for k in ("kind", "state", "comparison", "expected_sign",
+                                            "meaningful_effect")},
+                "production": getattr(of.active_site, "production", None),
+                "roles": getattr(of.active_site, "roles", None),
+                "bindings": [row for row in resolved["bindings"] if row["start"] in begun]}
+
+    was, now = standing(existing), standing(spec)
+    changed = [k for k, v in was.items() if (now.get(k) or None) != (v or None)]
+    if not changed:
+        return []
+    return [Precondition(
+        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["active_site"],
+        message="a production run the study's design reads was submitted, and this write "
+        f"changes its {', '.join(changed)}: what a study measures to answer its question is "
+        "stated before it is run",
+        suggestion="protocol_write with active_site as the study holds it (leave it out "
+        "to keep it); another primary contrast is a design of its own in a new study",
+        details={"reason": "design_changed", "fields": changed})]
+
+
+#: what one state's design's reaction roles are resolved under, beside the comparisons'
+ACTIVE_SITE = "active_site"
 
 
 def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
                     ) -> tuple[list[Precondition], dict[str, dict[str, dict]]]:
-    """(what keeps a comparison's reaction roles from being the reaction's, comparison ->
-    arm -> the atoms its roles resolved to): each comparison's roles resolved against the
-    system's manifest and structure and the topology each arm's stages run on
+    """(what keeps the reaction roles stated from being the reaction's, comparison -> arm
+    -> the atoms its roles resolved to): each comparison's roles, and one state's design's
+    (under ``ACTIVE_SITE``, by its state's label), resolved against the system's manifest
+    and structure and the topology each arm's stages run on
     (analysis/selection.py::resolve_reaction_roles). A protocol with no built
     system resolves none: nothing of it can run."""
     from myrmidon.analysis.selection import protocol_manifest, resolve_reaction_roles
     from myrmidon.core.lineage import stage_parameters, system_file
 
     ws = ctx.workspace
-    stated = {cid: comp for cid, comp in spec.comparisons.items() if comp.roles is not None}
+    stated = {cid: (comp.roles, {arm: [start.stages[arm] for start in comp.matched_starts]
+                                 for arm in comp.arms})
+              for cid, comp in spec.comparisons.items() if comp.roles is not None}
+    design = spec.active_site
+    if design is not None and getattr(design, "roles", None) is not None:
+        stated[ACTIVE_SITE] = (design.roles, {design.state: design.production})
     manifest = protocol_manifest(ctx, spec) if stated else None
     if manifest is None:
         return [], {}
     refusals: list[Precondition] = []
     resolved: dict[str, dict[str, dict]] = {}
-    for cid, comp in stated.items():
+    for cid, (roles, arms) in stated.items():
         seen: dict[tuple[str, str], object] = {}
-        for arm in comp.arms:
-            for name in dict.fromkeys(start.stages[arm] for start in comp.matched_starts):
+        for arm, names in arms.items():
+            for name in dict.fromkeys(names):
                 topology = stage_parameters(ws, spec, spec.stage(name))[0]
                 structure = system_file(ws, spec, "structure", name)
                 if not (topology and structure):
@@ -666,7 +962,7 @@ def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
                 if (topology, structure) not in seen:
                     seen[topology, structure] = found = resolve_reaction_roles(
                         ctx, ws.resolve(topology), ws.resolve(structure), manifest,
-                        comp.roles, selections=spec.system.selections)
+                        roles, selections=spec.system.selections)
                     if isinstance(found, Precondition):
                         found.details.update(comparison=cid, arm=arm, stage=name)
                         refusals.append(found)
@@ -682,8 +978,10 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     """The study's protocol written from a protocol_write call: the call's fields over the
     protocol the study holds and its published protocol's, bound to the system's manifest,
     each coupled stage's QM charge read from its atoms, compiled and priced stage by stage
-    under the researcher's locks; refused where it does not hold together, or where it breaks
-    what a mandate pins or locks (a revision of the mandate is the researcher's)."""
+    under the researcher's locks; refused where it does not hold together, where its guided
+    design binds no one declared measurement, or where it breaks what a mandate pins or
+    locks (a revision of the mandate is the researcher's). The design as resolved is
+    returned beside the stage prices."""
     ws = ctx.workspace
     if (old := mandates.schema_refusal(ws)) is not None:
         return refused([old])
@@ -751,7 +1049,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages, comparisons=params.comparisons)
+            stages=stages, comparisons=params.comparisons, active_site=params.active_site)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
     except (ValidationError, ValueError) as exc:  # the parts do not hold together
@@ -766,6 +1064,14 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     held_design = _held_comparisons(ws, existing, spec)
     if held_design:
         return refused(held_design)
+    design = resolved_design(spec) if spec.active_site is not None else None
+    if design is not None and design["unresolved"]:
+        # nothing is priced for a question no declared measurement answers
+        return refused([Precondition(
+            id=DESIGN_UNRESOLVED, needs=["active_site"], message=said.pop("message"),
+            suggestion="protocol_write with active_site binding each production stage, or "
+            "each arm of each matched start, to one observable the protocol declares over "
+            "that stage", details=said) for said in map(dict, design["unresolved"])])
     from myrmidon.execution.gate import protocol_facts
 
     locks = list(held.locks) if held is not None else []
@@ -832,6 +1138,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     obs.manifest = manifest_view
     if roles:
         obs.reaction_roles = roles
+    if design is not None:
+        obs.active_site = design
     obs.method_context = card.compact()
     obs.method_evidence = card.model_dump(mode="json")
     obs.quiet = {"text"}
