@@ -247,3 +247,75 @@ def test_a_rerun_that_would_still_run_the_coupled_integrator_is_refused(monkeypa
     with pytest.raises(Refused) as refused:
         partner.rerun_parameters(FM / "reference.mdp")
     assert [f.id for f in refused.value.findings] == ["FM_RERUN_COUPLED"]
+
+
+def _study(root: Path) -> Path:
+    """A system topology whose ligand, its cloned atom types and its position restraints are
+    included from beside it and from a sibling directory, with a force-field library's
+    include found only on GROMACS's search path (``root/library``)."""
+    files = {
+        "library/lib.ff/forcefield.itp": "[ defaults ]\n1 2 yes 0.5 0.8333\n",
+        "study/system/system.top": '#include "lib.ff/forcefield.itp"\n'
+                                   '#include "../ligand/LIG.itp" ; the ligand\n'
+                                   '#ifdef POSRES\n#include "posre.itp"\n#endif\n'
+                                   "[ system ]\nx\n[ molecules ]\nLIG 1\n",
+        "study/system/posre.itp": "[ position_restraints ]\n1 1 1000 1000 1000\n",
+        "study/ligand/LIG.itp": '#include "LIG_atomtypes.itp"\n' + _moltype("LIG", 1),
+        "study/ligand/LIG_atomtypes.itp": "[ atomtypes ]\nX_FM X 0 0 A 0.3 0.4\n",
+    }
+    for name, text in files.items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_text(text)
+    return root / "study" / "system" / "system.top"
+
+
+# (a file of the study removed) -> (the bundle's files, the bundle topology's includes as
+# written), or the refusal: every study-local include travels with the topology, named within
+# the bundle; the force-field library's stays grompp's to find
+@pytest.mark.parametrize("removed,found", [
+    ("", ({"ligand/LIG.itp", "ligand/LIG_atomtypes.itp", "system/posre.itp",
+           "system/system.top"}, ["lib.ff/forcefield.itp", "../ligand/LIG.itp", "posre.itp"])),
+    ("study/system/posre.itp", "FM_TOPOLOGY_BUNDLE_BROKEN"),
+])
+def test_a_candidate_topology_is_bundled_with_every_file_it_includes(ws_ctx, tmp_path, removed,
+                                                                    found):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.gromacs.itp import topology_includes
+    from myrmidon.engines.gromacs.partner import PARTNER
+
+    top = _study(tmp_path)
+    ws_ctx.engines["gromacs"].data_dir = str(tmp_path / "library")
+    if removed:
+        (tmp_path / removed).unlink()
+    bundle = tmp_path / "bundle"
+    try:
+        staged, written = PARTNER.bundle_topology(ws_ctx, top, bundle)
+    except Refused as exc:
+        assert [f.id for f in exc.findings] == [found]
+        return
+    assert ({str(p.relative_to(bundle)) for p in written},
+            [inc for by, inc, _, _ in topology_includes(staged) if by == staged.resolve()]
+            ) == found
+
+
+# (an include of a bundled topology, the files beside the bundle) -> what it reads outside
+# the bundle
+@pytest.mark.parametrize("include,outside,problems", [
+    ("mol.itp", False, []),
+    ("absent.itp", False, [("absent.itp", "missing")]),
+    ("../outside.itp", True, [("../outside.itp", "escaping")]),
+    ("{root}/outside.itp", True, [("{root}/outside.itp", "escaping")]),
+])
+def test_a_bundled_topology_reads_nothing_outside_its_bundle(tmp_path, include, outside,
+                                                             problems):
+    from myrmidon.engines.gromacs.itp import bundle_problems
+
+    bundle = tmp_path / "bundle"
+    bundle.mkdir()
+    (bundle / "mol.itp").write_text(_moltype("MOL", 1))
+    if outside:
+        (tmp_path / "outside.itp").write_text(_moltype("MOL", 1))
+    include = include.format(root=tmp_path)
+    (bundle / "system.top").write_text(f'#include "{include}"\n[ system ]\nx\n')
+    assert bundle_problems(bundle / "system.top", bundle) == [
+        (inc.format(root=tmp_path), why) for inc, why in problems]

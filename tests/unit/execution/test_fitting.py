@@ -159,3 +159,59 @@ def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
     rerun = (obs.findings[0].details or {}).get("rerun", {})
     assert (obs.error.code, rerun.get("frames"), rerun.get("kind")) == (
         code, frames, frames and "single_point_calculation")
+
+
+def _sealed(name: str, final: str):
+    """A dataset whose final group's reference files hold ``final``."""
+    from myrmidon.core.fitting import DatasetSummary, ReferenceGroup
+
+    return DatasetSummary(
+        name=name, reference="r", trajectory="t", topology="p", coords="c", selection="s",
+        index="i", parameters="m", frames=2, training_frames=[0], held_out_frames=[1],
+        final_frames=1, sealed={"final_sealed.h5": "h"}, groups=[
+            ReferenceGroup(group="c", role="final", source="s", frames=[3], sha256=[final])])
+
+
+# (the evaluations recorded on final groups: dataset, their content, revision, bundle, ok,
+# scored), the candidate asked for -> the evaluation it answers with, or the refusal: the
+# same candidate is scored once; once final groups are opened, no other candidate (another
+# revision, bundle, or a dataset assembled anew on the same final references) sees them
+@pytest.mark.parametrize("recorded,asked,found", [
+    ([], ("d", "x", "fit_001.r1", "b1"), None),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_001.r1", "b1"), 0),
+    # frozen and refused while scored: the same candidate may be scored again
+    ([("d", "x", "fit_001.r1", "b1", False, False)], ("d", "x", "fit_001.r1", "b1"), None),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_002.r0", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_001.r1", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    # booked as a job and not yet collected, or refused while scored
+    ([("d", "x", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_002.r0", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x", "fit_001.r1", "b1", False, False)], ("d", "x", "fit_002.r0", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "x", "fit_002.r0", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "y", "fit_002.r0", "b2"), None),
+])
+def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, found):
+    from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import Refused
+    from myrmidon.execution.fitting import recorded_evaluation
+
+    errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
+    events = [ws_ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="force_matching_evaluate", ok=ok, result=FrozenEvaluationSummary(
+            dataset=name, split_digest=_sealed(name, final).split_digest(), selected_fit=fit,
+            parent_topology_sha256="p", topology="b/t.top", bundle="b", bundle_files={},
+            bundle_manifest_sha256=bundle, final_frames=1,
+            final=[FinalComparison(group="all", parent=errors, candidate=errors)] * scored)))
+        for name, final, fit, bundle, ok, scored in recorded]
+    name, final, fit, bundle = asked
+    try:
+        held = recorded_evaluation(ws_ctx, _sealed(name, final), fit, bundle)
+    except Refused as exc:
+        assert [f.id for f in exc.findings] == [found]
+        return
+    assert (held.event_id if held else None) == (events[found] if found is not None else None)

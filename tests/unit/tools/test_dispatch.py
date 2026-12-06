@@ -36,6 +36,8 @@ DISPATCH = {
     "file_read": ({"path": T}, OK),
     "file_write": ({"path": "notes.txt", "content": "x"}, OK),
     "force_matching_dataset": ({"name": "reference", "sources": [{"stage": "nvt"}]}, REFUSED),
+    "force_matching_evaluate": ({"dataset": "absent", "selected_fit": "fit_001.r0"},
+                                "gate_refused"),
     "force_matching_fit": ({"dataset": "absent", "stage": "charges"}, "gate_refused"),
     "gmx_editconf": ({"structure": S, "box_type": "cubic", "distance_nm": 1.0}, REFUSED),
     "gmx_genion": ({"topology": T, "structure": S}, REFUSED),

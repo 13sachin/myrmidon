@@ -6,7 +6,9 @@ compiled from the force-matching method's values, the dataset's frames and the c
 settings, each key's source recorded beside it; the classical rerun ``fm`` subtracts is
 compiled by the MM partner from the coupled run's own parameter file, never the coupled one.
 After the fit, the written topology is rerun by GROMACS on every frame, and only those
-forces state the revision's training and held-out errors.
+forces state the revision's training and held-out errors. The revision selected is frozen as
+a portable topology bundle, and only that bundle and the parent topology are rerun on the
+sealed final frames.
 """
 
 from __future__ import annotations
@@ -21,7 +23,9 @@ import numpy as np
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.fitting import (
     DatasetSummary,
+    FinalComparison,
     FitSummary,
+    FrozenEvaluationSummary,
     IdentifiabilityReport,
     ParameterShift,
 )
@@ -518,38 +522,117 @@ def judged(summary: FitSummary, findings: list[Finding], artifacts: list[Artifac
         + (f"; {error.code}: {error.message}" if error else ""))
 
 
-def fit_job(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
-            parent: FitSummary | None, fit_id: str, directory: Path, resources) -> StageJob:
-    """A fit too large for the session as a job: this module run on the node with the fit's
-    plan, writing the observation its collector reads (``collect_fit``)."""
+def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluationSummary,
+                   directory: Path) -> Observation:
+    """The parent topology and the frozen candidate's scored once on the sealed final
+    frames: the sealed reference and trajectory held to the SHA-256 the dataset recorded
+    before either is read (``FM_SEALED_SPLIT_ALTERED``), each topology rerun by GROMACS on
+    the sealed trajectory with the coupled run's interactions, and its classical forces on
+    the QM atoms held to the sealed reference forces in the topology's QM order, over all
+    final frames and each final group's, with the potential and field errors of its QM
+    charges."""
+    root = ctx.workspace.root
+    sealed = {resolve_in_ws(ctx, p): sha for p, sha in data.sealed.items()}
+    altered = [p.name for p, sha in sealed.items() if not p.is_file() or sha256_file(p) != sha]
+    if altered or not sealed:
+        raise refuse("FM_SEALED_SPLIT_ALTERED", f"dataset {data.name}'s sealed final frames "
+                     f"are not as assembled: {', '.join(altered) or 'none were sealed'}",
+                     "assemble a dataset with final groups of its own")
+    h5, trr = (next(p for p in sealed if p.suffix == x) for x in (".h5", ".trr"))
+    files = {k: resolve_in_ws(ctx, getattr(data, k))
+             for k in ("topology", "coords", "selection", "parameters")}
+    blocks: dict[str, list[int]] = {"all": list(range(data.final_frames))}
+    start = 0
+    for group in (g for g in data.groups if g.role == "final"):  # pooled in this order
+        blocks.setdefault(group.group, []).extend(range(start, start + len(group.frames)))
+        start += len(group.frames)
+    candidate = resolve_in_ws(ctx, frozen.topology)
+    scored, reruns = {}, []
+    for who, top in (("parent", files["topology"]), ("candidate", candidate)):
+        region = read_region(ctx, top, files["coords"], files["selection"])
+        reference = reference_forces(h5, region)
+        reruns.append(partner_engine().rerun_forces(ctx, RerunRequest(
+            top, files["coords"], trr, files["parameters"], directory / "final_rerun", who)))
+        classical = classical_forces(files["coords"], reruns[-1], region.ids)
+        position = {atom: i for i, atom in enumerate(region.ids)}
+        groups = region.groups({role: [position[a] for a in atoms]
+                                for role, atoms in data.roles.items()})
+        scored[who] = {name: (force_errors(reference, classical, frames, groups),
+                              electrostatic_errors(h5, region, region.charges, frames))
+                       for name, frames in blocks.items()}
+    (p, (pv, pe)), (c, (cv, ce)) = scored["parent"]["all"], scored["candidate"]["all"]
+    result = FrozenEvaluationSummary.model_validate({
+        **frozen.model_dump(), "final": [FinalComparison(
+            group=name, parent=scored["parent"][name][0], candidate=scored["candidate"][name][0],
+            esp_relative_error=(scored["parent"][name][1][0], scored["candidate"][name][1][0]),
+            field_relative_error=(scored["parent"][name][1][1],
+                                  scored["candidate"][name][1][1]))
+            for name in blocks]})
+    obs = Observation(
+        ok=True, result=result,
+        artifacts=[ArtifactRef.from_path(r, "fm_rerun", root=root) for r in reruns],
+        summary=f"{frozen.selected_fit} frozen and scored once on {data.final_frames} sealed "
+        f"final frames: force error {p.force_rmse:.1f} kJ/mol/nm for the parent, "
+        f"{c.force_rmse:.1f} for the candidate ({p.relative_force_rmse:.3f} -> "
+        f"{c.relative_force_rmse:.3f} relative), potential error {pv:.3f} -> {cv:.3f}, field "
+        f"error {pe:.3f} -> {ce:.3f}; worst group regression {result.worst_group} "
+        f"{result.worst_regression:+.1f} kJ/mol/nm")
+    obs.inputs = [ArtifactRef.from_path(path, role, root=root) for path, role in (
+        (files["topology"], "topology"), (candidate, "topology"), (h5, "fm_dataset"),
+        (trr, "fm_trajectory"), (files["coords"], "structure"),
+        (files["selection"], "qm_selection"), (files["parameters"], "mdp"))]
+    return obs
+
+
+def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
+         summary: str) -> StageJob:
+    """A fit or an evaluation too large for the session as a job: this module run on the
+    node with its plan, writing the observation its collector reads (``collect_fit``)."""
     import sys
 
     from myrmidon.execution.backend import JobSpec
 
     directory.mkdir(parents=True, exist_ok=True)
-    plan = directory / "fit_plan.json"
-    plan.write_text(json.dumps({
-        "root": str(ctx.workspace.root), "request": request.model_dump(mode="json"),
-        "dataset": data.model_dump(mode="json"), "fit_id": fit_id,
-        "parent": parent.model_dump(mode="json") if parent else None,
-        "directory": str(directory),
-        "engines": {k: v.model_dump(mode="json") for k, v in ctx.engines.items()}}, indent=1))
+    written = directory / PLAN
+    written.write_text(json.dumps({
+        "root": str(ctx.workspace.root), "directory": str(directory),
+        "engines": {k: v.model_dump(mode="json") for k, v in ctx.engines.items()}, **plan},
+        indent=1))
     spec = JobSpec(argv=[sys.executable, "-m", "myrmidon.engines.mimic.force_matching",
-                         str(plan)], cwd=directory, stdout="fit.out", stderr="fit.err",
-                   resources=resources, receipt_inputs=[str(plan)])
-    return StageJob(spec=spec, kind=JOB_KIND, label=f"fit:{fit_id}",
-                    summary=f"{fit_id} ({request.stage}) fitted as a job in "
-                    f"{ctx.workspace.relpath(directory)}",
-                    artifacts=[ArtifactRef.from_path(plan, "provenance",
+                         str(written)], cwd=directory, stdout="fit.out", stderr="fit.err",
+                   resources=resources, receipt_inputs=[str(written)])
+    return StageJob(spec=spec, kind=JOB_KIND, label=label, summary=summary,
+                    artifacts=[ArtifactRef.from_path(written, "provenance",
                                                      root=ctx.workspace.root)])
 
 
-#: what a fit run as a job writes for its collector
-FIT_RECORD = "fit.json"
+def fit_job(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
+            parent: FitSummary | None, fit_id: str, directory: Path, resources) -> StageJob:
+    """A fit as a job (``_job``)."""
+    return _job(ctx, {"request": request.model_dump(mode="json"),
+                      "dataset": data.model_dump(mode="json"), "fit_id": fit_id,
+                      "parent": parent.model_dump(mode="json") if parent else None},
+                directory, resources, f"fit:{fit_id}", f"{fit_id} ({request.stage}) fitted "
+                f"as a job in {ctx.workspace.relpath(directory)}")
+
+
+def evaluation_job(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluationSummary,
+                   directory: Path, resources) -> StageJob:
+    """An evaluation of a frozen candidate as a job (``_job``)."""
+    return _job(ctx, {"dataset": data.model_dump(mode="json"),
+                      "frozen": frozen.model_dump(mode="json")}, directory, resources,
+                f"evaluate:{frozen.selected_fit}", f"{frozen.selected_fit} frozen and "
+                f"evaluated on the sealed final frames as a job in "
+                f"{ctx.workspace.relpath(directory)}")
+
+
+#: the plan a job runs, and what it writes for its collector
+PLAN, FIT_RECORD = "plan.json", "fit.json"
 
 
 def main(plan_path: str) -> int:
-    """A fit booked as a job, run on its node: the plan's fit, its observation written."""
+    """A fit or an evaluation booked as a job, run on its node: the plan's call, its
+    observation written."""
     from myrmidon.config import MyrmidonConfig
     from myrmidon.core.workspace import Workspace
     from myrmidon.engines.discovery import EngineInfo
@@ -558,16 +641,19 @@ def main(plan_path: str) -> int:
     ctx = ToolContext(config=MyrmidonConfig.load(), workspace=Workspace(Path(plan["root"])),
                       engines={k: EngineInfo(**v) for k, v in plan["engines"].items()})
     directory = Path(plan["directory"])
+    data = DatasetSummary.model_validate(plan["dataset"])
+    frozen = FrozenEvaluationSummary.model_validate(plan["frozen"]) if "frozen" in plan else None
     try:
-        obs = run_fit(ctx, FitRequest.model_validate(plan["request"]),
-                      DatasetSummary.model_validate(plan["dataset"]),
-                      FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
-                      plan["fit_id"], directory)
-    except Refused as exc:  # No data lost: the refusal is the fit record its collector reads
+        obs = (evaluate_final(ctx, data, frozen, directory) if frozen is not None else run_fit(
+            ctx, FitRequest.model_validate(plan["request"]), data,
+            FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
+            plan["fit_id"], directory))
+    except Refused as exc:  # No data lost: the refusal is the record its collector reads
         stop = exc.findings[0]
-        obs = Observation(ok=False, summary=f"{plan['fit_id']} refused: {stop.message}",
+        obs = Observation(ok=False, summary=f"{directory.name} refused: {stop.message}",
                           error=ToolError(code=stop.id, message=stop.message,
-                                          hint=stop.suggestion), findings=exc.findings)
+                                          hint=stop.suggestion), findings=exc.findings,
+                          result=frozen)
     (directory / FIT_RECORD).write_text(obs.model_dump_json())
     return 0 if obs.ok else 1
 
@@ -605,6 +691,20 @@ class MimicForceMatcher:
                 parent: FitSummary | None, fit_id: str, directory: Path,
                 resources: object) -> StageJob:
         return fit_job(ctx, request, data, parent, fit_id, directory, resources)
+
+    def freeze(self, ctx: ToolContext, topology: Path, directory: Path) -> list[ArtifactRef]:
+        top, written = partner_engine().bundle_topology(ctx, topology, directory)
+        return [ArtifactRef.from_path(p, "topology" if p == top else "itp", root=directory)
+                for p in (top, *(w for w in written if w != top))]
+
+    def evaluate(self, ctx: ToolContext, data: DatasetSummary,
+                 frozen: FrozenEvaluationSummary, directory: Path) -> Observation:
+        return evaluate_final(ctx, data, frozen, directory)
+
+    def evaluation_job(self, ctx: ToolContext, data: DatasetSummary,
+                       frozen: FrozenEvaluationSummary, directory: Path,
+                       resources: object) -> StageJob:
+        return evaluation_job(ctx, data, frozen, directory, resources)
 
 
 MATCHER = MimicForceMatcher()

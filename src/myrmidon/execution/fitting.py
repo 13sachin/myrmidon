@@ -5,22 +5,26 @@ force-matching directory. Which program fits, and in what files, is the force ma
 of its project, is read from its collected run by role, never by its files' names, and held
 to the system the dataset is assembled on before anything is pooled. A dataset is assembled
 under the protocol's calibration design (``SimulationSpec.force_matching``) where one is
-stated.
+stated; under its grouped split, one selected revision is frozen and scored once on the sealed
+final groups, which no other candidate may then open.
 """
 
 from __future__ import annotations
 
 import math
 import re
+import shutil
+import tempfile
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import Field
+from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import Contract, Produces, canonical
-from myrmidon.core.fitting import DatasetSummary, FitSummary
-from myrmidon.core.observation import Observation, failed
+from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary, digest
+from myrmidon.core.observation import Observation, ToolError, failed
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Precondition
@@ -408,3 +412,170 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
                        summary=f"{job.summary}: submitted as {submitted.job_id} "
                        f"({placement.reason}); job_status collects it when it ends")
+
+
+class EvaluationCall(BaseModel):
+    """The candidate revision selected on the selection groups, frozen as a portable
+    topology bundle and scored once beside the parent topology on its dataset's sealed final
+    groups. Its two classical reruns of the final frames run in the session when they fit
+    its envelope, else as a job under the approved mandate."""
+
+    #: the fields this call's cost is computed from
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
+    SESSION_OK: ClassVar[bool] = True
+
+    dataset: str = Field(description="the dataset whose sealed final groups score the "
+                         "candidate")
+    selected_fit: str = Field(description="the revision selected on the selection groups "
+                              "(fit_001.r1), frozen before the final groups are opened")
+    prior_access: str = Field(default="", description="any access to the final groups' "
+                              "reference files before this evaluation (who read them, and "
+                              "how), declared on the evaluation's record")
+    preview: bool = Field(default=False, description=PREVIEW_HELP)
+    cpus_per_task: int = Field(default=1, ge=1)
+    walltime_min: int | None = Field(default=None, ge=1, description=(
+        "minutes the evaluation may take; unset, sized from its reruns of the final frames"))
+
+    def resources(self) -> Resources:
+        return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
+                         walltime_min=self.walltime_min or _rerun_minutes(0, 2))
+
+    def sized(self, ctx: ToolContext) -> EvaluationCall:
+        """A walltime for an evaluation that states none: a rerun of every final frame
+        under the parent topology and one under the candidate's."""
+        if self.walltime_min is not None:
+            return self
+        data = dataset_summary(ctx, self.dataset)
+        frames = data.final_frames if data is not None else 0
+        return self.model_copy(update={"walltime_min": _rerun_minutes(frames, 2)})
+
+
+def evaluation_findings(ctx: ToolContext, request: EvaluationCall) -> list:
+    """What stops an evaluation before anything is frozen: no dataset of its name, one
+    without sealed final groups, or a revision not kept on it or not at the bytes its fit
+    wrote."""
+    from myrmidon.core.lineage import fit_chain
+
+    data = dataset_summary(ctx, request.dataset)
+    if data is None:
+        return [Precondition(id="FM_DATASET_UNKNOWN", message=f"no dataset {request.dataset} "
+                             "is recorded", suggestion="force_matching_dataset first")]
+    if not data.sealed:
+        return [Precondition(id="FM_SPLIT_INCOMPLETE", message=f"dataset {data.name} holds no "
+                             "sealed final groups: it was assembled without a grouped split",
+                             suggestion="assemble a dataset under the protocol's "
+                             "force_matching.split, its final groups sealed")]
+    fit = fit_summary(ctx, request.selected_fit)
+    chain = fit_chain(ctx.workspace, fit.topology) if fit is not None else []
+    if fit is None or fit.dataset != data.name or not chain or chain[0].fit != fit.fit:
+        return [Precondition(id="FM_FIT_UNKNOWN", message=f"no kept revision "
+                             f"{request.selected_fit} of dataset {data.name} holds the "
+                             "topology its fit wrote", suggestion="name a revision a fit of "
+                             "this dataset kept, its topology as written")]
+    return []
+
+
+def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
+                        manifest: str) -> ProvenanceEvent | None:
+    """The scored evaluation of this revision, its bundle at ``manifest`` (SHA-256), on this
+    dataset's sealed final groups, as recorded; None where none is. Final groups another
+    candidate was frozen against (another dataset, revision or bundle recorded on the same
+    final groups, scored, booked or refused) are refused (``FM_FINAL_SPLIT_EXPOSED``): once
+    opened, they hold out nothing."""
+    split = data.split_digest()
+    frozen = [ev for ev in ctx.workspace.ledger.events()
+              if isinstance(ev.result, FrozenEvaluationSummary)
+              and ev.result.split_digest == split]
+    other = sorted({ev.result.selected_fit for ev in frozen if (
+        ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256) != (
+        data.name, fit, manifest)})
+    if other:
+        raise Refused([Precondition(
+            id="FM_FINAL_SPLIT_EXPOSED", message=f"dataset {data.name}'s final groups were "
+            f"opened for {', '.join(other)}: they hold nothing out from another candidate",
+            suggestion="assemble a dataset with final groups no candidate has seen",
+            details={"frozen": other})])
+    return next((ev for ev in reversed(frozen) if ev.ok and ev.result.final), None)
+
+
+def _verification(chain: list[FitSummary]) -> dict[str, str]:
+    """Each revision of a chain -> how its own check left it (``FrozenEvaluationSummary``),
+    by the force-matching method's bounds."""
+    from myrmidon.engines.fitting import underidentified
+    from myrmidon.knowledge.methods import MethodStore
+
+    bound = {k: v.value for k, v in MethodStore.builtin().get(METHOD).parameters.items()}
+    limit = bound["max_force_closure_error"]
+    return {fit.fit: "failed" if fit.stage == "bonded" and (
+        fit.force_closure_error is None or fit.force_closure_error > limit) else
+        "underidentified" if underidentified(fit.identifiability,
+                                             bound["lj_max_condition_number"]) else "verified"
+        for fit in chain}
+
+
+@recorded("force_matching_evaluate", requires=_requires, expensive=True, gate=submission_gate,
+          contract=Contract(reads=dict(READS), produces=(Produces("topology"),)))
+def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
+    """The selected revision frozen and scored once on its dataset's sealed final groups:
+    its topology staged and hashed as a portable bundle before the sealed frames are
+    opened, the evaluation bound to the dataset, its final groups, the calibration design,
+    the revision, the parent topology and the bundle. The same candidate again answers with
+    its recorded evaluation; another is refused once the final groups are opened."""
+    precheck(ctx, evaluation_findings(ctx, request))
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import fit_chain
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.backend import place
+    from myrmidon.execution.jobs import submit_job
+
+    ws = ctx.workspace
+    engine = force_matcher()
+    data = dataset_summary(ctx, request.dataset)
+    fit = fit_summary(ctx, request.selected_fit)
+    with tempfile.TemporaryDirectory() as held:
+        staged = engine.freeze(ctx, ws.resolve(fit.topology), Path(held) / "bundle")
+        files = {a.path: a.sha256 for a in staged}
+        manifest = digest(files)
+        recorded_as = recorded_evaluation(ctx, data, fit.fit, manifest)
+        if recorded_as is not None:
+            bundle = ws.resolve(recorded_as.result.bundle)
+            return Observation(
+                ok=True, result=recorded_as.result, summary=f"{fit.fit} was frozen and scored "
+                f"once on dataset {data.name}'s final groups; that evaluation stands",
+                artifacts=[a.model_copy(update={"path": ws.relpath(bundle / a.path)})
+                           for a in staged])
+        directory = ws.run_dir(ws.stage(STAGE), f"final_{fit.fit}")
+        shutil.move(Path(held) / "bundle", directory / "bundle")
+    bundle = directory / "bundle"
+    artifacts = [a.model_copy(update={"path": ws.relpath(bundle / a.path)}) for a in staged]
+    spec = read_protocol(ws)
+    design = spec.force_matching if spec is not None else None
+    chain = [f for f in fit_chain(ws, fit.topology) if isinstance(f, FitSummary)]
+    frozen = FrozenEvaluationSummary(
+        dataset=data.name, split_digest=data.split_digest(),
+        design_digest=digest(design.model_dump(mode="json")) if design is not None else "",
+        selected_fit=fit.fit, parent_topology_sha256=sha256_file(ws.resolve(data.topology)),
+        topology=artifacts[0].path, bundle=ws.relpath(bundle), bundle_files=files,
+        bundle_manifest_sha256=manifest, final_frames=data.final_frames,
+        verification=_verification(chain),
+        unassessed=[s for s in (design.stages if design is not None else ())
+                    if s not in {f.stage for f in chain}],
+        prior_access=request.prior_access)
+    placement = place(request.resources(), ctx.config.session)
+    if not placement.in_session:
+        job = engine.evaluation_job(ctx, data, frozen, directory, request.resources())
+        submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+        return Observation(ok=True, result=frozen, artifacts=[*artifacts, *job.artifacts],
+                           job_id=submitted.job_id, summary=f"{job.summary}: submitted as "
+                           f"{submitted.job_id} ({placement.reason}); job_status collects it "
+                           "when it ends")
+    try:
+        obs = engine.evaluate(ctx, data, frozen, directory)
+    except Refused as exc:  # No data lost: frozen, the final groups count as opened
+        stop = exc.findings[0]
+        return Observation(ok=False, result=frozen, artifacts=artifacts, findings=exc.findings,
+                           error=ToolError(code=stop.id, message=stop.message,
+                                           hint=stop.suggestion),
+                           summary=f"{fit.fit} frozen; its evaluation refused: {stop.message}")
+    obs.artifacts = [*artifacts, *obs.artifacts]
+    return obs

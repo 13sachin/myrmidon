@@ -484,3 +484,67 @@ def relocated(top: Path, out_dir: Path, search_dirs: tuple[Path, ...] = ()) -> P
     copy = out_dir / top.name
     copy.write_text("\n".join(rewritten) + "\n")
     return copy
+
+
+def topology_includes(top: Path, search_dirs: tuple[Path, ...] = ()
+                      ) -> list[tuple[Path, str, Path | None, bool]]:
+    """Every ``#include`` a topology reads, transitively through the files found beside
+    their includer: (the including file, the include as written, the file it resolves to as
+    ``expanded_topology`` resolves it or None, whether that file lies beside its includer
+    rather than on the search path). A file on the search path (a force-field library's) is
+    grompp's to read, and not walked. Conditionals are not evaluated: an include under
+    ``#ifdef POSRES`` is read like any other."""
+    out: list[tuple[Path, str, Path | None, bool]] = []
+    todo, seen = [top.resolve()], {top.resolve()}
+    while todo:
+        path = todo.pop(0)
+        for m in _INCLUDE_RE.finditer(path.read_text(errors="replace")):
+            inc = m.group(1)
+            beside = (path.parent / inc).is_file()
+            found = next((b / inc for b in (path.parent, *search_dirs) if (b / inc).is_file()),
+                         None)
+            found = found.resolve() if found is not None else None
+            out.append((path, inc, found, beside))
+            if beside and found not in seen:
+                seen.add(found)
+                todo.append(found)
+    return out
+
+
+def bundled(top: Path, out_dir: Path, search_dirs: tuple[Path, ...] = ()
+            ) -> tuple[Path, list[Path]]:
+    """A portable copy of ``top`` in ``out_dir``: the topology and every file it includes
+    from beside an including file, transitively (its molecules' itps, cloned atom types,
+    position restraints), each at its path from the directory holding them all, and each
+    such include rewritten to its copy's path from the copy including it; an include found
+    only on the search path (a force-field library's) is left as written, and one found
+    nowhere too. Returns (the topology's copy, every file written)."""
+    import os
+
+    local = [top.resolve(), *dict.fromkeys(
+        found for _, _, found, beside in topology_includes(top, search_dirs) if beside)]
+    anchor = Path(os.path.commonpath([p.parent for p in local]))
+    copy = {p: out_dir / p.relative_to(anchor) for p in local}
+    for path in local:
+        def rewrite(m: re.Match, path: Path = path) -> str:
+            target = (path.parent / m.group(1)).resolve()
+            if target not in copy or not (path.parent / m.group(1)).is_file():
+                return m.group(0)
+            named = Path(os.path.relpath(copy[target], copy[path].parent)).as_posix()
+            return m.group(0)[:m.start(1) - m.start(0)] + named + '"'
+
+        copy[path].parent.mkdir(parents=True, exist_ok=True)
+        copy[path].write_text(_INCLUDE_RE.sub(rewrite, path.read_text(errors="replace")))
+    return copy[top.resolve()], list(copy.values())
+
+
+def bundle_problems(top: Path, root: Path, search_dirs: tuple[Path, ...] = ()
+                    ) -> list[tuple[str, str]]:
+    """(include as written, ``missing`` | ``escaping``) for each include of a topology staged
+    under ``root`` that reads outside it: found nowhere, or found beside its includer but
+    outside ``root`` (a path climbing out of it, or an absolute one). An include of the
+    force-field library on the search path reads nothing the bundle must carry."""
+    inside = root.resolve()
+    return [(inc, "missing" if found is None else "escaping")
+            for _, inc, found, beside in topology_includes(top, search_dirs)
+            if found is None or (beside and not found.is_relative_to(inside))]

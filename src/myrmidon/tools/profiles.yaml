@@ -35,6 +35,7 @@ study:
   - snapshot_select
   - force_matching_dataset
   - force_matching_fit
+  - force_matching_evaluate
   # knowledge
   - skill_lookup
   - catalog_lookup
@@ -73,6 +74,7 @@ qmmm:
   - snapshot_select
   - force_matching_dataset
   - force_matching_fit
+  - force_matching_evaluate
   - skill_lookup
   - catalog_lookup
   - knowledge_search

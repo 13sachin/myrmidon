@@ -1,5 +1,6 @@
-"""The QM/MM tools: select the QM region (its step in ``execution/qm_region.py``), and fit a
-topology to QM/MM reference forces (``execution/fitting.py``)."""
+"""The QM/MM tools: select the QM region (its step in ``execution/qm_region.py``), fit a
+topology to QM/MM reference forces, and score the selected revision once on the sealed final
+references (``execution/fitting.py``)."""
 
 from __future__ import annotations
 
@@ -8,7 +9,14 @@ from pydantic import Field, model_validator
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.engines.qm import PartitionRequest
-from myrmidon.execution.fitting import DatasetCall, FitCall, assemble_dataset, fit_revision
+from myrmidon.execution.fitting import (
+    DatasetCall,
+    EvaluationCall,
+    FitCall,
+    assemble_dataset,
+    evaluate_frozen,
+    fit_revision,
+)
 from myrmidon.execution.qm_region import partition_region
 
 
@@ -85,3 +93,20 @@ class FitParams(FitCall):
 )
 def force_matching_fit(ctx: ToolContext, params: FitParams) -> Observation:
     return fit_revision(ctx, params)
+
+
+class EvaluateParams(EvaluationCall):
+    pass
+
+
+@tool(
+    evaluate_frozen,
+    report_params=("dataset", "selected_fit", "prior_access"),
+    description="Freeze the revision selected on the selection groups as a portable topology "
+    "bundle and score it once beside the parent topology on the dataset's sealed final "
+    "groups: force errors by group, the worst group regression, each revision's "
+    "verification. Once opened, final groups score no other candidate.",
+    tags={"qmmm"},
+)
+def force_matching_evaluate(ctx: ToolContext, params: EvaluateParams) -> Observation:
+    return evaluate_frozen(ctx, params)

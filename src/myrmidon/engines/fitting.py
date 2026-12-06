@@ -1,5 +1,7 @@
 """The force-matching capability an engine offers: a reference dataset assembled and checked
-before any fit, and candidate parameter revisions of a topology fitted against it.
+before any fit, candidate parameter revisions of a topology fitted against it, and the one
+selected revision frozen as a portable topology and scored beside the parent on the
+dataset's sealed final groups.
 
 The requests here are what engine-blind code asks; the results are typed in
 ``core/fitting.py`` so the ledger reads them back. Which program fits, and how its inputs are
@@ -14,7 +16,14 @@ from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.fitting import DatasetSummary, FitStage, FitSummary, IdentifiabilityReport
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.fitting import (
+    DatasetSummary,
+    FitStage,
+    FitSummary,
+    FrozenEvaluationSummary,
+    IdentifiabilityReport,
+)
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import ForceMatchingDesign, GroupedSplit
 from myrmidon.core.tool import ToolContext
@@ -173,6 +182,22 @@ class ForceMatcher(Protocol):
                 parent: FitSummary | None, fit_id: str, directory: Path,
                 resources: object) -> StageJob:
         """The same fit as a job on ``resources``, its collector reading what it wrote."""
+
+    def freeze(self, ctx: ToolContext, topology: Path, directory: Path) -> list[ArtifactRef]:
+        """A revision's topology staged in ``directory`` as a portable bundle, verified to
+        stand alone: every file of it hashed, named from ``directory``, its topology
+        first."""
+
+    def evaluate(self, ctx: ToolContext, dataset: DatasetSummary,
+                 frozen: FrozenEvaluationSummary, directory: Path) -> Observation:
+        """The parent topology and the frozen candidate's scored on the dataset's sealed
+        final groups, answering with ``frozen`` scored as its observation's result."""
+
+    def evaluation_job(self, ctx: ToolContext, dataset: DatasetSummary,
+                       frozen: FrozenEvaluationSummary, directory: Path,
+                       resources: object) -> StageJob:
+        """The same evaluation as a job on ``resources``, its collector reading what it
+        wrote."""
 
 
 def split_leaks(sources: list[DatasetSource], split: GroupedSplit,

@@ -1,6 +1,7 @@
 """What force matching found, as typed results the ledger reads back: a reference dataset's
-hygiene, split and parent-force-field baseline, and each candidate parameter revision's
-errors, parameter shifts and identifiability.
+hygiene, split and parent-force-field baseline, each candidate parameter revision's errors,
+parameter shifts and identifiability, and the one revision frozen and scored against the
+parent on the sealed final groups.
 
 Engine-neutral: an engine's force matcher (``engines/fitting.py::ForceMatcher``) fills them,
 and the report reads them from the ledger by type. Forces are in kJ mol^-1 nm^-1; a relative
@@ -9,9 +10,11 @@ error is an RMS difference over the RMS of the reference.
 
 from __future__ import annotations
 
+import hashlib
+import json
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 from myrmidon.core.observation import Result
 
@@ -25,6 +28,12 @@ FitStage = Literal["charges", "bonded", "lj"]
 #: the role a group of reference configurations plays: fitted, compared on, or held sealed
 #: until one candidate is frozen
 SplitRole = Literal["training", "selection", "final"]
+
+
+def digest(body) -> str:
+    """The SHA-256 of a JSON body, its keys sorted."""
+    return hashlib.sha256(json.dumps(body, sort_keys=True, separators=(",", ":"))
+                          .encode()).hexdigest()
 
 
 class ResidualGroup(BaseModel):
@@ -145,6 +154,14 @@ class DatasetSummary(Result):
                                for g in self.groups}
         return {"dataset": shown}
 
+    def split_digest(self) -> str:
+        """The SHA-256 of the final groups as sealed: each one's reference files (by
+        SHA-256) and the frames it holds, whatever it is named; "" for a dataset without
+        them. A dataset assembled anew on the same final references has the same digest:
+        its final groups are no fresher."""
+        final = sorted([g.sha256, g.frames] for g in self.groups if g.role == "final")
+        return digest(final) if final else ""
+
 
 class FitSummary(Result):
     """One candidate revision of a topology's parameters: what it fitted, from which parent,
@@ -179,3 +196,67 @@ class FitSummary(Result):
         shown["largest_shifts"] = [s.model_dump(mode="json") for s in moved[:8]]
         shown["shifts"] = len(self.shifts)
         return {"fit": shown}
+
+
+class FinalComparison(BaseModel):
+    """The parent force field and the frozen candidate on the same sealed final frames, all
+    of them (``all``) or one final group's: their force errors on the same QM atoms, and the
+    relative errors of the potential and the field their QM charges give at the short-range
+    MM atoms, (parent, candidate)."""
+
+    group: str
+    parent: ForceErrors
+    candidate: ForceErrors
+    esp_relative_error: tuple[float, float] | None = None
+    field_relative_error: tuple[float, float] | None = None
+
+
+class FrozenEvaluationSummary(Result):
+    """One candidate revision, selected on the selection groups, frozen as a portable
+    topology bundle and scored once beside the parent topology on its dataset's sealed final
+    groups. It is bound to the dataset, its final groups (``split_digest``), the calibration
+    design, the revision, the parent topology's bytes and the bundle's manifest; any other
+    candidate on the same final groups is refused: once opened, they hold out nothing.
+
+    Frozen and not yet scored (booked as a job, or refused while scored), ``final`` is
+    empty. ``worst_group`` is the final group and QM atom group (``<final>/<atoms>``) where
+    the candidate's force error rises most over the parent's, by ``worst_regression``
+    (candidate - parent, kJ mol^-1 nm^-1; negative when it rises nowhere)."""
+
+    result_type: Literal["frozen_evaluation"] = "frozen_evaluation"
+    dataset: str
+    split_digest: str
+    #: the SHA-256 of the protocol's calibration design; "" where none is stated
+    design_digest: str = ""
+    selected_fit: str
+    parent_topology_sha256: str
+    #: the frozen candidate's topology in its bundle, and the bundle's directory
+    topology: str
+    bundle: str
+    #: each bundled file, by its path in the bundle -> SHA-256, and that manifest's SHA-256
+    bundle_files: dict[str, str]
+    bundle_manifest_sha256: str
+    unit: Literal["kJ/mol/nm"] = "kJ/mol/nm"
+    final_frames: int
+    #: each revision the candidate was fitted through -> how its own check left it: a
+    #: bonded revision's force closure within the method's bound, a repulsion revision's
+    #: parameters determined by the data, a charge revision's charge conserved
+    verification: dict[str, Literal["verified", "failed", "underidentified"]] = Field(
+        default_factory=dict)
+    #: the design's parameter stages no revision of the candidate fitted
+    unassessed: list[FitStage] = Field(default_factory=list)
+    #: access to the final groups' reference files before this evaluation, as declared
+    prior_access: str = ""
+    final: list[FinalComparison] = Field(default_factory=list)
+    worst_group: str = ""
+    worst_regression: float | None = None
+
+    @model_validator(mode="after")
+    def _worst(self) -> FrozenEvaluationSummary:
+        changes = [(f"{c.group}/{name}", q.force_rmse - p.force_rmse) for c in self.final
+                   for name, p, q in [("all", c.parent, c.candidate),
+                                      *((p.group, p, q) for p, q in zip(
+                                          c.parent.groups, c.candidate.groups, strict=True))]]
+        if changes:
+            self.worst_group, self.worst_regression = max(changes, key=lambda c: c[1])
+        return self

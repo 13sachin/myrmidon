@@ -164,6 +164,53 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
                             for x in ("h5", "trr")}
 
 
+# (the sealed file altered after assembly) -> the evaluation's refusal, None when it scores
+@pytest.mark.parametrize("altered,code", [("", None),
+                                          ("final_sealed.h5", "FM_SEALED_SPLIT_ALTERED")])
+def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_frames(
+        fm_ctx, engine, altered, code):
+    """The selected revision is staged as a bundle of its own, and that bundle and the
+    parent topology are rerun on the sealed final frames, scored over all of them and each
+    final group's."""
+    from myrmidon.core.fitting import FrozenEvaluationSummary
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.engines.mimic.dataset import assemble
+    from myrmidon.engines.mimic.force_matching import MATCHER, run_fit
+
+    root = fm_ctx.workspace.root
+    data = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset",
+                    _design()).result
+    engine.answer("mimicpy", "fm", writes=FITS["charges"])
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
+    fit = run_fit(fm_ctx, FitRequest(dataset="reference", stage="charges"), data, None,
+                  "fit_001.r0", root / "fit_001.r0").result
+    staged = MATCHER.freeze(fm_ctx, root / fit.topology, root / "final" / "bundle")
+    frozen = FrozenEvaluationSummary(
+        dataset=data.name, split_digest=data.split_digest(), selected_fit=fit.fit,
+        parent_topology_sha256="", topology=f"final/bundle/{staged[0].path}",
+        bundle="final/bundle", bundle_files={a.path: a.sha256 for a in staged},
+        bundle_manifest_sha256="", final_frames=data.final_frames)
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "parent_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
+    if altered:
+        with (root / "dataset" / altered).open("ab") as sealed:
+            sealed.write(b"\0")
+    try:
+        scored = MATCHER.evaluate(fm_ctx, data, frozen, root / "final").result
+    except Refused as exc:
+        assert [f.id for f in exc.findings] == [code]
+        return
+    compiled = [Path(a[a.index("-p") + 1]) for a in engine.argv("gromacs", "grompp")[-2:]]
+
+    assert compiled == [root / data.topology, root / frozen.topology]
+    assert [(c.group, c.parent.frames, c.candidate.frames) for c in scored.final] == [
+        ("all", 1, 1), ("c", 1, 1)]
+    # the charges moved: the candidate's potential is not the parent's
+    assert scored.final[0].esp_relative_error[0] != scored.final[0].esp_relative_error[1]
+    assert scored.worst_group.startswith("all/") and scored.worst_regression is not None
+
+
 # (the sources' windows, the design's changes, None for no design) -> the refusal's code
 @pytest.mark.parametrize("windows,design,code", [
     # one reference under two names is one source's content, its frames in two roles
