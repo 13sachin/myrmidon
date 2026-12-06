@@ -109,6 +109,102 @@ def _refusal(act) -> str:
     return ""
 
 
+#: four frames' times and two labelled distances in each: the archive's first key is time
+TIMES = [0.0, 2.0, 4.0, 6.0]
+DISTANCES = [[3.1, 2.7], [3.3, 2.6], [3.0, 2.9], [3.2, 2.8]]
+SHELL = [2.0, 3.0, 3.0, 2.0]
+_TIME = {"key": "time_ps", "unit": "ps"}
+
+
+def _labelled(*labels: str) -> dict:
+    return {label: {"key": "pair_distance", "column": n, "unit": "Å"}
+            for n, label in enumerate(labels)}
+
+
+@pytest.fixture
+def measured(tmp_path, monkeypatch):
+    """A script's view of a study whose deliverables are measured into archives laid out as
+    their extractors write them: labelled distances on time, a coordination number on time
+    beside its per-coordinator occupancies, a fluctuation per atom; one whose record names
+    a label the archive does not hold; and one not measured."""
+    monkeypatch.chdir(tmp_path)
+    np.savez(tmp_path / "pairs.npz", time_ps=TIMES, pair_distance=DISTANCES,
+             pairs=np.array(["a", "b"]))
+    np.savez(tmp_path / "shell.npz", time_ps=TIMES, coordination_number=SHELL,
+             first_serial=[5, 9, 13], occupancy=[1.0, 0.75, 0.25])
+    np.savez(tmp_path / "flex.npz", atom_index=[0.0, 1.0, 2.0], rmsf=[0.4, 0.6, 0.5])
+    held = {"available": True, "run": "md@ev-1", "frames": 4, "columns": {}}
+    deliverables = {
+        "distance": {**held, "file": "pairs.npz", "axis": _TIME, "labels": "pairs",
+                     "quantities": _labelled("a", "b")},
+        "shell": {**held, "file": "shell.npz", "axis": _TIME,
+                  "quantities": {"coordination_number": {"key": "coordination_number",
+                                                         "unit": ""}},
+                  "columns": {"occupancy": {"key": "occupancy", "unit": ""}}},
+        "flex": {**held, "file": "flex.npz", "axis": {"key": "atom_index", "unit": ""},
+                 "quantities": {"rmsf": {"key": "rmsf", "unit": "Å"}}},
+        "relabelled": {**held, "file": "pairs.npz", "axis": _TIME, "labels": "pairs",
+                       "quantities": _labelled("a", "c")},
+        "unmeasured": {"available": False, "reason_code": "DELIVERABLE_NOT_MEASURED",
+                       "reason": "no successful measurement"},
+    }
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(
+        {"root": str(tmp_path), "study": "s", "deliverables": deliverables}))
+    return study_sdk.open(tmp_path / "_myrmidon_study.json")
+
+
+def _series(view, name, quantity) -> tuple:
+    """(the refusal's code, the names it lists, the times, the values, the unit) of a
+    deliverable's series as the study view reads it."""
+    try:
+        found = view.deliverable_series(name, quantity)
+    except StudyError as exc:
+        return exc.code, exc.names, None, None, None
+    return "", [], found.time_ps.tolist(), found.values.tolist(), found.unit
+
+
+_UNREAD = (None, None, None)
+#: (the deliverable, the quantity asked, what is read): a labelled column, never the
+#: archive's first array; several quantities and none named; a name the deliverable does not
+#: hold, a table column among them; a profile over atoms; a label the archive does not hold
+#: at the recorded column; a deliverable not measured
+DELIVERABLE_SERIES = [
+    ("distance", "b", ("", [], TIMES, [row[1] for row in DISTANCES], "Å")),
+    ("shell", None, ("", [], TIMES, SHELL, "")),
+    ("distance", None, ("DELIVERABLE_QUANTITY_AMBIGUOUS", ["a", "b"], *_UNREAD)),
+    ("distance", "c", ("", ["a", "b"], *_UNREAD)),
+    ("shell", "occupancy", ("", ["coordination_number"], *_UNREAD)),
+    ("flex", None, ("DELIVERABLE_AXIS_NOT_TIME", ["atom_index"], *_UNREAD)),
+    ("relabelled", "c", ("DELIVERABLE_LAYOUT_MISMATCH", ["time_ps", "pair_distance", "pairs"],
+                         *_UNREAD)),
+    ("unmeasured", None, ("DELIVERABLE_NOT_MEASURED", [], *_UNREAD)),
+]
+
+
+@pytest.mark.parametrize(("name", "quantity", "read"), DELIVERABLE_SERIES)
+def test_a_deliverables_series_is_read_by_its_recorded_key_and_label(measured, name, quantity,
+                                                                     read):
+    assert _series(measured, name, quantity) == read
+
+
+def test_the_standard_trace_draws_the_named_quantity_against_time(measured, tmp_path):
+    """The evidence states of each axis the array the figure's line holds: time on x and
+    the named column on y, over the measured frames, from the file the view opened."""
+    saved = measured.plot_deliverable("distance", "b")
+    cited = json.loads(saved.with_name(saved.name + ".myrmidon.json").read_text())["evidence"]
+    drawn = {side: tuple(stated[k] for k in ("quantity", "unit", "n", "range", "sha256"))
+             for side, stated in cited.pop("axes").items()}
+    assert (saved.name, cited, drawn, json.loads((tmp_path / study_sdk.READS).read_text()),
+            json.loads((tmp_path / study_sdk.FIGURES).read_text())) == (
+        "distance_b.png",
+        {"plot": "time_trace", "measurements": ["distance"], "run": "md@ev-1", "frames": 4,
+         "sources": ["pairs.npz"]},
+        {"x": ("time_ps", "ps", 4, [0.0, 6.0], study_sdk.array_sha256(TIMES)),
+         "y": ("b", "Å", 4, [2.6, 2.9],
+               study_sdk.array_sha256([row[1] for row in DISTANCES]))},
+        [str(tmp_path / "pairs.npz")], [str(saved)])
+
+
 #: (the manifest the run's atoms are, the selections resolved for another manifest, unwrap,
 #: the code the selection is refused with): a Universe is selected in by the selections of
 #: its own atoms; one with no bonds is not made whole

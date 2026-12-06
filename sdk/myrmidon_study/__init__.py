@@ -15,10 +15,12 @@ asks for a universe or a figure.
     u = s.universe("production")
     ligand = s.select(u, "ligand")
     s.record(mean_rmsd=1.2)
+    s.plot_deliverable("catalytic_distance", "N-O")
 """
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 from builtins import open as builtins_open
@@ -93,6 +95,48 @@ def _confined_transformations() -> None:
 def _known(kind: str, name: str, names) -> StudyError:
     held = sorted(names)
     return StudyError(f"no {kind} {name!r}; the study holds: {', '.join(held) or 'none'}", held)
+
+
+def array_sha256(values) -> str:
+    """The SHA-256 of an array's values as little-endian doubles: what a standard figure's
+    evidence states of each array it plotted, and what the harness takes of the measured
+    one."""
+    return hashlib.sha256(np.ascontiguousarray(values, dtype="<f8").tobytes()).hexdigest()
+
+
+def deliverable_array(path: str | os.PathLike, entry: dict, name: str
+                      ) -> tuple[np.ndarray, str]:
+    """One array of a measured deliverable's data file ``path`` and its unit, by the name
+    its ``entry`` of the study's context gives it: the axis (its key), a quantity on that
+    axis, or a table column. It is read by the key the entry states, and a labelled
+    quantity by its column under the file's label array; never by a key's place in the
+    file. A file laid out otherwise is refused (``DELIVERABLE_LAYOUT_MISMATCH``)."""
+    axis, on_axis = entry["axis"], entry["quantities"]
+    held = {axis["key"]: axis, **entry["columns"], **on_axis}
+    if name not in held:
+        raise _known("array of the deliverable", name, held)
+    where = held[name]
+    with np.load(path) as arrays:
+        keys = list(arrays.files)
+        wrong = ""
+        if where["key"] not in keys or axis["key"] not in keys:
+            wrong = f"it holds no {where['key']} on {axis['key']}"
+        else:
+            values = arrays[where["key"]]
+            if "column" in where:
+                labels = arrays[entry["labels"]] if entry.get("labels") in keys else []
+                if (values.ndim != 2 or where["column"] >= min(values.shape[1], len(labels))
+                        or str(labels[where["column"]]) != name):
+                    wrong = f"column {where['column']} of {where['key']} is not labelled {name}"
+                else:
+                    values = values[:, where["column"]]
+            if not wrong and (values.ndim != 1 or (name in on_axis and len(values)
+                                                   != len(arrays[axis["key"]]))):
+                wrong = f"{where['key']} of shape {values.shape} does not lie on {axis['key']}"
+    if wrong:
+        raise StudyError(f"{path} is not laid out as its measurement recorded: {wrong}", keys,
+                         code="DELIVERABLE_LAYOUT_MISMATCH")
+    return values, where["unit"]
 
 
 class StudyView:
@@ -315,6 +359,83 @@ class StudyView:
         was taken (``context``)."""
         return list(self.context.get("measurements", []))
 
+    def deliverables(self) -> dict[str, dict]:
+        """Each property the protocol names as a deliverable, as its data stands: where it
+        is measured (``available``), the ``stage``, ``run`` and ``event`` it was measured
+        on, its data ``file``, the ``axis`` its values lie on (``time_ps`` a time series,
+        ``atom_index`` a profile over atoms), each quantity on that axis and each table
+        ``columns`` entry off it, with units, ``frames`` and ``coverage``; else why not
+        (``reason_code``)."""
+        return dict(self.context.get("deliverables", {}))
+
+    def _deliverable(self, name: str) -> dict:
+        held = self.context.get("deliverables", {})
+        if name not in held:
+            raise _known("deliverable", name, held)
+        if not held[name].get("available"):
+            raise StudyError(held[name].get("reason", f"{name} is not measured"),
+                             code=held[name].get("reason_code", ""))
+        return held[name]
+
+    def deliverable_series(self, name: str, quantity: str | None = None) -> SeriesData:
+        """The time series a measured deliverable's data file holds of ``quantity`` (the
+        deliverable's one quantity, unset): its times, its values and their unit, read by
+        the keys and the label the measurement recorded, over the frames it recorded. A
+        deliverable of several quantities asked for none is refused with their names; one
+        that is no function of time (a profile over atoms, a table) with its axis
+        (``DELIVERABLE_AXIS_NOT_TIME``): its file and keys are in ``deliverables()``."""
+        entry = self._deliverable(name)
+        axis, held = entry["axis"], entry["quantities"]
+        if axis != {"key": "time_ps", "unit": "ps"} or not held:
+            raise StudyError(f"{name} is no time series: its values lie on {axis['key']}",
+                             [axis["key"]], code="DELIVERABLE_AXIS_NOT_TIME")
+        if quantity is None and len(held) != 1:
+            raise StudyError(f"{name} holds {len(held)} quantities: name one of "
+                             f"{', '.join(sorted(held))}", sorted(held),
+                             code="DELIVERABLE_QUANTITY_AMBIGUOUS")
+        quantity = next(iter(held)) if quantity is None else quantity
+        if quantity not in held:
+            raise _known(f"quantity of {name}", quantity, held)
+        path = self._path(entry["file"])
+        self._opened(path)
+        time, _ = deliverable_array(path, entry, axis["key"])
+        values, unit = deliverable_array(path, entry, quantity)
+        if entry.get("frames") not in (None, len(time)):
+            raise StudyError(f"{entry['file']} holds {len(time)} frames of {name}, and its "
+                             f"measurement recorded {entry['frames']}",
+                             code="DELIVERABLE_LAYOUT_MISMATCH")
+        return SeriesData(np.asarray(time, dtype=float), np.asarray(values, dtype=float), unit)
+
+    def plot_deliverable(self, name: str, quantity: str | None = None, *,
+                         filename: str | None = None, dpi: int = 120) -> Path:
+        """The standard trace of a measured deliverable's time series: ``quantity`` against
+        time, each axis labelled with its unit, saved with ``save_figure`` under evidence
+        that names the measurement, its run, its frames and its data file, and states of
+        each axis the quantity, the unit, and the count, range and SHA-256 of the array the
+        figure's line holds, so the harness checks what was drawn against what was
+        measured."""
+        from matplotlib.figure import Figure
+
+        entry = self._deliverable(name)
+        series = self.deliverable_series(name, quantity)
+        quantity = next(iter(entry["quantities"])) if quantity is None else quantity
+        figure = Figure()
+        axes = figure.subplots()
+        (line,) = axes.plot(series.time_ps, series.values)
+        axes.set_xlabel("time (ps)")
+        axes.set_ylabel(f"{quantity} ({series.unit})" if series.unit else quantity)
+        axes.set_title(name)
+        drawn = {"x": ("time_ps", "ps", line.get_xdata()),
+                 "y": (quantity, series.unit, line.get_ydata())}
+        return self.save_figure(
+            figure, filename or f"{name}_{quantity}.png".replace(os.sep, "_"), dpi,
+            evidence={"plot": "time_trace", "measurements": [name], "run": entry["run"],
+                      "frames": len(series.values), "sources": [self._path(entry["file"])],
+                      "axes": {side: {"quantity": of, "unit": unit, "n": len(values),
+                                      "range": [float(np.min(values)), float(np.max(values))],
+                                      "sha256": array_sha256(values)}
+                               for side, (of, unit, values) in drawn.items()}})
+
     def _joined(self, stage: str, extracted: dict, series: list[str]) -> None:
         """Refuse series the harness kept segment by segment: their times do not join."""
         apart = [s for s in series if f"{s}:values" not in extracted
@@ -394,7 +515,11 @@ class StudyView:
         written, by its path), listed for the harness to keep as a figure of the call.
         ``evidence`` (``measurements`` by name, ``run``, ``frames``, ``sources``) is written
         beside it as ``<name>.myrmidon.json``, kept where its run and sources are the ones
-        the script was handed."""
+        the script was handed; a figure saved without it is reported as unprovenanced. A
+        figure of a measured deliverable drawn by the script's own code also states its
+        ``plot`` and, under ``axes``, for ``x`` and ``y`` the ``quantity`` plotted (a name
+        of ``deliverables()``: its axis key, a quantity or a column), its ``unit`` and the
+        ``range`` of the values drawn, which the harness holds to the measured data."""
         path = self.cwd / name
         if isinstance(figure, (str, os.PathLike)):
             path = Path(figure) if Path(figure).is_absolute() else self.cwd / figure
@@ -451,4 +576,5 @@ def _plain(v):
     return v
 
 
-__all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "metrics", "open"]
+__all__ = ["CONTEXT_ENV", "SeriesData", "StudyError", "StudyView", "array_sha256",
+           "deliverable_array", "metrics", "open"]

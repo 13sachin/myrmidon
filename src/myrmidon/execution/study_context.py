@@ -8,7 +8,8 @@ A confined script cannot import the harness, so what needs the harness's own rea
 here: the subsystems as MDAnalysis selections of the atom indices the protocol pins, the
 residues, the study's decisions, each stage's settings with their sources, each
 energy file's terms, and the series only an engine's tool or reader reads (an energy file's
-terms, a coupled log's per-step table). The engines are reached through their adapters, so a
+terms, a coupled log's per-step table), and where each measured deliverable's data lies in
+the file its measurement wrote. The engines are reached through their adapters, so a
 script runs no engine of its own. ``script_run`` writes the context only for a Python script
 that imports ``myrmidon_study``."""
 
@@ -36,7 +37,7 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files
 from myrmidon.core.manifest import ResolvedSelection, read_manifest
-from myrmidon.core.observable import MeasurementContext, measurement_records
+from myrmidon.core.observable import Measurement, MeasurementContext, measurement_records
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
@@ -47,6 +48,8 @@ from myrmidon_study import READS, VECTORS
 #: the files a script's directory is given, beside the script
 CONTEXT = "_myrmidon_study.json"
 SERIES = "_myrmidon_series"
+#: the unit of an axis an extractor writes, by the key it writes it under; "" an index
+_AXIS_UNIT = {"time_ps": "ps", "r_angstrom": "Å"}
 
 
 def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
@@ -326,6 +329,99 @@ def _measurements(ws) -> list[dict]:
             for e, m in recorded]
 
 
+def _layout(root: Path, ev, m: Measurement) -> dict | None:
+    """How the data file a measurement wrote is laid out, read from the file itself and the
+    measurement's record (its extractor's ``axis`` and ``metric``, its quantities' names and
+    units): the axis by its key; each quantity on that axis by its key, and by its column
+    under the file's label array where the values hold a column per label; every other
+    numeric array as a table column off the axis. None where the file is not the bytes the
+    measuring call recorded, or holds no such axis."""
+    recorded = next((a for a in ev.outputs if a.path == m.file), None)
+    path = root / m.file
+    axis, metric = m.data.get("axis"), m.data.get("metric")
+    if (recorded is None or not axis or not path.is_file()
+            or sha256_cached(path) != recorded.sha256):
+        return None
+    try:
+        with np.load(path) as held:
+            arrays = {k: held[k] for k in held.files}
+    except (OSError, ValueError):
+        return None
+    if axis not in arrays:
+        return None
+    units = {q.name: q.unit for q in m.quantities}
+    values = arrays.get(metric)
+    if values is None or values.ndim not in (1, 2) or len(values) != len(arrays[axis]):
+        quantities, labels = {}, ""  # a table: no array of the metric stands on the axis
+    elif values.ndim == 1:
+        named = m.quantities[0].name if m.quantities else metric
+        quantities, labels = {named: {"key": metric, "unit": units.get(named, "")}}, ""
+    else:
+        labels = next((k for k, a in arrays.items() if a.dtype.kind in "US"
+                       and a.shape == values.shape[1:]), "")
+        if not labels:
+            return None
+        quantities = {str(label): {"key": metric, "column": n,
+                                   "unit": units.get(str(label), "")}
+                      for n, label in enumerate(arrays[labels])}
+    columns = {k: {"key": k, "unit": ""} for k, a in arrays.items()
+               if k not in (axis, labels) and k not in {q["key"] for q in quantities.values()}
+               and a.ndim == 1 and a.dtype.kind not in "US"}
+    return {"file": m.file, "sha256": recorded.sha256,
+            "axis": {"key": axis, "unit": _AXIS_UNIT.get(axis, "")},
+            "quantities": quantities, **({"labels": labels} if labels else {}),
+            "columns": columns}
+
+
+def measured_deliverables(ws, spec) -> dict[str, dict]:
+    """Each property the protocol names as a deliverable, as its data stands: resolved to the
+    latest successful measuring event of its definition as it stands (``observable_digest``)
+    over its stage's collected run, with that event, run, data file and hash, the file's
+    layout (:func:`_layout`), the frames and the window it covers. A time series has the
+    axis ``time_ps``, a profile over atoms ``atom_index``, and what is tabulated off the
+    axis (a coordinator's occupancy) is a column. One with no such measurement, or whose
+    data cannot be read as recorded, is ``available`` False with its ``reason_code``."""
+    events = [ev for ev in ws.ledger.events() if ev.ok and ev.kind == "call"
+              and isinstance(ev.result, Measurement)
+              and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs]
+    runs: dict[str, str] = {}
+    out: dict[str, dict] = {}
+    for name, d in (spec.observables if spec is not None else {}).items():
+        if not d.property:
+            continue
+        if d.over not in runs:
+            try:
+                runs[d.over] = StageRun.of(ws, d.over).run_id
+            except StageRunError:
+                runs[d.over] = ""
+        run, digest = runs[d.over], d.digest()
+        said = {"property": d.property, "stage": d.over, "run": run,
+                "observable_digest": digest}
+        found = [ev for ev in events if ev.result.deliverable in ("", name)
+                 and ev.result.observable_digest == digest and ev.result.observable.over == d.over
+                 and run and ev.result.context is not None
+                 and ev.result.context.run_id == run]
+        if not found:
+            out[name] = {"available": False, **said, "reason_code": "DELIVERABLE_NOT_MEASURED",
+                         "reason": f"no successful measurement of {name} as the protocol "
+                         f"states it over the collected run of stage {d.over}"}
+            continue
+        ev, m = found[-1], found[-1].result
+        layout = _layout(ws.root, ev, m)
+        if layout is None:
+            out[name] = {"available": False, **said, "event": ev.event_id,
+                         "reason_code": "DELIVERABLE_DATA_UNREAD",
+                         "reason": f"the data {name} was measured into ({m.file or 'no file'}"
+                         f", event {ev.event_id}) is not on disk as that call recorded it"}
+            continue
+        cover = m.context.coverage
+        out[name] = {"available": True, **said, "event": ev.event_id, **layout,
+                     "frames": m.frames,
+                     "coverage": cover.model_dump(mode="json", exclude_none=True)
+                     if cover is not None else {}}
+    return out
+
+
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
     """Each other study a script compares against, by name: each stage's latest run and the
     files it left, every one of them hashed as an input of the call."""
@@ -417,6 +513,10 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     handed += [_ref(root, root / p, role) for held in runs.values()
                for role, paths in held["files"].items() for p in paths if p not in seen]
     context["measurements"] = _measurements(ws)
+    # each measured deliverable's data, read by its recorded layout, never by a key's place
+    context["deliverables"] = measured_deliverables(ws, spec)
+    handed += [_ref(root, root / d["file"], "measurement_data")
+               for d in context["deliverables"].values() if d["available"]]
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}

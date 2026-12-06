@@ -72,6 +72,211 @@ def test_evidence_is_refused_where_the_script_rewrote_its_context(tmp_path):
         ["SCRIPT_EVIDENCE_NOT_OF_THIS_STUDY"], [])
 
 
+#: four frames' times and two labelled distances in each, as the pair extractor lays them
+#: out: the archive's first key is time
+TIMES = [0.0, 2.0, 4.0, 6.0]
+DISTANCES = [[3.1, 2.7], [3.3, 2.6], [3.0, 2.9], [3.2, 2.8]]
+_ON_TIME = {"axis": "time_ps"}
+#: (each deliverable's property; the archive its measurement wrote, None where the latest
+#: was of an earlier run; what its extractor states of it; its quantities and units): named
+#: distances, a coordination number beside its per-coordinator occupancies, a fluctuation
+#: per atom, a deviation whose archive was rewritten after it was measured, and a gyration
+#: radius measured on an earlier run alone
+MEASURED = {
+    "distance": ({"property": "pair_distance", "pairs": {"a": [1, 2], "b": [2, 3]}},
+                 {"time_ps": TIMES, "pair_distance": DISTANCES, "pairs": ["a", "b"]},
+                 {**_ON_TIME, "metric": "pair_distance"}, [("a", "Å"), ("b", "Å")]),
+    "shell": ({"property": "coordination_number", "target": "MOL", "reference": "MOL",
+               "cutoff_angstrom": 2.5},
+              {"time_ps": TIMES, "coordination_number": [2.0, 3.0, 3.0, 2.0],
+               "first_serial": [5, 9, 13], "occupancy": [1.0, 0.75, 0.25]},
+              {**_ON_TIME, "metric": "coordination_number"}, [("coordination_number", "")]),
+    "flex": ({"property": "rmsf", "target": "MOL"},
+             {"atom_index": [0.0, 1.0, 2.0], "rmsf": [0.4, 0.6, 0.5]},
+             {"axis": "atom_index", "metric": "rmsf"}, [("rmsf", "Å")]),
+    "fold": ({"property": "rmsd", "target": "MOL"},
+             {"time_ps": TIMES, "rmsd": [0.0, 1.0, 1.1, 1.2]},
+             {**_ON_TIME, "metric": "rmsd"}, [("rmsd", "Å")]),
+    "size": ({"property": "radius_of_gyration", "target": "MOL"}, None,
+             {**_ON_TIME, "metric": "rg"}, [("radius_of_gyration", "Å")]),
+}
+
+
+def _measured_study(ctx, **left) -> str:
+    """A study whose protocol names the deliverables of ``MEASURED`` over a stage with a
+    collected run (which also left ``left``, by role), each measured on that run into an
+    archive laid out as its extractor writes it; the run."""
+    import numpy as np
+    from tests.conftest import planted_segments, planted_system, write_study
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.observable import Measurement, MeasurementContext, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.stage_run import StageRun
+
+    ws = ctx.workspace
+    files = planted_system(ctx)
+    assert write_study(ctx, {
+        "system_files": [{"path": files[kind], "kind": kind}
+                         for kind in ("structure", "topology")],
+        "hamiltonian": {"mm": "amber"},
+        "stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+                    "temperature_k": 300, "duration_ps": 100}],
+        "observables": {name: {**stated, "over": "md"}
+                        for name, (stated, *_) in MEASURED.items()}}).ok
+    planted_segments(ctx, "md", [{"trajectory": ("md/md.xtc", "frames"), **left}])
+    run = StageRun.of(ws, "md").run_id
+    observables = read_protocol(ws).observables
+    for name, (_, arrays, data, quantities) in MEASURED.items():
+        path = ws.stage("analysis") / f"md_{name}.npz"
+        np.savez(path, **(arrays or {"time_ps": TIMES}))
+        ws.ledger.append(ProvenanceEvent(
+            tool="observable_measure", outputs=[ArtifactRef.from_path(path, "data",
+                                                                      root=ws.root)],
+            result=Measurement.of(
+                observables[name], deliverable=name, file=ws.relpath(path), frames=len(TIMES),
+                data=data, quantities=[Quantity(name=n, unit=u) for n, u in quantities],
+                context=MeasurementContext(
+                    run_id=run if arrays else "md@ev-earlier",
+                    coverage=CoverageSpan(observed_start_ps=TIMES[0],
+                                          observed_end_ps=TIMES[-1], frames=len(TIMES))))))
+    np.savez(ws.stage("analysis") / "md_fold.npz", time_ps=TIMES, rmsd=[9.0] * len(TIMES))
+    return run
+
+
+def test_each_measured_deliverable_is_handed_with_its_data_and_recorded_layout(ws_ctx):
+    """The script's call hashes each current measurement's archive and the SDK it imports;
+    its context states where each quantity lies, a table column apart from a series and a
+    profile over atoms apart from both, and why a deliverable has no data; the study view
+    then reads the named column from the archive."""
+    import json
+
+    import myrmidon_study
+    from myrmidon.core.artifacts import sha256_file
+
+    run = _measured_study(ws_ctx)
+    root = ws_ctx.workspace.root
+    _, event = _inline(ws_ctx, "import myrmidon_study\n", {})
+    hashed = {role: {a.path: a.sha256 for a in event.inputs if a.role == role}
+              for role in ("measurement_data", "study_sdk", "study_context")}
+    context = json.loads((root / next(iter(hashed["study_context"]))).read_text())
+    held = context["deliverables"]
+    available = {n: d for n, d in held.items() if d["available"]}
+    read = myrmidon_study.StudyView(context, root).deliverable_series("distance", "b")
+    on_time, covered = {"key": "time_ps", "unit": "ps"}, {
+        "observed_start_ps": 0.0, "observed_end_ps": 6.0, "frames": 4, "segments": 1,
+        "omitted": []}
+    assert ({n: (d["axis"], d["quantities"], d.get("labels", ""), sorted(d["columns"]),
+                 d["frames"], d["run"], d["coverage"]) for n, d in available.items()},
+            {n: d["reason_code"] for n, d in held.items() if not d["available"]},
+            hashed["measurement_data"], set(hashed["study_sdk"].values()),
+            read.values.tolist()) == (
+        {"distance": (on_time, {"a": {"key": "pair_distance", "column": 0, "unit": "Å"},
+                                "b": {"key": "pair_distance", "column": 1, "unit": "Å"}},
+                      "pairs", [], 4, run, covered),
+         "shell": (on_time, {"coordination_number": {"key": "coordination_number",
+                                                     "unit": ""}}, "",
+                   ["first_serial", "occupancy"], 4, run, covered),
+         "flex": ({"key": "atom_index", "unit": ""}, {"rmsf": {"key": "rmsf", "unit": "Å"}},
+                  "", [], 4, run, covered)},
+        {"fold": "DELIVERABLE_DATA_UNREAD", "size": "DELIVERABLE_NOT_MEASURED"},
+        {d["file"]: sha256_file(root / d["file"]) for d in available.values()},
+        {sha256_file(Path(myrmidon_study.__file__))},
+        [row[1] for row in DISTANCES])
+
+
+def _own(s, name: str = "distance", **stated):
+    """A figure of the script's own drawing, saved with evidence of the deliverable
+    ``name``: the distance ``b`` against time over the ranges measured, where ``stated``
+    says nothing else."""
+    entry = s.deliverables()[name]
+    (s.cwd / "own.png").write_bytes(b"png")
+    return s.save_figure("own.png", evidence={
+        "plot": "motif", "measurements": [name], "run": entry["run"], "frames": 4,
+        "sources": [s.root / entry["file"]],
+        "axes": {"x": {"quantity": "time_ps", "unit": "ps", "range": [0.0, 6.0]},
+                 "y": {"quantity": "b", "unit": "Å", "range": [2.6, 2.9]}}, **stated})
+
+
+def _swapped(s):
+    """The standard trace, its evidence stating on each axis the array drawn on the other."""
+    import json
+
+    saved = s.plot_deliverable("distance", "b")
+    side = saved.with_name(saved.name + ".myrmidon.json")
+    held = json.loads(side.read_text())
+    x, y = held["evidence"]["axes"]["x"], held["evidence"]["axes"]["y"]
+    for key in ("n", "range", "sha256"):
+        x[key], y[key] = y[key], x[key]
+    side.write_text(json.dumps(held))
+
+
+def _y(quantity: str, unit: str, *within: float) -> dict:
+    return {"axes": {"y": {"quantity": quantity, "unit": unit, "range": list(within)}}}
+
+
+#: (what the script leaves through its study view ``s``; the deliverables each figure it
+#: saved counts toward, why a figure is unprovenanced, whether evidence is kept): the
+#: standard trace; the script's own drawing of a series and of a table column, held to the
+#: measured unit, range and frames; a figure saved raw, or with no evidence; a trace whose
+#: axes are swapped; a profile over atoms stated as a time trace
+FIGURES = {
+    "standard_trace": (lambda s: s.plot_deliverable("distance", "b"), [("distance",)], [], True),
+    "own_drawing": (_own, [("distance",)], [], True),
+    "own_drawing_of_a_table_column": (
+        lambda s: _own(s, "shell", **_y("occupancy", "", 0.25, 1.0)), [("shell",)], [], True),
+    "raw_save": (lambda s: (s.cwd / "raw.svg").write_text("<svg/>"), [], ["unregistered"],
+                 False),
+    "saved_without_evidence": (
+        lambda s: (s.cwd / "bare.png").write_bytes(b"png") and s.save_figure("bare.png"),
+        [()], ["evidence_absent"], False),
+    "swapped_axes": (_swapped, [()], ["axes"], False),
+    "another_unit": (lambda s: _own(s, **_y("b", "nm", 2.6, 2.9)), [()], ["unit"], False),
+    "outside_the_measured_range": (
+        lambda s: _own(s, **_y("b", "Å", 0.26, 0.29)), [()], ["range"], False),
+    "more_frames_than_measured": (lambda s: _own(s, frames=9), [()], ["frames"], False),
+    "a_profile_as_a_time_trace": (
+        lambda s: _own(s, "flex", plot="time_trace"), [()], ["axes"], False),
+}
+
+
+@pytest.mark.parametrize(("leave", "counted", "reasons", "kept"), FIGURES.values(),
+                         ids=FIGURES)
+def test_a_figure_counts_only_toward_the_measurement_its_evidence_plots(
+        ws_ctx, leave, counted, reasons, kept):
+    """Beside what the script leaves stand a figure of an earlier call and one the script
+    was handed, neither of them this call's."""
+    import json
+    import os
+
+    import myrmidon_study
+    from myrmidon.execution.scripts import collect_outputs, figure_evidence, where
+    from myrmidon.execution.study_context import CONTEXT, write_study_context
+
+    ws = ws_ctx.workspace
+    cwd = ws.stage("scripts")
+    _measured_study(ws_ctx, plot=(f"{ws.relpath(cwd)}/handed.png", "png"))
+    (cwd / "earlier.png").write_bytes(b"png")
+    os.utime(cwd / "earlier.png", (0, 0))
+    write_study_context(ws_ctx, cwd / ".study", Path(myrmidon_study.__file__))
+    context = cwd / ".study" / CONTEXT
+    os.utime(cwd / "handed.png")
+    held = json.loads(context.read_text())
+    leave(myrmidon_study.StudyView(held, cwd, context.parent))
+    try:
+        saved = json.loads((cwd / myrmidon_study.FIGURES).read_text())
+    except OSError:
+        saved = []
+    found = [figure_evidence(ws.root, where(Path(f), ws.root), held["deliverables"]).counted
+             for f in saved]
+    out = collect_outputs(cwd, [], "o", "e", 0, ws.root, study=True, context=context)
+    assert (found, [(f.id, f.details.get("reason")) for f in out.findings],
+            "figure_evidence" in {a.role for a in out.artifacts}) == (
+        counted, [("SCRIPT_FIGURE_UNPROVENANCED", r) for r in reasons], kept)
+
+
 SCRIPTS = Path(__file__).parents[2] / "fixtures" / "scripts"
 # (a failed script's stderr, the lines of it kept, the exception its failure states): the
 # launcher's line after the exception, an exception alone, a traceback cut before its

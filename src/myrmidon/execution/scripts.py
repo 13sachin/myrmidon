@@ -38,6 +38,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Literal
 
+import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.core.access import Operation, SessionPolicy, authorize
@@ -252,10 +253,126 @@ def _not_handed(cited: dict, handed: dict, runs: set[str], root: Path) -> str:
     return ""
 
 
+#: a figure a script left with no evidence behind it that holds to what was measured
+UNPROVENANCED = "SCRIPT_FIGURE_UNPROVENANCED"
+#: the files of a script's directory that are figures
+FIGURE_SUFFIXES = (".png", ".svg")
+
+
+@dataclass(frozen=True)
+class FigureEvidence:
+    """What a figure's sidecar establishes: the figure's ``path`` and SHA-256, the evidence
+    it ``cited``, the ``plot`` it states, the measured deliverables it is ``counted``
+    toward (each one it names whose data it verifiably plots), and why not (``findings``,
+    each ``SCRIPT_FIGURE_UNPROVENANCED`` with its ``reason`` in ``details``)."""
+
+    path: str
+    sha256: str = ""
+    cited: dict = field(default_factory=dict)
+    plot: str = ""
+    counted: tuple[str, ...] = ()
+    findings: tuple[Finding, ...] = ()
+
+
+def _not_plotted(root: Path, cited: dict, entry: dict) -> tuple[str, str]:
+    """Why a figure's evidence does not show the measured deliverable ``entry`` (of
+    ``measured_deliverables``), as (a reason's name, the reason); ("", "") when it does.
+    The evidence names the run and the data file measured, unchanged, and no more frames
+    than were measured. Each axis it declares that is an array of the deliverable states
+    that array's unit and a range of values within it. A standard trace (``time_trace``)
+    declares time on ``x`` and a quantity on ``y``, each with the SHA-256 of the array
+    drawn, equal to the measured array's: the same arrays on the other axes differ. Any
+    other plot declares at least one axis that is an array of the deliverable."""
+    import myrmidon_study as study_sdk
+    from myrmidon.core.artifacts import sha256_file
+
+    if not entry.get("available"):
+        return "deliverable", entry.get("reason", "it is not measured")
+    file, run = entry["file"], entry["run"]
+    if cited.get("run") not in (run, run.partition("@")[2]):
+        return "run", f"it cites run {cited.get('run')!r}, and the measurement is of {run}"
+    if (file not in cited.get("sources", []) or not (root / file).is_file()
+            or sha256_file(root / file) != entry["sha256"]):
+        return "source", f"it does not cite {file} as it was measured"
+    frames = cited.get("frames")
+    if not isinstance(frames, int) or not 0 < frames <= (entry["frames"] or frames):
+        return "frames", f"it states {frames!r} frames of the {entry['frames']} measured"
+    axes = cited.get("axes") if isinstance(cited.get("axes"), dict) else {}
+    standard = cited.get("plot") == "time_trace"
+    named = {side: stated.get("quantity", "") if isinstance(stated, dict) else ""
+             for side, stated in axes.items()}
+    if standard and (entry["axis"]["key"] != "time_ps" or named.get("x") != "time_ps"
+                     or named.get("y") not in entry["quantities"]):
+        return "axes", "a time trace plots a quantity of a time series against time_ps"
+    shown = 0
+    for side, of in named.items():
+        try:
+            values, unit = study_sdk.deliverable_array(root / file, entry, of)
+        except study_sdk.StudyError as exc:
+            if exc.code:
+                return "source", str(exc)
+            continue  # an axis of the script's own, no array of this deliverable
+        shown += 1
+        stated, values = axes[side], np.asarray(values, dtype=float)
+        if stated.get("unit") != unit:
+            return "unit", f"{side} states {of} in {stated.get('unit')!r}, measured in {unit!r}"
+        if standard and stated.get("sha256") != study_sdk.array_sha256(values):
+            return "axes", f"the array drawn on {side} is not the measured {of}"
+        low, high = (stated.get("range") or [None, None])[:2]
+        slack = 1e-6 * max(1.0, float(np.ptp(values))) if values.size else 0.0
+        if (not values.size or not all(isinstance(v, (int, float)) for v in (low, high))
+                or not values.min() - slack <= low <= high <= values.max() + slack):
+            return "range", f"{side} states {of} over {stated.get('range')!r}, outside its data"
+    if not shown:
+        return "axes", "no axis it declares is an array of the deliverable"
+    return "", ""
+
+
+def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict]) -> FigureEvidence:
+    """What the sidecar of ``figure`` (its path in the study ``root``) establishes against
+    the measured ``deliverables`` (``study_context.measured_deliverables``): the figure is
+    counted toward each deliverable its evidence names under ``measurements`` whose data it
+    plots (:func:`_not_plotted`), with a finding for each it names and does not; a
+    measurement it names that is no deliverable is the script's own and is not judged. A
+    figure with no sidecar, or one that cites no source, has a finding and counts toward
+    none. Whether the sources are the bytes a script was handed is its collection's check."""
+    from myrmidon.core.artifacts import sha256_file
+
+    path = root / figure
+    sha = sha256_file(path) if path.is_file() else ""
+
+    def refused(reason: str, why: str, **more) -> Finding:
+        return Finding(id=UNPROVENANCED, message=f"{path.name} counts as no evidence: {why}",
+                       details={"figure": figure, "reason": reason, **more})
+
+    try:
+        cited = json.loads(path.with_name(path.name + ".myrmidon.json").read_text())["evidence"]
+    except (OSError, ValueError, KeyError, TypeError):
+        cited = None
+    if not isinstance(cited, dict) or not cited.get("sources"):
+        return FigureEvidence(figure, sha, findings=(refused(
+            "evidence_absent", "it was saved with no evidence naming its sources"),))
+    counted, findings = [], []
+    for name in cited.get("measurements") or []:
+        if name not in deliverables:
+            continue
+        reason, why = _not_plotted(root, cited, deliverables[name])
+        if reason:
+            findings.append(refused(reason, f"of {name}, {why}", deliverable=name))
+        else:
+            counted.append(name)
+    return FigureEvidence(figure, sha, cited, str(cited.get("plot", "")), tuple(counted),
+                          tuple(findings))
+
+
 def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection,
               figures: list[Path], context_sha: str = "") -> None:
     """The measurements the script recorded and its figures' evidence, each kept where the
-    run and the files it cites are the ones it was handed, unchanged; refused otherwise."""
+    run and the files it cites are the ones it was handed, unchanged, and where what it
+    plots of a measured deliverable is what was measured (:func:`figure_evidence`); refused
+    otherwise. A figure the script made in this call with no evidence, saved through its
+    study view or by its own call, is a finding: one written before the call's context, or
+    handed to it, is not the call's."""
     import myrmidon_study as study_sdk
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observable import MeasurementContext
@@ -293,19 +410,38 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
         out.measurements.append({k: m.get(k) for k in ("name", "statistics", "unit", "stage",
                                                        "sources")}
                                 | {"context": context_of.model_dump(mode="json")})
+    since = context.stat().st_mtime_ns if context is not None and context.is_file() else None
+
+    def made(path: Path) -> bool:
+        return since is not None and path.stat().st_mtime_ns >= since
+
     for figure in figures:
         side = figure.with_name(figure.name + ".myrmidon.json")
-        try:
-            cited = json.loads(side.read_text()).get("evidence", {})
-        except (OSError, ValueError, AttributeError):
+        found = figure_evidence(root, where(figure, root), held.get("deliverables", {}))
+        if not found.cited:
+            out.findings += found.findings if made(figure) else ()
             continue
-        why = _not_handed(cited, handed, runs, root)
-        if why:
-            out.findings.append(Finding(id=NOT_OF_THIS_STUDY, message=f"the evidence of "
-                                        f"{figure.name} not kept: {why}"))
+        why = _not_handed(found.cited, handed, runs, root)
+        if why or found.findings:
+            out.findings += ([Finding(id=NOT_OF_THIS_STUDY, message=f"the evidence of "
+                                      f"{figure.name} not kept: {why}")] if why
+                             else found.findings)
             side.unlink(missing_ok=True)
             continue
         out.artifacts.append(ArtifactRef.from_path(side, "figure_evidence", root=root))
+    listed = {f.resolve() for f in figures}
+    for path in sorted(p for p in cwd.rglob("*") if p.suffix.lower() in FIGURE_SUFFIXES):
+        inside = path.relative_to(cwd)
+        if (path.is_symlink() or not path.is_file() or path.resolve() in listed
+                or any(part.startswith(".") for part in inside.parts) or not made(path)
+                or where(path, root) in handed):
+            continue
+        out.findings.append(Finding(
+            id=UNPROVENANCED, message=f"{inside} was written by the script and not saved "
+            "through its study view: it is no figure of the call and counts as no evidence",
+            suggestion="save it with the study view's save_figure and its evidence, or draw a "
+            "measured deliverable with plot_deliverable",
+            details={"figure": str(inside), "reason": "unregistered"}))
 
 
 def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollection,
