@@ -38,6 +38,29 @@ whole independent run with `held_out: true`. Burn-in and stride come before the 
 held-out error far above the training error is overfitting or an unsampled basin, not
 precision.
 
+## Grouped split of a guided calibration
+
+State `force_matching` with `protocol_write` before the first dataset: once one is
+assembled, its endpoint, bounds and split stand. Each source names its `group`; each group
+one role.
+
+| Role | Holds | Seen by |
+|---|---|---|
+| `training` | the frames fitted | every revision |
+| `selection` | the frames candidates are compared on | every revision, never fitted |
+| `final` | sealed apart (`final_sealed.h5`, `.trr`) | one frozen candidate, once |
+
+| Refusal or record | Means | Do |
+|---|---|---|
+| `FM_SPLIT_OVERLAP` | one content, conformer or overlapping block in two roles | regroup by conformer, or separate the blocks |
+| `FM_SPLIT_INCOMPLETE` | a role with no usable frame | add a source to it; never relabel an open `held_out` as `final` |
+| `FM_REFERENCE_FORCES_ABSENT` | positions without reference forces | the priced single points in its details are what the proposal asks for |
+| `independence: single_trajectory_blocks` | one trajectory split into blocks | the applicability reaches that sampled environment alone |
+
+Before the proposal is reviewed, the study shows: one bonding and coordination topology
+over the reference, reference forces for every source (or their price), a conformer per
+role, the design's endpoint and bounds, and a ceiling that pays for the paired replicas.
+
 ## Scoping the target
 
 The dataset reads each QM atom's role: `target_heavy`, `target_hydrogen`, `boundary_buffer`

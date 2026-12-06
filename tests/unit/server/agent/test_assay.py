@@ -10,6 +10,7 @@ from tests.conftest import sign, structure_mandate
 from tests.unit.orchestration.test_report import (
     PRIMARY,
     THREE_FIGURES,
+    _calibration_study,
     _figure_replaced,
     _figures,
     _measured_again,
@@ -24,6 +25,8 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.assay import (
+    ACTIVE_SITE_GUIDE,
+    CALIBRATION_GUIDE,
     LEAD_EPISODE,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
@@ -253,6 +256,36 @@ def test_a_resumed_assay_carries_on_the_proposal_its_review_passed(
     assert (resumed.status, resumed.guided, [v.checkpoint for v in resumed.critic_verdicts],
             len(resumed.lead_episodes)) == (status, guided, checkpoints,
                                             len(checkpoints[-1:]))
+
+
+def _undesigned(ctx):
+    _proposed(ctx)
+    _design_dropped(ctx)
+
+
+# (the study the lead leaves for the proposal's review; where the assay points the lead to
+# carry it on, the lead's phases, the checkpoint of each review). The design the protocol
+# states routes the assay: an active-site design to its topic, a calibration alone to the
+# force-matching skill; a proposal that states neither is the lead's to complete, once, and
+# no critic reads it
+ROUTES = [
+    (_proposed, ACTIVE_SITE_GUIDE, 1, ["pre_spend"]),
+    (_calibration_study, CALIBRATION_GUIDE, 1, ["pre_spend"]),
+    (_undesigned, "", 2, []),
+]
+
+
+@pytest.mark.parametrize("study,guide,phases,checkpoints", ROUTES)
+def test_an_assay_is_carried_as_the_design_its_protocol_states_says(
+        ws_ctx, tmp_path, study, guide, phases, checkpoints):
+    study(ws_ctx)
+    result = AssayRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path / "eps",
+        lead_completion_fn=scripted(*[did() for _ in range(phases)]),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert (result.guide, result.guided, len(result.lead_episodes),
+            [v.checkpoint for v in result.critic_verdicts]) == (
+        guide, bool(guide), phases, checkpoints)
 
 
 class Referee(Provider):

@@ -74,20 +74,24 @@ RECORDED_QUESTION = ("The question the study is to answer is the one its mandate
 _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
                                    "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 
-#: the skill topic that holds how the lead carries an assay
-ASSAY_TOPIC = "active-site-assay"
+#: where the lead reads how an assay is carried, by the guided design its protocol states:
+#: an active-site design's topic, a force-field calibration's skill
+ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
+CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
 
 _SETUP = f"""\
 {{question}}
 
-This is the setup phase of an assay; skill_lookup(topic="{ASSAY_TOPIC}") says how one is \
-carried. Prepare the study up to its mandate proposal and book nothing, then say what you \
+This is the setup phase of an assay. The question selects its guided design, and the design \
+where to read how the assay is carried: {ACTIVE_SITE_GUIDE} for a process at a structure's \
+site, {CALIBRATION_GUIDE} for a force-field calibration against QM/MM reference forces. \
+Prepare the study up to its mandate proposal and book nothing, then say what you \
 prepared: an independent critic reads the study before the researcher is asked to approve."""
 
-_EXECUTE = f"""\
+_EXECUTE = """\
 The proposal passed its review and the researcher approved the mandate. Carry the study \
-on to a drafted report, as the {ASSAY_TOPIC} topic says: an independent referee reads the \
-study before the report stands."""
+on to a drafted report, as {guide} says: an independent referee reads the study before the \
+report stands."""
 
 _REVISE = """\
 An independent review of the study has these issues:
@@ -96,8 +100,9 @@ An independent review of the study has these issues:
 Correct them in the study, once, then say what you changed."""
 
 #: what the lead is told where its proposal states no design a critic could review
-_NO_DESIGN = ("the protocol states no design (active_site): state the design the question "
-              "selects with protocol_write before the proposal is reviewed")
+_NO_DESIGN = ("the protocol states no guided design (active_site, or force_matching for a "
+              "calibration): state the design the question selects with protocol_write "
+              "before the proposal is reviewed")
 #: what the lead is told where a referee read a study whose report does not stand
 _NO_REPORT = ("the study holds no current report (its report is {status}{findings}): write "
               "it with study_report once the last measurement is made and the last figure "
@@ -153,6 +158,9 @@ class AssayResult(BaseModel):
     #: how the report stood when the assay last read it (``review_snapshot``), "" where it
     #: read none
     report_status: str = ""
+    #: where the lead was pointed to carry the study on, by the design the protocol stated
+    #: when the assay last read it (``assay_guide``), "" where it states none
+    guide: str = ""
 
 
 def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
@@ -199,6 +207,16 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
         checkpoint=checkpoint, **session, decision="revise", unread=unread,
         issues=[f"the review ended without a verdict that could be read ({unread}, "
                 f"{episode.stop_reason.value}): {answer[-200:]}"])
+
+
+def assay_guide(snapshot: dict) -> str:
+    """Where the lead reads how the assay of a study as ``snapshot`` states it
+    (``review_snapshot``) is carried: the active-site topic where its protocol states an
+    active-site design, else the force-matching skill where it states a calibration, else
+    ""."""
+    if snapshot["design"] is not None:
+        return ACTIVE_SITE_GUIDE
+    return CALIBRATION_GUIDE if snapshot["calibration"] is not None else ""
 
 
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
@@ -310,10 +328,11 @@ class AssayRunner:
                 return self._closed(result)
             passed = next((e for e in reversed(events) if e.get("kind") == REVIEW_EVENT
                            and e["checkpoint"] == "pre_spend"), {})
-            carried = any(e.get("kind") == "user" and e.get("content") == _EXECUTE
+            told = {_EXECUTE.format(guide=g) for g in (ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE)}
+            carried = any(e.get("kind") == "user" and e.get("content") in told
                           for e in events)
             proposal = review_snapshot(self.ctx, "pre_spend")
-            result.guided = proposal["guided"]
+            result.guided, result.guide = proposal["guided"], assay_guide(proposal)
             if not proposal["guided"]:
                 result.status = "needs_researcher"
                 return self._closed(result)
@@ -329,7 +348,7 @@ class AssayRunner:
         if holding(self.ctx.workspace) is None:  # the mandate as it stands is not approved
             result.status, result.awaits_approval = "needs_researcher", True
             return self._closed(result)
-        if ask(_EXECUTE) and reviewed("post_analysis"):
+        if ask(_EXECUTE.format(guide=result.guide)) and reviewed("post_analysis"):
             result.status = "completed"
         return self._closed(result)
 
@@ -348,7 +367,7 @@ class AssayRunner:
         which are else the researcher's to look at."""
         for revision in range(MAX_REVISIONS + 1):
             snapshot = review_snapshot(self.ctx, checkpoint)
-            result.guided = snapshot["guided"]
+            result.guided, result.guide = snapshot["guided"], assay_guide(snapshot)
             if not snapshot["guided"]:
                 if checkpoint != "pre_spend":
                     break

@@ -1942,8 +1942,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       figure's bytes and the report files' bytes. A measurement made, a report written
       again or a figure replaced gives another digest; a call that reads the study, or
       records what a review said, gives the same.
-    - ``guided``, ``design``: whether the protocol states a guided design, and that design
-      as it resolves (``resolved_design``), None without one.
+    - ``guided``, ``design``: whether the protocol states a guided design, an active-site
+      or a calibration one (``SimulationSpec.guided_design``), and the active-site design as
+      it resolves (``resolved_design``), None without one.
     - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
       their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file
       is not the bytes that call wrote; ``stale`` where a run was collected, a measurement
@@ -2021,7 +2022,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "recommendation": scored["recommendation"]}
     return {"checkpoint": checkpoint,
             "digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
-            "guided": design is not None, "design": design, "report": report,
+            "guided": evidence["design"] is not None, "design": design, "report": report,
             "figures": [{k: f[k] for k in ("path", "type", "sha256", "role", "shows")}
                         for f in figures if not f["reason"]],
             "calibration": scored, "evidence": evidence}

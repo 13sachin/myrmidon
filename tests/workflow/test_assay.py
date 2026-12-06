@@ -3,6 +3,7 @@ scripted lead and critics, simulated runs, a script that runs as the program it 
 is booked."""
 
 import json
+from pathlib import Path
 
 import pytest
 from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall, scripted
@@ -476,3 +477,222 @@ def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx)
         ("single_state", ["bound"], [], scope),
         [(name, role, script.provenance_id) for name, role in (
             ("shell.png", "primary"), ("water.png", "process"), ("occupancy.png", "motif"))])
+
+
+FM = Path(__file__).parents[1] / "fixtures" / "force_matching"
+#: where the study holds the recorded acetone reference (tests/fixtures/force_matching)
+HELD = "inputs"
+ACETONE = {"topology": f"{HELD}/acetone_equilibrated.top",
+           "structure": f"{HELD}/acetone_equilibrated.gro"}
+CALIBRATION_QUESTION = ("Do acetone's charges fitted to its QM/MM forces in water improve on "
+                        "the parent charges without moving the water nearest its carbonyl?")
+#: the carbonyl oxygen's distance to the first water's oxygen (1-based atom serials)
+CONTACT = {"property": "pair_distance", "pairs": {"carbonyl_water": [4, 11]}}
+#: the calibration design: charges alone, cut the heavy-atom force error on the sealed
+#: final groups by a hundredth, the contact may move by half an ångström at most; three
+#: reference groups, one per role
+CALIBRATION = {"targets": ["ACT"], "net_charge": 0, "applicability": "acetone in water",
+               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
+                            "required_improvement": 0.01},
+               "stages": ["charges"],
+               "non_regression": [{"observable": "contact", "max_change": 0.5,
+                                   "direction": "either", "unit": "Å"}],
+               "split": {"groups": {"training": {"role": "training"},
+                                    "selection": {"role": "selection"},
+                                    "final": {"role": "final"}}}}
+#: each reference group's window of the recorded frames, the final group's sealed
+WINDOWS = {"training": {"end_frame": 2}, "selection": {"end_frame": 1},
+           "final": {"burn_in_frames": 2}}
+#: the carbonyl-water distance (Å) each paired classical run holds, from reserved starts a
+#: and b: the fitted arm moves it by a tenth and a twentieth
+PAIRED = {"parent_a": 3.0, "fitted_a": 3.1, "parent_b": 3.2, "fitted_b": 3.25}
+#: the lead's figures: the two calibration plots and the contact's trace
+FIGURES = """\
+import myrmidon_study
+
+study = myrmidon_study.open()
+study.plot_calibration("parameter_shifts", filename="shifts.png")
+study.plot_calibration("final_force_residuals", filename="residuals.png")
+study.plot_deliverable("contact", filename="retention.png")
+"""
+
+
+@pytest.fixture
+def calibration_ctx(ws_ctx, engine):
+    """A study holding the recorded acetone reference, a copy of it per reference group
+    (each copy's bytes its own), its engines answering as they did on it, and a script run
+    as the program it is, unconfined."""
+    import shutil
+
+    import h5py
+    from tests.conftest import GROMACS_FIXTURES, compiles
+
+    from myrmidon.engines import process
+
+    root = ws_ctx.workspace.root / HELD
+    shutil.copytree(FM, root)
+    for group in WINDOWS:
+        shutil.copy(root / "reference.h5", root / f"{group}.h5")
+        with h5py.File(root / f"{group}.h5", "r+") as f:
+            f.attrs["group"] = group
+    ws_ctx.config.sandbox.mode = "off"
+    ws_ctx.engines["mimicpy"].subcommands = ["json2h5", "fmcheck", "fm", "compare-top", "fitlj"]
+    engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.out").read_text())
+    compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "parent_rerun.trr"})
+    # no structure with bonds is written for a run input: the structure prepared on is read
+    engine.answer("gromacs", "trjconv", returncode=1)
+    # the charge fit as fm wrote it, its includes one directory deeper in the study
+    fitted = FM / "fit_charges"
+    engine.answer("mimicpy", "fm", writes={
+        "resp_acetone.itp": fitted / "resp_acetone.itp", "fm.log": fitted / "fm.log",
+        "resp_acetone_equilibrated.top": (fitted / "resp_acetone_equilibrated.top").read_text()
+        .replace('"../inputs/', f'"../../{HELD}/')})
+    ws_ctx.process = lambda name, argv, cwd, stdin, env, timeout: (
+        process.run(None, name, argv, cwd, env=env, timeout=timeout) if name == "script"
+        else engine(name, argv, cwd, stdin, env, timeout))
+    return ws_ctx
+
+
+def calibrates(fitted: str = ""):
+    """The lead's protocol: the acetone system, classical arms from reserved starts a and b
+    on the parent topology and, once a candidate is frozen, on its bundled topology
+    (``fitted``, a system file of its own), the carbonyl-water contact over each, and the
+    calibration design."""
+    arms = ("parent", "fitted") if fitted else ("parent",)
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
+    return calls(
+        "protocol_write", hamiltonian={"mm": "amber"}, force_matching=CALIBRATION,
+        system_files=[{"path": ACETONE["structure"], "kind": "structure"},
+                      {"path": ACETONE["topology"], "kind": "topology"},
+                      *([{"path": fitted, "kind": "topology"}] if fitted else [])],
+        stages=[*({"name": f"reserve_{s}", **md} for s in "ab"),
+                *({"name": f"{arm}_{s}", **md, "starts_from": f"reserve_{s}",
+                   **({"parameters_from": fitted} if arm == "fitted" else {})}
+                  for s in "ab" for arm in arms)],
+        observables={("contact" if (arm, s) == ("parent", "a") else f"contact_{arm}_{s}"):
+                     {**CONTACT, "over": f"{arm}_{s}"} for s in "ab" for arm in arms})
+
+
+def paired_runs(ctx) -> None:
+    """The collected classical runs of the paired arms, each prepared on the acetone
+    structure and writing three frames with the first water ``PAIRED`` from the carbonyl
+    oxygen (± 0.05 Å)."""
+    import MDAnalysis as mda
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ctx.workspace
+    prepared_on = ArtifactRef.from_path(ws.root / ACETONE["structure"], "structure",
+                                        root=ws.root)
+    for stage, distance in PAIRED.items():
+        where = ws.root / stage
+        where.mkdir()
+        (where / "run.tpr").write_bytes(b"run input of the classical stage")
+        box = mda.Universe(str(ws.root / ACETONE["structure"]))
+        oxygen = box.atoms[3].position.copy()
+        with mda.Writer(str(where / "traj.trr"), n_atoms=len(box.atoms)) as written:
+            for n, d in enumerate((distance - 0.05, distance + 0.05, distance)):
+                box.atoms[10].position = oxygen + (0.0, 0.0, d)
+                box.trajectory.ts.data["step"] = n * 100
+                box.trajectory.ts.time = n * 0.2
+                written.write(box.atoms)
+        ws.ledger.append(ProvenanceEvent(tool="stage_prepare", params={"stage": stage},
+                                         inputs=[prepared_on], knowledge_refs=[f"stage:{stage}"]))
+        submitted = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", params={"stage": stage}, knowledge_refs=[f"stage:{stage}"],
+            inputs=[ArtifactRef.from_path(where / "run.tpr", "tpr", root=ws.root)]))
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+            outputs=[ArtifactRef.from_path(where / "traj.trr", "trajectory", root=ws.root)]))
+
+
+def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and_figures(
+        calibration_ctx, engine, tmp_path):
+    """A force-field calibration assay. Setup books nothing: the design is stated, the
+    grouped reference qualified and split, one charge revision fitted on the training group
+    and compared on the selection group, frozen as a portable bundle and scored once on the
+    sealed final group, all in the session; the proposal adds paired classical arms from two
+    reserved starts on the bundle and the critic passes it. Approved and resumed: the paired
+    runs are measured, the three figures drawn and the report written; a referee shown the
+    three figures approves it. The candidate is recommended: its sealed heavy-atom force error
+    falls by more than the design asks and the contact moves within its bound."""
+    from tests.conftest import sign
+    from tests.unit.server.agent.test_assay import Referee
+
+    from myrmidon.orchestration.report import CALIBRATION_FIGURE_ROLES
+    from myrmidon.server.agent.assay import CALIBRATION_GUIDE
+
+    eps = tmp_path / "eps"
+    ws = calibration_ctx.workspace
+    done = FakeMessage(content="Done.")
+
+    def reruns(message, *wrote):
+        """``message``, once the classical reruns its call makes write ``wrote`` in turn."""
+        def step(messages):
+            engine.answer("gromacs", "mdrun", writes={"-o": wrote[0]})
+            for trajectory in wrote[1:]:
+                engine.then("gromacs", "mdrun", writes={"-o": trajectory})
+            return message
+        return step
+
+    def frozen(messages):
+        """The protocol with the fitted arms on the topology the evaluation bundled."""
+        (evaluated,) = [ev for ev in ws.ledger.events() if ev.tool == "force_matching_evaluate"]
+        return calibrates(evaluated.result.topology)
+
+    def measured(messages):
+        paired_runs(calibration_ctx)
+        return calls("observable_measure", deliverables=["*"])
+
+    proposed = AssayRunner(
+        "fake", calibration_ctx, transcript_dir=eps,
+        lead_completion_fn=led(
+            calibrates(),
+            calls("force_matching_dataset", name="reference", topology=ACETONE["topology"],
+                  coords=ACETONE["structure"], selection=f"{HELD}/sele.dat",
+                  index=f"{HELD}/index.ndx", parameters=f"{HELD}/reference.mdp", sources=[
+                      {"references": [f"{HELD}/{group}.h5"],
+                       "trajectories": [f"{HELD}/reference.trr"],
+                       "cpmd_input": f"{HELD}/reference.inp", "group": group, **window}
+                      for group, window in WINDOWS.items()]),
+            reruns(calls("force_matching_fit", dataset="reference", stage="charges"),
+                   FM / "fit_charges" / "verification.trr"),
+            reruns(calls("force_matching_evaluate", dataset="reference",
+                         selected_fit="fit_001.r0"),
+                   FM / "parent_rerun.trr", FM / "fit_charges" / "verification.trr"),
+            frozen, calls("mandate_write", question=CALIBRATION_QUESTION, ceiling_core_h=10.0),
+            done),
+        critic_completion_fn=scripted(says("approve"))).run(CALIBRATION_QUESTION)
+    sign(calibration_ctx)
+    referee = Referee()
+    result = AssayRunner(
+        "fake", calibration_ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=led(measured, calls("script_run", code=FIGURES, walltime_min=2),
+                               calls("study_report", claims=[]), done),
+        critic_completion_fn=referee.completion).run(CALIBRATION_QUESTION, resume=True)
+
+    record = json.loads((ws.root / "report.json").read_text())
+    scored = record["force_matching"]
+    (dataset,) = scored["datasets"]
+    final, paired = scored["final_force_evaluation"], scored["ensemble_validation"]
+    refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
+               if e["kind"] == "tool_result" and not e["ok"]]
+    assert (proposed.status, proposed.awaits_approval, result.status, result.guide, refused,
+            [(v.checkpoint, v.decision, v.visual_inspection)
+             for v in proposed.critic_verdicts + result.critic_verdicts]) == (
+        "needs_researcher", True, "completed", CALIBRATION_GUIDE, [],
+        [("pre_spend", "approve", "unavailable"), ("post_analysis", "approve", "inspected")])
+    # the referee was shown the three figures as the study holds them
+    assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
+                                  for f in record["figures"]]
+    assert ((dataset["frames"], dataset["held_out_frames"], dataset["final_frames"]),
+            (final["selected_fit"], final["final_frames"], final["meets_threshold"],
+             final["verification"], final["bundle_changed"]),
+            [(row["status"], row["n_starts"], row["uncertainty"]) for row in paired],
+            (scored["recommendation"], scored["candidate"]["status"]),
+            [f["role"] for f in record["figures"]]) == (
+        (3, 1, 1), ("fit_001.r0", 1, True, {"fit_001.r0": "verified"}, []),
+        [("within_bound", 2, "between_starts")], ("recommend_candidate", "recommended"),
+        list(CALIBRATION_FIGURE_ROLES))

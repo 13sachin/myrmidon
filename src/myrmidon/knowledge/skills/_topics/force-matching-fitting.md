@@ -48,3 +48,26 @@ held_out relative_force_rmse ≫ training       ──► overfit or unsampled: 
 | one coordinated or crowded centre | short-range repulsion (`stage: lj`) |
 
 Draw the revision's `vectors` with `viz_command` to see where the residual points.
+
+## Select, freeze, score once
+
+```text
+revisions compared on `selection` ──► the one kept ──► force_matching_evaluate
+  (its topology and every study-local include staged as a bundle, hashed, then scored
+   beside the parent on the sealed `final` groups)
+```
+
+- The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
+  them: a better revision found later is a calibration of its own, on a dataset with final
+  groups no candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
+  are fixed at the source, never worked around.
+- Read the evaluation by its endpoint and the worst group regression; a stage listed in
+  `unassessed` is reported as such.
+- Paired replicas: the bundle's topology a system file, fitted arms `parameters_from` it,
+  parent and fitted arms from the same reserved starts alike; each non-regression observable
+  stated over every arm.
+- Figures: `plot_calibration("parameter_shifts")`, `plot_calibration("final_force_residuals")`,
+  and the non-regression deliverable drawn (`plot_deliverable`) for `ensemble_retention`.
+- The report's `force_matching` recommendation is the scorecard's: `recommend_candidate`,
+  `retain_parent` (the candidate kept `experimental`), or `insufficient_evidence`. The prose
+  interprets it, with the force-error reduction and any ensemble regression side by side.
