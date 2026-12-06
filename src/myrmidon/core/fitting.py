@@ -219,13 +219,16 @@ class FrozenEvaluationSummary(Result):
     is refused: once opened, they hold out nothing.
 
     Frozen and not yet scored (booked as a job, or refused while scored), ``final`` is
-    empty. ``worst_group`` is the final group and QM atom group (``<final>/<atoms>``) where
-    the candidate's force error rises most over the parent's, by ``worst_regression``
-    (candidate - parent, kJ mol^-1 nm^-1; negative when it rises nowhere)."""
+    empty; frozen alone, before any evaluation, ``final_sha256`` is empty too: no final
+    group was opened for it. ``worst_group`` is the final group and QM atom group
+    (``<final>/<atoms>``) where the candidate's force error rises most over the parent's,
+    by ``worst_regression`` (candidate - parent, kJ mol^-1 nm^-1; negative when it rises
+    nowhere)."""
 
     result_type: Literal["frozen_evaluation"] = "frozen_evaluation"
     dataset: str
-    #: the SHA-256 of every reference file its final groups were read from
+    #: the SHA-256 of every reference file its final groups were read from; empty for a
+    #: candidate frozen alone
     final_sha256: list[str]
     #: the SHA-256 of the protocol's calibration design; "" where none is stated
     design_digest: str = ""

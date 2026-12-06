@@ -52,10 +52,13 @@ Draw the revision's `vectors` with `viz_command` to see where the residual point
 ## Select, freeze, score once
 
 ```text
-revisions compared on `selection` ──► the one kept ──► force_matching_evaluate
-  (its topology and every study-local include staged as a bundle, hashed, then scored
-   beside the parent on the sealed `final` groups)
+revisions compared on `selection` ──► the one kept ──► force_matching_evaluate freeze_only
+  (its topology and every study-local include staged as a bundle and hashed; `final` sealed)
+  ──► review and approval ──► force_matching_evaluate (that bundle scored once beside the
+  parent on the sealed `final` groups)
 ```
+
+- The final groups never open before the pre-spend review and the approval.
 
 - The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
   them, or on final groups read from any of their reference files whatever frames they

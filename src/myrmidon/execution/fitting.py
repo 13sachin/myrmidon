@@ -20,7 +20,7 @@ from typing import ClassVar
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.artifacts import sha256_cached
+from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.contracts import Contract, Produces, canonical
 from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary, digest
 from myrmidon.core.observation import Observation, ToolError, failed
@@ -50,11 +50,11 @@ def _requires() -> frozenset[str]:
     return engine.requires if engine is not None else frozenset()
 
 
-def _submitted(segment: Segment, kind: str) -> str | None:
-    """The file of ``kind`` a segment's submission named as an input, under that kind or a
-    role read as it."""
-    return next((a.path for a in segment.inputs
-                 if canonical(a.role.split(".")[-1]) == canonical(kind)), None)
+def _submitted(segments: list[Segment], kind: str) -> list[ArtifactRef]:
+    """Every file of ``kind`` the segments' submissions named as an input, under that kind or
+    a role read as it, as the ledger recorded it (its SHA-256 at submission)."""
+    return [a for segment in segments for a in segment.inputs
+            if canonical(a.role.split(".")[-1]) == canonical(kind)]
 
 
 def _written(segment: Segment, role: str) -> list[str]:
@@ -77,14 +77,18 @@ def _source_study(ctx: ToolContext, source: DatasetSource) -> tuple[Workspace, s
     return Workspace(held.parent), f"{source.study}/"
 
 
-def stage_source(ctx: ToolContext, source: DatasetSource) -> tuple[DatasetSource, dict]:
-    """(the source as its stage's collected runs state it, the files its first submission ran
-    on by kind): each reference a run wrote paired with the trajectory and the log written in
-    the same run directory, the pieces in path order (runs, segments, frames). Every
-    collected run counts: a scan's probe and its batch are two runs of one stage. A run that
-    wrote trajectories but no reference forces is refused before anything is pooled
-    (``FM_REFERENCE_FORCES_ABSENT``), with the single-point calculation that would write them
-    at the frames the source samples, priced."""
+def stage_source(ctx: ToolContext, source: DatasetSource
+                 ) -> tuple[DatasetSource, dict[str, list[ArtifactRef]]]:
+    """(the source as its stage's collected runs state it, the files every submission of
+    them ran on by kind, as recorded and named from this study): each reference a run wrote
+    paired with the trajectory and the log written in the same run directory, the pieces in
+    path order (runs, segments, frames). Every collected run counts: a scan's probe and its
+    batch are two runs of one stage. A run that wrote trajectories but no reference forces
+    is refused before anything is pooled (``FM_REFERENCE_FORCES_ABSENT``), with the
+    single-point calculation that would write them at the frames the source samples, priced.
+    A QM input not held at the bytes submitted is refused
+    (``FM_SOURCE_SYSTEM_UNVERIFIED``): the charge and multiplicity the dataset holds to the
+    design are read from it."""
     study, prefix = _source_study(ctx, source)
     runs = StageRun.all(study, source.stage)
     if not runs:
@@ -93,11 +97,19 @@ def stage_source(ctx: ToolContext, source: DatasetSource) -> tuple[DatasetSource
     def named(path: str) -> str:  # as this study names a file of the source's study
         return path if not path or Path(path).is_absolute() else prefix + path
 
-    first = runs[0].segments[0]
-    ran_on = {kind: named(_submitted(first, kind) or "") for kind in
-              ("topology", "structure", "qm_selection", "mdp", "cpmd_input")}
-    references, trajectories, logs = [], [], []
     segments = [s for run in runs for s in run.segments]
+    ran_on = {kind: [a.model_copy(update={"path": named(a.path)})
+                     for a in _submitted(segments, kind)]
+              for kind in ("topology", "structure", "qm_selection", "mdp", "cpmd_input")}
+    unheld = [a.path for a in ran_on["cpmd_input"] if not (
+        held := ctx.workspace.resolve(a.path)).is_file() or sha256_cached(held) != a.sha256]
+    if unheld:
+        raise Refused([Precondition(
+            id="FM_SOURCE_SYSTEM_UNVERIFIED", message=f"stage {source.label()}'s QM input "
+            f"{', '.join(unheld)} is not held as submitted: the charge and multiplicity its "
+            "references were computed in cannot be read", suggestion="name a source whose "
+            "QM input is held as it ran")])
+    references, trajectories, logs = [], [], []
     for segment in segments:
         written = {role: _written(segment, role) for role in ("force_reference", "forces", "log")}
         for reference in written["force_reference"]:
@@ -108,11 +120,12 @@ def stage_source(ctx: ToolContext, source: DatasetSource) -> tuple[DatasetSource
             references.append(named(reference))
             trajectories.append(named(beside[0].pop()))
             logs.append(named(beside[1].pop()) if len(beside[1]) == 1 else "")
+    structure = next((a.path for a in ran_on["structure"]), "")
     if not references:
         sampled = [named(p) for s in segments for p in _written(s, "forces")]
-        if not sampled or not ran_on["structure"]:
+        if not sampled or not structure:
             raise StageRunError(f"stage {source.label()}'s run wrote no reference forces")
-        frames = _sampled_frames(ctx, source, ran_on["structure"], sampled)
+        frames = _sampled_frames(ctx, source, structure, sampled)
         raise Refused([Precondition(
             id="FM_REFERENCE_FORCES_ABSENT", message=f"stage {source.label()}'s run wrote "
             f"positions without reference forces: its {len(frames)} sampled frames have no "
@@ -122,7 +135,8 @@ def stage_source(ctx: ToolContext, source: DatasetSource) -> tuple[DatasetSource
             details={"rerun": _reference_rerun(ctx, study, source, frames)})])
     resolved = source.model_copy(update={
         "references": references, "trajectories": trajectories,
-        "logs": logs if all(logs) else [], "cpmd_input": ran_on["cpmd_input"]})
+        "logs": logs if all(logs) else [],
+        "cpmd_input": next((a.path for a in ran_on["cpmd_input"]), "")})
     return resolved, {k: v for k, v in ran_on.items() if v}
 
 
@@ -175,9 +189,13 @@ def _reference_rerun(ctx: ToolContext, study: Workspace, source: DatasetSource,
 def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetRequest:
     """The request with every stage source read from its run, the system files it leaves
     unset taken from the first stage source's submission (its index from the protocol) and
-    its targets from the protocol's calibration design. A stage source whose run was
-    computed on another topology or QM selection than the dataset's is refused
-    (``FM_SOURCE_SYSTEM_MISMATCH``): its atoms, or its QM atoms, are not the dataset's."""
+    its targets from the protocol's calibration design. Each stage source is held to the
+    dataset's topology and QM selection by every submission of its runs, at the SHA-256 the
+    submission recorded (the file on disk where none was recorded, a source's study
+    elsewhere or its file since deleted alike): one computed on another is refused
+    (``FM_SOURCE_SYSTEM_MISMATCH``), its atoms, or its QM atoms, are not the dataset's; one
+    no submission of which names such a file, or whose file is neither recorded nor held,
+    is refused as unverified (``FM_SOURCE_SYSTEM_UNVERIFIED``)."""
     from myrmidon.core.lineage import system_file
     from myrmidon.core.simulation import read_protocol
 
@@ -192,24 +210,41 @@ def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetReques
     spec = read_protocol(ctx.workspace)
     index = system_file(ctx.workspace, spec, "index", stage) if spec is not None else None
     design = spec.force_matching if spec is not None else None
-    defaults = {"topology": ran_on.get("topology"), "coords": ran_on.get("structure"),
-                "selection": ran_on.get("qm_selection"), "parameters": ran_on.get("mdp"),
+    first = {kind: refs[0].path for kind, refs in ran_on.items()}
+    defaults = {"topology": first.get("topology"), "coords": first.get("structure"),
+                "selection": first.get("qm_selection"), "parameters": first.get("mdp"),
                 "index": index, "target": design.targets if design is not None else None}
     update = {k: v for k, v in defaults.items() if not getattr(request, k) and v}
     resolved = request.model_copy(update={"sources": sources, **update})
     ws = ctx.workspace
-    mismatched = [
-        f"{source.label()} ran on another {kind} ({files[kind]}) than {mine}"
-        for source, files in read for kind, mine in (("topology", resolved.topology),
-                                                     ("qm_selection", resolved.selection))
-        if files.get(kind) and mine and ws.resolve(files[kind]).is_file()
-        and ws.resolve(mine).is_file()
-        and sha256_cached(ws.resolve(files[kind])) != sha256_cached(ws.resolve(mine))]
+
+    def held(path: str) -> str | None:
+        return sha256_cached(ws.resolve(path)) if path and ws.resolve(path).is_file() else None
+
+    mismatched, unverified = [], []
+    for source, files in read:
+        for kind, mine in (("topology", resolved.topology),
+                           ("qm_selection", resolved.selection)):
+            if not held(mine):
+                continue  # the dataset's own file is the engine's to find
+            ran = [(a.path, a.sha256 or held(a.path)) for a in files.get(kind, [])]
+            unverified += [f"{source.label()}: {path or 'no ' + kind} (neither recorded at "
+                           "submission nor held)" for path, sha in ran or [("", None)]
+                           if not sha]
+            mismatched += [f"{source.label()} ran on another {kind} ({path}) than {mine}"
+                           for path, sha in sorted(set(ran), key=str)
+                           if sha and sha != held(mine)]
     if mismatched:
         raise Refused([Precondition(
             id="FM_SOURCE_SYSTEM_MISMATCH", message="; ".join(mismatched),
             suggestion="assemble the dataset on the topology and QM selection the "
             "references were computed with")])
+    if unverified:
+        raise Refused([Precondition(
+            id="FM_SOURCE_SYSTEM_UNVERIFIED", message="the topology or QM selection a stage "
+            "source ran on cannot be held to the dataset's: " + "; ".join(unverified),
+            suggestion="name a source whose submissions recorded the system files it ran "
+            "on")])
     return resolved
 
 
@@ -418,7 +453,8 @@ class EvaluationCall(BaseModel):
     """The candidate revision selected on the selection groups, frozen as a portable
     topology bundle and scored once beside the parent topology on its dataset's sealed final
     groups. Its two classical reruns of the final frames run in the session when they fit
-    its envelope, else as a job under the approved mandate."""
+    its envelope, else as a job under the approved mandate. Frozen alone, it opens nothing:
+    the bundle a proposal pins before approval, scored by a later call."""
 
     #: the fields this call's cost is computed from
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
@@ -431,6 +467,10 @@ class EvaluationCall(BaseModel):
     prior_access: str = Field(default="", description="any access to the final groups' "
                               "reference files before this evaluation (who read them, and "
                               "how), declared on the evaluation's record")
+    freeze_only: bool = Field(default=False, description="stage and hash the candidate's "
+                              "bundle and record it frozen, the final groups left sealed: "
+                              "the bundle a proposal pins and its paired arms run on, scored "
+                              "by a later call after approval")
     preview: bool = Field(default=False, description=PREVIEW_HELP)
     cpus_per_task: int = Field(default=1, ge=1)
     walltime_min: int | None = Field(default=None, ge=1, description=(
@@ -438,12 +478,18 @@ class EvaluationCall(BaseModel):
 
     def resources(self) -> Resources:
         return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
-                         walltime_min=self.walltime_min or _rerun_minutes(0, 2))
+                         walltime_min=self.walltime_min or (
+                             1 if self.freeze_only else _rerun_minutes(0, 2)))
+
+    def needs_approval(self) -> bool:
+        """An evaluation opens the sealed final groups: only after the researcher's approval,
+        in the session or not; a freezing opens nothing."""
+        return not self.freeze_only
 
     def sized(self, ctx: ToolContext) -> EvaluationCall:
         """A walltime for an evaluation that states none: a rerun of every final frame
         under the parent topology and one under the candidate's."""
-        if self.walltime_min is not None:
+        if self.walltime_min is not None or self.freeze_only:
             return self
         data = dataset_summary(ctx, self.dataset)
         frames = data.final_frames if data is not None else 0
@@ -500,6 +546,24 @@ def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
     return frozen[-1] if frozen and frozen[-1].ok else None
 
 
+def frozen_bundle(ctx: ToolContext, data: DatasetSummary, fit: str,
+                  manifest: str) -> ProvenanceEvent | None:
+    """The record of the bundle this revision was last frozen as on this dataset, its
+    manifest ``manifest`` (SHA-256), every file at the bytes frozen; None where none is
+    held: the bundle a later evaluation of the same candidate scores, at the path a protocol
+    pinned."""
+    from myrmidon.core.artifacts import sha256_cached
+
+    ws = ctx.workspace
+    return next((ev for ev in reversed(list(ws.ledger.events()))
+                 if isinstance(ev.result, FrozenEvaluationSummary)
+                 and (ev.result.dataset, ev.result.selected_fit,
+                      ev.result.bundle_manifest_sha256) == (data.name, fit, manifest)
+                 and all((held := ws.resolve(ev.result.bundle) / p).is_file()
+                         and sha256_cached(held) == sha
+                         for p, sha in ev.result.bundle_files.items())), None)
+
+
 def _verification(chain: list[FitSummary]) -> dict[str, str]:
     """Each revision of a chain -> how its own check left it (``FrozenEvaluationSummary``),
     by the force-matching method's bounds."""
@@ -520,12 +584,14 @@ def _verification(chain: list[FitSummary]) -> dict[str, str]:
 def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     """The selected revision frozen and scored once on its dataset's sealed final groups:
     its topology staged and hashed as a portable bundle before the sealed frames are
-    opened, the evaluation bound to the dataset, its final groups, the calibration design,
-    the revision, the parent topology and the bundle. The same candidate again answers with
-    its recorded evaluation; another is refused once the final groups are opened."""
+    opened (a bundle it was frozen as already, held as frozen, is the one scored), the
+    evaluation bound to the dataset, its final groups, the calibration design, the
+    revision, the parent topology and the bundle. The same candidate again answers with its
+    recorded evaluation; another is refused once the final groups are opened. Frozen alone
+    (``freeze_only``), the record binds no final groups (``final_sha256`` empty) and opens
+    nothing."""
     precheck(ctx, evaluation_findings(ctx, request))
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import fit_chain
+    from myrmidon.core.lineage import fit_chain, fitted_parent
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.backend import place
     from myrmidon.execution.jobs import submit_job
@@ -538,33 +604,44 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
         staged = engine.freeze(ctx, ws.resolve(fit.topology), Path(held) / "bundle")
         files = {a.path: a.sha256 for a in staged}
         manifest = digest(files)
-        recorded_as = recorded_evaluation(ctx, data, fit.fit, manifest)
+        kept = frozen_bundle(ctx, data, fit.fit, manifest)
+        recorded_as = (recorded_evaluation(ctx, data, fit.fit, manifest)
+                       if not request.freeze_only else kept)
         if recorded_as is not None:
             bundle = ws.resolve(recorded_as.result.bundle)
             return Observation(
-                ok=True, result=recorded_as.result, summary=f"{fit.fit} was frozen and "
-                + ("scored once" if recorded_as.result.final else "booked as a job")
-                + f" on dataset {data.name}'s final groups; that evaluation stands"
-                + ("" if recorded_as.result.final else ": job_status collects it"),
+                ok=True, result=recorded_as.result, summary=f"{fit.fit} was frozen"
+                + (f" as {recorded_as.result.bundle}; that bundle stands"
+                   if request.freeze_only else
+                   (" and scored once" if recorded_as.result.final else
+                    " and booked as a job") + f" on dataset {data.name}'s final groups; "
+                   "that evaluation stands"
+                   + ("" if recorded_as.result.final else ": job_status collects it")),
                 artifacts=[a.model_copy(update={"path": ws.relpath(bundle / a.path)})
                            for a in staged])
-        directory = ws.run_dir(ws.stage(STAGE), f"final_{fit.fit}")
-        shutil.move(Path(held) / "bundle", directory / "bundle")
-    bundle = directory / "bundle"
+        directory = ws.run_dir(ws.stage(STAGE), ("frozen_" if request.freeze_only
+                                                 else "final_") + fit.fit)
+        if kept is None:
+            shutil.move(Path(held) / "bundle", directory / "bundle")
+    bundle = ws.resolve(kept.result.bundle) if kept is not None else directory / "bundle"
     artifacts = [a.model_copy(update={"path": ws.relpath(bundle / a.path)}) for a in staged]
     spec = read_protocol(ws)
     design = spec.force_matching if spec is not None else None
     chain = [f for f in fit_chain(ws, fit.topology) if isinstance(f, FitSummary)]
     frozen = FrozenEvaluationSummary(
-        dataset=data.name, final_sha256=data.final_sha256(),
+        dataset=data.name, final_sha256=[] if request.freeze_only else data.final_sha256(),
         design_digest=digest(design.model_dump(mode="json")) if design is not None else "",
-        selected_fit=fit.fit, parent_topology_sha256=sha256_file(ws.resolve(data.topology)),
+        selected_fit=fit.fit, parent_topology_sha256=fitted_parent(ws, chain),
         topology=artifacts[0].path, bundle=ws.relpath(bundle), bundle_files=files,
         bundle_manifest_sha256=manifest, final_frames=data.final_frames,
         verification=_verification(chain),
         unassessed=[s for s in (design.stages if design is not None else ())
                     if s not in {f.stage for f in chain}],
         prior_access=request.prior_access)
+    if request.freeze_only:
+        return Observation(ok=True, result=frozen, artifacts=artifacts, summary=f"{fit.fit} "
+                           f"frozen as {frozen.bundle} (manifest {manifest[:12]}); dataset "
+                           f"{data.name}'s final groups stay sealed")
     placement = place(request.resources(), ctx.config.session)
     if not placement.in_session:
         job = engine.evaluation_job(ctx, data, frozen, directory, request.resources())
@@ -575,11 +652,14 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
                            "when it ends")
     try:
         obs = engine.evaluate(ctx, data, frozen, directory)
-    except Refused as exc:  # No data lost: frozen, the final groups count as opened
-        stop = exc.findings[0]
-        return Observation(ok=False, result=frozen, artifacts=artifacts, findings=exc.findings,
+    except Exception as exc:  # noqa: BLE001 — frozen, the final groups count as opened
+        stop = exc.findings[0] if isinstance(exc, Refused) else Precondition(
+            id="FM_RERUN_FAILED", message=f"{type(exc).__name__}: {exc}",
+            suggestion="force_matching_evaluate the same candidate again")
+        return Observation(ok=False, result=frozen, artifacts=artifacts,
+                           findings=exc.findings if isinstance(exc, Refused) else [],
                            error=ToolError(code=stop.id, message=stop.message,
                                            hint=stop.suggestion),
-                           summary=f"{fit.fit} frozen; its evaluation refused: {stop.message}")
+                           summary=f"{fit.fit} frozen; its evaluation failed: {stop.message}")
     obs.artifacts = [*artifacts, *obs.artifacts]
     return obs

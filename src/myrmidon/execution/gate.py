@@ -28,7 +28,8 @@ from myrmidon.execution.backend import place
 def submission_gate(ctx: ToolContext, params, tool: str
                     ) -> tuple[list[Finding], list[str]]:
     """A call whose params allow the session (``SESSION_OK``) and fit its envelope runs
-    there and books nothing; any other is a job, priced, and held to the approved mandate:
+    there and books nothing, once a mandate is approved where its params say it needs one
+    (``needs_approval()``); any other is a job, priced, and held to the approved mandate:
     its ceiling, its pinned system (the protocol's system is it, and every input descends
     from it, by the ledger) and the researcher's locks, on the protocol as it stands and on
     the files written for it (core/lineage.py); without a scheduler, also to the cores the
@@ -39,6 +40,16 @@ def submission_gate(ctx: ToolContext, params, tool: str
         checked.append("placement")
         placement = place(resources, ctx.config.session,
                           after=bool(getattr(params, "after", None)))
+        approval = getattr(params, "needs_approval", None)
+        if placement.in_session and callable(approval) and approval() \
+                and not CALL_MANDATE.get():
+            # it books nothing, yet what it opens is the researcher's to approve first
+            return [Theirs(
+                id="MANDATE_ABSENT", message="not run: the call runs in the session, yet "
+                f"only under an approved mandate, and {mandates.why_not_holding(ctx.workspace)}",
+                suggestion="mandate_write with the question and the ceiling; say its cost "
+                "and digest and end the turn: the researcher approves it")], [*checked,
+                                                                             "mandate"]
         if placement.in_session:
             return [Finding(
                 id="RUNS_IN_SESSION",

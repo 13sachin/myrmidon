@@ -241,3 +241,104 @@ def test_the_researchers_mandate_shows_named_atoms_and_each_subjects_latest_deci
     assert ([name for name in _RESOLVED if any(line.startswith(f"{name}:") for line in shown)],
             superseded(decided), len(decision_lines(decided, detail=detail))) == (
         pins, [True, False, False], listed)
+
+
+#: a calibration design of the four-atom molecule's charges
+DESIGN = {"targets": ["MOL"], "net_charge": 0, "applicability": "four atoms",
+          "endpoint": {"atoms": "all_qm", "metric": "force_rmse", "required_improvement": 0.1},
+          "stages": ["charges"]}
+
+
+# (what differs from a candidate frozen after approval from the parent it was fitted from,
+# pinned, under the approved design, its bundle as frozen) -> the protocol's files the
+# approval does not hold: its fitted topology is held without a second approval only then.
+# The parent is the one its first revision read, by the ledger: a parent overwritten after
+# the fit and pinned as it is now is not it; a dataset's isolated copy of it is; and each
+# revision is fitted from the topology its parent revision wrote
+@pytest.mark.parametrize("differs,unpinned", [
+    ("", []),
+    ("isolated", []),
+    ("parent", ["bundle/fit.top"]),
+    # a revision fitted from its parent revision's topology edited by hand
+    ("intermediate", ["bundle/fit.top"]),
+    ("design", ["bundle/fit.top"]),
+    ("bundle", ["bundle/fit.top"]),
+])
+def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differs, unpinned):
+    from tests.conftest import FOUR_ATOMS_TOP
+
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.fitting import (
+        DatasetSummary,
+        FitSummary,
+        FrozenEvaluationSummary,
+        digest,
+    )
+    from myrmidon.core.mandate import record_approval
+    from myrmidon.core.mandate import unpinned as unpinned_by
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import (
+        ForceMatchingDesign,
+        Pin,
+        SimulationSpec,
+        write_protocol,
+    )
+
+    ws = ws_ctx.workspace
+    (ws.root / "bundle").mkdir()
+    for name, text in (("parent.top", FOUR_ATOMS_TOP), ("isolated.top", FOUR_ATOMS_TOP + ";"),
+                       ("fit.top", FOUR_ATOMS_TOP + "; fit"),
+                       ("bundle/fit.top", FOUR_ATOMS_TOP + "; fit")):
+        (ws.root / name).write_text(text)
+
+    def ref(name):
+        return ArtifactRef.from_path(ws.root / name, "topology", root=ws.root)
+
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_dataset", inputs=[ref("parent.top")],
+        outputs=[ref("isolated.top")], result=DatasetSummary(
+            name="d", reference="r", trajectory="t", topology="isolated.top", coords="c",
+            selection="s", index="i", parameters="m", frames=1, training_frames=[0],
+            held_out_frames=[])))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit",
+        inputs=[ref("isolated.top" if differs == "isolated" else "parent.top")],
+        outputs=[ref("fit.top")],
+        result=FitSummary(fit="fit_001.r0", dataset="d", stage="charges", topology="fit.top")))
+    selected = "fit_001.r0"
+    if differs == "intermediate":
+        (ws.root / "fit.top").write_text(FOUR_ATOMS_TOP + "; edited")
+        (ws.root / "fit2.top").write_text(FOUR_ATOMS_TOP + "; fit2")
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_fit", inputs=[ref("fit.top")], outputs=[ref("fit2.top")],
+            result=FitSummary(fit="fit_001.r1", dataset="d", stage="charges",
+                              topology="fit2.top", parent_fit=selected)))
+        selected = "fit_001.r1"
+    if differs == "parent":  # overwritten after the fit, before the mandate pins it
+        (ws.root / "parent.top").write_text(FOUR_ATOMS_TOP + "; another")
+    spec = SimulationSpec.model_validate({"system": {"files": [
+        {"path": "parent.top", "kind": "topology"}]}, "force_matching": DESIGN})
+    write_protocol(ws, spec)
+    held = Mandate(question="q", status="ready", digest="d",
+                   system_pins=[Pin(path="parent.top",
+                                    sha256=sha256_file(ws.root / "parent.top"))])
+    (ws.root / "mandate.yaml").write_text("question: q\n")
+    record_approval(ws, held, approver="researcher", via="terminal")
+    stated = {**DESIGN, "endpoint": {**DESIGN["endpoint"], "required_improvement": 0.2}} \
+        if differs == "design" else DESIGN
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_evaluate", outputs=[ref("bundle/fit.top")],
+        result=FrozenEvaluationSummary(
+            dataset="d", final_sha256=["x"], selected_fit=selected,
+            design_digest=digest(ForceMatchingDesign.model_validate(stated)
+                                 .model_dump(mode="json")),
+            parent_topology_sha256=sha256_file(ws.root / "parent.top"),
+            topology="bundle/fit.top", bundle="bundle",
+            bundle_files={"fit.top": sha256_file(ws.root / "bundle/fit.top")},
+            bundle_manifest_sha256="m", final_frames=1)))
+    if differs == "bundle":
+        (ws.root / "bundle/fit.top").write_text(FOUR_ATOMS_TOP + "; edited")
+    fitted = spec.model_copy(update={"system": spec.system.model_copy(update={"files": [
+        *spec.system.files, *SimulationSpec.model_validate({"system": {"files": [
+            {"path": "bundle/fit.top", "kind": "topology"}]}}).system.files]})})
+    assert unpinned_by(ws, fitted, held) == unpinned

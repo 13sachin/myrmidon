@@ -612,15 +612,17 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         calibration_ctx, engine, tmp_path):
     """A force-field calibration assay. Setup books nothing: the design is stated, the
     grouped reference qualified and split, one charge revision fitted on the training group
-    and compared on the selection group, frozen as a portable bundle and scored once on the
-    sealed final group, all in the session; the proposal adds paired classical arms from two
-    reserved starts on the bundle and the critic passes it. Approved and resumed: the paired
-    runs are measured, the three figures drawn and the report written; a referee shown the
-    three figures approves it. The candidate is recommended: its sealed heavy-atom force error
-    falls by more than the design asks and the contact moves within its bound."""
+    and compared on the selection group and frozen as a portable bundle, its sealed final
+    group unopened, all in the session; the proposal pins the parent and the bundle, adds
+    paired classical arms from two reserved starts on the bundle and the critic passes it.
+    Approved and resumed: the bundle as frozen is scored once on the sealed final group, the
+    paired runs are measured, the three figures drawn and the report written; a referee shown
+    the three figures approves it. The candidate is recommended: its sealed heavy-atom force
+    error falls by more than the design asks and the contact moves within its bound."""
     from tests.conftest import sign
     from tests.unit.server.agent.test_assay import Referee
 
+    from myrmidon.core.fitting import FrozenEvaluationSummary
     from myrmidon.orchestration.report import CALIBRATION_FIGURE_ROLES
     from myrmidon.server.agent.assay import CALIBRATION_GUIDE
 
@@ -638,7 +640,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         return step
 
     def frozen(messages):
-        """The protocol with the fitted arms on the topology the evaluation bundled."""
+        """The protocol with the fitted arms on the topology the candidate was frozen as."""
         (evaluated,) = [ev for ev in ws.ledger.events() if ev.tool == "force_matching_evaluate"]
         return calibrates(evaluated.result.topology)
 
@@ -659,17 +661,23 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
                       for group, window in WINDOWS.items()]),
             reruns(calls("force_matching_fit", dataset="reference", stage="charges"),
                    FM / "fit_charges" / "verification.trr"),
-            reruns(calls("force_matching_evaluate", dataset="reference",
-                         selected_fit="fit_001.r0"),
-                   FM / "parent_rerun.trr", FM / "fit_charges" / "verification.trr"),
+            calls("force_matching_evaluate", dataset="reference", selected_fit="fit_001.r0",
+                  freeze_only=True),
             frozen, calls("mandate_write", question=CALIBRATION_QUESTION, ceiling_core_h=10.0),
             done),
         critic_completion_fn=scripted(says("approve"))).run(CALIBRATION_QUESTION)
+    # nothing opened the sealed final group before the review and the approval
+    opened = [ev.event_id for ev in ws.ledger.events()
+              if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final_sha256]
     sign(calibration_ctx)
     referee = Referee()
     result = AssayRunner(
         "fake", calibration_ctx, transcript_dir=eps, images=True,
-        lead_completion_fn=led(measured, calls("script_run", code=FIGURES, walltime_min=2),
+        lead_completion_fn=led(
+            reruns(calls("force_matching_evaluate", dataset="reference",
+                         selected_fit="fit_001.r0"),
+                   FM / "parent_rerun.trr", FM / "fit_charges" / "verification.trr"),
+            measured, calls("script_run", code=FIGURES, walltime_min=2),
                                calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(CALIBRATION_QUESTION, resume=True)
 
@@ -679,10 +687,11 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     final, paired = scored["final_force_evaluation"], scored["ensemble_validation"]
     refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
                if e["kind"] == "tool_result" and not e["ok"]]
-    assert (proposed.status, proposed.awaits_approval, result.status, result.guide, refused,
+    assert (opened, proposed.status, proposed.awaits_approval, result.status, result.guide,
+            refused,
             [(v.checkpoint, v.decision, v.visual_inspection)
              for v in proposed.critic_verdicts + result.critic_verdicts]) == (
-        "needs_researcher", True, "completed", CALIBRATION_GUIDE, [],
+        [], "needs_researcher", True, "completed", CALIBRATION_GUIDE, [],
         [("pre_spend", "approve", "unavailable"), ("post_analysis", "approve", "inspected")])
     # the referee was shown the three figures as the study holds them
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")

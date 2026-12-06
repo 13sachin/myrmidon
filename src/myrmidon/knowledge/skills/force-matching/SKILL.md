@@ -64,17 +64,22 @@ metadata:
 A guided calibration (`force_matching` stated) replaces steps 7–8:
 
 1. Revisions are compared on the `selection` groups; keep one.
-2. `force_matching_evaluate` freezes it as a portable bundle and scores it once beside the
-   parent on the sealed `final` groups (`skill_lookup(topic="force-matching-fitting")`).
-3. Paired replicas run on the bundle's topology; `observable_measure deliverables=["*"]`;
+2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`
+   groups sealed.
+3. After the pre-spend review and the approval, `force_matching_evaluate` scores that bundle
+   once beside the parent on the sealed `final` groups
+   (`skill_lookup(topic="force-matching-fitting")`).
+4. Paired replicas run on the bundle's topology; `observable_measure deliverables=["*"]`;
    the three calibration figures in one `script_run`; `study_report`.
 
 As an assay: setup states the design, then, where the references hold forces, assembles,
-fits, freezes and evaluates in the session, booking nothing; the proposal pins the bundle
-and prices the paired replicas. Where they hold none, the proposal prices the single points
-the dataset's refusal names. Where a fit or the evaluation is booked as a job, the bundle
-exists only once it is collected: revise the mandate to pin it and have the revision
-re-approved before the paired fitted arms are booked. Each review is `skill_lookup(topic="study-review")`'s.
+fits and freezes in the session, booking nothing and opening no final group; the proposal
+pins the parent and the bundle and prices the evaluation and the paired replicas, all run
+after approval. Where they hold none, the proposal prices the single points the dataset's
+refusal names; the dataset, fits, freeze and evaluation follow approval, and the approval
+holds the bundle so frozen while its revision chain starts from the pinned parent under the
+approved design and its files keep the bytes frozen. Each review is
+`skill_lookup(topic="study-review")`'s.
 
 Stop when:
 

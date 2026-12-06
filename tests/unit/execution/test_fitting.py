@@ -115,50 +115,90 @@ def test_a_dataset_is_named_once_read_from_runs_and_held_to_the_session(ws_ctx, 
     assert obs.error.code == code
 
 
-def _ran(ws, written: dict[str, str]) -> None:
-    """A collected run of stage ``hot`` submitted on the recorded acetone system, which wrote
+#: what a run of stage ``hot`` is submitted on: kind -> the recorded acetone file
+SUBMITTED = {"topology": "acetone_equilibrated.top", "structure": "acetone_equilibrated.gro",
+             "qm_selection": "sele.dat", "cpmd_input": "reference.inp"}
+
+
+def _ran(ws, written: dict[str, str], run: str = "01_run", **submitted) -> None:
+    """A collected run of stage ``hot`` submitted on the recorded acetone system (``SUBMITTED``,
+    a kind given here submitted on that file instead, or None on none), which wrote
     ``written`` (ledger role -> recorded file) in its run directory."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
 
-    run = ws.root / "hot" / "01_run"
-    run.mkdir(parents=True)
-    for name in ("acetone_equilibrated.top", "acetone_equilibrated.gro", "sele.dat"):
+    where = ws.root / "hot" / run
+    where.mkdir(parents=True)
+    for name in SUBMITTED.values():
         shutil.copy(FM / name, ws.root / name)
-    inputs = [ArtifactRef.from_path(ws.root / name, kind, root=ws.root) for kind, name in (
-        ("topology", "acetone_equilibrated.top"), ("structure", "acetone_equilibrated.gro"),
-        ("qm_selection", "sele.dat"))]
+    inputs = [ArtifactRef.from_path(ws.root / name, kind, root=ws.root)
+              for kind, name in {**SUBMITTED, **submitted}.items() if name]
     outputs = []
     for role, name in written.items():
-        shutil.copy(FM / name, run / name)
-        outputs.append(ArtifactRef.from_path(run / name, role, root=ws.root))
-    submitted = ws.ledger.append(ProvenanceEvent(
+        shutil.copy(FM / name, where / name)
+        outputs.append(ArtifactRef.from_path(where / name, role, root=ws.root))
+    submission = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", params={"stage": "hot"}, knowledge_refs=["stage:hot"], inputs=inputs))
     ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=outputs,
-                                     knowledge_refs=[f"collects:{submitted}"]))
+                                     knowledge_refs=[f"collects:{submission}"]))
 
 
-# (what the stage's run wrote, the topology the dataset names) -> the refusal, and the frames
-# the single-point calculation it is offered would compute: positions alone are no reference
-# to fit against, and references computed on another topology are not the dataset's atoms
-@pytest.mark.parametrize("written,topology,code,frames", [
-    ({"trajectory": "reference.trr"}, "", "FM_REFERENCE_FORCES_ABSENT", [0, 1, 2]),
-    ({"fm_reference": "FMTRAJECTORY.json", "trajectory": "reference.trr"}, "other.top",
+FORCES = {"fm_reference": "FMTRAJECTORY.json", "trajectory": "reference.trr"}
+#: the dataset's system files, copies of the acetone run's at their bytes
+KEPT = {"topology": "kept.top", "selection": "kept.dat"}
+
+
+# (what the stage's run wrote, each run's submission otherwise than SUBMITTED, the files the
+# dataset names, the files deleted since) -> the refusal, and the frames the single-point
+# calculation it is offered would compute, priced as the protocol states the stage:
+# positions alone are no reference to fit against,
+# references computed on another topology are not the dataset's atoms, and a source's
+# system is held by the SHA-256 its every submission recorded, its files deleted or not
+@pytest.mark.parametrize("written,runs,named,deleted,code,frames", [
+    ({"trajectory": "reference.trr"}, [{}], {}, (), "FM_REFERENCE_FORCES_ABSENT", [0, 1, 2]),
+    (FORCES, [{}], {"topology": "other.top"}, (), "FM_SOURCE_SYSTEM_MISMATCH", None),
+    (FORCES, [{}], KEPT, ("acetone_equilibrated.top", "sele.dat"), None, None),
+    (FORCES, [{}], {**KEPT, "topology": "other.top"}, ("acetone_equilibrated.top",),
      "FM_SOURCE_SYSTEM_MISMATCH", None),
+    # a later run of the stage, on another topology
+    (FORCES, [{}, {"topology": "other.top"}], {}, (), "FM_SOURCE_SYSTEM_MISMATCH", None),
+    # two runs on one path whose bytes changed between them
+    (FORCES, [{"topology": "same.top"}] * 2, {"topology": "same.top"}, (),
+     "FM_SOURCE_SYSTEM_MISMATCH", None),
+    (FORCES, [{"qm_selection": None}], KEPT, (), "FM_SOURCE_SYSTEM_UNVERIFIED", None),
+    (FORCES, [{}], KEPT, ("reference.inp",), "FM_SOURCE_SYSTEM_UNVERIFIED", None),
 ])
 def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
-        ws_ctx, written, topology, code, frames):
-    from myrmidon.execution.fitting import DatasetCall, assemble_dataset
+        ws_ctx, written, runs, named, deleted, code, frames):
+    from tests.conftest import NVT_STAGE
+
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.tool import Refused
+    from myrmidon.execution.fitting import DatasetCall, resolved_dataset
 
     ws = ws_ctx.workspace
-    _ran(ws, written)
     (ws.root / "other.top").write_text((FM / "acetone_equilibrated.top").read_text() + "; ")
-    obs = assemble_dataset(ws_ctx, DatasetCall(
-        name="d", sources=[{"stage": "hot"}], topology=topology, index="i.ndx",
-        parameters="m.mdp", walltime_min=1))
-    rerun = (obs.findings[0].details or {}).get("rerun", {})
-    assert (obs.error.code, rerun.get("frames"), rerun.get("kind")) == (
-        code, frames, frames and "single_point_calculation")
+    shutil.copy(FM / "acetone_equilibrated.top", ws.root / "kept.top")
+    shutil.copy(FM / "sele.dat", ws.root / "kept.dat")
+    for n, submitted in enumerate(runs):
+        (ws.root / "same.top").write_text((FM / "acetone_equilibrated.top").read_text()
+                                          + "; " * n)
+        _ran(ws, written, f"0{n + 1}_run", **submitted)
+    write_protocol(ws, SimulationSpec.model_validate({
+        "system": {"files": [{"path": SUBMITTED[k], "kind": k} for k in ("structure",
+                                                                        "topology")]},
+        "hamiltonian": {"mm": "amber"}, "stages": [{**NVT_STAGE, "name": "hot"}]}))
+    for name in deleted:
+        (ws.root / name).unlink()
+    try:
+        resolved_dataset(ws_ctx, DatasetCall(name="d", sources=[{"stage": "hot"}],
+                                             index="i.ndx", parameters="m.mdp", **named))
+        found = (None, None, None, False)
+    except Refused as exc:
+        rerun = (exc.findings[0].details or {}).get("rerun", {})
+        found = (exc.findings[0].id, rerun.get("frames"), rerun.get("kind"),
+                 isinstance(rerun.get("core_h"), float))
+    assert found == (code, frames, frames and "single_point_calculation", bool(frames))
 
 
 def _sealed(name: str, final: str, frames=(3,)):
@@ -204,6 +244,8 @@ def _sealed(name: str, final: str, frames=(3,)):
     ([("d", "x y", "fit_001.r1", "b1", True, True)], ("e", "y z", "fit_002.r0", "b2"),
      "FM_FINAL_SPLIT_EXPOSED"),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "y", "fit_002.r0", "b2"), None),
+    # frozen alone, before any evaluation: no final group was opened for it
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_002.r0", "b2"), None),
 ])
 def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, found):
     from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
@@ -229,21 +271,71 @@ def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, f
 
 
 # (the dataset and revision an evaluation names; "d" assembled without a grouped split, "s"
-# with its final groups sealed) -> what stops it before anything is frozen
-@pytest.mark.parametrize("dataset,fit,found", [
-    ("other", "fit_001.r0", ["FM_DATASET_UNKNOWN"]),
-    ("d", "fit_001.r0", ["FM_SPLIT_INCOMPLETE"]),
-    ("s", "fit_009.r0", ["FM_FIT_UNKNOWN"]),
+# with its final groups sealed and fit_002.r0 kept on it, the file of that fit edited since)
+# -> what stops it before anything is frozen
+@pytest.mark.parametrize("dataset,fit,edited,found", [
+    ("other", "fit_001.r0", "", ["FM_DATASET_UNKNOWN"]),
+    ("d", "fit_001.r0", "", ["FM_SPLIT_INCOMPLETE"]),
+    ("s", "fit_009.r0", "", ["FM_FIT_UNKNOWN"]),
     # a revision kept on another dataset
-    ("s", "fit_001.r0", ["FM_FIT_UNKNOWN"]),
+    ("s", "fit_001.r0", "", ["FM_FIT_UNKNOWN"]),
+    ("s", "fit_002.r0", "", []),
+    # an include the fit wrote, edited since: the topology reads otherwise than what was fitted
+    ("s", "fit_002.r0", "opt_MOL.itp", ["FM_FIT_UNKNOWN"]),
 ])
 def test_an_evaluation_scores_a_kept_revision_on_sealed_final_groups(ws_ctx, dataset, fit,
-                                                                     found):
+                                                                     edited, found):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.fitting import FitSummary
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.execution.fitting import EvaluationCall, evaluation_findings
 
-    _recorded(ws_ctx.workspace, "fit_001.r0")
-    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="force_matching_dataset",
-                                                   result=_sealed("s", "x")))
+    ws = ws_ctx.workspace
+    _recorded(ws, "fit_001.r0")
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=_sealed("s", "x")))
+    for name in ("fit.top", "opt_MOL.itp"):
+        (ws.root / name).write_text(f"; {name}\n")
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit", outputs=[
+            ArtifactRef.from_path(ws.root / name, role, root=ws.root)
+            for name, role in (("fit.top", "topology"), ("opt_MOL.itp", "itp"))],
+        result=FitSummary(fit="fit_002.r0", dataset="s", stage="bonded", topology="fit.top")))
+    if edited:
+        (ws.root / edited).write_text("; edited\n")
     request = EvaluationCall(dataset=dataset, selected_fit=fit)
     assert [f.id for f in evaluation_findings(ws_ctx, request)] == found
+
+
+def test_an_evaluation_above_the_session_envelope_is_booked_and_a_lost_job_rebooked(ws_ctx):
+    """An evaluation whose reruns exceed the session is booked as a job, its candidate frozen
+    and unscored on the booking's record; a job that ends without its record is collected
+    as a failed attempt carrying that candidate, after which the same candidate, its bundle
+    as frozen, is booked again."""
+    from tests.conftest import FOUR_ATOMS_TOP
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.fitting import FitSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ws = ws_ctx.workspace
+    # the job fails without writing its record
+    ws_ctx.backend = SimulatedBackend(writers=[lambda spec, outcome: 1])
+    (ws.root / "p").write_text(FOUR_ATOMS_TOP)
+    (ws.root / "fit.top").write_text(FOUR_ATOMS_TOP.replace("0.5", "0.4"))
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=_sealed("s", "x")))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit", outputs=[ArtifactRef.from_path(ws.root / "fit.top",
+                                                                  "topology", root=ws.root)],
+        result=FitSummary(fit="fit_001.r0", dataset="s", stage="charges", topology="fit.top")))
+    request = EvaluationCall(dataset="s", selected_fit="fit_001.r0", walltime_min=600)
+    booked = evaluate_frozen(ws_ctx, request)
+    collected = REGISTRY.call("job_status", ws_ctx, {"job_id": booked.job_id,
+                                                     "wait_seconds": 5})
+    again = evaluate_frozen(ws_ctx, request)
+    assert (booked.ok, booked.result.final, booked.result.final_sha256) == (True, [], ["x"])
+    assert (collected.ok, collected.result) == (False, booked.result), collected.summary
+    assert (again.ok, bool(again.job_id), again.job_id != booked.job_id,
+            again.result.bundle) == (True, True, True, booked.result.bundle)

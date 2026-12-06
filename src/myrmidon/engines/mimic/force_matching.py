@@ -666,7 +666,9 @@ def main(plan_path: str) -> int:
 
 
 def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
-    """A fit job that has ended: the observation it wrote, or why it wrote none."""
+    """A fit or evaluation job that has ended: the observation it wrote, or why it wrote
+    none. An evaluation that wrote none still carries its frozen candidate: the attempt is
+    on record, its final groups opened, and the same candidate may be evaluated again."""
     from myrmidon.text import tail
 
     directory = Path(record.spec.cwd)
@@ -674,9 +676,12 @@ def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
     if written.is_file():
         return Observation.model_validate_json(written.read_text())
     err = directory / "fit.err"
+    plan = json.loads((directory / PLAN).read_text()) if (directory / PLAN).is_file() else {}
     return Observation(ok=False, summary=f"fit job {record.job_id} {state.value.lower()} and "
                        "wrote no fit record", error=ToolError(
                            code="FM_FIT_FAILED", message="the fit job wrote no fit record"),
+                       result=FrozenEvaluationSummary.model_validate(plan["frozen"])
+                       if "frozen" in plan else None,
                        log_tail=tail(err.read_text(errors="replace"), 40) if err.is_file()
                        else None)
 

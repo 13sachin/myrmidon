@@ -57,7 +57,7 @@ Would the design, as planned and priced, answer the question asked?
 | *calibration* reference forces | a source holds positions without reference forces and the proposal neither prices the single points the refusal names nor drops it |
 | *calibration* groups | a conformer or a trajectory block sits in two roles; `final` is empty; a single trajectory's blocks (`single_trajectory_blocks`) carry no caveat on transferability |
 | *calibration* endpoint and bounds | the endpoint, its required improvement or a non-regression bound was stated after the first dataset; an observable the question depends on has no bound |
-| *calibration* final groups | they were opened for a candidate other than the one selected on the selection groups, or before it was frozen |
+| *calibration* final groups | they were opened for a candidate other than the one selected on the selection groups, before it was frozen, or before this review |
 | *calibration* paired arms | parent and fitted arms do not start from the same reserved snapshots under one ensemble, temperature and length; the fitted arm runs on another file than the frozen bundle's topology; fewer than two starts where a bound is to be judged; the ceiling leaves them unpaid |
 
 ## After analysis
