@@ -22,6 +22,9 @@ ROLES = ("target_heavy", "target_hydrogen", "boundary_buffer", "pinned_solvent",
          "pinned_spectators")
 
 FitStage = Literal["charges", "bonded", "lj"]
+#: the role a group of reference configurations plays: fitted, compared on, or held sealed
+#: until one candidate is frozen
+SplitRole = Literal["training", "selection", "final"]
 
 
 class ResidualGroup(BaseModel):
@@ -67,11 +70,32 @@ class IdentifiabilityReport(BaseModel):
     pair_force_balance: float | None = None
 
 
+class ReferenceGroup(BaseModel):
+    """One group of a grouped split as assembled: its source (a stage, ``<study>/<stage>``,
+    or its reference files), the source's frames it holds after the burn-in and the stride,
+    the parent conformer it was sampled from, the chemical state of its reference
+    calculation, the SHA-256 of its reference files, its weight and its role."""
+
+    group: str
+    role: SplitRole
+    source: str
+    frames: list[int]
+    conformer: str = ""
+    chemical_state: str = ""
+    sha256: list[str]
+    weight: float = 1.0
+
+
 class DatasetSummary(Result):
     """A reference dataset assembled for force matching: the pooled reference and the
     trajectory it is index-aligned with, its frames split into contiguous training and
     held-out blocks, the hygiene it passed, the QM atoms' roles and the parent force field's
-    errors on it before any fit."""
+    errors on it before any fit.
+
+    Under a grouped split the held-out block is the selection groups', which candidates are
+    compared on; the final groups are written to a sealed reference and trajectory of their
+    own (``sealed``: file -> SHA-256), on which nothing is computed while candidates are
+    fitted."""
 
     result_type: Literal["reference_dataset"] = "reference_dataset"
     name: str
@@ -100,14 +124,25 @@ class DatasetSummary(Result):
     field_relative_error: float | None = None
     training: ForceErrors | None = None
     held_out: ForceErrors | None = None
+    #: the groups of a grouped split, in the order they were pooled; empty for an open split
+    groups: list[ReferenceGroup] = Field(default_factory=list)
+    #: how independent the groups of different roles are: separate sources, or separated
+    #: blocks of one trajectory, whose candidate describes that sampled environment alone
+    independence: Literal["independent_sources", "single_trajectory_blocks"] | None = None
+    #: the final groups' sealed reference and trajectory -> their SHA-256
+    sealed: dict[str, str] = Field(default_factory=dict)
+    final_frames: int = 0
 
     def shown(self) -> dict:
         shown = self.model_dump(mode="json", exclude={"result_type", "training_frames",
-                                                      "held_out_frames", "roles"},
+                                                      "held_out_frames", "roles", "groups"},
                                 exclude_none=True)
         shown["training_frames"] = len(self.training_frames)
         shown["held_out_frames"] = len(self.held_out_frames)
         shown["roles"] = {role: len(atoms) for role, atoms in self.roles.items()}
+        if self.groups:
+            shown["groups"] = {g.group: f"{g.role}, {len(g.frames)} frames"
+                               for g in self.groups}
         return {"dataset": shown}
 
 

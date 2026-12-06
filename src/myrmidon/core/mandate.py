@@ -655,6 +655,22 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                 if value),
             *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
               + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
+    fm = spec.force_matching
+    if fm is not None:
+        e = fm.endpoint
+        lines += [
+            f"{pad}calibration: {', '.join(fm.targets)} (net charge {fm.net_charge:+d}, "
+            f"multiplicity {fm.multiplicity}), fitting {' then '.join(fm.stages)}; "
+            f"applies to {fm.applicability}",
+            f"{pad}  endpoint: {e.metric} over {e.atoms} ({e.unit}, {e.weighting} weights), "
+            f"reduced by {e.required_improvement:.0%} against the parent on selection",
+            *(f"{pad}  non-regression: {b.observable} moves at most {b.max_change:g}"
+              + (f" {b.unit}" if b.unit else "") + f" ({b.direction})"
+              for b in fm.non_regression)]
+        if fm.split is not None:
+            lines.append(f"{pad}  split: " + "; ".join(
+                f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")
+                for name, g in fm.split.groups.items()))
     return lines
 
 

@@ -616,3 +616,55 @@ def test_the_reaction_roles_stated_are_resolved_before_the_protocol_is_written(
     obs = _write(ctx, call, system)
     assert (obs.error.code if obs.error else None, (obs.reaction_roles or {}).get(under),
             read_protocol(ctx.workspace) is None) == (code, resolved, code is not None)
+
+
+CALIBRATION = {"targets": ["LIG"], "net_charge": 0,
+               "applicability": "the ligand in its one bound pose and protonation state",
+               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
+                            "required_improvement": 0.1},
+               "stages": ["charges", "bonded"],
+               "non_regression": [{"observable": "pose", "max_change": 0.5, "unit": "Å",
+                                   "direction": "gain"}]}
+_RELATIVE = {**CALIBRATION, "endpoint": {**CALIBRATION["endpoint"],
+                                         "metric": "relative_force_rmse"}}
+
+# (whether a reference dataset was assembled, a later write; its refusal (code, the fields
+# it names), None where it is written; the calibration design the study then holds). A
+# write that leaves the design out keeps it; before a dataset it may change, once one was
+# assembled it stands whole; a bound names an observable of the protocol
+HELD_CALIBRATIONS = [
+    (False, {"system_description": "the complex, restated"}, None, CALIBRATION),
+    (False, {"force_matching": _RELATIVE}, None, _RELATIVE),
+    (True, {"system_description": "the complex, restated"}, None, CALIBRATION),
+    (True, {"force_matching": _RELATIVE}, ("FORCE_MATCHING_DESIGN_FROZEN", ["endpoint"]),
+     CALIBRATION),
+    (True, {"force_matching": None}, ("FORCE_MATCHING_DESIGN_FROZEN", [
+        "targets", "net_charge", "multiplicity", "applicability", "endpoint", "stages",
+        "non_regression", "split"]), CALIBRATION),
+    (False, {"force_matching": {**CALIBRATION, "non_regression": [
+        {"observable": "contact", "max_change": 1.0}]}}, ("MANDATE_STAGE", None), CALIBRATION),
+]
+
+
+@pytest.mark.parametrize("assembled,write,refusal,held", HELD_CALIBRATIONS)
+def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_are_assembled(
+        study, assembled, write, refusal, held):
+    from myrmidon.core.fitting import DatasetSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import ForceMatchingDesign
+
+    ctx, system = study
+    ws = ctx.workspace
+    assert _write(ctx, {"stages": STAGES, "force_matching": CALIBRATION,
+                        "observables": {"pose": {**RMSD, "over": "production"}}}, system).ok
+    if assembled:
+        ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
+            name="d", reference="r", trajectory="t", topology="p", coords="c", selection="s",
+            index="i", parameters="m", frames=0, training_frames=[], held_out_frames=[])))
+
+    obs = _write(ctx, write)
+
+    fields = (obs.findings[0].details or {}).get("fields") if not obs.ok else None
+    assert ((obs.error.code, fields) if not obs.ok else None,
+            read_protocol(ws).force_matching) == (refusal,
+                                                  ForceMatchingDesign.model_validate(held))

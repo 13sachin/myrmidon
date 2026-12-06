@@ -5,7 +5,8 @@ reference resolves against, its named selections and the atoms each resolved to)
 Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
 named observables the study measures, the comparisons it draws between arms run from
 matched starts, stated before they run, and, for a guided active-site study, the design
-that says which declared measurement answers its question. Every stage compiles into
+that says which declared measurement answers its question, and, for a guided force-field
+calibration, the endpoint, bounds and reference split it is held to. Every stage compiles into
 engine input files (execution/stage.py); every observable resolves to atoms and files
 (analysis/resolve.py).
 
@@ -39,6 +40,7 @@ from pydantic import (
 
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import canonical
+from myrmidon.core.fitting import FitStage, SplitRole
 from myrmidon.core.manifest import (
     Manifest,
     NamedAtom,
@@ -653,6 +655,79 @@ class ComparisonDesign(_Strict):
 ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discriminator="kind")]
 
 
+class ForceEndpoint(_Strict):
+    """The primary force endpoint a calibration is judged by, fixed before any candidate is
+    fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
+    atom), the error measured (RMS(F_QM/MM - F_MM), or that over RMS(F_QM/MM)) in kJ mol^-1
+    nm^-1, how frames are weighted (alike, or by their source's weight) and the fractional
+    reduction against the parent force field a candidate must reach on the selection
+    groups."""
+
+    atoms: Literal["target_heavy", "all_qm"]
+    metric: Literal["force_rmse", "relative_force_rmse"]
+    unit: Literal["kJ/mol/nm"] = "kJ/mol/nm"
+    weighting: Literal["uniform", "source_weight"] = "uniform"
+    required_improvement: float = Field(gt=0, lt=1)
+
+
+class NonRegressionBound(_Strict):
+    """How far a protocol observable, measured in paired classical molecular dynamics of the
+    parent and the candidate topology, may move before the candidate is a regression: by
+    ``max_change`` in ``unit``, as a loss (a decrease), a gain or either."""
+
+    observable: str = Field(min_length=1)
+    max_change: float = Field(ge=0)
+    direction: Literal["loss", "gain", "either"] = "either"
+    unit: str = ""
+
+
+class SplitGroup(_Strict):
+    """One group of reference configurations and the role it plays: fitted (``training``),
+    the candidates compared on (``selection``) or held sealed until one candidate is frozen
+    (``final``). Groups sampled from one parent conformer name it alike, and stay in one
+    role."""
+
+    role: SplitRole
+    conformer: str = ""
+
+
+class GroupedSplit(_Strict):
+    """The reference groups by name, each source of a dataset naming its group; blocks of
+    one trajectory in two roles are at least ``block_separation_frames`` apart, which a
+    split of one trajectory states."""
+
+    groups: dict[str, SplitGroup] = Field(min_length=1)
+    block_separation_frames: int = Field(default=0, ge=0)
+
+
+class ForceMatchingDesign(_Strict):
+    """The design a guided force-field calibration is held to, stated before any candidate
+    is fitted: the fitted molecules (topology moleculetypes), their net charge in the parent
+    topology and the spin multiplicity of the reference calculation, the chemistry the
+    candidate claims to describe (one bonding and coordination topology), the primary force
+    endpoint, the parameter stages a candidate may fit, in order, the protocol observables
+    paired classical molecular dynamics must keep within bounds, and the grouped split of
+    the references; without a split, a dataset holds out the trailing frames of each
+    source."""
+
+    targets: list[str] = Field(min_length=1)
+    net_charge: int
+    multiplicity: int = Field(default=1, ge=1)
+    applicability: str = Field(min_length=1)
+    endpoint: ForceEndpoint
+    stages: list[FitStage] = Field(min_length=1)
+    non_regression: list[NonRegressionBound] = Field(default_factory=list)
+    split: GroupedSplit | None = None
+
+    @model_validator(mode="after")
+    def _once(self) -> ForceMatchingDesign:
+        named = [b.observable for b in self.non_regression]
+        if len(set(self.stages)) != len(self.stages) or len(set(named)) != len(named):
+            raise ValueError("force_matching: each fit stage and each non-regression "
+                             "observable is named once")
+        return self
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -670,6 +745,8 @@ class SimulationSpec(_Strict):
     #: the design a guided active-site study answers its question by; unset for a protocol
     #: a researcher composes freely, and for every protocol written before it was stated
     active_site: ActiveSiteDesign | None = Field(default=None, exclude_if=_unset)
+    #: the design a guided force-field calibration is held to; unset otherwise
+    force_matching: ForceMatchingDesign | None = Field(default=None, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
@@ -729,13 +806,16 @@ class SimulationSpec(_Strict):
         return out
 
     def guided_design(self) -> dict | None:
-        """The guided design as an approval keeps it: the design as stated and the
-        comparison it references, each without what it leaves unset; None for a protocol
-        that states none."""
-        if self.active_site is None:
+        """The guided design as an approval keeps it: the active-site design as stated and
+        the comparison it references, and the force-matching design, each without what it
+        leaves unset; None for a protocol that states none."""
+        if self.active_site is None and self.force_matching is None:
             return None
         compared = self.comparisons.get(getattr(self.active_site, "comparison", ""))
-        return pruned({"design": self.active_site.model_dump(mode="json"),
+        return pruned({"design": self.active_site.model_dump(mode="json")
+                       if self.active_site else None,
+                       "force_matching": self.force_matching.model_dump(mode="json")
+                       if self.force_matching else None,
                        "comparison": compared.model_dump(mode="json") if compared else None})
 
     def simulation_digest(self) -> str:

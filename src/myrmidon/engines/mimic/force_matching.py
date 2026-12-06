@@ -26,6 +26,7 @@ from myrmidon.core.fitting import (
     ParameterShift,
 )
 from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core.simulation import ForceMatchingDesign
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
@@ -592,9 +593,9 @@ class MimicForceMatcher:
 
     requires = frozenset({"mimicpy", "gromacs"})
 
-    def assemble(self, ctx: ToolContext, request: DatasetRequest,
-                 directory: Path) -> Observation:
-        return dataset.assemble(ctx, request, directory)
+    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
+                 design: ForceMatchingDesign | None = None) -> Observation:
+        return dataset.assemble(ctx, request, directory, design)
 
     def fit(self, ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:

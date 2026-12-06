@@ -1,9 +1,12 @@
-"""Force-matching revisions as recorded steps (execution/fitting.py): their ids and what a fit
-books."""
+"""Force-matching datasets and revisions as recorded steps (execution/fitting.py): the stage
+sources a dataset is read from, revisions' ids and what a fit books."""
 
+import shutil
 from pathlib import Path
 
 import pytest
+
+FM = Path(__file__).parents[2] / "fixtures" / "force_matching"
 
 
 def _recorded(ws, *fits, frames=0):
@@ -95,6 +98,7 @@ def test_a_fit_starts_from_a_recorded_dataset_and_parent(ws_ctx, fits, dataset, 
 @pytest.mark.parametrize("name,source,minutes,code", [
     ("d", {"references": ["r.json"], "trajectories": ["r.trr"]}, 1, "FM_DATASET_EXISTS"),
     ("new", {"stage": "absent"}, 1, "FM_SOURCE_UNREAD"),
+    ("new", {"stage": "hot", "study": "elsewhere"}, 1, "FM_SOURCE_UNREAD"),
     # reruns past the session's envelope never run on the login node
     ("new", {"references": ["r.json"], "trajectories": ["r.trr"]}, 600,
      "FM_DATASET_EXCEEDS_SESSION"),
@@ -109,3 +113,49 @@ def test_a_dataset_is_named_once_read_from_runs_and_held_to_the_session(ws_ctx, 
     obs = assemble_dataset(ws_ctx, DatasetCall(name=name, sources=[source],
                                                walltime_min=minutes, **files))
     assert obs.error.code == code
+
+
+def _ran(ws, written: dict[str, str]) -> None:
+    """A collected run of stage ``hot`` submitted on the recorded acetone system, which wrote
+    ``written`` (ledger role -> recorded file) in its run directory."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    run = ws.root / "hot" / "01_run"
+    run.mkdir(parents=True)
+    for name in ("acetone_equilibrated.top", "acetone_equilibrated.gro", "sele.dat"):
+        shutil.copy(FM / name, ws.root / name)
+    inputs = [ArtifactRef.from_path(ws.root / name, kind, root=ws.root) for kind, name in (
+        ("topology", "acetone_equilibrated.top"), ("structure", "acetone_equilibrated.gro"),
+        ("qm_selection", "sele.dat"))]
+    outputs = []
+    for role, name in written.items():
+        shutil.copy(FM / name, run / name)
+        outputs.append(ArtifactRef.from_path(run / name, role, root=ws.root))
+    submitted = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "hot"}, knowledge_refs=["stage:hot"], inputs=inputs))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=outputs,
+                                     knowledge_refs=[f"collects:{submitted}"]))
+
+
+# (what the stage's run wrote, the topology the dataset names) -> the refusal, and the frames
+# the single-point calculation it is offered would compute: positions alone are no reference
+# to fit against, and references computed on another topology are not the dataset's atoms
+@pytest.mark.parametrize("written,topology,code,frames", [
+    ({"trajectory": "reference.trr"}, "", "FM_REFERENCE_FORCES_ABSENT", [0, 1, 2]),
+    ({"fm_reference": "FMTRAJECTORY.json", "trajectory": "reference.trr"}, "other.top",
+     "FM_SOURCE_SYSTEM_MISMATCH", None),
+])
+def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
+        ws_ctx, written, topology, code, frames):
+    from myrmidon.execution.fitting import DatasetCall, assemble_dataset
+
+    ws = ws_ctx.workspace
+    _ran(ws, written)
+    (ws.root / "other.top").write_text((FM / "acetone_equilibrated.top").read_text() + "; ")
+    obs = assemble_dataset(ws_ctx, DatasetCall(
+        name="d", sources=[{"stage": "hot"}], topology=topology, index="i.ndx",
+        parameters="m.mdp", walltime_min=1))
+    rerun = (obs.findings[0].details or {}).get("rerun", {})
+    assert (obs.error.code, rerun.get("frames"), rerun.get("kind")) == (
+        code, frames, frames and "single_point_calculation")

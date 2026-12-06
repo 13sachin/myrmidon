@@ -1,8 +1,11 @@
 """Force matching as recorded steps: a reference dataset assembled from coupled runs, and
 candidate parameter revisions fitted against it, each call one ledger event in the study's
 force-matching directory. Which program fits, and in what files, is the force matcher's
-(``engines/fitting.py::ForceMatcher``); a stage named as a source is read from its collected
-run by role, never by its files' names.
+(``engines/fitting.py::ForceMatcher``); a stage named as a source, of this study or of another
+of its project, is read from its collected run by role, never by its files' names, and held
+to the system the dataset is assembled on before anything is pooled. A dataset is assembled
+under the protocol's calibration design (``SimulationSpec.force_matching``) where one is
+stated.
 """
 
 from __future__ import annotations
@@ -14,12 +17,14 @@ from typing import ClassVar
 
 from pydantic import Field
 
+from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import Contract, Produces, canonical
 from myrmidon.core.fitting import DatasetSummary, FitSummary
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
-from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
+from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Precondition
+from myrmidon.core.workspace import META_FILENAME, Workspace, sibling_file
 from myrmidon.engines.fitting import READS, DatasetRequest, DatasetSource, FitRequest
 from myrmidon.engines.registry import force_matcher
 from myrmidon.execution.backend import Resources
@@ -55,56 +60,153 @@ def _written(segment: Segment, role: str) -> list[str]:
                   if a.role in recorded_as and a.path.endswith(suffix))
 
 
+def _source_study(ctx: ToolContext, source: DatasetSource) -> tuple[Workspace, str]:
+    """(the study whose ledger holds the source's stage, the prefix its paths are named by
+    from this one): this study, or another of its project beside it
+    (core/workspace.py::sibling_file)."""
+    ws = ctx.workspace
+    if not source.study:
+        return ws, ""
+    held = sibling_file(ws.root, ws.origin, Path(source.study) / META_FILENAME)
+    if held is None:
+        raise StageRunError(f"{source.study} is no other study of this study's project")
+    return Workspace(held.parent), f"{source.study}/"
+
+
 def stage_source(ctx: ToolContext, source: DatasetSource) -> tuple[DatasetSource, dict]:
     """(the source as its stage's collected runs state it, the files its first submission ran
     on by kind): each reference a run wrote paired with the trajectory and the log written in
     the same run directory, the pieces in path order (runs, segments, frames). Every
-    collected run counts: a scan's probe and its batch are two runs of one stage."""
-    runs = StageRun.all(ctx.workspace, source.stage)
+    collected run counts: a scan's probe and its batch are two runs of one stage. A run that
+    wrote trajectories but no reference forces is refused before anything is pooled
+    (``FM_REFERENCE_FORCES_ABSENT``), with the single-point calculation that would write them
+    at the frames the source samples, priced."""
+    study, prefix = _source_study(ctx, source)
+    runs = StageRun.all(study, source.stage)
     if not runs:
-        raise StageRunError(f"stage {source.stage} has no collected run")
+        raise StageRunError(f"stage {source.label()} has no collected run")
+
+    def named(path: str) -> str:  # as this study names a file of the source's study
+        return path if not path or Path(path).is_absolute() else prefix + path
+
+    first = runs[0].segments[0]
+    ran_on = {kind: named(_submitted(first, kind) or "") for kind in
+              ("topology", "structure", "qm_selection", "mdp", "cpmd_input")}
     references, trajectories, logs = [], [], []
-    for segment in (s for run in runs for s in run.segments):
+    segments = [s for run in runs for s in run.segments]
+    for segment in segments:
         written = {role: _written(segment, role) for role in ("force_reference", "forces", "log")}
         for reference in written["force_reference"]:
             beside = [{p for p in written[role] if Path(p).parent == Path(reference).parent}
                       for role in ("forces", "log")]
             if len(beside[0]) != 1:
                 raise StageRunError(f"{reference} has no one trajectory beside it")
-            references.append(reference)
-            trajectories.append(beside[0].pop())
-            logs.append(beside[1].pop() if len(beside[1]) == 1 else "")
+            references.append(named(reference))
+            trajectories.append(named(beside[0].pop()))
+            logs.append(named(beside[1].pop()) if len(beside[1]) == 1 else "")
     if not references:
-        raise StageRunError(f"stage {source.stage}'s run wrote no reference forces")
-    first = runs[0].segments[0]
-    ran_on = {kind: _submitted(first, kind) for kind in
-              ("topology", "structure", "qm_selection", "mdp", "cpmd_input")}
+        sampled = [named(p) for s in segments for p in _written(s, "forces")]
+        if not sampled or not ran_on["structure"]:
+            raise StageRunError(f"stage {source.label()}'s run wrote no reference forces")
+        frames = _sampled_frames(ctx, source, ran_on["structure"], sampled)
+        raise Refused([Precondition(
+            id="FM_REFERENCE_FORCES_ABSENT", message=f"stage {source.label()}'s run wrote "
+            f"positions without reference forces: its {len(frames)} sampled frames have no "
+            "QM/MM forces to fit against",
+            suggestion="run the single-point calculation over those frames with force "
+            "matching output, then name its stage as the source",
+            details={"rerun": _reference_rerun(ctx, study, source, frames)})])
     resolved = source.model_copy(update={
-        "stage": "", "references": references, "trajectories": trajectories,
-        "logs": logs if all(logs) else [], "cpmd_input": ran_on["cpmd_input"] or ""})
-    return resolved, ran_on
+        "references": references, "trajectories": trajectories,
+        "logs": logs if all(logs) else [], "cpmd_input": ran_on["cpmd_input"]})
+    return resolved, {k: v for k, v in ran_on.items() if v}
+
+
+def _sampled_frames(ctx: ToolContext, source: DatasetSource, structure: str,
+                    trajectories: list[str]) -> list[int]:
+    """The frames of a stage's trajectories, numbered over them in order, that the source
+    samples: after its burn-in, at its stride, up to its end."""
+    import MDAnalysis as mda
+
+    ws = ctx.workspace
+    total = sum(len(mda.Universe(str(ws.resolve(structure)), str(ws.resolve(t))).trajectory)
+                for t in trajectories)
+    return list(range(source.burn_in_frames, min(total, source.end_frame or total),
+                      source.stride))
+
+
+def _reference_rerun(ctx: ToolContext, study: Workspace, source: DatasetSource,
+                     frames: list[int]) -> dict:
+    """The single-point calculation that writes a stage's reference forces at ``frames``:
+    the stage as its study's protocol states it, computed as a frame scan, priced on this
+    machine (``core_h`` None where nothing prices it, and ``basis`` says why)."""
+    from myrmidon.core.simulation import Scan, read_protocol
+    from myrmidon.engines.registry import adapter_with
+    from myrmidon.execution.pace import price_stage, read_paces, study_paces
+    from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for
+
+    rerun = {"stage": source.label(), "kind": "single_point_calculation", "frames": frames,
+             "core_h": None, "walltime_min": None,
+             "basis": "unpriced: the study's protocol states no such stage"}
+    spec = read_protocol(study)
+    stage = spec.stage(source.stage) if spec is not None else None
+    if stage is None:
+        return rerun
+    point = stage.model_copy(update={
+        "kind": "single_point_calculation", "ensemble": None, "temperature_k": None,
+        "pressure_bar": None, "steps": None, "duration_ps": None,
+        "scan": Scan(parameter="frames", values=frames)})
+    owner = adapter_with("qm_method")
+    price = price_stage(
+        spec, point, templates=TemplateStore.default(),
+        methods=methods_for(spec, MethodStore.default()), atoms=None,
+        paces=[*study_paces(study)[0], *read_paces(ctx.config.studies_root)],
+        compute=ctx.config.compute,
+        qm=owner.qm_method.pricer(None if source.study else ctx, spec, None)
+        if owner is not None and owner.qm_method is not None else None)
+    return {**rerun, "core_h": price.core_h, "walltime_min": price.walltime_min,
+            "basis": price.basis}
 
 
 def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetRequest:
-    """The request with every stage source read from its run, and the system files it leaves
-    unset taken from the first stage source's submission (its index from the protocol)."""
+    """The request with every stage source read from its run, the system files it leaves
+    unset taken from the first stage source's submission (its index from the protocol) and
+    its targets from the protocol's calibration design. A stage source whose run was
+    computed on another topology or QM selection than the dataset's is refused
+    (``FM_SOURCE_SYSTEM_MISMATCH``): its atoms, or its QM atoms, are not the dataset's."""
     from myrmidon.core.lineage import system_file
     from myrmidon.core.simulation import read_protocol
 
-    sources, ran_on = [], {}
+    sources, ran_on, read = [], {}, []
     for source in request.sources:
-        if source.stage:
+        if source.stage and not source.references:
             source, files = stage_source(ctx, source)
-            ran_on = ran_on or {**files, "stage": source.stage}
+            ran_on = ran_on or files
+            read.append((source, files))
         sources.append(source)
-    stage = next((s.stage for s in request.sources if s.stage), None)
+    stage = next((s.stage for s in request.sources if s.stage and not s.study), None)
     spec = read_protocol(ctx.workspace)
     index = system_file(ctx.workspace, spec, "index", stage) if spec is not None else None
+    design = spec.force_matching if spec is not None else None
     defaults = {"topology": ran_on.get("topology"), "coords": ran_on.get("structure"),
                 "selection": ran_on.get("qm_selection"), "parameters": ran_on.get("mdp"),
-                "index": index}
+                "index": index, "target": design.targets if design is not None else None}
     update = {k: v for k, v in defaults.items() if not getattr(request, k) and v}
-    return request.model_copy(update={"sources": sources, **update})
+    resolved = request.model_copy(update={"sources": sources, **update})
+    ws = ctx.workspace
+    mismatched = [
+        f"{source.label()} ran on another {kind} ({files[kind]}) than {mine}"
+        for source, files in read for kind, mine in (("topology", resolved.topology),
+                                                     ("qm_selection", resolved.selection))
+        if files.get(kind) and mine and ws.resolve(files[kind]).is_file()
+        and ws.resolve(mine).is_file()
+        and sha256_cached(ws.resolve(files[kind])) != sha256_cached(ws.resolve(mine))]
+    if mismatched:
+        raise Refused([Precondition(
+            id="FM_SOURCE_SYSTEM_MISMATCH", message="; ".join(mismatched),
+            suggestion="assemble the dataset on the topology and QM selection the "
+            "references were computed with")])
+    return resolved
 
 
 class DatasetCall(DatasetRequest):
@@ -183,10 +285,14 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     if unset:
         return failed("FM_SYSTEM_UNSET", f"the dataset's {', '.join(unset)} are neither given "
                       "nor read from a stage source", "name them, or a stage source")
+    from myrmidon.core.simulation import read_protocol
+
     ws = ctx.workspace
+    spec = read_protocol(ws)
     return engine.assemble(ctx, DatasetRequest.model_validate(request.model_dump(
         include=set(DatasetRequest.model_fields))),
-                           ws.run_dir(ws.stage(STAGE), request.name))
+                           ws.run_dir(ws.stage(STAGE), request.name),
+                           spec.force_matching if spec is not None else None)
 
 
 def dataset_summary(ctx: ToolContext, name: str) -> DatasetSummary | None:

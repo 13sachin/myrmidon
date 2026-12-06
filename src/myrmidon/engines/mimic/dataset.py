@@ -1,7 +1,8 @@
 """A force-matching reference dataset as MiMiC writes it and MiMiCPy reads it: the coupled
 runs' reference forces converted, pooled with their trajectories frame for frame, held to the
 checks a fit needs before any parameter moves, split into contiguous training and held-out
-blocks, and the parent force field's errors on it.
+blocks (or, under a grouped split, training and selection blocks, the final groups written
+to a sealed pair of their own), and the parent force field's errors on it.
 
 MiMiCPy's HDF5 holds one group per configuration (``config_<i>/atoms``) whose rows carry the
 CPMD atom id, the region (1 for QM), coordinates in bohr, forces in Ha/bohr, the potential and
@@ -24,13 +25,14 @@ from typing import Any
 
 import numpy as np
 
-from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.fitting import DatasetSummary, ForceErrors, ResidualGroup
+from myrmidon.core.artifacts import ArtifactRef, sha256_cached
+from myrmidon.core.fitting import DatasetSummary, ForceErrors, ReferenceGroup, ResidualGroup
 from myrmidon.core.observation import Observation
+from myrmidon.core.simulation import ForceMatchingDesign
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
-from myrmidon.engines.fitting import DatasetRequest, DatasetSource
+from myrmidon.engines.fitting import DatasetRequest, DatasetSource, split_leaks
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_deck import find_block, value_line
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
@@ -216,15 +218,17 @@ def electrostatic_errors(h5: Path, region: Region, charges: np.ndarray,
 
 @dataclass
 class _Source:
-    """A source's pieces as converted, and its frames, numbered over the pieces in order."""
+    """A source's pieces as converted, and its frames by the role they play, numbered over
+    the pieces in order."""
 
     pieces: list[tuple[Path, Path]]
     counts: list[int]
-    frames: list[int]
-    held: list[int]
+    picked: dict[str, list[int]]
     weight: float
     cpmd_input: Path | None
     logs: list[Path]
+    #: the SHA-256 of each of its reference files as named
+    content: set[str]
 
     def locate(self, frame: int) -> tuple[Path, Path, int]:
         """(the piece's reference, its trajectory, the frame's index in the piece)."""
@@ -256,26 +260,27 @@ def _counts(h5: Path, trajectory: Path, structure: Path) -> tuple[int, int]:
     return configs, len(mda.Universe(str(structure), str(trajectory)).trajectory)
 
 
-def _split(n: int, source: DatasetSource, fraction: float) -> tuple[list[int], list[int]]:
-    """(training, held-out) frames of one source: its frames after the burn-in at its
-    stride, the trailing contiguous block held out (all of them for a held-out source)."""
-    frames = list(range(source.burn_in_frames, n, source.stride))
-    if source.held_out:
-        return [], frames
+def _split(n: int, source: DatasetSource, fraction: float, role: str = ""
+           ) -> dict[str, list[int]]:
+    """One source's frames by role: its frames after the burn-in at its stride, up to its
+    end; all of them in its group's ``role``, else the trailing contiguous block held out
+    (all of them for a held-out source) and the rest training."""
+    frames = list(range(source.burn_in_frames, min(n, source.end_frame or n), source.stride))
+    if role or source.held_out:
+        return {role or "held_out": frames}
     held = math.ceil(fraction * len(frames)) if len(frames) > 1 else 0
-    return frames[:len(frames) - held], frames[len(frames) - held:]
+    return {"training": frames[:len(frames) - held], "held_out": frames[len(frames) - held:]}
 
 
-def _pool(sources: list[_Source], structure: Path, h5: Path, trajectory: Path
-          ) -> tuple[int, int, dict[str, float]]:
-    """One HDF5 reference and one trajectory holding every source's training frames, then
-    every held-out one, index-aligned: (training count, held-out count, pooled frame ->
-    weight for frames whose weight is not one)."""
+def _pool(sources: list[_Source], roles: tuple[str, ...], structure: Path, h5: Path,
+          trajectory: Path) -> tuple[dict[str, int], dict[str, float]]:
+    """One HDF5 reference and one trajectory holding every source's frames of each of
+    ``roles`` in turn, index-aligned: (role -> its frames' count, pooled frame -> weight for
+    frames whose weight is not one)."""
     import h5py
     import MDAnalysis as mda
 
-    picks = [(s, i) for s in sources for i in s.frames] + [(s, i) for s in sources
-                                                           for i in s.held]
+    picks = [(s, i) for role in roles for s in sources for i in s.picked.get(role, [])]
     weights = {str(j): s.weight for j, (s, _) in enumerate(picks) if s.weight != 1}
     located = [s.locate(i) for s, i in picks]
     with h5py.File(h5, "w") as out:
@@ -287,7 +292,7 @@ def _pool(sources: list[_Source], structure: Path, h5: Path, trajectory: Path
         for _, t, i in located:
             universes[t].trajectory[i]
             writer.write(universes[t].atoms)
-    return sum(len(s.frames) for s in sources), sum(len(s.held) for s in sources), weights
+    return {role: sum(len(s.picked.get(role, [])) for s in sources) for role in roles}, weights
 
 
 def _aligned(ctx: ToolContext, request_files: dict[str, Path], h5: Path, trajectory: Path,
@@ -366,8 +371,68 @@ def _vacuum(sources: list[_Source], h5: Path) -> float | None:
     return min(float(np.min(np.minimum(x, edges - x))) for x in qm)
 
 
-def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Observation:
-    """The dataset a request names, assembled in ``directory`` and held to its checks."""
+def _electronic_state(cpmd_input: Path | None) -> tuple[int, int] | None:
+    """(QM charge, spin multiplicity) a CPMD input computes, from &SYSTEM CHARGE and
+    MULTIPLICITY (a singlet where it states none); None without an input."""
+    if cpmd_input is None or not cpmd_input.is_file():
+        return None
+    sections = parse_cpmd(cpmd_input.read_text(errors="replace"))
+    charge = value_line(sections, "SYSTEM", "CHARGE")
+    multiplicity = value_line(sections, "SYSTEM", "MULTIPLICITY")
+    return (round(float(charge)) if charge else 0,
+            round(float(multiplicity)) if multiplicity else 1)
+
+
+def _state_checked(sources: list[_Source], design: ForceMatchingDesign | None
+                   ) -> tuple[int, int] | None:
+    """The one electronic state every source's reference was computed in, held to the
+    design's multiplicity; refused as ``FM_ELECTRONIC_STATE_MISMATCH`` where two sources, or
+    a source and the design, differ."""
+    states = {state for s in sources if (state := _electronic_state(s.cpmd_input))}
+    if len(states) > 1 or (design is not None and states
+                           and next(iter(states))[1] != design.multiplicity):
+        said = "; ".join(f"charge {q:+d}, multiplicity {m}" for q, m in sorted(states))
+        raise refuse("FM_ELECTRONIC_STATE_MISMATCH", f"the references were computed in "
+                     f"{said}" + (f", the design states multiplicity {design.multiplicity}"
+                                  if design is not None else ""),
+                     "pool references of the one electronic state the candidate describes")
+    return next(iter(states), None)
+
+
+def _grouped(request: DatasetRequest, design: ForceMatchingDesign | None,
+             sources: list[_Source], state: tuple[int, int] | None
+             ) -> tuple[list[ReferenceGroup], str | None]:
+    """(each source's group as the design's grouped split assigns it, how independent the
+    roles are; ([], None) without a split), held to the split: every role holds a usable
+    frame (``FM_SPLIT_INCOMPLETE``), and no configuration, block of one trajectory too near
+    another or parent conformer reaches two roles (``FM_SPLIT_OVERLAP``)."""
+    split = design.split if design is not None else None
+    if split is None:
+        return [], None
+    contents = [s.content for s in sources]
+    leaks, blocks = split_leaks(request.sources, split, contents)
+    if leaks:
+        raise refuse("FM_SPLIT_OVERLAP", "; ".join(leaks), "assign each trajectory, block "
+                     "and conformer to one role")
+    empty = [role for role in ("training", "selection", "final")
+             if not any(s.picked.get(role) for s in sources)]
+    if empty:
+        raise refuse("FM_SPLIT_INCOMPLETE", f"no usable frame is left for "
+                     f"{', '.join(empty)} after the burn-in and the stride",
+                     "assign a source with frames to each role")
+    said = f"QM charge {state[0]:+d}, multiplicity {state[1]}" if state else ""
+    groups = [ReferenceGroup(group=src.group, role=split.groups[src.group].role,
+                             source=src.label(), frames=next(iter(s.picked.values())),
+                             conformer=split.groups[src.group].conformer, chemical_state=said,
+                             sha256=sorted(s.content), weight=src.weight)
+              for src, s in zip(request.sources, sources, strict=True)]
+    return groups, "single_trajectory_blocks" if blocks else "independent_sources"
+
+
+def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
+             design: ForceMatchingDesign | None = None) -> Observation:
+    """The dataset a request names, assembled in ``directory`` and held to its checks and
+    to the calibration ``design`` where one is stated."""
     bound = method()
     lacking = [c for c in NEEDS if c not in ctx.engines["mimicpy"].subcommands]
     if lacking:
@@ -376,6 +441,14 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
     files = {k: resolve_in_ws(ctx, getattr(request, k))
              for k in ("topology", "coords", "selection", "index", "parameters")}
     fraction = request.held_out_fraction or bound["held_out_fraction"]
+    split = design.split if design is not None else None
+    undeclared = [k for k, s in enumerate(request.sources)
+                  if (split is not None or s.group) and s.group not in (split.groups if split
+                                                                       else {})]
+    if undeclared:
+        raise refuse("FM_SPLIT_INCOMPLETE", f"source(s) {', '.join(map(str, undeclared))} "
+                     "name no group of the protocol's grouped split (force_matching.split)",
+                     "name each source's group, one the split declares")
     directory.mkdir(parents=True, exist_ok=True)
     sources = []
     for k, source in enumerate(request.sources):
@@ -391,18 +464,33 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                              "pool a reference with the trajectory of the same run")
             pieces.append((h5, trajectory))
             counts.append(configs)
-        training, held = _split(sum(counts), source, fraction)
-        sources.append(_Source(pieces, counts, training, held, source.weight,
+        role = split.groups[source.group].role if split is not None else ""
+        sources.append(_Source(pieces, counts, _split(sum(counts), source, fraction, role),
+                               source.weight,
                                resolve_in_ws(ctx, source.cpmd_input) if source.cpmd_input else None,
-                               [resolve_in_ws(ctx, p) for p in source.logs]))
+                               [resolve_in_ws(ctx, p) for p in source.logs],
+                               {sha256_cached(resolve_in_ws(ctx, r)) for r in source.references}))
     findings = [f for s in sources for f in _source_findings(s, bound)]
+    state = _state_checked(sources, design)
+    groups, independence = _grouped(request, design, sources, state)
     pooled_h5, pooled_trr = directory / f"{request.name}.h5", directory / f"{request.name}.trr"
-    if not any(s.frames for s in sources):
+    if not any(s.picked.get("training") for s in sources):
         raise refuse("FM_NO_TRAINING_FRAMES", "no frame is left for training after the "
                      "burn-in, the stride and the held-out split")
-    n_train, n_held, weights = _pool(sources, files["coords"], pooled_h5, pooled_trr)
-    _aligned(ctx, files, pooled_h5, pooled_trr, bound["alignment_tolerance_bohr"])
-    vacuum = _vacuum(sources, pooled_h5)
+    # a grouped split compares candidates on its selection groups; its final groups are
+    # written apart, sealed, and nothing below reads them
+    compared = "selection" if split is not None else "held_out"
+    counts, weights = _pool(sources, ("training", compared), files["coords"], pooled_h5,
+                            pooled_trr)
+    n_train, n_held = counts["training"], counts[compared]
+    pairs, final = [(pooled_h5, pooled_trr)], 0
+    if split is not None:
+        pairs.append((directory / "final_sealed.h5", directory / "final_sealed.trr"))
+        final = _pool(sources, ("final",), files["coords"], *pairs[1])[0]["final"]
+    for h5, trr in pairs:
+        _aligned(ctx, files, h5, trr, bound["alignment_tolerance_bohr"])
+    vacuum = min((v for h5, _ in pairs if (v := _vacuum(sources, h5)) is not None),
+                 default=None)
     if vacuum is not None and vacuum < bound["min_vacuum_bohr"]:
         raise refuse("FM_QM_CELL_WRAPPED", f"a QM atom of a reference frame comes {vacuum:.2f} "
                      f"bohr from the QM cell's wall, under the {bound['min_vacuum_bohr']} the "
@@ -413,6 +501,15 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                                 "the sources' CPMD inputs: the QM atoms' vacuum is not checked"))
     topology, written, renamed = _isolated(ctx, request, files, bound, directory)
     region = read_region(ctx, topology, files["coords"], files["selection"])
+    if design is not None:
+        fitted = {renamed.get(m, m) for m in design.targets}
+        charge = float(sum(q for q, m in zip(region.charges, region.molecules, strict=True)
+                           if m in fitted))
+        if abs(charge - design.net_charge) > 1e-3:
+            raise refuse("FM_ELECTRONIC_STATE_MISMATCH", f"the targets' QM atoms carry "
+                         f"{charge:+.3f} e in the parent topology; the design states "
+                         f"{design.net_charge:+d}", "state the targets' net charge, or "
+                         "pool references of the chemical state the design describes")
     reference = reference_forces(pooled_h5, region)
     hirshfeld = _hirshfeld_present(pooled_h5)
     if not hirshfeld:
@@ -429,7 +526,7 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                      "force field's on the QM atoms: the reference stores the gradient, not the "
                      "force", "convert the reference to forces before pooling it")
     roles = region.roles([renamed.get(m, m) for m in request.target], bound["num_bonds_away"])
-    groups = region.groups(roles)
+    residual_groups = region.groups(roles)
     training, held = list(range(n_train)), list(range(n_train, n_train + n_held))
     sigma_v, sigma_e = electrostatic_errors(pooled_h5, region, region.charges, training)
     summary = DatasetSummary(
@@ -443,8 +540,11 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
         equivalence_candidates=_equivalent(region, roles),
         boundary_depth={region.labels[i]: d for i, d in sorted(region.depth().items())},
         esp_relative_error=sigma_v, field_relative_error=sigma_e,
-        training=force_errors(reference, classical, training, groups),
-        held_out=force_errors(reference, classical, held, groups))
+        training=force_errors(reference, classical, training, residual_groups),
+        held_out=force_errors(reference, classical, held, residual_groups),
+        groups=groups, independence=independence, final_frames=final,
+        sealed={ctx.workspace.relpath(f): sha256_cached(f) for pair in pairs[1:]
+                for f in pair})
     root = ctx.workspace.root
     artifacts = [ArtifactRef.from_path(pooled_h5, "fm_dataset", root=root),
                  ArtifactRef.from_path(pooled_trr, "fm_trajectory", root=root),
