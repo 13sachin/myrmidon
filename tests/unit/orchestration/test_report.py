@@ -610,25 +610,34 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
         (code, "block", ["claims"], reason) for code, reason in refused]
 
 
-# (an approved mandate, a collected run of the stage, a measurement of the deliverable,
-# the findings the gate notes: (id, severity))
+NOTED = [("DELIVERABLE_UNMEASURED", "info")]
+# (an approved mandate, what befell the stage's run in order: collected, measured, a
+# measurement that failed, continued; the findings the gate notes: (id, severity)). A
+# measurement taken before the run was continued, or a failure before then, reads fewer
+# segments than the run holds
 UNMEASURED = [
-    (True, True, None, [("DELIVERABLE_UNMEASURED", "info")]),
-    (True, False, None, []),
-    (True, True, True, []),
-    (True, True, False, []),
-    (False, True, None, []),
+    (True, ["collected"], NOTED),
+    (True, [], []),
+    (True, ["collected", "measured"], []),
+    (True, ["collected", "failed"], []),
+    (False, ["collected"], []),
+    (True, ["collected", "measured", "continued"], NOTED),
+    (True, ["collected", "failed", "continued"], NOTED),
+    (True, ["collected", "measured", "continued", "measured"], []),
+    (True, ["collected", "measured", "continued", "failed"], []),
 ]
 
 
-@pytest.mark.parametrize("approved,ran,measured,noted", UNMEASURED)
+@pytest.mark.parametrize("approved,befell,noted", UNMEASURED)
 def test_a_report_notes_a_deliverable_of_a_run_stage_nothing_measured(
-        ws_ctx, approved, ran, measured, noted):
-    from myrmidon.core.artifacts import ArtifactRef
+        ws_ctx, approved, befell, noted):
+    from tests.conftest import planted_segments
+
     from myrmidon.core.mandate import APPROVE_EVENT
-    from myrmidon.core.observable import Measurement, Observable, Quantity
+    from myrmidon.core.observable import Measurement, MeasurementContext, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.stage_run import StageRun
     from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
 
     ws = ws_ctx.workspace
@@ -640,20 +649,20 @@ def test_a_report_notes_a_deliverable_of_a_run_stage_nothing_measured(
     if approved:
         ws.ledger.append(ProvenanceEvent(tool=APPROVE_EVENT, params={"digest": digest},
                                          mandate=digest))
-    if ran:
-        (ws.root / "production.xtc").write_text("frames")
-        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
-                                                     knowledge_refs=["stage:production"]))
+    for n, step in enumerate(befell):
+        if step in ("collected", "continued"):
+            planted_segments(ws_ctx, "production",
+                             [{"trajectory": (f"production.part{n}.xtc", "frames")}],
+                             [{"continue_run": step == "continued"}])
+            continue
+        m = Measurement.of(
+            Observable(property="rmsd", over="production"), deliverable="rmsd",
+            quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})],
+            context=MeasurementContext(run_id=StageRun.of(ws, "production").run_id))
         ws.ledger.append(ProvenanceEvent(
-            tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
-            outputs=[ArtifactRef.from_path(ws.root / "production.xtc", "trajectory", ws.root)]))
-    if measured is not None:
-        m = Measurement.of(Observable(property="rmsd", over="production"), deliverable="rmsd",
-                           quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})])
-        ws.ledger.append(ProvenanceEvent(
-            tool="observable_measure", mandate=digest, ok=measured,
+            tool="observable_measure", mandate=digest, ok=step == "measured",
             params={"deliverable": "rmsd"}, **({"measured": m.measured(), "result": m}
-                                               if measured else {})))
+                                               if step == "measured" else {})))
     found, _ = study_report_gate(ws_ctx, StudyReportRequest())
     assert [(f.id, f.severity) for f in found] == noted
 
@@ -1191,6 +1200,24 @@ WITHIN = [
      (5.6, None, (0.0, 4.0), 5, "",
       [("QM_SUBSYSTEM_UNTHERMALISED", "sample", "provenance")])),
 ]
+
+
+# a claim resting on a deliverable it cites holds only as far as that deliverable's
+# measurement reads its stage's latest collected run as it stands
+@pytest.mark.parametrize("study,refused", [
+    ({}, []),
+    ({"on_run": "sample@ev-earlier"}, [(OVERSTATED, "stale_measurement")]),
+    ({"extended": True}, [(OVERSTATED, "stale_measurement")]),
+])
+def test_a_claim_on_a_cited_deliverable_rests_on_its_measurement_of_the_run_that_stands(
+        ws_ctx, study, refused):
+    from myrmidon.orchestration.report import ClaimVerdict, claim_findings
+
+    _single_state_study(ws_ctx, **study)
+    found = claim_findings(ws_ctx.workspace, [ClaimVerdict(
+        claim="six donors hold the ion", status="supported", kind="exploratory",
+        deliverables=["shell"])])
+    assert [(f.id, f.details["reason"]) for f in found] == refused
 
 
 @pytest.mark.parametrize("study,observed,refused,stated", WITHIN)

@@ -68,7 +68,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
     mandate, stops the walk, for the model to say whether it runs again. Any other stage
     is prepared, unless it is for this mandate, and submitted through its own calls, each
     held at the gate. A run is inspected once, whoever collected it, and the stage's
-    deliverables not yet measured are measured.
+    deliverables not yet measured are measured; a scripted one is left to its own call.
 
     ``own`` is the call of one stage that states its run (a continuation, a walltime): with
     no job of the stage in flight it is submitted as stated, whatever run the stage holds,
@@ -142,7 +142,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
     measured = []
     done = set(run.measured) if current else set()
     for label, deliverable in spec.observables.items():
-        if deliverable.over != name or label in done:
+        if deliverable.over != name or label in done or not deliverable.property:
             continue
         result = execute_measurement(ctx, MeasurementSpec(deliverable=label))
         if _stopping(result):

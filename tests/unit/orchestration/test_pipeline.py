@@ -22,18 +22,20 @@ from myrmidon.execution.simulated import Completed, Failed, TimedOut
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.pipeline import _stopping, run_through
 
-#: a second classical stage that continues the first, and a deliverable over each
+#: a second classical stage that continues the first, a deliverable over each, and one over
+#: the first that a call of its own scripts
 THEN = {"name": "longer", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
         "steps": 500, "starts_from": "nvt"}
 MEASURED = {"T nvt": {"property": "temperature", "over": "nvt"},
-            "T longer": {"property": "temperature", "over": "longer"}}
+            "T longer": {"property": "temperature", "over": "longer"},
+            "scripted nvt": {"tool": "script_run", "over": "nvt"}}
 CRASHED = GROMACS_FIXTURES / "mdrun_settle_crash.log"
 
 
 @pytest.fixture
 def two_stages(ws_ctx):
     """The protein and ligand under an approved mandate of two NVT stages, a temperature
-    to measure over each; nothing prepared."""
+    to measure over each and a scripted deliverable over the first; nothing prepared."""
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE, THEN],

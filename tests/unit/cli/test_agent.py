@@ -130,18 +130,23 @@ def test_critic_prints_its_verdict_and_exits_by_it(monkeypatch, tmp_path, reply,
 APPROVES = '{"decision": "approve", "issues": []}'
 # (whether the study's mandate is approved; what else the command line says; the lead's and
 # the critics' closing replies in the order asked, or an endpoint that fails; the status
-# printed; the exit code). An assay ends for the approval, and goes on where it holds
+# printed; whether the study states a guided design and how its report stands, as the
+# assay last read them; the exit code). An assay ends for the approval, and goes on where
+# it holds
 ASSAYS = [
-    (False, [], ["Proposed.", APPROVES], "needs_researcher", 4),
-    (True, [], ["Proposed.", APPROVES, "Drafted.", APPROVES], "completed", 0),
-    (True, ["--max-turns", "0"], [], "stopped", 1),
-    (True, [], [_unreachable], "stopped", 3),
+    (False, [], ["Proposed.", APPROVES], "needs_researcher", (True, ""), 4),
+    (True, [], ["Proposed.", APPROVES, "Drafted.", APPROVES], "completed", (True, "current"), 0),
+    (True, ["--max-turns", "0"], [], "stopped", (False, ""), 1),
+    (True, [], [_unreachable], "stopped", (False, ""), 3),
 ]
+#: what each review states beside its decision, of a critic shown the figures
+REVIEWED = {"visual_inspection": "inspected", "unread": "", "superseded": False,
+            "prompt_tokens": 100, "completion_tokens": 50}
 
 
-@pytest.mark.parametrize("approved,args,replies,status,code", ASSAYS)
+@pytest.mark.parametrize("approved,args,replies,status,read,code", ASSAYS)
 def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path, approved,
-                                                   args, replies, status, code):
+                                                   args, replies, status, read, code):
     import json
 
     from tests.unit.server.agent.test_assay import _drafted
@@ -156,7 +161,9 @@ def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path
     printed = json.loads(out.output)
     assert (out.exit_code, printed["status"], printed["awaits_approval"],
             printed["workspace"]) == (code, status, not held, str(ws_ctx.workspace.root))
-    assert [v["decision"] for v in printed["verdicts"]] == ["approve"] * (len(replies) // 2)
+    assert (printed["guided"], printed["report_status"]) == read
+    assert [({k: v[k] for k in REVIEWED}, v["decision"], len(v["digest"]))
+            for v in printed["verdicts"]] == [(REVIEWED, "approve", 64)] * (len(replies) // 2)
 
 
 def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path):

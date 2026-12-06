@@ -1000,6 +1000,15 @@ def _counted(ws) -> tuple[set[str], datetime | None]:
             else datetime.min.replace(tzinfo=UTC))
 
 
+def off_run(run: StageRun | None, stated: dict, event: str, order: dict[str, int]) -> bool:
+    """Whether a measurement (``stated`` at ``event``) names the run it read
+    (``context.run_id``) and does not read ``run``, its stage's latest collected run, as it
+    stands (``StageRun.read_by``: another run, or that run before its last segment was
+    collected). False where no run is collected or the measurement names none."""
+    measured_on = (stated.get("context") or {}).get("run_id") or ""
+    return bool(run and measured_on and not run.read_by(measured_on, event, order))
+
+
 def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, since,
                       name: str, stage: str, quantity: str = "",
                       run: StageRun | None = None) -> dict:
@@ -1028,8 +1037,7 @@ def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, 
                            if m.get("property") == name and m.get("stage") == stage),
                           (None, {}))
     measured_on = (stated.get("context") or {}).get("run_id") or ""
-    stale = stale or bool(run and measured_on
-                          and not run.read_by(measured_on, ev.event_id, view.order))
+    stale = stale or off_run(run, stated, ev.event_id if ev is not None else "", view.order)
     # a script's record states one quantity, under the measurement's own name
     named = quantity if d is not None and d.property else ""
     valued = [(q, s) for q in stated.get("quantities", [])
@@ -1272,7 +1280,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     observation whose state is not the one its stage samples; and, for a claim called
     supported or refuted, one resting on no deliverable, comparison or observation, on a
     deliverable not measured (under an approved mandate, where one is) or measured as
-    another definition than the protocol states, on a quantity measured from fewer than
+    another definition than the protocol states or not over its stage's latest collected
+    run as it stands (``off_run``), on a quantity measured from fewer than
     ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
     finding no person accepted. A recorded measurement the protocol does not name is held
     to the same two rules as a deliverable, the second over the stage it states, or over
@@ -1297,6 +1306,7 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     drawn_by = [c.comparison or getattr(c.evidence, "comparison", "") for c in claims]
     evidence = comparison_evidence(ws, spec, view, digests, since) if any(drawn_by) else {}
     guided = resolved_design(spec) if spec.active_site is not None else None
+    current = {run.stage: run for run in StageRun.all(ws)}
     out: list[Precondition] = []
 
     def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str):
@@ -1386,9 +1396,12 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                 overstates(at, c, name, "unmeasured", "was not measured")
                 continue
             stated_by = measured_of(ev)
-            if d.property and stated_by.get("observable_digest", d.digest()) != d.digest():
+            if d.property and (stated_by.get("observable_digest", d.digest()) != d.digest()
+                               or off_run(current.get(d.over), stated_by, ev.event_id,
+                                          view.order)):
                 overstates(at, c, name, "stale_measurement", "was measured as another "
-                           "definition than the protocol states of it")
+                           "definition, or on another run of its stage, than the ones that "
+                           "stand")
             held(at, c, name, stated_by.get("quantities", []), d.over)
         if observed and observed["reason"] in ("unmeasured", "stale_measurement",
                                                "quantity_unbound"):
@@ -1577,10 +1590,12 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
 
 def unmeasured_deliverables(ws) -> list[Finding]:
     """A note for each deliverable of the protocol, under an approved mandate, that
-    no call has tried to measure though its stage has a collected run: a report written then
-    would state the study without it. A measurement tried and failed is on the record for
-    the report to state, and a deliverable over a stage never run is left to the report's
-    own account of what the study did not reach."""
+    no call has measured as it stands though its stage has a collected run: a report written
+    then would state the study without it. A property measured as another definition, or
+    not over the stage's latest collected run as it stands (``off_run``), is still owed. A
+    measurement tried and failed since that run's last collection is on the record for the
+    report to state, and a deliverable over a stage never run is left to the report's own
+    account of what the study did not reach."""
     from myrmidon.core.mandate import approvals
     from myrmidon.core.stage_run import StageRunError
 
@@ -1594,21 +1609,29 @@ def unmeasured_deliverables(ws) -> list[Finding]:
     out = []
     for name, d in spec.observables.items():
         try:
-            ran = bool(d.over) and StageRun.of(ws, d.over).status == "collected"
+            run = StageRun.of(ws, d.over) if d.over else None
         except StageRunError:
-            ran = False
-        tried = any(not ev.ok and ev.kind == "call" and (
-            ev.params.get("deliverable") == name and ev.mandate in digests if d.property
-            else ev.tool == d.tool and since is not None and ev.timestamp >= since)
-            for ev in view.events)
-        if ran and not tried and deliverable_measurement(
-                name, d, view.events, digests, since) is None:
-            out.append(Finding(
-                id="DELIVERABLE_UNMEASURED",
-                message=f"deliverable {name!r} is over stage {d.over}, which ran, and nothing "
-                "measured it under the approved mandate",
-                suggestion=f"measure deliverable {name!r} with "
-                f"observable_measure(deliverable={name!r}) before writing the report"))
+            run = None
+        if run is None or run.status != "collected":
+            continue
+        ev = deliverable_measurement(name, d, view.events, digests, since)
+        stated = measured_of(ev) if ev is not None else {}
+        if ev is not None and not (d.property and (
+                stated.get("observable_digest", d.digest()) != d.digest()
+                or off_run(run, stated, ev.event_id, view.order))):
+            continue
+        collected = view.order.get(run.segments[-1].collection, -1)
+        if any(not e.ok and e.kind == "call" and view.order[e.event_id] > collected and (
+                e.params.get("deliverable") == name and e.mandate in digests if d.property
+                else e.tool == d.tool and since is not None and e.timestamp >= since)
+               for e in view.events):
+            continue
+        out.append(Finding(
+            id="DELIVERABLE_UNMEASURED",
+            message=f"deliverable {name!r} is over stage {d.over}, which ran, and nothing "
+            "measured its run as it stands under the approved mandate",
+            suggestion=f"measure deliverable {name!r} with "
+            f"observable_measure(deliverable={name!r}) before writing the report"))
     return out
 
 

@@ -205,7 +205,10 @@ def agent_assay(
     A lead session prepares the study and a fresh critic reviews the proposal; the run ends
     there for the researcher to approve the mandate. With --resume the lead carries on to a
     drafted report, which a fresh referee reviews. Printed as one JSON object: the status,
-    whether it awaits approval, each review's verdict, the lead's phases and the study.
+    whether it awaits approval, whether the study states a guided design, how its report
+    stands, each review's verdict (with the digest it read, whether it saw the figures, why
+    an answer was unread, whether it is superseded, and its tokens), the lead's phases and
+    the study.
 
     Exit code: 0 completed; 4 the researcher is needed (the approval, or what a review
     could not pass); 1 stopped short; 3 the model or its endpoint failed. 2 is a usage
@@ -230,8 +233,11 @@ def agent_assay(
     sessions = [*result.lead_episodes, *result.critic_verdicts]
     typer.echo(json.dumps({
         "status": result.status, "awaits_approval": result.awaits_approval,
-        "verdicts": [v.model_dump(include={"checkpoint", "decision", "issues"})
-                     for v in result.critic_verdicts],
+        "guided": result.guided, "report_status": result.report_status,
+        "verdicts": [v.model_dump(mode="json", include={
+            "checkpoint", "decision", "issues", "digest", "visual_inspection", "unread",
+            "superseded", "prompt_tokens", "completion_tokens"})
+            for v in result.critic_verdicts],
         "lead_episodes": [e.model_dump(mode="json", include={
             "episode_id", "stop_reason", "prompt_tokens", "completion_tokens"})
             for e in result.lead_episodes],
