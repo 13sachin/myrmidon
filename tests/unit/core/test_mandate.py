@@ -214,3 +214,31 @@ def test_a_resumed_study_reads_its_protocol_against_the_one_approved(ws_ctx, app
             mandates.holding(ws) is not None,
             (resumed["baseline"], resumed["design_changed"], resumed["protocol_changed"],
              steps)) == (event, event, True, read)
+
+
+#: the atoms a protocol's references resolved to: a named selection, and two the stages
+#: state inline, which have no name to be read by
+_RESOLVED = ("site", "selection:" + "b" * 64, "atom:7")
+
+# (whether the mandate is rendered in detail; the resolved atoms it lists, the decisions it
+# lists): the researcher's rendering names the selections that have a name and the latest
+# decision of each subject; the detail keeps every pin and the decisions since replaced
+@pytest.mark.parametrize("detail,pins,listed", [(False, ["site"], 2),
+                                                (True, list(_RESOLVED), 3)])
+def test_the_researchers_mandate_shows_named_atoms_and_each_subjects_latest_decision(
+        detail, pins, listed):
+    from myrmidon.core.evidence import Basis, StudyDecision
+    from myrmidon.core.mandate import decision_lines, protocol_lines, superseded
+    from myrmidon.core.simulation import Pin, SimulationSpec
+
+    spec = SimulationSpec(system={"resolved": {
+        name: Pin(path=f"system/{n}.selection.json", sha256=str(n) * 64, atoms=n + 1)
+        for n, name in enumerate(_RESOLVED)}})
+    decided = [StudyDecision(category="modeling", subject=subject, choice=choice, by="model",
+                             basis=Basis(says="its contacts"))
+               for subject, choice in (("A:HIS12", "HID"), ("A:GLU30", "charged"),
+                                       ("A:HIS12", "HIE"))]
+    shown = [line.strip() for line in protocol_lines(spec, detail=detail)]
+    assert ([name for name in _RESOLVED if any(line.startswith(f"{name}:") for line in shown)],
+            superseded(decided), len(decision_lines(decided, detail=detail))) == (
+        pins, [True, False, False], listed)

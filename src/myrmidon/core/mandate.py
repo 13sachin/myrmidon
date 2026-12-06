@@ -547,14 +547,30 @@ def cost_words(mandate: Mandate, comp=None, spent=None) -> str:
 _READ_FIRST = re.compile(r"charge|proton|force[ _-]?field", re.IGNORECASE)
 
 
-def decision_lines(decided: list, indent: str = "  ") -> list[str]:
-    """The study's recorded decisions (each a ``StudyDecision``) a line each, those whose
-    subject or choice names a charge, a protonation or a force field first."""
-    ordered = sorted(decided, key=lambda d: not _READ_FIRST.search(f"{d.subject} {d.choice}"))
+def superseded(decided: list) -> list[bool]:
+    """Whether each of the study's decisions, oldest first, is followed by a later one of
+    the same category and subject: the latest of each stands, the others are its history."""
+    latest = {(d.category, d.subject): at for at, d in enumerate(decided)}
+    return [latest[d.category, d.subject] != at for at, d in enumerate(decided)]
+
+
+def decision_lines(decided: list, indent: str = "  ", detail: bool = False) -> list[str]:
+    """The study's recorded decisions (each a ``StudyDecision``, oldest first) a line each,
+    those whose subject or choice names a charge, a protonation or a force field first:
+    the latest decision of each category and subject; with ``detail`` every one, an earlier
+    one marked as superseded."""
+    kept = [(d, old) for d, old in zip(decided, superseded(decided), strict=True)
+            if detail or not old]
+    ordered = sorted(kept, key=lambda k: not _READ_FIRST.search(f"{k[0].subject} {k[0].choice}"))
     return [f"{indent}{d.category}, {d.subject}: {d.choice} ("
             + (f'you: "{d.said}"' if d.by == "researcher" else d.by) + ")"
             + (f" — {d.basis.says}" if d.by != "researcher" and d.basis.says else "")
-            for d in ordered]
+            + (" [superseded]" if old else "")
+            for d, old in ordered]
+
+
+#: how ``core/manifest.py::selection_key`` keys the atoms of a reference that has no name
+_UNNAMED = ("selection:", "atom:")
 
 
 def _keys(keys: dict[str, Any]) -> str:
@@ -565,7 +581,8 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                    pad: str = " " * 14) -> list[str]:
     """The protocol as the approval shows it: the system and its parts, how the energy is
     computed, the stages in physical words with their prices, the observables with what
-    their stages write for them (``comp``: what the compile said of them), and each
+    their stages write for them (``comp``: what the compile said of them; the atoms a
+    reference with no name resolved to only with ``detail``), and each
     comparison the protocol states: its observable, arms and contrast, its hypothesis and
     the explanation that competes with it, its matched starts with how independent each is
     and the stage each arm runs on, and the follow-ups it allows; then the guided design,
@@ -580,6 +597,8 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
         lines.append(f"{pad}{name}: {sub.kind}, " + (", ".join(sub.names()) or "unnamed")
                      + (f", charge {sub.charge:g}" if sub.charge is not None else ""))
     for name, pin in spec.system.resolved.items():
+        if not detail and name.startswith(_UNNAMED):
+            continue  # atoms a stage or an observable states inline: no name to read them by
         defined = spec.system.selections.get(name)
         lines.append(f"{pad}{name}: {pin.atoms} atoms"
                      + (f", charge {pin.charge:g}" if pin.charge is not None else "")
@@ -657,8 +676,9 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     — the ceiling against the protocol's estimate and what the study's jobs used and hold in
     flight (``spent``), the pinned system, the locks in the researcher's words —; the PROTOCOL
     as it stands now, compiled and priced (``comp``); the DECISIONS the study's ledger records
-    (``decided``, each a ``StudyDecision``); and the revision and short digest the approval
-    binds to. ``detail`` adds what the model and an auditor read: each pin's bytes, what each
+    (``decided``, each a ``StudyDecision``: the latest of each category and subject); and
+    the revision and short digest the approval binds to. ``detail`` adds what the model and
+    an auditor read: the decisions since superseded, each pin's bytes, what each
     lock holds, the recovery terms, the system's files, what the engines are told per stage,
     each stage's price basis, the call that measures each observable and the full digest."""
     pad = " " * 14
@@ -687,7 +707,7 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     lines += (protocol_lines(spec, comp, detail, pad) if spec is not None
               else ["PROTOCOL      (none written: protocol_write states the stages)"])
     lines += ["", "DECISIONS     " + ("recorded in the study" if decided else "(none recorded)")]
-    lines += decision_lines(decided or [], pad + "  ")
+    lines += decision_lines(decided or [], pad + "  ", detail)
     if mandate.status == "needs_input":
         lines += ["", "QUESTIONS     " + (mandate.questions[0] if mandate.questions else "")]
         lines += [pad + q for q in mandate.questions[1:]]
@@ -732,7 +752,9 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "used_core_h": used,
         "in_flight_core_h": in_flight,
         "cost": cost_words(mandate, comp, spent),
-        "choices": decision_lines([d for d in decided if d.by != "researcher"], ""),
+        "choices": decision_lines([d for d, old in zip(decided, superseded(decided),
+                                                       strict=True)
+                                   if d.by != "researcher" and not old], ""),
         "approved": mandate.digest in approved_digests(ws),
         "blocked": blocked,
     }

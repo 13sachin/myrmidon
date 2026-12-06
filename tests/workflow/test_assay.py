@@ -149,3 +149,278 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
         "needs_researcher", True, "completed", ["study_report"],
         [("pre_spend", "approve"), ("post_analysis", "revise"), ("post_analysis", "approve")],
         ["inconclusive"])
+
+
+#: a zinc site: three residues that each hold a donor atom at the ion, the ion, and one water
+SITE_TOP = """\
+[ defaults ]
+1  2  yes  0.5  0.8333
+
+[ atomtypes ]
+CT  6   12.01  0.0  A  0.34  0.46
+OS  8   16.00  0.0  A  0.30  0.71
+NB  7   14.01  0.0  A  0.33  0.71
+ZN  30  65.40  0.0  A  0.20  0.05
+
+[ moleculetype ]
+Site  3
+[ atoms ]
+1  CT  1  ASP  CG   1   0.5  12.01
+2  OS  1  ASP  OD1  1  -0.5  16.00
+3  CT  2  HIS  CE1  2   0.3  12.01
+4  NB  2  HIS  NE2  2  -0.3  14.01
+5  CT  3  GLU  CD   3   0.5  12.01
+6  OS  3  GLU  OE1  3  -0.5  16.00
+
+[ moleculetype ]
+ZN  1
+[ atoms ]
+1  ZN  1  ZN  ZN  1  2.0  65.40
+
+[ moleculetype ]
+SOL  1
+[ atoms ]
+1  OS  1  SOL  OW  1  0.0  16.00
+
+[ system ]
+a zinc site
+[ molecules ]
+Site  1
+ZN    1
+SOL   1
+"""
+#: the site's atoms in order (Å): each residue's carbon behind its donor, the ion, the water
+SITE_ATOMS = [("ASP", 1, "CG", (13.3, 10.0, 10.0)), ("ASP", 1, "OD1", (12.0, 10.0, 10.0)),
+              ("HIS", 2, "CE1", (10.0, 13.4, 10.0)), ("HIS", 2, "NE2", (10.0, 12.1, 10.0)),
+              ("GLU", 3, "CD", (6.5, 10.0, 10.0)), ("GLU", 3, "OE1", (7.8, 10.0, 10.0)),
+              ("ZN", 4, "ZN", (10.0, 10.0, 10.0)), ("SOL", 5, "OW", (10.0, 10.0, 12.1))]
+SITE_GRO = ("a zinc site\n    8\n" + "".join(
+    f"{number:5d}{residue:<5s}{name:>5s}{n + 1:5d}" + "".join(f"{x / 10:8.3f}" for x in at)
+    + "\n" for n, (residue, number, name, at) in enumerate(SITE_ATOMS))
+    + "   2.00000   2.00000   2.00000\n")
+#: how far the water's oxygen sits from the ion in each of the six frames sampled (Å): it
+#: leaves the shell for the third and fourth; every other atom stays where it is
+WATER_AT = [2.1, 2.2, 4.0, 4.1, 2.2, 2.1]
+SHELL_CUTOFF = 2.6
+#: the ions' time step of the coupled run (a.u.) and how many of its steps apart frames are
+ION_STEP_AU, SAVED_EVERY = 10.0, 100
+QM_SITE = {"mm": "amber", "qm": {"method": "blyp_mt"}, "coupling": {"scheme": "mimic"}}
+DONORS = {"asp": "OD1", "his": "NE2", "glu": "OE1"}
+#: the lead's protocol of the one state: classical conditioning, then the coupled stage its
+#: evidence is sampled over; the shell's count and each donor's distance over the coupled
+#: stage, and the temperature the conditioning held
+ONE_STATE = {
+    "hamiltonian": QM_SITE,
+    "system_files": [{"path": FILES["structure"], "kind": "structure"},
+                     {"path": FILES["topology"], "kind": "topology"}],
+    "stages": [
+        {"name": "settle", "kind": "molecular_dynamics", "ensemble": "NVT",
+         "temperature_k": 300, "steps": 500},
+        {"name": "bound", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
+         "temperature_k": 300, "steps": 500, "starts_from": "settle",
+         "qm_region": {"components": ["ion"], "charge": 2}}],
+    "observables": {
+        "shell": {"property": "coordination_number", "target": "ion", "reference": "pocket",
+                  "cutoff_angstrom": SHELL_CUTOFF, "over": "bound"},
+        "donors": {"property": "pair_distance", "over": "bound", "pairs": {
+            **{donor: [{"of": "protein", "name": name}, {"of": "ion", "name": "ZN"}]
+               for donor, name in DONORS.items()},
+            "water": [{"of": "water", "name": "OW"}, {"of": "ion", "name": "ZN"}]}},
+        "settling_temperature": {"property": "temperature", "over": "settle"}},
+    "active_site": {"kind": "single_state", "state": "zinc_bound", "production": ["bound"],
+                    "primary": [{"stage": "bound", "deliverable": "shell"}]}}
+
+#: the lead's analysis of the one state: the measured deliverables it is handed, the shell
+#: count's standard trace, the water's distance as measured, and how much of the run each
+#: donor spends within the shell's cutoff, recorded as the script's own measurement
+SHELL_ANALYSIS = """\
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+import numpy as np
+
+import myrmidon_study
+
+study = myrmidon_study.open()
+held = study.deliverables()
+study.plot_deliverable("shell", filename="shell.png")
+study.plot_deliverable("donors", "water", filename="water.png")
+within = {{donor: float(np.mean(study.deliverable_series("donors", donor).values < {cutoff}))
+          for donor in sorted(held["donors"]["quantities"])}}
+trajectory = study.stage("bound")["trajectory"]
+study.record_measurement("donor_occupancy", within, stage="bound", sources=[trajectory])
+figure, axes = plt.subplots()
+axes.bar(list(within), list(within.values()))
+study.save_figure(figure, "occupancy.png", evidence={{
+    "measurements": ["donor_occupancy"], "run": study.run_id("bound"),
+    "sources": [trajectory]}})
+count = study.deliverable_series("shell")
+study.record(measured=sorted(name for name, entry in held.items() if entry["available"]),
+             count=count.values, unit=count.unit, within=within, held=held)
+"""
+
+
+@pytest.fixture
+def site_ctx(ws_ctx):
+    """A study holding the zinc site (``FILES``) with its manifest, and a script run as the
+    program it is, unconfined; no engine is called."""
+    from tests.conftest import planted_system
+
+    from myrmidon.core.manifest import (
+        Capability,
+        Component,
+        Correspondence,
+        Manifest,
+        ResidueLabel,
+        TemplateAtom,
+    )
+    from myrmidon.engines import process
+
+    def atoms(residue):
+        return [TemplateAtom(name=name, resname=held, resnr=number)
+                for held, number, name, _ in SITE_ATOMS if held == residue]
+
+    ws_ctx.config.sandbox.mode = "off"
+    assert planted_system(ws_ctx, Manifest(
+        n_atoms=8, closure_verified=True,
+        templates={"Site": atoms("ASP") + atoms("HIS") + atoms("GLU"), "ZN": atoms("ZN"),
+                   "SOL": atoms("SOL")},
+        components=[
+            Component(id="Site#1", molecule="Site", kind="protein", index=1, start=1,
+                      atoms_per_copy=6, charge=0.0, residues=[
+                          ResidueLabel(offset=2 * n, resname=name, number=n + 1)
+                          for n, name in enumerate(("ASP", "HIS", "GLU"))]),
+            Component(id="ZN#1", molecule="ZN", kind="ion", index=1, start=7,
+                      atoms_per_copy=1, charge=2.0,
+                      residues=[ResidueLabel(offset=0, resname="ZN", number=4)]),
+            Component(id="SOL#1", molecule="SOL", kind="water", index=1, start=8,
+                      atoms_per_copy=1, charge=0.0,
+                      residues=[ResidueLabel(offset=0, resname="SOL", number=5)])],
+        groups={"protein": ["Site#1"], "ion": ["ZN#1"], "water": ["SOL#1"],
+                "pocket": ["Site#1", "SOL#1"]},
+        correspondence={"structure": Correspondence(status="verified"),
+                        "deposit": Correspondence(status="absent")},
+        capabilities={"gromacs:forcefield": Capability(context={}, value="amber03")}),
+        SITE_TOP, SITE_GRO) == FILES
+    engines = ws_ctx.process
+    ws_ctx.process = lambda engine, argv, cwd, stdin, env, timeout: (
+        process.run(None, engine, argv, cwd, env=env, timeout=timeout) if engine == "script"
+        else engines(engine, argv, cwd, stdin, env, timeout))
+    return ws_ctx
+
+
+def sampled(ctx) -> None:
+    """The collected runs of the one state's stages as runs leave them. The conditioning
+    wrote the energies a simulated run states. The coupled stage was prepared on the site's
+    structure, its run input recording the topology it was compiled from, and wrote a
+    trajectory of the site with the water ``WATER_AT`` from the ion along z, its frames
+    ``SAVED_EVERY`` steps apart and timed by the log beside them."""
+    import MDAnalysis as mda
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines import synthetic
+    from myrmidon.engines.gromacs.run import write_sidecar
+
+    ws = ctx.workspace
+    planted_segments(ctx, "settle", [{"energy": ("settle/ener.edr", "energies of settle")}])
+    synthetic.mark(ws.root / "settle/ener.edr", time_ps=[0.0, 1.0, 2.0],
+                   terms={"Temperature": [296.0, 301.0, 300.0]})
+    where = ws.root / "bound"
+    where.mkdir()
+    (where / "run.tpr").write_bytes(b"run input of the coupled stage")
+    write_sidecar(where / "run.tpr", written_by="stage_prepare", preprocessed=FILES["topology"],
+                  layout="verified", manifest=read_protocol(ws).system.manifest.digest)
+    site = mda.Universe(str(ws.root / FILES["structure"]))
+    with mda.Writer(str(where / "traj.trr"), n_atoms=len(site.atoms)) as written:
+        for n, distance in enumerate(WATER_AT):
+            site.atoms[-1].position = (10.0, 10.0, 10.0 + distance)
+            site.trajectory.ts.data["step"] = n * SAVED_EVERY
+            written.write(site.atoms)
+    (where / "cpmd.out").write_text(f" TIME STEP FOR IONS: {ION_STEP_AU:12.6f}\n")
+    structure = ArtifactRef.from_path(ws.root / FILES["structure"], "structure", root=ws.root)
+    ws.ledger.append(ProvenanceEvent(tool="stage_prepare", params={"stage": "bound"},
+                                     inputs=[structure], knowledge_refs=["stage:bound"]))
+    submitted = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "bound"}, knowledge_refs=["stage:bound"],
+        inputs=[ArtifactRef.from_path(where / "run.tpr", "tpr", root=ws.root)]))
+    ws.ledger.append(ProvenanceEvent(
+        tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+        outputs=[ArtifactRef.from_path(where / "traj.trr", "trajectory", root=ws.root)]))
+
+
+def held_back(obs) -> list[tuple]:
+    """What holds a refused report: (the finding, its reason or the figure roles it lacks)."""
+    return [(f.id, f.details.get("reason", f.details.get("missing")))
+            for f in obs.findings if f.severity == "block"]
+
+
+def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):
+    """One state characterized, with no comparison and no classical production. The report
+    is held while its primary deliverable is unmeasured, then while no figure is saved, and
+    when its primary claim rests on the conditioning. One call measures every deliverable;
+    the script is handed each of those measurements, reads the shell's count and each
+    donor's distance frame by frame as hand-counted from ``WATER_AT``, and saves the three
+    figures. The report then states the count over the coupled interval sampled, for that
+    state alone."""
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.mimic.trajectory import ATOMIC_TIME_PS
+    from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+
+    ws = site_ctx.workspace
+    scope = "one coupled run of the zinc-bound state"
+    primary = {"claim": "the ion keeps its three protein donors and exchanges its water",
+               "status": "supported", "scope": scope,
+               "evidence": {"kind": "within_state", "state": "zinc_bound", "stage": "bound",
+                            "deliverable": "shell"}}
+    conditioning = {**primary, "evidence": {**primary["evidence"], "stage": "settle",
+                                            "deliverable": "settling_temperature"}}
+
+    def reported(claim):
+        return REGISTRY.call("study_report", site_ctx, {"claims": [claim]})
+
+    assert write_study_protocol(site_ctx, ProtocolStatement.model_validate(ONE_STATE)).ok
+    sampled(site_ctx)
+    unmeasured = reported(primary)
+    measured = REGISTRY.call("observable_measure", site_ctx, {"deliverables": ["*"]})
+    undrawn = reported(primary)
+    script = REGISTRY.call("script_run", site_ctx, {
+        "code": SHELL_ANALYSIS.format(cutoff=SHELL_CUTOFF), "walltime_min": 2})
+    conditioned = reported(conditioning)
+    written = reported(primary)
+
+    left = json.loads((ws.root / script.artifacts[0].path).read_text())
+    record = json.loads((ws.root / "report.json").read_text())
+    (result,) = record["claim_results"]
+    children = {m["deliverable"]: m for m in measured.measured}
+    in_shell = [distance < SHELL_CUTOFF for distance in WATER_AT]
+    assert (
+        [held_back(obs) for obs in (unmeasured, undrawn, conditioned)],
+        (measured.ok, written.ok, list(children)),
+        {name: entry["event"] for name, entry in left["held"].items()},
+        (left["measured"], left["count"], left["unit"], left["within"]),
+        (result["state"], result["stage"], result["deliverable"], result["event"],
+         result["run"], result["unit"], result["frames"], result["uncertainty"],
+         result["reason"], round(result["estimate"], 6),
+         round(result["window"]["end_ps"], 6)),
+        (record["design"]["kind"], [b["stage"] for b in record["design"]["bindings"]],
+         record.get("comparisons", []), record["claims"][0]["scope"]),
+        [(f["path"].rpartition("/")[2], f["role"], f["event"]) for f in record["figures"]],
+    ) == (
+        [[("CLAIM_OVERSTATES_EVIDENCE", "unmeasured"),
+          ("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])],
+         [("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])],
+         [("CLAIM_UNKNOWN_DELIVERABLE", "not_production"),
+          ("ASSAY_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]],
+        (True, True, ["shell", "donors", "settling_temperature"]),
+        {name: child["event"] for name, child in children.items()},
+        (["donors", "shell"], [3.0 + inside for inside in in_shell], "",
+         {**dict.fromkeys(DONORS, 1.0), "water": sum(in_shell) / len(in_shell)}),
+        ("zinc_bound", "bound", "shell", children["shell"]["event"], children["shell"]["run"],
+         "", len(WATER_AT), None, "", round(3.0 + sum(in_shell) / len(in_shell), 6),
+         round((len(WATER_AT) - 1) * SAVED_EVERY * ION_STEP_AU * ATOMIC_TIME_PS, 6)),
+        ("single_state", ["bound"], [], scope),
+        [(name, role, script.provenance_id) for name, role in (
+            ("shell.png", "primary"), ("water.png", "process"), ("occupancy.png", "motif"))])

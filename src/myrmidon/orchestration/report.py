@@ -5,7 +5,7 @@ from a transcript or a model — every line is a ledger event or a job record.""
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Literal
+from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -15,6 +15,7 @@ from myrmidon.core.observable import measurement_records
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, read_protocol
+from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
@@ -30,6 +31,7 @@ from myrmidon.orchestration.position import (
     measures,
     run_positions,
 )
+from myrmidon.orchestration.protocol import resolved_design
 from myrmidon.orchestration.study import summarize
 
 #: the backend of a run nothing ran (``--mock``)
@@ -194,13 +196,15 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     """(section -> the harness's lines, the parsed values, the record ``data_file`` states)
     for this study's mandate, read from the trace: the deliverables as their measurements
     read them, a row per stage with how far its latest completed run got and its engine's
-    headline facts, the system and method, what departed from the approved mandate, and the
+    headline facts, the system and method, what departed from the approved mandate and how
+    the protocol moved since the approval the study is held to (``approval_changes``), and the
     record; a measurement made under the mandate that stands for no deliverable follows the
     deliverables. Every run's log facts are values in the record, not lines."""
     from myrmidon.core import mandate as mandates
     from myrmidon.core.lineage import lineage, stage_segments
     from myrmidon.core.observation import ReportValue
     from myrmidon.execution.jobs import existing_jobstore, spent_under_mandates
+    from myrmidon.orchestration.protocol import compiled
 
     ws = ctx.workspace
     view = LedgerView.read(ws)
@@ -263,6 +267,10 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     deviations, raw = departures(mandate, spec, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
                                       for name in lin.stages_of(ev)})
+    moved = mandates.approval_deviations(ws)
+    priced = (compiled(ctx, spec, mandate.locks).estimate_core_h if moved["stage_lengths"]
+              else 0.0)
+    deviations += approval_changes(moved, priced > mandate.ceiling_core_h)
     deviations += other_envelopes(events, ctx.config.session)
     s["deviations"] = ([deviation_line(d) for d in deviations]
                        or ["none: every stage ran as approved"])
@@ -356,17 +364,22 @@ def figure_rows(calls) -> tuple[list[str], list[dict]]:
 def decision_rows(events) -> tuple[list[str], list[dict]]:
     """(the study's decisions as the report states them, each as report.json does): every
     decision the ledger records and each molecular form a call prepared, in order, with who
-    made it, in the researcher's own words where theirs, and the basis it rests on."""
+    made it, in the researcher's own words where theirs, and the basis it rests on; one a
+    later decision of the same category and subject replaced stays, marked ``superseded``."""
     from myrmidon.core.evidence import study_decisions
+    from myrmidon.core.mandate import superseded
 
     lines, rows = [], []
-    for event, d in study_decisions(events):
+    found = list(study_decisions(events))
+    for (event, d), old in zip(found, superseded([d for _, d in found]), strict=True):
         who = f'researcher: "{d.said}"' if d.by == "researcher" else d.by
         cites = ", ".join(f"{r.kind} {r.ref}" for r in d.basis.references)
         lines.append(f"- {d.category}, {d.subject}: {d.choice} ({who})"
                      + (f" — {d.basis.says}" if d.basis.says else " — no basis stated")
-                     + (f" [{cites}]" if cites else ""))
-        rows.append({"event": event, **d.model_dump(mode="json", exclude={"result_type"})})
+                     + (f" [{cites}]" if cites else "")
+                     + (" — superseded by a later decision" if old else ""))
+        rows.append({"event": event, **d.model_dump(mode="json", exclude={"result_type"}),
+                     **({"superseded": True} if old else {})})
     return lines, rows
 
 
@@ -610,6 +623,26 @@ def departures(mandate, spec, events, staged, signed, since, held, ran: set[str]
     return out, len(flagged)
 
 
+def approval_changes(moved: dict, over_ceiling: bool) -> list[dict]:
+    """How the protocol moved since the approval the study is held to (``moved``, of
+    ``core/mandate.py::approval_deviations``), each as a departure: an approval that kept
+    no protocol to compare with (``baseline_not_recorded``: what was approved is not
+    rebuilt from the file as it stands); a guided design other than the one approved
+    (``design_changed``); and each stage whose planned length differs from the approved
+    one (``stage_length``), its ``adjustment`` ``outside_locks`` where the stage breaks a
+    researcher's lock, ``ceiling_breach`` where the protocol as it stands is priced above
+    the ceiling (``over_ceiling``), else ``permitted``."""
+    if moved["baseline"] == "not_recorded":
+        return [{"kind": "baseline_not_recorded", "event": moved["approval"]}]
+    return [*([{"kind": "design_changed", "event": moved["approval"]}]
+              if moved["design_changed"] else []),
+            *({"kind": "stage_length", "stage": row["stage"], "approved": row["approved"],
+               "current": row["current"], "event": moved["approval"],
+               "adjustment": "outside_locks" if not row["within_locks"] else
+               "ceiling_breach" if over_ceiling else "permitted"}
+              for row in moved["stage_lengths"])]
+
+
 def other_envelopes(events, envelope) -> list[dict]:
     """Calls that ran in the session under another envelope than this machine's config
     states (``envelope``, its ``ref``): a limit raised for one call is said, never
@@ -625,6 +658,13 @@ def other_envelopes(events, envelope) -> list[dict]:
 def deviation_line(d: dict) -> str:
     """A departure as the report states it: in words, with no event id."""
     stage = f" for stage {d['stage']}" if d.get("stage") else ""
+
+    def length(planned: dict | None) -> str:
+        planned = planned or {}
+        return (f"{planned['duration_ps']:g} ps" if planned.get("duration_ps") is not None
+                else f"{planned['steps']} steps" if planned.get("steps") is not None
+                else "no stage of that name")
+
     return "- " + {
         "unapproved": lambda: f"mandate revision {d['revision']} on disk is not approved: "
                               "nothing has run under it",
@@ -638,6 +678,17 @@ def deviation_line(d: dict) -> str:
                            + ", and was not made good",
         "failed_call": lambda: f"{d['tool']}{stage} failed, and was not made good",
         "revision": lambda: f"revision approved by {d['approver']}",
+        "baseline_not_recorded": lambda: "the approval the study is held to kept no record "
+                                         "of the protocol approved: what moved since, the "
+                                         "design and the stage lengths, cannot be listed",
+        "design_changed": lambda: "the guided design is not the one approved",
+        "stage_length": lambda: f"stage {d['stage']}: {length(d['approved'])} approved, "
+                                f"{length(d['current'])} as the protocol stands — "
+                                + {"permitted": "an adjustment the locks and the ceiling "
+                                                "allow",
+                                   "outside_locks": "outside a lock of the researcher's",
+                                   "ceiling_breach": "the protocol as it stands is priced "
+                                                     "above the ceiling"}[d["adjustment"]],
         "envelope": lambda: f"{d['tool']} ran in the session under {d['envelope']} "
                             f"(cores x minutes), where this machine's config states "
                             f"{d['machine']}",
@@ -663,11 +714,22 @@ def parameter_source(spec, d) -> str:
     return stage.parameters_from if stage is not None else ""
 
 
+def sampled_window(stated: dict) -> dict | None:
+    """The time a measurement covers, as its record states it (``stated``): its first and
+    last sampled time and the duration between them, in ps; None where it states none."""
+    cover = (stated.get("context") or {}).get("coverage") or {}
+    start, end = cover.get("observed_start_ps"), cover.get("observed_end_ps")
+    if start is None or end is None:
+        return None
+    return {"start_ps": start, "end_ps": end, "sampled_ps": round(end - start, 9)}
+
+
 def deliverable_record(d, ev, parameters_from: str = "") -> dict:
     """A deliverable as report.json states it: its property, its stage and the parameter set
     that stage runs on, what measured it — the quantities, the digest of the Observable they
-    are of and the frames they are over — and the atoms each side named resolved to: the
-    selection file's SHA-256 under ``of``, the manifest they were resolved in."""
+    are of, the frames they are over and the time those frames sample (``window``) — and
+    the atoms each side named resolved to: the selection file's SHA-256 under ``of``, the
+    manifest they were resolved in."""
     stated = measured_of(ev) if ev is not None else {}
     selections = stated.get("selections", {})
     return {"property": d.property, "stage": d.over, "parameters_from": parameters_from,
@@ -679,6 +741,7 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
             # the definition measured and the frames it is over, where the event states them
             **({k: stated[k] for k in ("observable_digest", "frames")
                 if k in stated} if ev is not None else {}),
+            **({"window": window} if (window := sampled_window(stated)) else {}),
             **({"of": {name: s["sha256"] for name, s in selections.items()},
                 "manifest": next(iter(selections.values()))["manifest"]} if selections else {})}
 
@@ -686,9 +749,10 @@ def deliverable_record(d, ev, parameters_from: str = "") -> dict:
 def deliverable_rows(spec, events, digests, since) -> tuple[list[str], list, dict]:
     """(the Deliverables Table, its values, each deliverable as report.json states it): each
     deliverable's quantities with the statistics the measurement that read them stated, from
-    its ledger event; NOT measured where no event under an approved revision did. A
-    deliverable stated as a call of its own states no single number: its row says the call
-    was made. Nothing is recomputed here."""
+    its ledger event, and beside its stage the duration that measurement sampled; NOT
+    measured where no event under an approved revision did. A deliverable stated as a call
+    of its own states no single number: its row says the call was made. Nothing is
+    recomputed here."""
     from myrmidon.core.observation import ReportValue
 
     lines = ["| Deliverable | Stage | Result | Unit |", "|---|---|---|---|"]
@@ -698,7 +762,9 @@ def deliverable_rows(spec, events, digests, since) -> tuple[list[str], list, dic
         ev = deliverable_measurement(name, d, events, digests, since)
         source = parameter_source(spec, d)
         record[name] = deliverable_record(d, ev, source)
-        over = (d.over or "—") + (f", parameters from {source}" if source else "")
+        window = record[name].get("window")
+        over = ((d.over or "—") + (f", parameters from {source}" if source else "")
+                + (f", {window['sampled_ps']:g} ps sampled" if window else ""))
         rows = (quantity_rows(name, over, measured_of(ev), ev.event_id,
                               f"deliverable:{name}") if ev is not None else ([], []))
         if not rows[0]:
@@ -758,6 +824,41 @@ FEWEST_EFFECTIVE_SAMPLES = 10.0
 #: the fewest independent-conformer starts a claim on a comparison rests on to be
 #: called supported or refuted: one start cannot tell the arms' effect from its conformer's
 FEWEST_INDEPENDENT_STARTS = 2
+#: the largest fraction by which the durations two arms of a matched start sample may differ
+#: for their windows to count as matched: beyond it the two means rest on different
+#: stretches of the process, and their difference describes the runs, not an effect
+MATCHED_WINDOW_TOLERANCE = 0.05
+#: the figures the report of a guided design rests on, in the order shown: the primary
+#: state trace or occupancy (the primary contrast of a comparison), the process the
+#: question follows, and the motif's reporter
+FIGURE_ROLES = ("primary", "process", "motif")
+
+
+class ObservedState(BaseModel):
+    """Evidence of one state by itself: the deliverable (or recorded measurement) read over
+    one stage that samples the state, and the quantity read of it where it states several.
+    Its run, window, frames, unit, estimate and uncertainty are the measurement's."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["within_state"]
+    state: str = Field(min_length=1, description="the state observed, as the protocol's "
+                       "design or comparison arm labels it")
+    stage: str = Field(min_length=1, description="the production stage that samples it")
+    deliverable: str = Field(min_length=1, description="the protocol deliverable, or the "
+                             "recorded measurement, read over that stage")
+    quantity: str = Field(default="", description="the quantity read of it, where it "
+                          "states several")
+
+
+class DeclaredContrast(BaseModel):
+    """Evidence of a signed effect between two arms: the comparison the protocol declares,
+    read by the measurements its design binds at each matched start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["contrast"]
+    comparison: str = Field(min_length=1, description="the protocol comparison, by name")
 
 
 class ClaimVerdict(BaseModel):
@@ -781,6 +882,11 @@ class ClaimVerdict(BaseModel):
     comparison: str = Field(default="", exclude_if=lambda v: not v, description="the protocol "
                             "comparison this claim draws, by its name: the claim then "
                             "rests on that comparison's per-start measurements")
+    evidence: Annotated[ObservedState | DeclaredContrast, Field(discriminator="kind")] | None = (
+        Field(default=None, exclude_if=lambda v: v is None, description="the evidence this "
+              "claim is of, which the harness states the result of: within_state, one "
+              "state's measurement over one production stage, described over the interval "
+              "sampled; or contrast, the signed difference a declared comparison measures"))
     scope: str = Field(default="", exclude_if=lambda v: not v, description="what the claim holds "
                        "for: the starts, conformers and conditions sampled")
     competing_explanation: str = Field(default="", exclude_if=lambda v: not v, description="the "
@@ -894,48 +1000,104 @@ def _counted(ws) -> tuple[set[str], datetime | None]:
             else datetime.min.replace(tzinfo=UTC))
 
 
-def _arm_measurement(spec: SimulationSpec, events, counted, digests, since, observable: str,
-                     arm: str, start: str, stage: str) -> tuple[str, list[dict]] | None:
-    """(the event, its quantities) of the latest counted measurement of one arm of one
-    matched start, over ``stage``: of the protocol deliverable over that stage named
-    ``<observable>_<arm>_<start>`` or ``<observable>``; else of a recorded measurement
-    named ``<observable>_<arm>_<start>`` that states that stage or none, or named
-    ``<observable>`` over that stage. None when nothing measured it."""
-    named = f"{observable}_{arm}_{start}"
-    for name in (named, observable):
-        d = spec.observables.get(name)
-        if d is not None and d.over == stage and (ev := deliverable_measurement(
-                name, d, events, digests, since)) is not None:
-            return ev.event_id, measured_of(ev).get("quantities", [])
-    for ev in reversed(counted):
-        for m in measurement_records(measured_of(ev)):
-            over = m.get("stage") or ""
-            if ((m.get("property") == named and over in ("", stage))
-                    or (m.get("property") == observable and over == stage)):
-                return ev.event_id, m.get("quantities", [])
-    return None
+def bound_measurement(spec: SimulationSpec, events, counted, digests, since, name: str,
+                      stage: str, quantity: str = "", run: str = "") -> dict:
+    """One measurement an evidence reference binds, as the ledger records it: the latest
+    counted measurement of the protocol's deliverable ``name`` over ``stage``, else of a
+    recorded measurement of that name that states that stage. Its ``event`` and ``run``;
+    the one ``quantity`` read of it (the one it states, where none is named) with its
+    ``unit``, ``estimate`` (its ``mean``, else its ``value``), ``uncertainty`` (its
+    ``standard_error``; None where the measurement estimated none), ``effective_samples``,
+    the ``window`` it covers (``sampled_window``) and its ``frames``. ``reason`` says why it
+    gives no estimate: ``unmeasured``; ``stale_measurement`` for one of another definition
+    than the protocol states of that deliverable, or of another run of the stage than its
+    latest collected one (``run``); ``quantity_unbound`` where it states no one such
+    number. No other stage is read and nothing is recomputed."""
+    d = spec.observables.get(name)
+    ev, stated, stale = None, {}, False
+    if d is not None and d.property:
+        ev = (deliverable_measurement(name, d, events, digests, since) if d.over == stage
+              else None)
+        stated = measured_of(ev) if ev is not None else {}
+        stale = stated.get("observable_digest", d.digest()) != d.digest()
+    else:
+        ev, stated = next(((e, m) for e in reversed(counted)
+                           for m in measurement_records(measured_of(e))
+                           if m.get("property") == name and m.get("stage") == stage),
+                          (None, {}))
+    measured_on = (stated.get("context") or {}).get("run_id") or ""
+    stale = stale or bool(run and measured_on and measured_on != run)
+    # a script's record states one quantity, under the measurement's own name
+    named = quantity if d is not None and d.property else ""
+    valued = [(q, s) for q in stated.get("quantities", [])
+              if not named or q["name"] == named
+              for s in [q.get("statistics", {})]
+              if s.get("mean", s.get("value")) is not None]
+    q, s = valued[0] if len(valued) == 1 else ({}, {})
+    reason = ("unmeasured" if ev is None else "stale_measurement" if stale
+              else "quantity_unbound" if not q else "")
+    read = "mean" if "mean" in s else "value"
+    return {"deliverable": name, "stage": stage, "quantity": quantity or q.get("name", ""),
+            "event": ev.event_id if ev is not None else "", "run": measured_on,
+            "unit": (q.get("units") or {}).get(read, q.get("unit") or ""),
+            "estimate": None if reason else s.get(read),
+            "uncertainty": None if reason else s.get("standard_error"),
+            "effective_samples": s.get("effective_samples"),
+            "window": sampled_window(stated),
+            "frames": stated.get("frames", ((stated.get("context") or {}).get("coverage")
+                                            or {}).get("frames")),
+            "reason": reason}
+
+
+def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
+    """The (comparison, arm) pairs a stage's run samples: those whose matched starts run
+    an arm on it; else those of the nearest stage it continues from (``starts_from``) that
+    an arm runs on, so a stage continued from an arm's stage is read as that arm. Empty for
+    a stage no arm leads to."""
+    held: dict[str, set[tuple[str, str]]] = {}
+    for cid, comp in spec.comparisons.items():
+        for start in comp.matched_starts:
+            for arm, on in start.stages.items():
+                held.setdefault(on, set()).add((cid, arm))
+    at, seen = spec.stage(stage), set()
+    while at is not None and at.name not in seen:
+        if at.name in held:
+            return held[at.name]
+        seen.add(at.name)
+        at = spec.starts_from(at)
+    return set()
 
 
 def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
                         since) -> dict[str, dict]:
-    """Each of the protocol's comparisons as the ledger bears it out, by name: the contrast
-    between its two arms at every matched start (``myrmidon_study.metrics.paired_contrasts``:
-    the starts attempted, completed and incomplete, each completed start's two recorded
-    values, how many are independent conformers, whether the contrasts agree in sign, and
-    in ``interval_reason`` what the independent starts fall short of), with the comparison's
-    observable, competing explanation and smallest effect that matters. No number is stated
-    that no measurement recorded: a start's contrast, their mean or an interval is a
-    measurement a script records.
-    ``arms`` states what each number rests on: per start and arm, its stage, how
-    that stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of
-    a run not yet collected), the measuring event, its value (the one quantity's ``mean``,
-    else ``value``) in the unit that measurement states, and effective samples; ``unit`` is
-    the one unit every valued arm states, "" where they state several. An arm whose
-    stage no run was submitted of or whose latest run failed, or that nothing measured as
-    one such number, has no value, so its start is incomplete; the stages whose latest run
-    failed are ``failed_runs``. A start whose two contrasted arms state different units has no
-    contrast and is incomplete too (``mixed_unit_starts``): unlike quantities are not
-    differenced. Nothing is recomputed from a run's files."""
+    """Each of the protocol's comparisons as the ledger bears it out, by name. Its arms
+    are read by the design that binds them (``orchestration/protocol.py::resolved_design``):
+    the guided design's explicit bindings, else, for a comparison stated without one, the
+    measurement named for each arm over the stage that arm runs on; what keeps a binding
+    from resolving is ``unresolved``, and no other stage is read in its place.
+
+    ``arms`` states what each number rests on: per start and arm, its stage, how that
+    stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of a run
+    not yet collected), the measurement bound (``bound_measurement``: its event, value,
+    unit, uncertainty, effective samples, window and frames) and the ``reason`` it gives no
+    value. An arm whose stage no run was submitted of or whose latest run failed, or that
+    nothing current measured as one number, has no value, so its start is incomplete; the
+    stages whose latest run failed are ``failed_runs``. ``unit`` is the one unit every
+    valued arm states, "" where they state several.
+
+    The contrast is taken between the two contrasted arms at every matched start whose
+    arms both have a value in one unit (``myrmidon_study.metrics.paired_contrasts``): each
+    completed start's two values and their signed difference (``per_start``), their mean
+    (``mean_contrast``), how many starts are independent conformers, whether the differences
+    agree in sign, the interval across independent starts and, in ``interval_reason``, what
+    the starts fall short of for one. A start whose arms state different units has no
+    difference and is incomplete (``mixed_unit_starts``); one whose arms sample durations
+    that differ by more than ``MATCHED_WINDOW_TOLERANCE`` keeps its difference as a
+    description and is named in ``unequal_window_starts``. ``measured_sign`` is the sign of
+    the mean beside the design's ``expected_sign``, and ``exceeds_meaningful_effect``
+    whether its size reaches the smallest effect that matters, None where none is stated.
+    ``statement`` says all of it in one sentence. Every difference is of two recorded
+    values; nothing is recomputed from a run's files."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon_study.metrics import paired_contrasts
 
@@ -943,75 +1105,201 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
     runs = {run.stage: standing.get(run.state, run.state)
             for run in run_positions(view, store.list() if store else [])}
+    current = {run.stage: run.run_id for run in StageRun.all(ws)}
     counted = recorded_measurements(view.events, digests, since)
+    named = [(m.get("property") or "", m["stage"]) for ev in counted
+             for m in measurement_records(measured_of(ev)) if m.get("stage")]
     out: dict[str, dict] = {}
     for cid, comp in spec.comparisons.items():
+        design = resolved_design(spec, cid, named)
+        bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
         rows, arms = [], []
         for start in comp.matched_starts:
             row = {"start": start.id, "independence": start.independence}
             for arm in comp.arms:
                 stage = start.stages[arm]
                 run = runs.get(stage, "not run")
-                found = _arm_measurement(spec, view.events, counted, digests, since,
-                                         comp.observable, arm, start.id, stage)
-                stated = [(v, s.get("effective_samples"), (q.get("units") or {}).get(
-                    "mean" if "mean" in s else "value", q.get("unit") or ""))
-                          for q in (found[1] if found else [])
-                          for s in [q.get("statistics", {})]
-                          if (v := s.get("mean", s.get("value"))) is not None]
-                value, samples, unit = (
-                    stated[0] if len(stated) == 1 and run not in ("failed", "not run")
-                    else (None, None, ""))
-                row[arm] = value
+                at = bound.get((start.id, arm))
+                cell = (bound_measurement(spec, view.events, counted, digests, since,
+                                          at["deliverable"], stage, at["quantity"],
+                                          current.get(stage, ""))
+                        if at is not None else {"reason": "unbound"})
+                ran = run not in ("failed", "not run")
+                row[arm] = cell.get("estimate") if ran else None
                 arms.append({"start": start.id, "arm": arm, "stage": stage, "run": run,
-                             "event": found[0] if found else "", "value": value,
-                             "unit": unit, "effective_samples": samples})
+                             "deliverable": cell.get("deliverable", ""),
+                             "event": cell.get("event", ""), "value": row[arm],
+                             "unit": cell.get("unit", "") if row[arm] is not None else "",
+                             "uncertainty": cell.get("uncertainty") if ran else None,
+                             "effective_samples": (cell.get("effective_samples")
+                                                   if row[arm] is not None else None),
+                             "window": cell.get("window"), "frames": cell.get("frames"),
+                             "reason": cell["reason"] or ("" if ran else "run_" + run.replace(
+                                 " ", "_"))})
             rows.append(row)
         units = {a["unit"] for a in arms if a["value"] is not None}
         pair = comp.contrast_arms()
-        stated_in = {(a["start"], a["arm"]): a["unit"] for a in arms}
-        mixed = [row["start"] for row in rows
-                 if None not in (row[pair[0]], row[pair[1]])
-                 and stated_in[row["start"], pair[0]] != stated_in[row["start"], pair[1]]]
+        cells = {(a["start"], a["arm"]): a for a in arms}
+        both = [row["start"] for row in rows if None not in (row[pair[0]], row[pair[1]])]
+        mixed = [s for s in both if cells[s, pair[0]]["unit"] != cells[s, pair[1]]["unit"]]
+        spans = {s: [w["sampled_ps"] for arm in pair if (w := cells[s, arm]["window"])]
+                 for s in both if s not in mixed}
+        unequal = [s for s, (*ps,) in spans.items() if len(ps) == 2 and max(ps) > 0
+                   and abs(ps[0] - ps[1]) > MATCHED_WINDOW_TOLERANCE * max(ps)]
         paired = paired_contrasts(
             [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
+        mean, effect = paired["mean_contrast"], design["meaningful_effect"]
         out[cid] = {
-            **{k: v for k, v in paired.items()
-               if k not in ("mean_contrast", "across_start_interval", "per_start")},
-            "per_start": [{k: v for k, v in p.items() if k != "contrast"}
-                          for p in paired["per_start"]], "arms": arms,
+            **paired, "arms": arms, "contrast_arms": list(pair),
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
-            "mixed_unit_starts": mixed,
+            "mixed_unit_starts": mixed, "unequal_window_starts": unequal,
+            "design": design["kind"], "guided": design["guided"],
+            "unresolved": design["unresolved"],
             "observable": comp.observable,
             "competing_explanation": comp.competing_explanation,
-            "meaningful_effect": comp.meaningful_effect}
+            "expected_sign": design["expected_sign"],
+            "measured_sign": (None if mean is None else "positive" if mean > 0
+                              else "negative" if mean < 0 else "zero"),
+            "meaningful_effect": effect,
+            "exceeds_meaningful_effect": (abs(mean) >= effect
+                                          if None not in (mean, effect) else None)}
+        out[cid]["statement"] = _contrast_words(out[cid])
+    return out
+
+
+def _contrast_words(drawn: dict) -> str:
+    """The sentence of a comparison's evidence (``comparison_evidence``): the signed
+    difference at each completed start, their mean over the independent starts and the
+    interval across them or why there is none, the sign beside the one expected and the
+    size beside the smallest effect that matters; the recorded arm values alone where no
+    difference is taken."""
+    unit = f" {drawn['unit']}" if drawn["unit"] else ""
+    first, second = drawn["contrast_arms"]
+    head = f"{first} minus {second} of {drawn['observable']}"
+    if not drawn["per_start"]:
+        return f"{head}: no difference is taken; recorded: " + "; ".join(
+            f"{a['start']} {a['arm']} "
+            + (f"{a['value']:.4g}" + (f" {a['unit']}" if a["unit"] else "")
+               if a["value"] is not None else f"no value ({a['reason']})")
+            for a in drawn["arms"] if a["arm"] in (first, second))
+    independent, interval = drawn["independent_starts"], drawn["across_start_interval"]
+    said = [f"{head}: " + ", ".join(f"{p['contrast']:+.4g}{unit} at {p['start']}"
+                                    for p in drawn["per_start"]),
+            f"mean {drawn['mean_contrast']:+.4g}{unit} over "
+            + (f"{independent} independent start(s)" if independent else
+               f"{drawn['completed_starts']} start(s), none an independent conformer"),
+            f"95 % interval {interval[0]:+.4g} to {interval[1]:+.4g}{unit}" if interval
+            else f"no interval across starts ({drawn['interval_reason']})"]
+    if drawn["completed_starts"] > 1:
+        said.append("same sign at every start" if drawn["consistent_direction"]
+                    else "the sign differs between starts")
+    if drawn["expected_sign"]:
+        said.append(f"expected {drawn['expected_sign']}, measured {drawn['measured_sign']}")
+    if drawn["meaningful_effect"] is not None:
+        said.append(f"smallest effect that matters {drawn['meaningful_effect']:g}{unit}, "
+                    + ("reached" if drawn["exceeds_meaningful_effect"] else "not reached"))
+    if drawn["unequal_window_starts"]:
+        said.append("the arms sample unequal windows at "
+                    + ", ".join(drawn["unequal_window_starts"])
+                    + ", where the difference describes the two runs and is no matched "
+                    "effect")
+    if drawn["incomplete_starts"]:
+        said.append("no difference at " + ", ".join(drawn["incomplete_starts"]))
+    return "; ".join(said)
+
+
+def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
+                         since, ref: ObservedState) -> dict:
+    """One state's observation as the ledger bears it out: the measurement ``ref`` binds
+    (``bound_measurement``) with its state, the findings its stage's provenance left
+    unaccepted (``open_findings``) and those its measuring call raised, and a ``statement``
+    of the estimate over the interval sampled. ``reason`` says why it states no result: the
+    measurement's own; ``state_unbound`` where the state is not the one the stage samples
+    (the guided design's state, or the arm of a comparison the stage's run belongs to,
+    ``arms_of``); ``not_production`` where a guided design's production does not include
+    the stage, so conditioning is no evidence of the state. With no design and no
+    comparison the state is the claim's own label."""
+    counted = recorded_measurements(view.events, digests, since)
+    current = {run.stage: run.run_id for run in StageRun.all(ws)}
+    cell = bound_measurement(spec, view.events, counted, digests, since, ref.deliverable,
+                             ref.stage, ref.quantity, current.get(ref.stage, ""))
+    design = spec.active_site
+    arms = {arm for _, arm in arms_of(spec, ref.stage)}
+    if design is not None and design.kind == "single_state":
+        unbound = ("state_unbound" if ref.state != design.state else
+                   "not_production" if ref.stage not in design.production else "")
+    else:
+        unbound = ("state_unbound" if arms and ref.state not in arms else
+                   "not_production" if design is not None and not arms else "")
+    measuring = view.by_id.get(cell["event"])
+    out = {"kind": "within_state", "state": ref.state, **cell,
+           **({"estimate": None, "uncertainty": None} if unbound else {}),
+           "reason": unbound or cell["reason"],
+           "findings": [
+               *({"id": f.id, "stage": stage, "source": "provenance"}
+                 for stage, f in open_findings(view, spec, ref.stage)),
+               *({"id": f.id, "stage": ref.stage, "source": "measurement"}
+                 for f in (measuring.findings if measuring is not None else [])
+                 if f.severity in ("warn", "block") or f.holds_claims)]}
+    unit = f" {out['unit']}" if out["unit"] else ""
+    window = out["window"]
+    of = (out["deliverable"] + (f" ({out['quantity']})" if out["quantity"]
+                                and out["quantity"] != out["deliverable"] else "")
+          + f" of state {ref.state} over stage {ref.stage}")
+    out["statement"] = (f"{of}: no result is stated ({out['reason']})" if out["reason"] else (
+        f"{of}: {out['estimate']:.4g}{unit}"
+        + (f" ± {out['uncertainty']:.4g}{unit} (standard error)"
+           if out["uncertainty"] is not None else ", its uncertainty not estimated")
+        + (f", over the {window['start_ps']:g} to {window['end_ps']:g} ps sampled"
+           if window else ", over a window its measurement does not state")
+        + (f" in {out['frames']} frames" if out["frames"] else "")
+        + (f" of run {out['run']}" if out["run"] else "")
+        + "; it describes that interval of that state alone"
+        + ("; unaccepted: " + ", ".join(f"{f['stage']}:{f['id']}" for f in out["findings"])
+           if out["findings"] else "")))
     return out
 
 
 def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """Each claim held to the evidence the study records for it: a deliverable it cites
-    that neither the protocol names nor the ledger records as a measurement, or a
-    comparison the protocol does not state; and, for a claim called supported or refuted,
-    one resting on no deliverable and no comparison, on a deliverable not measured (under
-    an approved mandate, where one is), on a quantity measured from fewer than
+    that neither the protocol names nor the ledger records as a measurement, a comparison
+    the protocol does not state or that its two references name differently, or an
+    observation whose state is not the one its stage samples; and, for a claim called
+    supported or refuted, one resting on no deliverable, comparison or observation, on a
+    deliverable not measured (under an approved mandate, where one is) or measured as
+    another definition than the protocol states, on a quantity measured from fewer than
     ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
     finding no person accepted. A recorded measurement the protocol does not name is held
     to the same two rules as a deliverable, the second over the stage it states, or over
     every stage of the protocol where it states none; so is each arm's measurement of a
-    comparison the claim draws.
+    comparison the claim draws, and the measurement an observation binds
+    (``observation_evidence``).
+
+    A claim that draws no comparison and rests on measurements of two arms of one
+    (``arms_of``, each cited name, ``stage:name`` and event id read as the stage it was
+    measured over) compares them unbound, and is not called supported or refuted.
 
     A claim on a comparison is called supported or refuted only as far as its matched
-    starts carry it (``comparison_evidence``): never while a start it attempted is
-    incomplete or none is complete, not on fewer than ``FEWEST_INDEPENDENT_STARTS``
+    starts carry it (``comparison_evidence``): never while its design leaves a binding
+    unresolved, a start it attempted is incomplete or none is complete, or the arms of a
+    start sample unequal windows, not on fewer than ``FEWEST_INDEPENDENT_STARTS``
     independent-conformer starts, and not where the completed starts disagree in sign,
-    whatever kind the claim calls itself."""
+    whatever kind the claim calls itself. Under a guided design a primary claim so called
+    draws the design's own comparison, and one state's design resolves."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
-    evidence = (comparison_evidence(ws, spec, view, digests, since)
-                if any(c.comparison for c in claims) else {})
+    drawn_by = [c.comparison or getattr(c.evidence, "comparison", "") for c in claims]
+    evidence = comparison_evidence(ws, spec, view, digests, since) if any(drawn_by) else {}
+    guided = resolved_design(spec) if spec.active_site is not None else None
     out: list[Precondition] = []
+
+    def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str):
+        out.append(Precondition(
+            id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
+            message=f"claim {at + 1} ({c.claim!r}) {why}", suggestion=suggestion,
+            details={"claim": at, "deliverable": name, "reason": reason}))
 
     def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
                    stage: str = "", comparison: str = ""):
@@ -1047,54 +1335,105 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                            f"{st}:{f.id}" if st != over else f.id for st, f in left)
                        + " unaccepted", stage=left[0][0])
 
-    for at, c in enumerate(claims):
+    for at, (c, cid) in enumerate(zip(claims, drawn_by, strict=True)):
         recorded = {name: _ledger_measurement(name, view.events, digests, since)
                     for name in c.deliverables if name not in spec.observables}
-        out += [Precondition(
-            id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
-            message=f"claim {at + 1} ({c.claim!r}) cites {name!r}, which the protocol does "
-            "not name as a deliverable and the ledger does not record as a measurement",
-            suggestion="cite deliverables by their protocol names: "
-            + (", ".join(spec.observables) or "the protocol names none")
-            + "; a recorded measurement by its name, stage:name or event id",
-            details={"claim": at, "deliverable": name, "reason": "unknown"})
-            for name, cited in recorded.items() if not cited]
-        if c.comparison and c.comparison not in spec.comparisons:
-            out.append(Precondition(
-                id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
-                message=f"claim {at + 1} ({c.claim!r}) draws comparison {c.comparison!r}, "
-                "which the protocol does not state",
-                suggestion="name a comparison the protocol states: "
-                + (", ".join(spec.comparisons) or "it states none"),
-                details={"claim": at, "deliverable": c.comparison,
-                         "reason": "unknown_comparison"}))
+        for name, cited in recorded.items():
+            if not cited:
+                unknown(at, c, name, "unknown", f"cites {name!r}, which the protocol does "
+                        "not name as a deliverable and the ledger does not record as a "
+                        "measurement", "cite deliverables by their protocol names: "
+                        + (", ".join(spec.observables) or "the protocol names none")
+                        + "; a recorded measurement by its name, stage:name or event id")
+        stated = "name a comparison the protocol states: " + (
+            ", ".join(spec.comparisons) or "it states none")
+        if cid and cid not in spec.comparisons:
+            unknown(at, c, cid, "unknown_comparison", f"draws comparison {cid!r}, which "
+                    "the protocol does not state", stated)
+        if c.comparison and getattr(c.evidence, "comparison", c.comparison) != c.comparison:
+            unknown(at, c, c.comparison, "comparison_mismatch", f"names comparison "
+                    f"{c.comparison!r} and rests on the contrast of "
+                    f"{c.evidence.comparison!r}", stated)
+        observed = (observation_evidence(ws, spec, view, digests, since, c.evidence)
+                    if getattr(c.evidence, "kind", "") == "within_state" else None)
+        if observed and observed["reason"] in ("state_unbound", "not_production"):
+            unknown(at, c, observed["deliverable"], observed["reason"],
+                    f"observes state {observed['state']!r} over stage {observed['stage']}, "
+                    + ("which samples another state" if observed["reason"] == "state_unbound"
+                       else "which is none of the design's production stages"),
+                    "bind the observation to the state and the production stage the "
+                    "protocol's design or comparison names for it")
         if c.status not in ("supported", "refuted"):
             continue
-        drawn = evidence.get(c.comparison)
-        if not c.deliverables and drawn is None:
+        drawn = evidence.get(cid)
+        if not c.deliverables and drawn is None and observed is None:
             overstates(at, c, "", "no_deliverable", "it rests on no deliverable")
+        stages = {observed["stage"]} if observed else set()
         for name in c.deliverables:
             if name in recorded:
                 for m in recorded[name]:
                     held(at, c, name, m.get("quantities", []), m.get("stage") or "")
+                stages |= {m.get("stage") or "" for m in recorded[name]}
                 continue
             d = spec.observables[name]
+            stages.add(d.over)
             ev = deliverable_measurement(name, d, view.events, digests, since)
             if ev is None:
                 overstates(at, c, name, "unmeasured", "was not measured")
                 continue
-            held(at, c, name, measured_of(ev).get("quantities", []), d.over)
+            stated_by = measured_of(ev)
+            if d.property and stated_by.get("observable_digest", d.digest()) != d.digest():
+                overstates(at, c, name, "stale_measurement", "was measured as another "
+                           "definition than the protocol states of it")
+            held(at, c, name, stated_by.get("quantities", []), d.over)
+        if observed and observed["reason"] in ("unmeasured", "stale_measurement",
+                                               "quantity_unbound"):
+            overstates(at, c, observed["deliverable"], observed["reason"], {
+                "unmeasured": "was not measured over stage " + observed["stage"],
+                "stale_measurement": "was measured as another definition, or on another "
+                "run of its stage, than the ones that stand",
+                "quantity_unbound": "states no one number as the quantity observed"}[
+                    observed["reason"]], stage=observed["stage"])
+        elif observed and not observed["reason"]:
+            held(at, c, observed["deliverable"], [
+                {"name": observed["quantity"], "statistics": {
+                    "effective_samples": observed["effective_samples"]}}], observed["stage"])
+        if guided is not None and c.kind == "primary" and guided["unresolved"] and (
+                observed is not None or (drawn is not None
+                                         and guided["comparison"] not in ("", cid))):
+            overstates(at, c, "", "unresolved_design", "the protocol's guided design does "
+                       "not resolve (" + ", ".join(dict.fromkeys(
+                           u["reason"] for u in guided["unresolved"])) + ")")
         if drawn is None:
+            arms: dict[str, set[str]] = {}
+            for stage in stages - {""}:
+                for of, arm in arms_of(spec, stage):
+                    arms.setdefault(of, set()).add(arm)
+            for of, cited in arms.items():
+                if len(cited) > 1:
+                    overstates(at, c, "", "unbound_cross_arm", "it rests on measurements "
+                               f"of arms {', '.join(sorted(cited))} of comparison {of!r} "
+                               "and draws no comparison between them", comparison=of)
             continue
-        cid, spec_of = c.comparison, spec.comparisons[c.comparison]
+        if guided is not None and c.kind == "primary" and guided["comparison"] not in (
+                "", cid):
+            overstates(at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
+                       f"and the guided design measures {guided['comparison']!r}",
+                       comparison=cid)
+        spec_of = spec.comparisons[cid]
         for arm in drawn["arms"]:
             if arm["value"] is not None and arm["arm"] in spec_of.contrast_arms():
-                held(at, c, f"{drawn['observable']}_{arm['arm']}_{arm['start']}",
+                held(at, c, arm["deliverable"],
                      [{"name": drawn["observable"],
                        "statistics": {"effective_samples": arm["effective_samples"]}}],
                      arm["stage"])
         of = (f"comparison {cid!r} has {drawn['completed_starts']} of its "
               f"{drawn['attempted_starts']} matched start(s) complete")
+        if drawn["unresolved"]:
+            overstates(at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
+                       "measurement to each arm of each matched start ("
+                       + ", ".join(dict.fromkeys(u["reason"] for u in drawn["unresolved"]))
+                       + ")", comparison=cid)
         if drawn["incomplete_starts"] or not drawn["completed_starts"]:
             overstates(at, c, "", "incomplete_comparison", of + ": "
                        + ", ".join(drawn["incomplete_starts"]) + " lack an arm"
@@ -1103,6 +1442,10 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                        + ", and every start attempted counts", comparison=cid)
         if not drawn["completed_starts"]:
             continue
+        if drawn["unequal_window_starts"]:
+            overstates(at, c, "", "unequal_windows", of + ", and the arms of "
+                       + ", ".join(drawn["unequal_window_starts"]) + " sample windows of "
+                       "different lengths", comparison=cid)
         if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS:
             overstates(at, c, "", drawn["interval_reason"], of
                        + f", {drawn['independent_starts']} of them an independent conformer: "
@@ -1114,17 +1457,118 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     return out
 
 
+def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
+                      since) -> list[dict]:
+    """Every figure a successful call saved (``figure_rows``), as the artifact it is on
+    disk: its ``path`` in the study, media ``type``, the SHA-256 of its bytes as they stand
+    and the event that saved it; the recorded measurements it ``shows`` (each deliverable
+    its evidence verifiably plots, ``execution/scripts.py::figure_evidence``, over the
+    measurements that count under the study's approvals, and each other recorded
+    measurement its evidence names); and the ``reason`` it is no evidence: its file is gone
+    (``figure_missing``) or is not the bytes its call saved (``figure_changed``), or what
+    its evidence fails (that finding's reason). Under a guided design each figure that
+    stands and shows a measurement takes one of ``FIGURE_ROLES``, in the order saved: the
+    first that shows a measurement the design binds as primary is ``primary``, and the
+    next two the process and the motif figure."""
+    import mimetypes
+
+    from myrmidon.execution.scripts import figure_evidence
+    from myrmidon.execution.study_context import measured_deliverables
+
+    counted = {ev.event_id for ev in recorded_measurements(view.events, digests, since)}
+    measured = {name: entry if entry.get("event", "") in counted or not entry["available"]
+                else {**entry, "available": False,
+                      "reason": f"{name} is measured under no approved mandate"}
+                for name, entry in measured_deliverables(ws, spec).items()}
+    design = resolved_design(spec) if spec.active_site is not None else None
+    primary = {row["deliverable"] for row in design["bindings"]} if design else set()
+    open_roles = list(FIGURE_ROLES) if design else []
+    out = []
+    for figure in figure_rows(view.calls)[1]:
+        found = figure_evidence(ws.root, figure["path"], measured)
+        shows = sorted({*found.counted, *(
+            name for name in found.cited.get("measurements") or [] if name not in measured
+            and _ledger_measurement(name, view.events, digests, since))})
+        reason = ("figure_missing" if not found.sha256 else
+                  "figure_changed" if found.sha256 != figure["sha256"] else
+                  found.findings[0].details["reason"] if found.findings else "")
+        role = ""
+        if shows and not reason:
+            role = ("primary" if "primary" in open_roles and primary & set(shows) else
+                    next((r for r in open_roles if r != "primary"), ""))
+        if role:
+            open_roles.remove(role)
+        out.append({"path": figure["path"], "type": mimetypes.guess_type(figure["path"])[0]
+                    or "", "sha256": found.sha256, "event": figure["event"],
+                    "plot": found.plot, "shows": shows, "role": role, "reason": reason})
+    return out
+
+
+def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
+    """What a study with a guided design (``SimulationSpec.active_site``) owes before its
+    report stands; nothing for a protocol that states none, whatever comparisons it holds.
+    A primary claim whose typed evidence is the design's own: an observation of the
+    design's state by a measurement it binds as primary, or the contrast of the comparison
+    it references (``ASSAY_PRIMARY_CLAIM_MISSING``). And a figure of each of
+    ``FIGURE_ROLES`` (``figure_references``), the first of them the primary state trace or
+    occupancy of one state, or the primary contrast (``ASSAY_FIGURES_MISSING``, naming the
+    roles ``missing`` and each figure refused with its reason)."""
+    spec = read_protocol(ws)
+    if spec is None or spec.active_site is None:
+        return []
+    design = resolved_design(spec)
+    bound = {(row["stage"], row["deliverable"]) for row in design["bindings"]}
+    primary = [c for c in claims if c.kind == "primary"]
+    of_design = [c for c in primary if c.evidence is not None and (
+        c.evidence.comparison == design["comparison"] if c.evidence.kind == "contrast"
+        else design["kind"] == "single_state" and c.evidence.state == design["state"]
+        and (c.evidence.stage, c.evidence.deliverable) in bound)]
+    out = []
+    if not of_design:
+        out.append(Precondition(
+            id="ASSAY_PRIMARY_CLAIM_MISSING", needs=["claims"],
+            message="the protocol's design is " + design["kind"].replace("_", " ")
+            + ", and no primary claim rests on it"
+            + (": none of the primary claims' evidence is the design's" if primary else ""),
+            suggestion="state the primary claim with evidence of kind "
+            + ("within_state, on the design's state and one of its primary deliverables"
+               if design["kind"] == "single_state" else
+               f"contrast, on comparison {design['comparison']}"),
+            details={"design": design["kind"],
+                     "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
+    view = LedgerView.read(ws)
+    figures = figure_references(ws, spec, view, *_counted(ws))
+    missing = [role for role in FIGURE_ROLES if role not in {f["role"] for f in figures}]
+    if missing:
+        out.append(Precondition(
+            id="ASSAY_FIGURES_MISSING", needs=["figures"],
+            message="the report of a guided design rests on a figure of each of "
+            + ", ".join(FIGURE_ROLES) + ", and none stands as " + ", ".join(missing)
+            + "".join(f"; {f['path']} is no evidence ({f['reason']})"
+                      for f in figures if f["reason"]),
+            suggestion="save each figure from a script with the study view, with evidence "
+            "naming the measurements it shows, their run, frames and sources: "
+            "plot_deliverable for a measured deliverable's trace, save_figure with "
+            "evidence for any other; the primary figure shows one of "
+            + ", ".join(sorted({name for _, name in bound})),
+            details={"missing": missing,
+                     "refused": [{"figure": f["path"], "reason": f["reason"]}
+                                 for f in figures if f["reason"]]}))
+    return out
+
+
 def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
     from pathlib import PurePosixPath
 
-    checked = ["inside_the_study", "claims_within_evidence"]
+    checked = ["inside_the_study", "claims_within_evidence", "guided_design_complete"]
     if PurePosixPath(params.output).name != params.output or not params.output.endswith(".md"):
         return [Precondition(
             id="REPORT_OUTPUT_NOT_IN_STUDY",
             message=f"{params.output!r}: the report is a .md file in the study's own directory",
             suggestion="give a file name such as report.md")], checked
     held = claim_findings(ctx.workspace, params.claims) if params.claims else []
-    return [*held, *unmeasured_deliverables(ctx.workspace)], checked
+    return [*held, *assay_requirements(ctx.workspace, params.claims),
+            *unmeasured_deliverables(ctx.workspace)], checked
 
 
 def unmeasured_deliverables(ws) -> list[Finding]:
@@ -1134,7 +1578,7 @@ def unmeasured_deliverables(ws) -> list[Finding]:
     the report to state, and a deliverable over a stage never run is left to the report's
     own account of what the study did not reach."""
     from myrmidon.core.mandate import approvals
-    from myrmidon.core.stage_run import StageRun, StageRunError
+    from myrmidon.core.stage_run import StageRunError
 
     signed = approvals(ws)
     spec = read_protocol(ws)
@@ -1166,41 +1610,38 @@ def unmeasured_deliverables(ws) -> list[Finding]:
 
 def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     """(the lines, their values) of one comparison as its evidence bears it out
-    (``drawn``, of ``comparison_evidence``): the contrast taken, whether the completed
-    starts agree in its sign and how many of them are independent conformers; each
-    completed start's two arm values; the starts attempted, completed and incomplete, and
-    the stages whose run failed. Every number is one a measurement recorded, in the unit
-    it states: a value's ``quantity`` is its start, its label its arm and its event the
-    one that measured it."""
+    (``drawn``, of ``comparison_evidence``): its sentence; each completed start's two arm
+    values, each with the window its measurement sampled; the starts attempted, completed
+    and incomplete, and the stages whose run failed. An arm's value is one a measurement
+    recorded, in the unit it states: its ``quantity`` is its start, its label its arm and
+    its event the one that measured it. A start's signed difference and their mean are
+    values of step ``contrast:<comparison>``, of no single event."""
     from myrmidon.core.observation import ReportValue
 
     unit = drawn["unit"]
-    measured = {(a["start"], a["arm"]): a["event"] for a in drawn["arms"]}
+    cells = {(a["start"], a["arm"]): a for a in drawn["arms"]}
     values: list = []
 
     def said(arm: str, value: float, start: str) -> str:
         values.append(ReportValue(step=f"comparison:{cid}", label=arm, value=value, unit=unit,
-                                  quantity=start, event=measured[start, arm], file=""))
-        return f"{value:.4g}"
+                                  quantity=start, event=cells[start, arm]["event"], file=""))
+        window = cells[start, arm]["window"]
+        return f"{value:.4g}" + (f" over {window['start_ps']:g} to {window['end_ps']:g} ps"
+                                 if window else "")
 
     starts = []
     for p in drawn["per_start"]:
         kind = p["independence"].replace("_", " ")
-        arms = [k for k in p if k not in ("start", "independence")]
         starts.append(f"{p['start']}" + (f" ({kind})" if kind != "independent conformer" else "")
-                      + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}" for arm in arms))
-    of = " ".join(x for x in (drawn["observable"], f"[{unit}]" if unit else "") if x)
-    head = f"- comparison `{cid}`: {of}, {drawn['contrast'].replace('_minus_', ' minus ')}"
-    if not drawn["completed_starts"]:
-        head += "; no start completed both arms"
-    else:
-        head += ("; same sign at every start" if drawn["consistent_direction"]
-                 else "; the sign differs between starts") + (
-            f" ({drawn['independent_starts']} independent of {drawn['completed_starts']} "
-            "completed start(s))")
-    if drawn.get("meaningful_effect") is not None:
-        head += f"; smallest effect that matters {_fmt(drawn['meaningful_effect'])}"
-    return [head, *(["- per start: " + "; ".join(starts)] if starts else []),
+                      + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}"
+                                        for arm in drawn["contrast_arms"]))
+        values.append(ReportValue(step=f"contrast:{cid}", label="contrast", unit=unit,
+                                  value=p["contrast"], quantity=p["start"], event="", file=""))
+    if drawn["mean_contrast"] is not None:
+        values.append(ReportValue(step=f"contrast:{cid}", label="mean_contrast", unit=unit,
+                                  value=drawn["mean_contrast"], event="", file=""))
+    return [f"- comparison `{cid}`: {drawn['statement']}",
+            *(["- per start: " + "; ".join(starts)] if starts else []),
             f"- starts: {drawn['attempted_starts']} attempted, {drawn['completed_starts']} "
             f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
             f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"
@@ -1209,22 +1650,47 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
                else "")], values
 
 
-def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict]
-                ) -> tuple[list[str], list]:
+def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> list[dict]:
+    """What the harness states of each claim's typed evidence, in the claims' order, for
+    the report and its record alike: an observation as its measurement bears it out
+    (``observation_evidence``), a contrast by its comparison's sentence (``evidence``, of
+    ``comparison_evidence``); a claim with neither states nothing. The words a model wrote
+    of the claim are no part of it."""
+    spec = read_protocol(ws) or SimulationSpec()
+    view = LedgerView.read(ws)
+    digests, since = _counted(ws)
+    out = []
+    for at, c in enumerate(claims):
+        cid = c.comparison or getattr(c.evidence, "comparison", "")
+        if getattr(c.evidence, "kind", "") == "within_state":
+            out.append({"claim": at, **observation_evidence(ws, spec, view, digests, since,
+                                                            c.evidence)})
+        elif cid in evidence:
+            out.append({"claim": at, "kind": "contrast", "comparison": cid,
+                        "statement": evidence[cid]["statement"]})
+    return out
+
+
+def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
+                results: list[dict] = ()) -> tuple[list[str], list]:
     """(the Answer lines, their values): each claim as a block of a few lines, the primary
     ones first — the claim and its status, what its comparison's evidence bears out
-    (``comparison_rows``, the values of a comparison stated once) or the deliverables it
-    rests on, then its scope, competing explanation, next test and caveats where given."""
+    (``comparison_rows``, the values of a comparison stated once) or its observation's
+    sentence (``results``, of ``claim_results``), the deliverables it rests on, then its
+    scope, competing explanation, next test and caveats where given."""
     lines, values, seen = [], [], set()
-    for c in sorted(claims, key=lambda c: c.kind != "primary"):
+    observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
+    for at, c in sorted(enumerate(claims), key=lambda found: found[1].kind != "primary"):
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
-        if c.comparison in evidence:
-            rows, stated = comparison_rows(c.comparison, evidence[c.comparison])
+        cid = c.comparison or getattr(c.evidence, "comparison", "")
+        if cid in evidence:
+            rows, stated = comparison_rows(cid, evidence[cid])
             lines += rows
-            values += stated if c.comparison not in seen else []
-            seen.add(c.comparison)
+            values += stated if cid not in seen else []
+            seen.add(cid)
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
+            ("observed", observed.get(at, "")),
             ("rests on", ", ".join(c.deliverables)), ("scope", c.scope),
             ("competing explanation", c.competing_explanation), ("next test", c.next_test),
             ("caveats", "; ".join(c.caveats))) if text]
@@ -1232,24 +1698,117 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict]
     return lines[:-1], values
 
 
+def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_analysis"]
+                    ) -> dict:
+    """What an independent review of the study at ``checkpoint`` is a review of, read and
+    never written:
+
+    - ``digest``: the SHA-256 of ``evidence``, which is the protocol file's hash, the
+      mandate's digest and the guided design as stated (before an approval too); and for
+      ``post_analysis`` also every run of a stage, every measuring event that counts, each
+      figure's bytes and the report files' bytes. A measurement made, a report written
+      again or a figure replaced gives another digest; a call that reads the study, or
+      records what a review said, gives the same.
+    - ``guided``, ``design``: whether the protocol states a guided design, and that design
+      as it resolves (``resolved_design``), None without one.
+    - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
+      their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file
+      is not the bytes that call wrote; ``stale`` where a run was collected, a measurement
+      made or a figure saved after it, or its design is not the protocol's; ``held``
+      where its claims are refused by the gate that report writing passes
+      (``study_report_gate``, the refusals' ids in ``findings``); else ``current``.
+    - ``figures``: each figure that stands as an artifact (``figure_references`` with no
+      ``reason``): its ``path`` in the study, ``type``, ``sha256``, ``role`` and what it
+      ``shows``."""
+    import hashlib
+    import json
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import file_hash
+    from myrmidon.core.workspace import PROTOCOL_FILE
+
+    ws = ctx.workspace
+    spec = read_protocol(ws) or SimulationSpec()
+    view = LedgerView.read(ws)
+    digests, since = _counted(ws)
+    mandate = read_mandate(ws)
+    design = resolved_design(spec) if spec.active_site is not None else None
+    figures = figure_references(ws, spec, view, digests, since)
+    measuring = recorded_measurements(view.events, digests, since)
+    written = next((ev for ev in reversed(view.calls)
+                    if ev.ok and ev.tool == write_study_report.step.name), None)
+    report = {"status": "absent", "path": "", "files": {}, "findings": []}
+    if written is not None:
+        wrote = {a.path: a.sha256 for a in written.outputs if a.role == "report"}
+        files = {path: sha256_file(ws.root / path) if (ws.root / path).is_file() else ""
+                 for path in wrote}
+        name = next((path for path in wrote if path.endswith(".md")), "")
+        report |= {"path": name, "files": files}
+        try:
+            record = json.loads((ws.root / name).with_suffix(".json").read_text())
+        except (OSError, ValueError):
+            record = {}
+        later = view.events[view.order[written.event_id] + 1:]
+        evidence_ids = ({ev.event_id for ev in measuring}
+                        | {ev.event_id for ev in view.collections.values()}
+                        | {f["event"] for f in figures})
+        if files != wrote or not name:
+            report["status"] = "changed"
+        elif (any(ev.event_id in evidence_ids for ev in later)
+              or record.get("design") != design):
+            report["status"] = "stale"
+        else:
+            refused = [f for f in study_report_gate(ctx, StudyReportRequest(
+                claims=record.get("claims", []), output=name))[0] if f.severity == "block"]
+            report |= {"status": "held" if refused else "current",
+                       "findings": [f.id for f in refused]}
+    evidence = {"checkpoint": checkpoint, "protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
+                "mandate_digest": mandate.digest if mandate is not None else "",
+                "design": spec.guided_design()}
+    if checkpoint == "post_analysis":
+        evidence |= {"runs": [run.run_id for run in StageRun.all(ws)],
+                     "measurements": [ev.event_id for ev in measuring],
+                     "figures": {f["path"]: f["sha256"] for f in figures},
+                     "report": report["files"]}
+    return {"checkpoint": checkpoint,
+            "digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
+            "guided": design is not None, "design": design, "report": report,
+            "figures": [{k: f[k] for k in ("path", "type", "sha256", "role", "shows")}
+                        for f in figures if not f["reason"]],
+            "evidence": evidence}
+
+
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))
 def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observation:
     """The study's report written from its trace, with its data as report.json beside it:
     every value the harness's, read from the ledger, the caller's prose per section after
-    it."""
+    it; what the harness states of each claim's evidence (``claim_results``) in the Answer
+    and the record alike; under a guided design, that design as it resolves and each
+    figure's role."""
     precheck(ctx, study_report_gate(ctx, params)[0])
     import json
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.mandate import read_mandate
-    mandate = read_mandate(ctx.workspace)
-    path = ctx.workspace.root / params.output
+    ws = ctx.workspace
+    mandate = read_mandate(ws)
+    path = ws.root / params.output
     sidecar = path.with_suffix(".json")
     sections, values, record = (mandate_report(ctx, mandate, sidecar.name)
                                 if mandate is not None else ledger_report(ctx, sidecar.name))
-    sections["answer"], answered = answer_rows(params.claims, record.get("claim_evidence", {}))
+    drawn = record.get("claim_evidence", {})
+    results = claim_results(ws, params.claims, drawn)
+    sections["answer"], answered = answer_rows(params.claims, drawn, results)
     values += answered
-    chemistry = harvest_chemical_state(ctx.workspace)
+    spec = read_protocol(ws)
+    if spec is not None and spec.active_site is not None:
+        roles = {f["path"]: f["role"] for f in figure_references(
+            ws, spec, LedgerView.read(ws), *_counted(ws))}
+        record["design"] = resolved_design(spec)
+        record["figures"] = [{**f, "role": roles.get(f["path"], "")}
+                             for f in record["figures"]]
+    chemistry = harvest_chemical_state(ws)
     if not chemistry.is_empty():
         sections["methods"] += chemistry.markdown_lines()
         record["chemical_state"] = chemistry.model_dump(exclude_defaults=True)
@@ -1257,18 +1816,18 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
     path.write_text(text)
     sidecar.write_text(json.dumps(
         {**record, "claims": [c.model_dump() for c in params.claims],
+         **({"claim_results": results} if results else {}),
          "values": [v.model_dump() for v in values]},
         indent=1, sort_keys=True, default=str) + "\n")
     own = list(narrative_sections(params.narrative)[1])
-    report, data = ctx.workspace.relpath(path), ctx.workspace.relpath(sidecar)
+    report, data = ws.relpath(path), ws.relpath(sidecar)
     return Observation(
         ok=True,
         summary=f"report written to {report}, its data to {data}: {len(values)} parsed "
         "value(s)" + (f"; your section(s) {', '.join(own)} follow the report's" if own else ""),
         path=report, data_path=data,
-        artifacts=[ArtifactRef.from_path(path, "report", ctx.workspace.root),
-                   ArtifactRef.from_path(sidecar, "report", ctx.workspace.root)],
+        artifacts=[ArtifactRef.from_path(path, "report", ws.root),
+                   ArtifactRef.from_path(sidecar, "report", ws.root)],
         values=values,
         quiet={"values"},  # every value is in the report written
     )
-

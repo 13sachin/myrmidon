@@ -143,7 +143,8 @@ def test_a_decision_is_recorded_on_the_ledger_only_as_stated(ws_ctx, stated, cod
 
 def test_a_study_without_a_mandate_reports_its_measurements_and_decisions(ws_ctx):
     """A trajectory analysed with no mandate: the report states each measurement as its
-    event does and each decision recorded."""
+    event does and each decision recorded, the one a later decision of its subject
+    replaced marked as superseded."""
     from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
 
@@ -152,12 +153,15 @@ def test_a_study_without_a_mandate_reports_its_measurements_and_decisions(ws_ctx
         quantities=[Quantity(name="rmsd", unit="Å", statistics={"mean": 1.5})])
     ws_ctx.workspace.ledger.append(ProvenanceEvent(
         tool="observable_measure", measured=measurement.measured(), result=measurement))
-    assert REGISTRY.call("decision_record", ws_ctx, DECISION).ok
+    for choice in ("HID", "HIE"):
+        assert REGISTRY.call("decision_record", ws_ctx, {**DECISION, "choice": choice}).ok
     obs = REGISTRY.call("study_report", ws_ctx, {})
     record = json.loads((ws_ctx.workspace.root / "report.json").read_text())
     assert (obs.ok, [(v.quantity, v.label, v.value) for v in obs.values],
-            [d["subject"] for d in record["decisions"]], record["mandate_digest"]) == (
-        True, [("rmsd", "mean", 1.5)], ["A:HIS57"], "")
+            [(d["subject"], d["choice"], d.get("superseded", False))
+             for d in record["decisions"]], record["mandate_digest"]) == (
+        True, [("rmsd", "mean", 1.5)],
+        [("A:HIS57", "HID", True), ("A:HIS57", "HIE", False)], "")
 
 
 # (the property, the quantity its measurement states: name, unit, statistics)
@@ -168,11 +172,12 @@ MEASURED = [
 ]
 
 
-def _measured_once(prop, quantity, frames=None, units=None):
+def _measured_once(prop, quantity, frames=None, units=None, sampled=None):
     """(the report's values, its record of each deliverable, the measuring event, the
     measurement): a deliverable measured under an approved mandate and once outside any,
-    and one never measured."""
-    from myrmidon.core.observable import Measurement, Observable, Quantity
+    and one never measured; the measurement over the ``sampled`` (first, last) times."""
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.observable import Measurement, MeasurementContext, Observable, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.orchestration.report import deliverable_rows
@@ -184,7 +189,8 @@ def _measured_once(prop, quantity, frames=None, units=None):
     measurement = Measurement.of(
         Observable(property=prop, over="production"), deliverable="it", file="07_analysis/x",
         quantities=[Quantity(name=name, unit=unit, statistics=statistics, units=units or {})],
-        frames=frames)
+        frames=frames, context=MeasurementContext(coverage=CoverageSpan(
+            observed_start_ps=sampled[0], observed_end_ps=sampled[1])) if sampled else None)
     event = ProvenanceEvent(tool="observable_measure", mandate="d" * 64,
                             measured=measurement.measured(), result=measurement)
     stale = event.model_copy(update={"mandate": "", "event_id": "ev-unbound"})
@@ -217,10 +223,12 @@ def test_a_deliverable_nothing_measured_reads_as_not_measured():
     assert not _measured_once(*MEASURED[0])[1]["never"]["measured"]
 
 
-def test_a_reported_deliverable_carries_its_observables_digest_and_frames():
-    _, record, _, measurement = _measured_once(*MEASURED[0], frames=101)
-    assert (record["it"]["observable_digest"], record["it"]["frames"]) == (
-        measurement.observable_digest, 101)
+def test_a_reported_deliverable_carries_its_observables_digest_frames_and_sampled_window():
+    _, record, _, measurement = _measured_once(*MEASURED[0], frames=101, sampled=(50.0, 250.0))
+    assert (record["it"]["observable_digest"], record["it"]["frames"],
+            record["it"]["window"]) == (
+        measurement.observable_digest, 101,
+        {"start_ps": 50.0, "end_ps": 250.0, "sampled_ps": 200.0})
 
 
 def test_a_report_of_simulated_runs_says_its_numbers_are_invented(ws_ctx, nvt_ran_once):
@@ -766,59 +774,96 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
 SEEDS = [_start(name, 0.6, 0.2, "velocity_seed") for name in "abc"]
 AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
 
+THREE = (3, 3, [], [], [])
+#: the signed summary of AGREEING: each start's prot minus deprot, and their mean
+SIGNED = ([0.4, 0.3, 0.6], 0.433333)
+UNBOUND = [("CLAIM_OVERSTATES_EVIDENCE", "unbound_cross_arm")]
+
 # (the matched starts with each arm's value, the effective samples each was measured from,
 # the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
 # evidence as report.json states it: starts attempted and completed, the incomplete ones,
-# the stages whose run failed, the starts whose arms state different units). A claim that
-# calls itself exploratory is held to the starts as any other
+# the stages whose run failed, the starts whose arms state different units; its signed
+# summary: each completed start's prot minus deprot and their mean, and whether the starts
+# give an interval). A claim that calls itself exploratory is held to the starts as any
+# other. A claim that draws no comparison (``comparison`` ""), called supported on
+# measurements of both arms, compares them unbound, whether it cites them by name, by
+# stage:name or by the event that recorded both (cited as its start's id); on one arm it
+# is an observation of that arm
 COMPARED = [
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], [])),
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [], (1, 1, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], []),
+     ([0.4], 0.4), False),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [], (1, 1, [], [], []),
+     ([0.4], 0.4), False),
     ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], []),
+     ([0.4], 0.4), False),
     ([_start("a", 0.6, 0.2, failed="deprot")], 42.0,
      {"status": "supported", "kind": "exploratory"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (1, 0, ["a"], ["deprot_a"], [])),
+     (1, 0, ["a"], ["deprot_a"], []), ([], None), False),
     (SEEDS, 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")], (3, 3, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")], THREE,
+     ([0.4, 0.4, 0.4], 0.4), False),
     ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")], (2, 2, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")], (2, 2, [], [], []),
+     ([0.4, -0.4], 0.0), False),
     ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")], 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (3, 2, ["c"], ["deprot_c"], [])),
+     (3, 2, ["c"], ["deprot_c"], []), ([0.4, 0.3], 0.35), False),
     ([*AGREEING, _start("d", 0.7, 10.0, deprot_unit="percent")], 42.0,
      {"status": "supported"}, [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (4, 3, ["d"], [], ["d"])),
+     (4, 3, ["d"], [], ["d"]), SIGNED, True),
     ([*AGREEING, _start("d", 0.7, 0.1, unrun="deprot")], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")], (4, 3, ["d"], [], [])),
-    (AGREEING, 42.0, {"status": "supported"}, [], (3, 3, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")], (4, 3, ["d"], [], []),
+     SIGNED, True),
+    (AGREEING, 42.0, {"status": "supported"}, [], THREE, SIGNED, True),
     (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, (3, 3, [], [], [])),
+     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, THREE, SIGNED, True),
     (AGREEING, 42.0, {"status": "inconclusive", "comparison": "pocket"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], (3, 3, [], [], [])),
+     [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], THREE, SIGNED, True),
+    (AGREEING, 42.0, {"status": "supported", "comparison": "",
+                      "deliverables": ["nac_prot_a", "nac_deprot_a"]}, UNBOUND, THREE,
+     SIGNED, True),
+    (AGREEING, 42.0, {"status": "supported", "comparison": "",
+                      "deliverables": ["prot_b:nac_prot_b", "nac_deprot_c"]}, UNBOUND, THREE,
+     SIGNED, True),
+    (AGREEING, 42.0, {"status": "supported", "comparison": "", "deliverables": ["a"]},
+     UNBOUND, THREE, SIGNED, True),
+    (AGREEING, 42.0, {"status": "supported", "comparison": "",
+                      "deliverables": ["nac_prot_a", "prot_b:nac_prot_b"]}, [], THREE, SIGNED,
+     True),
+    (AGREEING, 42.0, {"status": "inconclusive", "comparison": "",
+                      "deliverables": ["nac_prot_a", "nac_deprot_a"]}, [], THREE, SIGNED,
+     True),
 ]
 
 
-@pytest.mark.parametrize("starts,effective_samples,claim,refused,evidence", COMPARED)
+@pytest.mark.parametrize("starts,effective_samples,claim,refused,evidence,signed,interval",
+                         COMPARED)
 def test_a_claim_on_a_comparison_goes_as_far_as_its_matched_starts_carry_it(
-        ws_ctx, starts, effective_samples, claim, refused, evidence):
-    """The record states each start's recorded arm values, and no number computed of them."""
+        ws_ctx, starts, effective_samples, claim, refused, evidence, signed, interval):
+    """The record states each start's recorded arm values, their signed difference and the
+    mean of the differences, with an interval only where the independent starts give one."""
     from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
 
     ws = ws_ctx.workspace
-    _compared_study(ws, starts, effective_samples)
+    measured = _compared_study(ws, starts, effective_samples)
+    stated_claim = {"claim": "protonation favours the near-attack geometry",
+                    "comparison": "state", **claim}
     found, _ = study_report_gate(ws_ctx, StudyReportRequest(claims=[{
-        "claim": "protonation favours the near-attack geometry", "comparison": "state",
-        **claim}]))
+        **stated_claim, "deliverables": [measured.get(name, name) for name in
+                                         stated_claim.get("deliverables", [])]}]))
     assert REGISTRY.call("study_report", ws_ctx, {}).ok
     stated = json.loads((ws.root / "report.json").read_text())["claim_evidence"]["state"]
     assert ([(f.id, f.details["reason"]) for f in found],
             (stated["attempted_starts"], stated["completed_starts"],
              stated["incomplete_starts"], stated["failed_runs"],
-             stated["mixed_unit_starts"])) == (refused, evidence)
-    assert not {"mean_contrast", "across_start_interval"} & set(stated)
+             stated["mixed_unit_starts"]),
+            ([round(p["contrast"], 6) for p in stated["per_start"]],
+             round(stated["mean_contrast"], 6) if stated["per_start"] else None),
+            stated["across_start_interval"] is not None) == (
+        refused, evidence, signed, interval)
 
 
 # (the matched starts, each completed start's arm values as the Answer states them): a
@@ -875,3 +920,467 @@ def test_a_report_lists_each_figure_a_call_saved_with_the_evidence_kept_for_it(
             [(f["path"], f["event"], f["evidence"]) for f in record["figures"]]) == (
         mandated, [("scripts/a.png", saved, "scripts/a.png.myrmidon.json"),
                    ("scripts/b.png", saved, "")])
+
+
+#: the distance the thiol-state comparison reads each arm by, and its two starts
+REACH = {"property": "pair_distance", "pairs": {"reach": [1, 2]}}
+TWO = [{"id": "a", "values": {"thiolate": 2.1, "thiol": 2.6}},
+       {"id": "b", "values": {"thiolate": 2.0, "thiol": 2.7}}]
+THIRD = {"id": "c", "values": {"thiolate": 2.2, "thiol": 2.6}}
+CONTRAST = {"status": "supported", "evidence": {"kind": "contrast",
+                                                "comparison": "thiol_state"}}
+OVERSTATED = "CLAIM_OVERSTATES_EVIDENCE"
+
+
+def _designed_study(ws, starts, arms=("thiolate", "thiol"),
+                    kind: str | None = "chemical_state_comparison", matched_on="sample",
+                    classical: tuple[str, ...] = (), **design):
+    """A study with no mandate comparing two chemical states (``arms``, the first minus the
+    second) from each of ``starts``: per start and arm a conditioning stage ``settle_…`` and
+    the production stage ``sample_…`` continued from it, each coupled unless its arm is in
+    ``classical``; the distance ``reach_<arm>_<start>`` declared over the production stage,
+    run, collected and measured there as the start's ``values`` give it (an arm with none
+    stays unmeasured), in its ``units`` (Å) over its ``windows`` (0 to 2 ps). Comparison
+    ``thiol_state`` matches the arms on their ``matched_on`` stages. A guided design of
+    ``kind`` binds each arm's deliverable over its production stage (a start's ``bound``
+    names another stage for an arm), with ``design``'s expectation; ``kind`` None states
+    the comparison alone."""
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.observable import Measurement, MeasurementContext, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
+
+    cells = [(s, arm, f"{arm}_{s['id']}") for s in starts for arm in arms]
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [_stage(f"{step}_{of}", "NVT", **(
+            {} if arm in classical else {"regime": "qmmm", "qm_region": QM_REGION}), **(
+            {"starts_from": f"settle_{of}"} if step == "sample" else {}))
+            for _, arm, of in cells for step in ("settle", "sample")],
+        "observables": {f"reach_{of}": {**REACH, "over": f"sample_{of}"}
+                        for _, _, of in cells},
+        "comparisons": {"thiol_state": {
+            "hypothesis": "the thiolate sits nearer the carbon it attacks",
+            "competing_explanation": "the arms differ by the conformer each started from",
+            "observable": "reach", "arms": list(arms), "matched_starts": [
+                {"id": s["id"], "independence": s.get("independence", "independent_conformer"),
+                 "stages": {arm: f"{matched_on}_{arm}_{s['id']}" for arm in arms}}
+                for s in starts]}},
+        **({"active_site": {"kind": kind, "comparison": "thiol_state", **design, "bindings": {
+            s["id"]: {arm: {"stage": s.get("bound", {}).get(arm, f"sample_{arm}_{s['id']}"),
+                            "deliverable": f"reach_{arm}_{s['id']}"} for arm in arms}
+            for s in starts}}} if kind else {})}))
+    declared = read_protocol(ws).observables
+    for s, arm, of in cells:
+        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+                                                     knowledge_refs=[f"stage:sample_{of}"]))
+        ws.ledger.append(ProvenanceEvent(tool="job_collect",
+                                         knowledge_refs=[f"collects:{submitted}"]))
+        if s["values"].get(arm) is None:
+            continue
+        m = Measurement.of(
+            declared[f"reach_{of}"], deliverable=f"reach_{of}", frames=5,
+            quantities=[Quantity(name="reach", unit=s.get("units", {}).get(arm, "Å"),
+                                 statistics={"mean": s["values"][arm],
+                                             "effective_samples": 40.0})],
+            context=MeasurementContext(coverage=CoverageSpan(
+                observed_start_ps=0.0, observed_end_ps=s.get("windows", {}).get(arm, 2.0))))
+        ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
+                                         result=m))
+
+
+# (how the study differs from two coupled states measured from the starts given, the starts,
+# the claim, what refuses it: (id, reason); the comparison as its design bears it out: each
+# completed start's signed difference, their mean, its sign, whether it reaches the smallest
+# effect that matters, the starts whose arms sample unequal windows, and why the design does
+# not resolve). The difference follows the declared order and reverses with it; the sign and
+# size are stated beside the ones expected, never read from the claim's words. Missing data,
+# mixed units, a binding on another stage, one shared start and a comparison named two ways
+# give no supported effect. A corrected baseline design subtracts its two bound runs and
+# says their windows differ; one independent start alone is held by the starts' gate. One
+# arm's observation stands beside the comparison, under that arm's own label. A comparison
+# matched on the conditioning stages, with no design, binds nothing measured over the
+# production stages continued from them, and a claim on those two measurements compares the
+# arms unbound
+DESIGNED = [
+    ({"expected_sign": "negative", "meaningful_effect": 0.3}, TWO, CONTRAST, [],
+     ([-0.5, -0.7], -0.6, "negative", True, [], [])),
+    ({"arms": ("thiol", "thiolate"), "expected_sign": "negative"}, TWO, CONTRAST, [],
+     ([0.5, 0.7], 0.6, "positive", None, [], [])),
+    ({}, [*TWO, {**THIRD, "values": {"thiolate": 2.2}}], CONTRAST,
+     [(OVERSTATED, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+    ({}, [*TWO, {**THIRD, "units": {"thiol": "nm"}}], CONTRAST,
+     [(OVERSTATED, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+    ({}, [*TWO, {**THIRD, "bound": {"thiol": "settle_thiol_c"}}], CONTRAST,
+     [(OVERSTATED, "unresolved_design"), (OVERSTATED, "incomplete_comparison")],
+     ([-0.5, -0.7], -0.6, "negative", None, [], ["stage_mismatch"])),
+    ({}, [{**TWO[0], "independence": "shared_start"}], CONTRAST,
+     [(OVERSTATED, "shared_or_velocity_starts_only")],
+     ([-0.5], -0.5, "negative", None, [], [])),
+    ({}, TWO, {"status": "supported", "comparison": "thiol_state",
+               "evidence": {"kind": "contrast", "comparison": "pocket"}},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "comparison_mismatch")],
+     ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+    ({"kind": "classical_baseline_comparison", "arms": ("coupled", "classical"),
+      "classical": ("classical",)},
+     [{"id": "a", "independence": "shared_start",
+       "values": {"coupled": 3.41, "classical": 3.05},
+       "windows": {"coupled": 0.3, "classical": 800.0}}], CONTRAST,
+     [(OVERSTATED, "unequal_windows"), (OVERSTATED, "shared_or_velocity_starts_only")],
+     ([0.36], 0.36, "positive", None, ["a"], [])),
+    ({}, TWO[:1], CONTRAST, [(OVERSTATED, "single_paired_start")],
+     ([-0.5], -0.5, "negative", None, [], [])),
+    ({}, TWO, {"status": "supported", "evidence": {
+        "kind": "within_state", "state": "thiolate", "stage": "sample_thiolate_a",
+        "deliverable": "reach_thiolate_a"}}, [],
+     ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+    ({}, TWO, {"status": "supported", "evidence": {
+        "kind": "within_state", "state": "thiol", "stage": "sample_thiolate_a",
+        "deliverable": "reach_thiolate_a"}}, [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound")],
+     ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+    ({"kind": None, "matched_on": "settle"}, TWO[:1],
+     {"status": "supported", "comparison": "thiol_state"},
+     [(OVERSTATED, "unresolved_design"), (OVERSTATED, "incomplete_comparison")],
+     ([], None, None, None, [], ["binding_missing", "binding_missing"])),
+    ({"kind": None, "matched_on": "settle"}, TWO[:1],
+     {"status": "supported", "deliverables": ["reach_thiolate_a", "reach_thiol_a"]},
+     [(OVERSTATED, "unbound_cross_arm")],
+     ([], None, None, None, [], ["binding_missing", "binding_missing"])),
+]
+
+
+@pytest.mark.parametrize("study,starts,claim,refused,drawn", DESIGNED)
+def test_a_designed_contrast_is_the_signed_difference_of_the_measurements_it_binds(
+        ws_ctx, study, starts, claim, refused, drawn):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import (
+        ClaimVerdict,
+        _counted,
+        claim_findings,
+        comparison_evidence,
+    )
+
+    ws = ws_ctx.workspace
+    _designed_study(ws, starts, **study)
+    found = claim_findings(ws, [ClaimVerdict(claim="the thiolate is held nearer", **claim)])
+    stated = comparison_evidence(ws, read_protocol(ws), LedgerView.read(ws),
+                                 *_counted(ws))["thiol_state"]
+    assert ([(f.id, f.details["reason"]) for f in found],
+            ([round(p["contrast"], 6) for p in stated["per_start"]],
+             round(stated["mean_contrast"], 6) if stated["per_start"] else None,
+             stated["measured_sign"], stated["exceeds_meaningful_effect"],
+             stated["unequal_window_starts"],
+             [u["reason"] for u in stated["unresolved"]])) == (refused, drawn)
+
+
+#: one state's shell, counted as the protocol states it, and the frames a run of it sampled
+SHELL = {"property": "coordination_number", "target": "ion", "reference": "site",
+         "cutoff_angstrom": 2.6}
+SHELL_TIMES = [0.0, 1.0, 2.0, 3.0, 4.0]
+SHELL_COUNTS = [6.0, 6.0, 5.0, 5.0, 6.0]
+OBSERVED = {"kind": "within_state", "state": "resting", "stage": "sample",
+            "deliverable": "shell"}
+PRIMARY = {"claim": "six donors hold the ion", "status": "supported", "evidence": OBSERVED}
+
+
+def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", finding=None
+                        ) -> str:
+    """A study with no mandate whose guided design characterizes one state (``resting``)
+    over the coupled stage ``sample``, continued from the classical ``settle``: the shell
+    count ``shell`` its primary deliverable, the same count declared over ``settle``
+    (``settling``) and one never measured (``never``). Both stages ran and were collected;
+    ``shell`` is measured over ``sample``'s run (or the run ``on_run`` names) as
+    ``measured_as`` defines it, with ``statistics``, into the archive its extractor lays
+    out, and ``settling`` over ``settle``'s; a script recorded ``donor_gap`` over
+    ``sample``. ``finding`` is what an inspection of ``sample`` left (``_claimed_study``).
+    Returns ``sample``'s run."""
+    import numpy as np
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.observable import (
+        Measurement,
+        MeasurementContext,
+        Observable,
+        Quantity,
+        ScriptMeasurements,
+    )
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.core.validation import Finding
+
+    ws = ctx.workspace
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [_stage("settle", "NVT"),
+                   _stage("sample", "NVT", regime="qmmm", qm_region=QM_REGION,
+                          starts_from="settle")],
+        "observables": {"shell": {**SHELL, "over": "sample"},
+                        "settling": {**SHELL, "over": "settle"},
+                        "never": {**SHELL, "cutoff_angstrom": 3.0, "over": "sample"}},
+        "active_site": {"kind": "single_state", "state": "resting", "production": ["sample"],
+                        "primary": [{"stage": "sample", "deliverable": "shell"}]}}))
+    runs = {}
+    for stage in ("settle", "sample"):
+        planted_segments(ctx, stage, [{"trajectory": (f"{stage}/{stage}.trr", stage)}])
+        runs[stage] = StageRun.of(ws, stage).run_id
+    for name, stage, stated, run in (("settling", "settle", SHELL, runs["settle"]),
+                                     ("shell", "sample", measured_as,
+                                      on_run or runs["sample"])):
+        path = ws.stage("analysis") / f"{stage}_{name}.npz"
+        np.savez(path, time_ps=SHELL_TIMES, coordination_number=SHELL_COUNTS,
+                 first_serial=[11, 21, 31, 41, 51, 61], occupancy=[1.0] * 5 + [0.6])
+        ws.ledger.append(ProvenanceEvent(
+            tool="observable_measure",
+            outputs=[ArtifactRef.from_path(path, "data", root=ws.root)],
+            result=Measurement.of(
+                Observable(**stated, over=stage), deliverable=name, file=ws.relpath(path),
+                frames=5, data={"axis": "time_ps", "metric": "coordination_number"},
+                quantities=[Quantity(name="coordination_number", statistics=statistics or {
+                    "mean": 5.6, "effective_samples": 30.0})],
+                context=MeasurementContext(run_id=run, coverage=CoverageSpan(
+                    observed_start_ps=0.0, observed_end_ps=4.0, frames=5)))))
+    ws.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
+        measurements=[{"name": "donor_gap", "stage": "sample", "unit": "Å",
+                       "statistics": {"mean": 2.1}}])))
+    if finding:
+        (ws.root / "sample.inspect.json").write_text("{}")
+        ws.ledger.append(ProvenanceEvent(
+            tool="stage_inspect", params={"stage": "sample"},
+            outputs=[ArtifactRef.from_path(ws.root / "sample.inspect.json", "inspection",
+                                           ws.root)],
+            findings=[Finding(id=finding, message="T(QM) below its target",
+                              holds_claims=True)]))
+    return runs["sample"]
+
+
+# (how the study's primary measurement differs from a current one of thirty uncorrelated
+# samples, the observation a supported claim rests on beyond OBSERVED, what refuses the
+# claim: (id, reason); what the harness states of it: the estimate, its uncertainty, the
+# window and frames sampled, why it states no result, the findings it carries). The numbers
+# are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
+# evidence of the state, nor is another state's label, a deliverable nothing measured, a
+# measurement of another definition or of an earlier run, too few samples or an unthermalised
+# QM subsystem
+WITHIN = [
+    ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
+    ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
+     (5.6, 0.2, (0.0, 4.0), 5, "", [])),
+    ({}, {"stage": "settle", "deliverable": "settling"},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "not_production")],
+     (None, None, (0.0, 4.0), 5, "not_production", [])),
+    ({}, {"state": "oxidised"}, [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound")],
+     (None, None, (0.0, 4.0), 5, "state_unbound", [])),
+    ({}, {"deliverable": "never"}, [(OVERSTATED, "unmeasured")],
+     (None, None, None, None, "unmeasured", [])),
+    ({"measured_as": {**SHELL, "cutoff_angstrom": 3.4}}, {},
+     [(OVERSTATED, "stale_measurement")],
+     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
+    ({"on_run": "sample@ev-earlier"}, {}, [(OVERSTATED, "stale_measurement")],
+     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
+    ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {},
+     [(OVERSTATED, "under_sampled")], (5.6, None, (0.0, 4.0), 5, "", [])),
+    ({"finding": "QM_SUBSYSTEM_UNTHERMALISED"}, {}, [(OVERSTATED, "open_finding")],
+     (5.6, None, (0.0, 4.0), 5, "",
+      [("QM_SUBSYSTEM_UNTHERMALISED", "sample", "provenance")])),
+]
+
+
+@pytest.mark.parametrize("study,observed,refused,stated", WITHIN)
+def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
+        ws_ctx, study, observed, refused, stated):
+    from myrmidon.orchestration.report import ClaimVerdict, claim_findings, claim_results
+
+    ws = ws_ctx.workspace
+    _single_state_study(ws_ctx, **study)
+    claims = [ClaimVerdict(**{**PRIMARY, "evidence": {**OBSERVED, **observed}})]
+    found = claim_findings(ws, claims)
+    (result,) = claim_results(ws, claims, {})
+    window = result["window"]
+    assert ([(f.id, f.details["reason"]) for f in found],
+            (result["estimate"], result["uncertainty"],
+             window and (window["start_ps"], window["end_ps"]), result["frames"],
+             result["reason"], [(f["id"], f["stage"], f["source"])
+                                for f in result["findings"]])) == (refused, stated)
+
+
+def _figure(ws, name: str, evidence: dict | None) -> str:
+    """A figure a script's call saved in the study, with the ``evidence`` it kept for it;
+    its path."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    path = ws.stage("analysis") / name
+    path.write_bytes(name.encode())
+    side = path.with_name(name + ".myrmidon.json")
+    if evidence is not None:
+        side.write_text(json.dumps({"evidence": evidence}))
+    ws.ledger.append(ProvenanceEvent(tool="script_run", outputs=[
+        ArtifactRef.from_path(path, "figure", ws.root),
+        *([ArtifactRef.from_path(side, "figure_evidence", ws.root)] if evidence else [])]))
+    return ws.relpath(path)
+
+
+def _figures(ws, run: str, kinds: tuple[str, ...]) -> dict[str, str]:
+    """Figures of the single state's study saved in order, by kind: the shell count
+    against time (``trace``; ``trace_in_nm`` states it in a length unit), its donors'
+    occupancy (``occupancy``), the script's own donor gap (``gap``), and one saved with no
+    evidence (``raw``). Each one's path."""
+    shell = {"measurements": ["shell"], "run": run, "frames": 5,
+             "sources": [ws.relpath(ws.stage("analysis") / "sample_shell.npz")]}
+    on_time = {"quantity": "time_ps", "unit": "ps", "range": [0.0, 4.0]}
+
+    def counted(unit: str) -> dict:
+        return {**shell, "plot": "state_trace", "axes": {"x": on_time, "y": {
+            "quantity": "coordination_number", "unit": unit, "range": [5.0, 6.0]}}}
+
+    evidence = {
+        "trace": counted(""), "trace_in_nm": counted("nm"),
+        "occupancy": {**shell, "plot": "occupancy", "axes": {"y": {
+            "quantity": "occupancy", "unit": "", "range": [0.6, 1.0]}}},
+        "gap": {"measurements": ["donor_gap"], "run": run, "sources": ["sample/sample.trr"]},
+        "raw": None}
+    return {kind: _figure(ws, f"{kind}.png", evidence[kind]) for kind in kinds}
+
+
+THREE_FIGURES = ("trace", "occupancy", "gap")
+NO_PRIMARY = "ASSAY_PRIMARY_CLAIM_MISSING"
+NO_FIGURES = "ASSAY_FIGURES_MISSING"
+
+# (the claims of a single state's report, the figures saved before it; what the report
+# still owes: (id, the reason, or the figure roles missing)). A guided design's report rests
+# on a primary claim whose typed evidence is the design's, and on three figures that stand:
+# the first shows the primary measurement, and a figure with no evidence, or one that states
+# the measured count in another unit, takes no role
+OWED = [
+    ([], (), [(NO_PRIMARY, "no_primary_claim"),
+              (NO_FIGURES, ["primary", "process", "motif"])]),
+    ([PRIMARY], THREE_FIGURES, []),
+    ([{**PRIMARY, "kind": "exploratory"}], THREE_FIGURES, [(NO_PRIMARY, "no_primary_claim")]),
+    ([{"claim": "six donors hold the ion", "status": "supported", "deliverables": ["shell"]}],
+     THREE_FIGURES, [(NO_PRIMARY, "primary_claim_unbound")]),
+    ([PRIMARY], ("trace", "occupancy", "raw"), [(NO_FIGURES, ["motif"])]),
+    ([PRIMARY], ("gap",), [(NO_FIGURES, ["primary", "motif"])]),
+    ([PRIMARY], ("trace_in_nm", "occupancy", "gap"), [(NO_FIGURES, ["motif"])]),
+]
+
+
+@pytest.mark.parametrize("claims,saved,owed", OWED)
+def test_a_guided_designs_report_owes_its_primary_claim_and_three_figures_that_stand(
+        ws_ctx, claims, saved, owed):
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    _figures(ws_ctx.workspace, _single_state_study(ws_ctx), saved)
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest(claims=claims))
+    assert [(f.id, f.severity, f.details.get("reason", f.details.get("missing")))
+            for f in found] == [(code, "block", what) for code, what in owed]
+
+
+def _study_read(ctx, paths):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx.workspace.ledger.append(ProvenanceEvent(tool="file_read",
+                                                params={"path": "report.md"}))
+
+
+def _review_noted(ctx, paths):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx.workspace.ledger.append(ProvenanceEvent(
+        tool="assay_review", params={"checkpoint": "post_analysis", "decision": "approve"}))
+
+
+def _measured_again(ctx, paths):
+    from myrmidon.core.observable import ScriptMeasurements
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ctx.workspace.ledger.append(ProvenanceEvent(tool="script_run", result=ScriptMeasurements(
+        measurements=[{"name": "donor_gap", "stage": "sample", "unit": "Å",
+                       "statistics": {"mean": 2.2}}])))
+
+
+def _figure_replaced(ctx, paths):
+    (ctx.workspace.root / paths["occupancy"]).write_bytes(b"drawn again")
+
+
+def _report_edited(ctx, paths):
+    (ctx.workspace.root / "report.md").write_text("another conclusion\n")
+
+
+def _report_written_again(ctx, paths):
+    assert REGISTRY.call("study_report", ctx, {
+        "claims": [{**PRIMARY, "caveats": ["one run"]}]}).ok
+
+
+# (what happens after a single state's report is written; whether a review of the study
+# as it stood still stands, how the report stands then, the figures that still stand as
+# artifacts). Reading the study and noting a review change nothing a review rests on; a
+# measurement, a figure drawn again and a report edited or written again each do
+REVIEWED = [
+    (_study_read, True, "current", ["trace.png", "occupancy.png", "gap.png"]),
+    (_review_noted, True, "current", ["trace.png", "occupancy.png", "gap.png"]),
+    (_measured_again, False, "stale", ["trace.png", "occupancy.png", "gap.png"]),
+    (_figure_replaced, False, "held", ["trace.png", "gap.png"]),
+    (_report_edited, False, "changed", ["trace.png", "occupancy.png", "gap.png"]),
+    (_report_written_again, False, "current", ["trace.png", "occupancy.png", "gap.png"]),
+]
+
+
+@pytest.mark.parametrize("then,stands,report,figures", REVIEWED)
+def test_a_review_stands_until_the_evidence_it_read_changes(ws_ctx, then, stands, report,
+                                                            figures):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.orchestration.report import review_snapshot
+
+    ws = ws_ctx.workspace
+    paths = _figures(ws, _single_state_study(ws_ctx), THREE_FIGURES)
+    proposed = review_snapshot(ws_ctx, "pre_spend")
+    assert REGISTRY.call("study_report", ws_ctx, {"claims": [PRIMARY]}).ok
+    before = review_snapshot(ws_ctx, "post_analysis")
+    then(ws_ctx, paths)
+    after = review_snapshot(ws_ctx, "post_analysis")
+    assert ((before["guided"], before["design"]["kind"], before["report"]["status"],
+             [(f["path"], f["type"], f["role"]) for f in before["figures"]]),
+            after["digest"] == before["digest"], after["report"]["status"],
+            [(f["path"].rpartition("/")[2], f["sha256"]) for f in after["figures"]],
+            review_snapshot(ws_ctx, "pre_spend")["digest"] == proposed["digest"],
+            proposed["report"]["status"]) == (
+        (True, "single_state", "current",
+         [(paths[kind], "image/png", role)
+          for kind, role in zip(THREE_FIGURES, ("primary", "process", "motif"), strict=True)]),
+        stands, report, [(name, sha256_file(ws.stage("analysis") / name)) for name in figures],
+        True, "absent")
+
+
+# (how the protocol moved since the approval, as core/mandate.py::approval_deviations reads
+# it, whether the protocol as it stands is priced above the ceiling; the departures the
+# report lists: (kind, stage, adjustment)). A stage lengthened within the locks and the
+# ceiling is a permitted adjustment, told apart from one a lock holds and one that breaks
+# the ceiling; an approval that kept no baseline is reported as that
+_LONGER = {"stage": "sample", "approved": {"steps": 100, "duration_ps": None},
+           "current": {"steps": 400, "duration_ps": None}, "within_locks": True}
+MOVED = [
+    ({"baseline": "recorded", "design_changed": False, "stage_lengths": []}, False, []),
+    ({"baseline": "recorded", "design_changed": False, "stage_lengths": [_LONGER]}, False,
+     [("stage_length", "sample", "permitted")]),
+    ({"baseline": "recorded", "design_changed": False, "stage_lengths": [_LONGER]}, True,
+     [("stage_length", "sample", "ceiling_breach")]),
+    ({"baseline": "recorded", "design_changed": True,
+      "stage_lengths": [{**_LONGER, "within_locks": False}]}, True,
+     [("design_changed", None, None), ("stage_length", "sample", "outside_locks")]),
+    ({"baseline": "not_recorded", "design_changed": None, "stage_lengths": []}, False,
+     [("baseline_not_recorded", None, None)]),
+    ({"baseline": "not_approved", "design_changed": None, "stage_lengths": []}, False, []),
+]
+
+
+@pytest.mark.parametrize("moved,over_ceiling,listed", MOVED)
+def test_a_changed_stage_length_is_listed_against_the_approval_it_departs_from(
+        moved, over_ceiling, listed):
+    from myrmidon.orchestration.report import approval_changes, deviation_line
+
+    found = approval_changes({"approval": "ev-approval", **moved}, over_ceiling)
+    assert ([(d["kind"], d.get("stage"), d.get("adjustment")) for d in found],
+            {d["event"] for d in found} <= {"ev-approval"},
+            all(deviation_line(d) for d in found)) == (listed, True, True)
