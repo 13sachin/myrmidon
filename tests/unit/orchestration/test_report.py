@@ -1416,3 +1416,250 @@ def test_a_changed_stage_length_is_listed_against_the_approval_it_departs_from(
     assert ([(d["kind"], d.get("stage"), d.get("adjustment")) for d in found],
             {d["event"] for d in found} <= {"ev-approval"},
             all(deviation_line(d) for d in found)) == (listed, True, True)
+
+
+#: the calibration design: the candidate must cut the heavy-atom force error by a tenth on
+#: the selection groups, and a pocket contact may lengthen by 0.2 Å at most
+CALIBRATION = {"targets": ["LIG"], "net_charge": 0, "applicability": "one ligand, unbound",
+               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
+                            "required_improvement": 0.1},
+               "stages": ["charges"],
+               "non_regression": [{"observable": "contact", "max_change": 0.2,
+                                   "direction": "gain", "unit": "Å"}]}
+CONTACT = {"property": "pair_distance", "pairs": {"contact": [1, 2]}}
+BUNDLE = "fm/final/bundle"
+
+
+def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verified",
+                       evaluated=True) -> str:
+    """A guided calibration: a dataset, one charge revision moving one charge, frozen as a
+    bundle and scored on the sealed final groups (heavy-atom force error 10.0 for the parent,
+    ``candidate`` for it), and the contact measured over the coupled reference and over
+    paired classical runs from reserved starts, the parent's 2.0 and 2.1 Å, the fitted arm's
+    ``fitted`` (a start each). The parent arm of the first start ran and was measured into
+    its data file. Returns the evaluation's event ("" where ``evaluated`` is False)."""
+    import numpy as np
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.fitting import (
+        DatasetSummary,
+        FinalComparison,
+        FitSummary,
+        ForceErrors,
+        FrozenEvaluationSummary,
+        ParameterShift,
+        ResidualGroup,
+    )
+    from myrmidon.core.observable import Measurement, MeasurementContext, Observable, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.stage_run import StageRun
+
+    ws = ctx.workspace
+    top = ws.root / BUNDLE / "cand.top"
+    top.parent.mkdir(parents=True)
+    top.write_text("; candidate\n")
+    (ws.root / "fit").mkdir()
+    (ws.root / "fit" / "fit_001.r0.top").write_text("; fitted\n")
+    (ws.root / "parent.top").write_text("; parent\n")
+    starts = "ab"[:len(fitted)]
+    write_protocol(ws, SimulationSpec.model_validate({
+        "system": {"files": [{"path": "parent.top", "kind": "topology"},
+                             {"path": f"{BUNDLE}/cand.top", "kind": "topology"}]},
+        "stages": [_stage("reference", "NVT", regime="qmmm", qm_region=QM_REGION),
+                   *(_stage(f"reserve_{s}", "NVT") for s in starts),
+                   *(_stage(f"{arm}_{s}", "NVT", starts_from=f"reserve_{s}",
+                            parameters_from=f"{BUNDLE}/cand.top" if arm == "fitted" else "")
+                     for s in starts for arm in ("parent", "fitted"))],
+        "observables": {"contact": {**CONTACT, "over": "parent_a"}},
+        "force_matching": CALIBRATION}))
+
+    def errors(heavy: float) -> ForceErrors:
+        return ForceErrors(frames=4, force_rmse=heavy + 2.0, relative_force_rmse=0.5, groups=[
+            ResidualGroup(group="target_heavy", atoms=6, force_rmse=heavy,
+                          relative_force_rmse=0.4)])
+
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
+        name="d", reference="r.h5", trajectory="r.trr", topology="parent.top", coords="c",
+        selection="s", index="i", parameters="m", frames=6, training_frames=[0, 1],
+        held_out_frames=[2, 3], held_out=errors(10.0), final_frames=2)))
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
+        fit="fit_001.r0", dataset="d", stage="charges", topology="fit/fit_001.r0.top",
+        held_out=errors(8.5), shifts=[ParameterShift(term="charge", atoms=["C1"],
+                                                     quantity="q", parent=-0.1, fitted=-0.2)]),
+        outputs=[ArtifactRef.from_path(ws.root / "fit" / "fit_001.r0.top", "topology",
+                                       root=ws.root)]))
+    event = ""
+    if evaluated:
+        event = ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_evaluate", result=FrozenEvaluationSummary(
+                dataset="d", split_digest="x", selected_fit="fit_001.r0",
+                parent_topology_sha256="p", topology=f"{BUNDLE}/cand.top", bundle=BUNDLE,
+                bundle_files={"cand.top": sha256_file(top)}, bundle_manifest_sha256="m",
+                final_frames=2, verification={"fit_001.r0": verified},
+                final=[FinalComparison(group="all", parent=errors(10.0),
+                                       candidate=errors(candidate))]),
+            outputs=[ArtifactRef.from_path(top, "topology", root=ws.root)]))
+    planted_segments(ctx, "parent_a", [{"trajectory": ("parent_a/parent_a.trr", "md")}])
+    data = ws.stage("analysis") / "parent_a_contact.npz"
+    np.savez(data, time_ps=[0.0, 1.0, 2.0], pair_distance=[1.9, 2.0, 2.1])
+    means = {"reference": 2.0, **{f"parent_{s}": 2.0 + 0.1 * n for n, s in enumerate(starts)},
+             **{f"fitted_{s}": v for s, v in zip(starts, fitted, strict=True)}}
+    for stage, mean in means.items():
+        held = stage == "parent_a"
+        ws.ledger.append(ProvenanceEvent(
+            tool="observable_measure",
+            outputs=[ArtifactRef.from_path(data, "data", root=ws.root)] if held else [],
+            result=Measurement.of(
+                Observable(**CONTACT, over=stage), quantities=[
+                    Quantity(name="contact", unit="Å", statistics={"mean": mean, "sd": 0.1})],
+                **({"deliverable": "contact", "file": ws.relpath(data), "frames": 3,
+                    "data": {"axis": "time_ps", "metric": "pair_distance"},
+                    "context": MeasurementContext(
+                        run_id=StageRun.of(ws, "parent_a").run_id,
+                        coverage=CoverageSpan(observed_start_ps=0.0, observed_end_ps=2.0,
+                                              frames=3))} if held else {}))))
+    return event
+
+
+def _scored(ctx) -> dict:
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.report import calibration_scorecard
+
+    ws = ctx.workspace
+    return calibration_scorecard(ws, read_protocol(ws), list(ws.ledger.events()))
+
+
+def _bundle_edited(ws):
+    (ws.root / BUNDLE / "cand.top").write_text("; edited by hand\n")
+
+
+# (the study; what is done after; the recommendation, the candidate's status, the sealed
+# final reduction, each paired contact's status, the reasons (outcome, reason)). A 20 %
+# sealed reduction is reported beside a contact that regresses past its bound in paired
+# runs, and the parent is retained
+SCORED = [
+    ({"fitted": (2.6, 2.75)}, None,
+     ("retain_parent", "experimental", 0.2, ["regression"],
+      [("retain_parent", "regression")])),
+    ({}, None, ("recommend_candidate", "recommended", 0.2, ["within_bound"], [])),
+    ({"candidate": 9.5}, None,
+     ("retain_parent", "experimental", 0.05, ["within_bound"],
+      [("retain_parent", "endpoint_below_threshold")])),
+    ({"verified": "underidentified"}, None,
+     ("retain_parent", "experimental", 0.2, ["within_bound"],
+      [("retain_parent", "stage_unverified")])),
+    ({"fitted": (2.05,)}, None,
+     ("insufficient_evidence", "experimental", 0.2, ["under_sampled"],
+      [("insufficient_evidence", "under_sampled")])),
+    ({"fitted": (2.1, 2.5)}, None,
+     ("insufficient_evidence", "experimental", 0.2, ["indistinguishable"],
+      [("insufficient_evidence", "indistinguishable")])),
+    ({}, _bundle_edited,
+     ("insufficient_evidence", "experimental", 0.2, ["within_bound"],
+      [("insufficient_evidence", "bundle_changed")])),
+    ({"evaluated": False}, None,
+     ("insufficient_evidence", "experimental", None, [],
+      [("insufficient_evidence", "final_unevaluated")])),
+]
+
+
+@pytest.mark.parametrize("study,then,found", SCORED)
+def test_a_calibration_is_recommended_only_on_its_sealed_endpoint_and_paired_ensembles(
+        ws_ctx, study, then, found):
+    _calibration_study(ws_ctx, **study)
+    if then is not None:
+        then(ws_ctx.workspace)
+    scored = _scored(ws_ctx)
+    assert (scored["recommendation"], scored["candidate"]["status"],
+            scored["final_force_evaluation"].get("reduction"),
+            [row["status"] for row in scored["ensemble_validation"]],
+            [(r["outcome"], r["reason"]) for r in scored["reasons"]]) == (
+        found[0], found[1], pytest.approx(found[2]), *found[3:])
+    assert scored["selection_evidence"]["candidates"][0]["reduction"] == pytest.approx(0.15)
+
+
+def test_a_frozen_bundles_topology_stands_on_the_revision_it_froze(ws_ctx):
+    from myrmidon.core.lineage import fit_chain
+
+    ws = ws_ctx.workspace
+    _calibration_study(ws_ctx)
+    assert [getattr(r, "fit", getattr(r, "name", "")) for r in
+            fit_chain(ws, f"{BUNDLE}/cand.top")] == ["fit_001.r0", "d"]
+    _bundle_edited(ws)
+    assert fit_chain(ws, f"{BUNDLE}/cand.top") == []
+
+
+def _calibration_figures(ws, event: str, kinds: tuple[str, ...]) -> None:
+    """Figures of the calibration study saved in order, by kind: its parameter shifts and
+    its final force residuals as the evaluation states them (``shifts``, ``residuals``),
+    the shifts with an array that is not the evaluation's (``shifts_redrawn``) or citing an
+    evaluation that does not stand (``shifts_elsewhere``), and the contact's parent trace
+    (``retention``)."""
+    import myrmidon_study as study_sdk
+    from myrmidon.core.stage_run import StageRun
+
+    def drawn(plot: str, arrays: dict, of: str = event) -> dict:
+        return {"plot": plot, "calibration": of, "sources": [f"{BUNDLE}/cand.top"],
+                "axes": {name: {"quantity": name, "sha256": study_sdk.array_sha256(values)}
+                         for name, values in arrays.items()}}
+
+    evidence = {
+        "shifts": drawn("parameter_shifts", {"parent": [-0.1], "fitted": [-0.2]}),
+        "shifts_redrawn": drawn("parameter_shifts", {"parent": [-0.1], "fitted": [-0.3]}),
+        "shifts_elsewhere": drawn("parameter_shifts", {"parent": [-0.1], "fitted": [-0.2]},
+                                  "ev-other"),
+        "residuals": drawn("final_force_residuals", {"parent": [12.0, 10.0],
+                                                     "candidate": [10.0, 8.0]}),
+        "retention": {"measurements": ["contact"], "run": StageRun.of(ws, "parent_a").run_id,
+                      "frames": 3, "sources": [ws.relpath(ws.stage("analysis")
+                                                          / "parent_a_contact.npz")],
+                      "axes": {"y": {"quantity": "contact", "unit": "Å",
+                                     "range": [1.9, 2.1]}}}}
+    for kind in kinds:
+        _figure(ws, f"{kind}.png", evidence[kind])
+
+
+# (the figures saved; the calibration roles still owed). A calibration figure stands only
+# where it draws the evaluation that stands, array by array
+CALIBRATION_OWED = [
+    (("shifts", "residuals", "retention"), []),
+    ((), ["parameter_shifts", "final_force_residuals", "ensemble_retention"]),
+    (("shifts_redrawn", "residuals", "retention"), ["parameter_shifts"]),
+    (("shifts_elsewhere", "residuals", "retention"), ["parameter_shifts"]),
+]
+
+
+@pytest.mark.parametrize("saved,owed", CALIBRATION_OWED)
+def test_a_calibrations_report_owes_its_three_figures_drawn_from_what_was_scored(
+        ws_ctx, saved, owed):
+    from myrmidon.orchestration.report import StudyReportRequest, study_report_gate
+
+    _calibration_figures(ws_ctx.workspace, _calibration_study(ws_ctx), saved)
+    found, _ = study_report_gate(ws_ctx, StudyReportRequest())
+    assert [f.details["missing"] for f in found if f.id == "ASSAY_FIGURES_MISSING"] == (
+        [owed] if owed else [])
+
+
+def _refitted(ws):
+    from myrmidon.core.fitting import FitSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
+        fit="fit_002.r0", dataset="d", stage="charges", topology="fit/fit_002.r0.top")))
+
+
+@pytest.mark.parametrize("then,stands", [(lambda ws: None, True), (_refitted, False),
+                                         (_bundle_edited, False)])
+def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx, then,
+                                                                         stands):
+    from myrmidon.orchestration.report import review_snapshot
+
+    _calibration_study(ws_ctx)
+    before = review_snapshot(ws_ctx, "post_analysis")
+    then(ws_ctx.workspace)
+    after = review_snapshot(ws_ctx, "post_analysis")
+    assert (before["calibration"]["recommendation"],
+            after["digest"] == before["digest"]) == ("recommend_candidate", stands)

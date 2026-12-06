@@ -552,10 +552,12 @@ def stage_parameters(ws, spec, stage) -> tuple[str | None, str]:
 
 def fit_chain(ws, topology: str) -> list:
     """The force-matching record a topology stands on, newest first: the revision that wrote
-    it at the bytes it holds now, each parent revision it was fitted from, and the dataset
-    they were all fitted against (core/fitting.py); [] for a topology no fit wrote."""
+    it at the bytes it holds now (for a frozen candidate's bundled topology at the bytes its
+    freezing recorded, the revision frozen), each parent revision it was fitted from, and
+    the dataset they were all fitted against (core/fitting.py); [] for a topology no fit
+    wrote."""
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.fitting import DatasetSummary, FitSummary
+    from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
 
     events = [ev for ev in ws.ledger.events() if ev.ok]
     fits = {ev.result.fit: (ev.result, ev) for ev in events
@@ -564,9 +566,16 @@ def fit_chain(ws, topology: str) -> list:
                 if isinstance(ev.result, DatasetSummary)}
     path = ws.resolve(topology)
     held = sha256_cached(path) if path.is_file() else None
-    here = next(((fit, ev) for fit, ev in fits.values() if fit.topology == ws.relpath(path)
-                 and any(a.path == fit.topology and a.sha256 == held for a in ev.outputs)),
-                None)
+
+    def wrote(ev, rel: str) -> bool:
+        return rel == ws.relpath(path) and any(a.path == rel and a.sha256 == held
+                                               for a in ev.outputs)
+
+    here = next(((fit, ev) for fit, ev in fits.values() if wrote(ev, fit.topology)), None)
+    if here is None:
+        here = fits.get(next((ev.result.selected_fit for ev in events
+                              if isinstance(ev.result, FrozenEvaluationSummary)
+                              and wrote(ev, ev.result.topology)), ""))
     chain = []
     while here is not None:
         chain.append(here[0])

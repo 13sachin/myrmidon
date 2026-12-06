@@ -56,6 +56,7 @@ from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.study_context import (
+    CALIBRATION_PLOTS,
     CONTEXT,
     atom_vectors,
     opened,
@@ -263,8 +264,10 @@ FIGURE_SUFFIXES = (".png", ".svg")
 class FigureEvidence:
     """What a figure's sidecar establishes: the figure's ``path`` and SHA-256, the evidence
     it ``cited``, the ``plot`` it states, the measured deliverables it is ``counted``
-    toward (each one it names whose data it verifiably plots), and why not (``findings``,
-    each ``SCRIPT_FIGURE_UNPROVENANCED`` with its ``reason`` in ``details``)."""
+    toward (each one it names whose data it verifiably plots), the calibration plot it
+    verifiably draws (``calibration``, one of ``CALIBRATION_PLOTS``), and why not
+    (``findings``, each ``SCRIPT_FIGURE_UNPROVENANCED`` with its ``reason`` in
+    ``details``)."""
 
     path: str
     sha256: str = ""
@@ -272,6 +275,36 @@ class FigureEvidence:
     plot: str = ""
     counted: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
+    calibration: str = ""
+
+
+def _not_drawn(root: Path, cited: dict, calibration: dict | None) -> tuple[str, str]:
+    """Why a calibration figure's evidence does not draw the frozen candidate's evaluation
+    (``calibration``, of ``study_context.measured_calibration``), as (a reason's name, the
+    reason); ("", "") when it does. The evidence names the evaluation that stands and cites
+    the candidate's bundled topology as frozen; each axis it declares that names an array of
+    its plot states the SHA-256 of the array drawn, equal to the evaluation's, and one at
+    least does."""
+    import myrmidon_study as study_sdk
+    from myrmidon.core.artifacts import sha256_file
+
+    if calibration is None:
+        return "calibration", "the study holds no frozen candidate scored on its final groups"
+    if cited.get("calibration") != calibration["event"]:
+        return "calibration", (f"it cites evaluation {cited.get('calibration')!r}, and the one "
+                               f"that stands is {calibration['event']}")
+    top = calibration["topology"]
+    if (top not in cited.get("sources", []) or not (root / top).is_file()
+            or sha256_file(root / top) != calibration["sha256"]):
+        return "source", f"it does not cite {top} as it was frozen"
+    arrays = calibration["arrays"][cited["plot"]]
+    axes = cited.get("axes") if isinstance(cited.get("axes"), dict) else {}
+    drawn = [(side, stated) for side, stated in axes.items() if isinstance(stated, dict)
+             and stated.get("quantity") in arrays]
+    for side, stated in drawn:
+        if stated.get("sha256") != study_sdk.array_sha256(arrays[stated["quantity"]]):
+            return "axes", f"the array drawn on {side} is not the evaluation's {stated['quantity']}"
+    return ("", "") if drawn else ("axes", "no axis it declares is an array of its plot")
 
 
 def _not_plotted(root: Path, cited: dict, entry: dict) -> tuple[str, str]:
@@ -328,14 +361,17 @@ def _not_plotted(root: Path, cited: dict, entry: dict) -> tuple[str, str]:
     return "", ""
 
 
-def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict]) -> FigureEvidence:
+def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict],
+                    calibration: dict | None = None) -> FigureEvidence:
     """What the sidecar of ``figure`` (its path in the study ``root``) establishes against
     the measured ``deliverables`` (``study_context.measured_deliverables``): the figure is
     counted toward each deliverable its evidence names under ``measurements`` whose data it
     plots (:func:`_not_plotted`), with a finding for each it names and does not; a
     measurement it names that is no deliverable is the script's own and is not judged. A
-    figure with no sidecar, or one that cites no source, has a finding and counts toward
-    none. Whether the sources are the bytes a script was handed is its collection's check."""
+    figure whose ``plot`` is one of ``CALIBRATION_PLOTS`` draws the frozen candidate's
+    evaluation (``calibration``, :func:`_not_drawn`) or has a finding. A figure with no
+    sidecar, or one that cites no source, has a finding and counts toward none. Whether the
+    sources are the bytes a script was handed is its collection's check."""
     from myrmidon.core.artifacts import sha256_file
 
     path = root / figure
@@ -352,7 +388,11 @@ def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict]) -> F
     if not isinstance(cited, dict) or not cited.get("sources"):
         return FigureEvidence(figure, sha, findings=(refused(
             "evidence_absent", "it was saved with no evidence naming its sources"),))
-    counted, findings = [], []
+    counted, findings, drew = [], [], ""
+    if cited.get("plot") in CALIBRATION_PLOTS:
+        reason, why = _not_drawn(root, cited, calibration)
+        findings += [refused(reason, why)] if reason else []
+        drew = "" if reason else cited["plot"]
     for name in cited.get("measurements") or []:
         if name not in deliverables:
             continue
@@ -362,7 +402,7 @@ def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict]) -> F
         else:
             counted.append(name)
     return FigureEvidence(figure, sha, cited, str(cited.get("plot", "")), tuple(counted),
-                          tuple(findings))
+                          tuple(findings), drew)
 
 
 def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection,
@@ -417,7 +457,8 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
 
     for figure in figures:
         side = figure.with_name(figure.name + ".myrmidon.json")
-        found = figure_evidence(root, where(figure, root), held.get("deliverables", {}))
+        found = figure_evidence(root, where(figure, root), held.get("deliverables", {}),
+                                held.get("calibration"))
         if not found.cited:
             out.findings += found.findings if made(figure) else ()
             continue
