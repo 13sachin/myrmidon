@@ -250,7 +250,7 @@ class ProtocolStatement(BaseModel):
         "stated before any candidate is fitted: {targets: [<moleculetype>], net_charge, "
         "multiplicity, applicability: <the bonding and coordination topology it describes>, "
         "endpoint: {atoms: target_heavy|all_qm, metric: force_rmse|relative_force_rmse, "
-        "weighting: uniform|source_weight, required_improvement: <fraction on selection>}, "
+        "weighting: uniform, required_improvement: <fraction on selection>}, "
         "stages: [charges|bonded|lj, in order], non_regression: [{observable: <an "
         "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
         "{groups: {<group>: {role: training|selection|final, conformer}}, "

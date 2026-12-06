@@ -526,7 +526,8 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
                    directory: Path) -> Observation:
     """The parent topology and the frozen candidate's scored once on the sealed final
     frames: the sealed reference and trajectory held to the SHA-256 the dataset recorded
-    before either is read (``FM_SEALED_SPLIT_ALTERED``), each topology rerun by GROMACS on
+    before either is read (``FM_SEALED_SPLIT_ALTERED``) and the bundle's files to its
+    manifest (``FM_TOPOLOGY_BUNDLE_BROKEN``), each topology rerun by GROMACS on
     the sealed trajectory with the coupled run's interactions, and its classical forces on
     the QM atoms held to the sealed reference forces in the topology's QM order, over all
     final frames and each final group's, with the potential and field errors of its QM
@@ -538,6 +539,12 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
         raise refuse("FM_SEALED_SPLIT_ALTERED", f"dataset {data.name}'s sealed final frames "
                      f"are not as assembled: {', '.join(altered) or 'none were sealed'}",
                      "assemble a dataset with final groups of its own")
+    bundle = resolve_in_ws(ctx, frozen.bundle)
+    broken = [p for p, sha in frozen.bundle_files.items()
+              if not (bundle / p).is_file() or sha256_file(bundle / p) != sha]
+    if broken:
+        raise refuse("FM_TOPOLOGY_BUNDLE_BROKEN", f"the frozen bundle {frozen.bundle} is not "
+                     f"as frozen: {', '.join(broken)}", "freeze the candidate again")
     h5, trr = (next(p for p in sealed if p.suffix == x) for x in (".h5", ".trr"))
     files = {k: resolve_in_ws(ctx, getattr(data, k))
              for k in ("topology", "coords", "selection", "parameters")}

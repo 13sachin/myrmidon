@@ -72,7 +72,9 @@ A guided calibration (`force_matching` stated) replaces steps 7–8:
 As an assay: setup states the design, then, where the references hold forces, assembles,
 fits, freezes and evaluates in the session, booking nothing; the proposal pins the bundle
 and prices the paired replicas. Where they hold none, the proposal prices the single points
-the dataset's refusal names. Each review is `skill_lookup(topic="study-review")`'s.
+the dataset's refusal names. Where a fit or the evaluation is booked as a job, the bundle
+exists only once it is collected: revise the mandate to pin it and have the revision
+re-approved before the paired fitted arms are booked. Each review is `skill_lookup(topic="study-review")`'s.
 
 Stop when:
 

@@ -659,14 +659,13 @@ class ForceEndpoint(_Strict):
     """The primary force endpoint a calibration is judged by, fixed before any candidate is
     fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
     atom), the error measured (RMS(F_QM/MM - F_MM), or that over RMS(F_QM/MM)) in kJ mol^-1
-    nm^-1, how frames are weighted (alike, or by their source's weight) and the fractional
-    reduction against the parent force field a candidate must reach on the selection
-    groups."""
+    nm^-1, its frames weighted alike, and the fractional reduction against the parent force
+    field a candidate must reach on the selection groups."""
 
     atoms: Literal["target_heavy", "all_qm"]
     metric: Literal["force_rmse", "relative_force_rmse"]
     unit: Literal["kJ/mol/nm"] = "kJ/mol/nm"
-    weighting: Literal["uniform", "source_weight"] = "uniform"
+    weighting: Literal["uniform"] = "uniform"
     required_improvement: float = Field(gt=0, lt=1)
 
 

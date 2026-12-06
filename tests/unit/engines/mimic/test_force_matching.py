@@ -164,9 +164,11 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
                             for x in ("h5", "trr")}
 
 
-# (the sealed file altered after assembly) -> the evaluation's refusal, None when it scores
-@pytest.mark.parametrize("altered,code", [("", None),
-                                          ("final_sealed.h5", "FM_SEALED_SPLIT_ALTERED")])
+# (the sealed or bundled file altered after it was hashed) -> the evaluation's refusal, None
+# when it scores
+@pytest.mark.parametrize("altered,code", [
+    ("", None), ("dataset/final_sealed.h5", "FM_SEALED_SPLIT_ALTERED"),
+    ("final/bundle/fit_001.r0.top", "FM_TOPOLOGY_BUNDLE_BROKEN")])
 def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_frames(
         fm_ctx, engine, altered, code):
     """The selected revision is staged as a bundle of its own, and that bundle and the
@@ -187,14 +189,14 @@ def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_fram
                   "fit_001.r0", root / "fit_001.r0").result
     staged = MATCHER.freeze(fm_ctx, root / fit.topology, root / "final" / "bundle")
     frozen = FrozenEvaluationSummary(
-        dataset=data.name, split_digest=data.split_digest(), selected_fit=fit.fit,
+        dataset=data.name, final_sha256=data.final_sha256(), selected_fit=fit.fit,
         parent_topology_sha256="", topology=f"final/bundle/{staged[0].path}",
         bundle="final/bundle", bundle_files={a.path: a.sha256 for a in staged},
         bundle_manifest_sha256="", final_frames=data.final_frames)
     engine.answer("gromacs", "mdrun", writes={"-o": FM / "parent_rerun.trr"})
     engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
     if altered:
-        with (root / "dataset" / altered).open("ab") as sealed:
+        with (root / altered).open("ab") as sealed:
             sealed.write(b"\0")
     try:
         scored = MATCHER.evaluate(fm_ctx, data, frozen, root / "final").result

@@ -161,26 +161,33 @@ def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
         code, frames, frames and "single_point_calculation")
 
 
-def _sealed(name: str, final: str):
-    """A dataset whose final group's reference files hold ``final``."""
+def _sealed(name: str, final: str, frames=(3,)):
+    """A dataset whose final group holds ``frames`` of reference files of the SHA-256s
+    ``final`` names."""
     from myrmidon.core.fitting import DatasetSummary, ReferenceGroup
 
     return DatasetSummary(
         name=name, reference="r", trajectory="t", topology="p", coords="c", selection="s",
         index="i", parameters="m", frames=2, training_frames=[0], held_out_frames=[1],
         final_frames=1, sealed={"final_sealed.h5": "h"}, groups=[
-            ReferenceGroup(group="c", role="final", source="s", frames=[3], sha256=[final])])
+            ReferenceGroup(group="c", role="final", source="s", frames=list(frames),
+                           sha256=final.split())])
 
 
 # (the evaluations recorded on final groups: dataset, their content, revision, bundle, ok,
-# scored), the candidate asked for -> the evaluation it answers with, or the refusal: the
-# same candidate is scored once; once final groups are opened, no other candidate (another
-# revision, bundle, or a dataset assembled anew on the same final references) sees them
+# scored), the candidate asked for (and its final frames) -> the evaluation it answers with,
+# or the refusal: the same candidate is scored or booked once; once final groups are opened,
+# no other candidate (another revision, bundle, or a dataset assembled anew on any of the
+# same final references, whichever frames it holds) sees them
 @pytest.mark.parametrize("recorded,asked,found", [
     ([], ("d", "x", "fit_001.r1", "b1"), None),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_001.r1", "b1"), 0),
     # frozen and refused while scored: the same candidate may be scored again
     ([("d", "x", "fit_001.r1", "b1", False, False)], ("d", "x", "fit_001.r1", "b1"), None),
+    # booked as a job and not yet collected: that booking stands; collected refused, it may
+    ([("d", "x", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_001.r1", "b1"), 0),
+    ([("d", "x", "fit_001.r1", "b1", True, False), ("d", "x", "fit_001.r1", "b1", False, False)],
+     ("d", "x", "fit_001.r1", "b1"), None),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_002.r0", "b2"),
      "FM_FINAL_SPLIT_EXPOSED"),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_001.r1", "b2"),
@@ -191,6 +198,10 @@ def _sealed(name: str, final: str):
     ([("d", "x", "fit_001.r1", "b1", False, False)], ("d", "x", "fit_002.r0", "b2"),
      "FM_FINAL_SPLIT_EXPOSED"),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "x", "fit_002.r0", "b2"),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "x", "fit_002.r0", "b2", [7, 8]),
+     "FM_FINAL_SPLIT_EXPOSED"),
+    ([("d", "x y", "fit_001.r1", "b1", True, True)], ("e", "y z", "fit_002.r0", "b2"),
      "FM_FINAL_SPLIT_EXPOSED"),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "y", "fit_002.r0", "b2"), None),
 ])
@@ -203,15 +214,36 @@ def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, f
     errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
     events = [ws_ctx.workspace.ledger.append(ProvenanceEvent(
         tool="force_matching_evaluate", ok=ok, result=FrozenEvaluationSummary(
-            dataset=name, split_digest=_sealed(name, final).split_digest(), selected_fit=fit,
+            dataset=name, final_sha256=_sealed(name, final).final_sha256(), selected_fit=fit,
             parent_topology_sha256="p", topology="b/t.top", bundle="b", bundle_files={},
             bundle_manifest_sha256=bundle, final_frames=1,
             final=[FinalComparison(group="all", parent=errors, candidate=errors)] * scored)))
         for name, final, fit, bundle, ok, scored in recorded]
-    name, final, fit, bundle = asked
+    name, final, fit, bundle, *frames = asked
     try:
-        held = recorded_evaluation(ws_ctx, _sealed(name, final), fit, bundle)
+        held = recorded_evaluation(ws_ctx, _sealed(name, final, *frames), fit, bundle)
     except Refused as exc:
         assert [f.id for f in exc.findings] == [found]
         return
     assert (held.event_id if held else None) == (events[found] if found is not None else None)
+
+
+# (the dataset and revision an evaluation names; "d" assembled without a grouped split, "s"
+# with its final groups sealed) -> what stops it before anything is frozen
+@pytest.mark.parametrize("dataset,fit,found", [
+    ("other", "fit_001.r0", ["FM_DATASET_UNKNOWN"]),
+    ("d", "fit_001.r0", ["FM_SPLIT_INCOMPLETE"]),
+    ("s", "fit_009.r0", ["FM_FIT_UNKNOWN"]),
+    # a revision kept on another dataset
+    ("s", "fit_001.r0", ["FM_FIT_UNKNOWN"]),
+])
+def test_an_evaluation_scores_a_kept_revision_on_sealed_final_groups(ws_ctx, dataset, fit,
+                                                                     found):
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.fitting import EvaluationCall, evaluation_findings
+
+    _recorded(ws_ctx.workspace, "fit_001.r0")
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="force_matching_dataset",
+                                                   result=_sealed("s", "x")))
+    request = EvaluationCall(dataset=dataset, selected_fit=fit)
+    assert [f.id for f in evaluation_findings(ws_ctx, request)] == found

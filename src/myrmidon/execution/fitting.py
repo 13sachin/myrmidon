@@ -477,15 +477,16 @@ def evaluation_findings(ctx: ToolContext, request: EvaluationCall) -> list:
 
 def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
                         manifest: str) -> ProvenanceEvent | None:
-    """The scored evaluation of this revision, its bundle at ``manifest`` (SHA-256), on this
-    dataset's sealed final groups, as recorded; None where none is. Final groups another
-    candidate was frozen against (another dataset, revision or bundle recorded on the same
-    final groups, scored, booked or refused) are refused (``FM_FINAL_SPLIT_EXPOSED``): once
+    """The evaluation of this revision, its bundle at ``manifest`` (SHA-256), on this
+    dataset's sealed final groups, as last recorded, scored or booked as a job not yet
+    collected; None where none is or the last was refused. Final groups read from any
+    reference file another candidate was frozen against (another dataset, revision or
+    bundle, scored, booked or refused) are refused (``FM_FINAL_SPLIT_EXPOSED``): once
     opened, they hold out nothing."""
-    split = data.split_digest()
+    final = set(data.final_sha256())
     frozen = [ev for ev in ctx.workspace.ledger.events()
               if isinstance(ev.result, FrozenEvaluationSummary)
-              and ev.result.split_digest == split]
+              and final & set(ev.result.final_sha256)]
     other = sorted({ev.result.selected_fit for ev in frozen if (
         ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256) != (
         data.name, fit, manifest)})
@@ -493,9 +494,10 @@ def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
         raise Refused([Precondition(
             id="FM_FINAL_SPLIT_EXPOSED", message=f"dataset {data.name}'s final groups were "
             f"opened for {', '.join(other)}: they hold nothing out from another candidate",
-            suggestion="assemble a dataset with final groups no candidate has seen",
+            suggestion="assemble a dataset whose final groups read references no "
+            "candidate has seen",
             details={"frozen": other})])
-    return next((ev for ev in reversed(frozen) if ev.ok and ev.result.final), None)
+    return frozen[-1] if frozen and frozen[-1].ok else None
 
 
 def _verification(chain: list[FitSummary]) -> dict[str, str]:
@@ -540,8 +542,10 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
         if recorded_as is not None:
             bundle = ws.resolve(recorded_as.result.bundle)
             return Observation(
-                ok=True, result=recorded_as.result, summary=f"{fit.fit} was frozen and scored "
-                f"once on dataset {data.name}'s final groups; that evaluation stands",
+                ok=True, result=recorded_as.result, summary=f"{fit.fit} was frozen and "
+                + ("scored once" if recorded_as.result.final else "booked as a job")
+                + f" on dataset {data.name}'s final groups; that evaluation stands"
+                + ("" if recorded_as.result.final else ": job_status collects it"),
                 artifacts=[a.model_copy(update={"path": ws.relpath(bundle / a.path)})
                            for a in staged])
         directory = ws.run_dir(ws.stage(STAGE), f"final_{fit.fit}")
@@ -552,7 +556,7 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     design = spec.force_matching if spec is not None else None
     chain = [f for f in fit_chain(ws, fit.topology) if isinstance(f, FitSummary)]
     frozen = FrozenEvaluationSummary(
-        dataset=data.name, split_digest=data.split_digest(),
+        dataset=data.name, final_sha256=data.final_sha256(),
         design_digest=digest(design.model_dump(mode="json")) if design is not None else "",
         selected_fit=fit.fit, parent_topology_sha256=sha256_file(ws.resolve(data.topology)),
         topology=artifacts[0].path, bundle=ws.relpath(bundle), bundle_files=files,

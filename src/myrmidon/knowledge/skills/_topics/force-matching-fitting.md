@@ -58,8 +58,9 @@ revisions compared on `selection` ──► the one kept ──► force_matchin
 ```
 
 - The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
-  them: a better revision found later is a calibration of its own, on a dataset with final
-  groups no candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
+  them, or on final groups read from any of their reference files whatever frames they
+  hold: a better revision found later is a calibration of its own, on references no
+  candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
   are fixed at the source, never worked around.
 - Read the evaluation by its endpoint and the worst group regression; a stage listed in
   `unassessed` is reported as such.

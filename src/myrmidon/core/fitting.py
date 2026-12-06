@@ -154,13 +154,12 @@ class DatasetSummary(Result):
                                for g in self.groups}
         return {"dataset": shown}
 
-    def split_digest(self) -> str:
-        """The SHA-256 of the final groups as sealed: each one's reference files (by
-        SHA-256) and the frames it holds, whatever it is named; "" for a dataset without
-        them. A dataset assembled anew on the same final references has the same digest:
-        its final groups are no fresher."""
-        final = sorted([g.sha256, g.frames] for g in self.groups if g.role == "final")
-        return digest(final) if final else ""
+    def final_sha256(self) -> list[str]:
+        """The SHA-256 of every reference file the final groups were read from, whatever
+        they are named and whichever of their frames they hold; empty for a dataset without
+        them. A dataset assembled anew on any of the same references, under another
+        burn-in, stride or end frame, holds final groups no fresher."""
+        return sorted({h for g in self.groups if g.role == "final" for h in g.sha256})
 
 
 class FitSummary(Result):
@@ -214,9 +213,10 @@ class FinalComparison(BaseModel):
 class FrozenEvaluationSummary(Result):
     """One candidate revision, selected on the selection groups, frozen as a portable
     topology bundle and scored once beside the parent topology on its dataset's sealed final
-    groups. It is bound to the dataset, its final groups (``split_digest``), the calibration
-    design, the revision, the parent topology's bytes and the bundle's manifest; any other
-    candidate on the same final groups is refused: once opened, they hold out nothing.
+    groups. It is bound to the dataset, its final groups' reference files (``final_sha256``),
+    the calibration design, the revision, the parent topology's bytes and the bundle's
+    manifest; any other candidate on final groups read from any of the same reference files
+    is refused: once opened, they hold out nothing.
 
     Frozen and not yet scored (booked as a job, or refused while scored), ``final`` is
     empty. ``worst_group`` is the final group and QM atom group (``<final>/<atoms>``) where
@@ -225,7 +225,8 @@ class FrozenEvaluationSummary(Result):
 
     result_type: Literal["frozen_evaluation"] = "frozen_evaluation"
     dataset: str
-    split_digest: str
+    #: the SHA-256 of every reference file its final groups were read from
+    final_sha256: list[str]
     #: the SHA-256 of the protocol's calibration design; "" where none is stated
     design_digest: str = ""
     selected_fit: str

@@ -1495,7 +1495,7 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verifi
     if evaluated:
         event = ws.ledger.append(ProvenanceEvent(
             tool="force_matching_evaluate", result=FrozenEvaluationSummary(
-                dataset="d", split_digest="x", selected_fit="fit_001.r0",
+                dataset="d", final_sha256=["x"], selected_fit="fit_001.r0",
                 parent_topology_sha256="p", topology=f"{BUNDLE}/cand.top", bundle=BUNDLE,
                 bundle_files={"cand.top": sha256_file(top)}, bundle_manifest_sha256="m",
                 final_frames=2, verification={"fit_001.r0": verified},
