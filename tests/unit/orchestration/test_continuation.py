@@ -55,6 +55,15 @@ def _unattended(ws_ctx, fails, reruns=1, fixes=0):
     (ws.root / "analysis").mkdir()
     (ws.root / "analysis" / "flaky.py").write_text("open('tries.txt', 'a').write('x')\n")
     ws_ctx.backend = SimulatedBackend(failing_first(fails), [script_writer(["tries.txt"])])
+    poll = ws_ctx.backend.poll
+
+    def observed(handle, spec, **kwargs):
+        status = poll(handle, spec, **kwargs)
+        if status.state == "FAILED":
+            status.detail = "sacct: NODE_FAIL|1:0"
+        return status
+
+    ws_ctx.backend.poll = observed
     ws_ctx.person = "researcher"
     first = REGISTRY.call("script_run", ws_ctx, {
         "script": "analysis/flaky.py", "kind": "glue", "outputs": ["tries.txt"],

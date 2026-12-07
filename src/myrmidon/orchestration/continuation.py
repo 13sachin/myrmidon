@@ -28,6 +28,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -38,6 +39,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core import mandate as mandates
+from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.evidence import study_decisions
 from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observation import JobState, Observation
@@ -214,6 +216,7 @@ class Failure:
     submission: object
     state: JobState
     exit_code: int | None
+    transient: bool = False
     rerun: object = None  # the observation of a rerun that did not go through
 
 
@@ -227,7 +230,7 @@ class State:
 
     STUDY = {"handled": [], "pending": [], "collected": [], "chain": {}, "shown": []}
     MANDATE = {"digest": "", "reruns": {}, "fixes": 0, "granted": 0,
-               "parked": [], "read": [], "stopped": False, "woke": False,
+               "progress": {}, "parked": [], "read": [], "stopped": False, "woke": False,
                "notified": False}
     FIELDS = {**STUDY, **MANDATE}
 
@@ -367,12 +370,20 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
     _wake(ctx, mandate, state, report, wake, waking, unseen, inbox)
 
 
+def transient_failure(record) -> bool:
+    """A scheduler-confirmed node failure whose submitted input bytes still stand."""
+    return (record.state == JobState.FAILED
+            and bool(re.search(r"\bNODE_FAIL\b", record.meta.get("backend_detail") or ""))
+            and all(Path(name).is_file() and sha256_file(Path(name)) == sha
+                    for name, sha in record.meta.get("input_hashes", {}).items()))
+
+
 def _rerunnable(failure: Failure, state: State, mandate) -> bool:
     """An identical rerun can only help a plain failure of a job that waits on nothing,
     within the mandate's reruns: a timeout repeats, a skipped dependant names the parent
     that failed, and one whose inputs changed under it would run the changed bytes."""
     root = state.chain.get(failure.submission.event_id, failure.submission.event_id)
-    return (failure.state == JobState.FAILED
+    return (failure.transient and failure.state == JobState.FAILED
             and "RECEIPT_INPUT_CHANGED" not in failure.collection.knowledge_refs
             and not failure.submission.params.get("after")
             and state.reruns.get(root, 0) < mandate.recovery.reruns)
@@ -539,7 +550,8 @@ def _failures(ws, ids: list[str], new: bool = False) -> list[Failure]:
             record = store.get(event.params.get("job_id", ""))
         except JobNotFoundError:
             continue  # its record is gone: nothing to rerun or report
-        out.append(Failure(event, submission, record.state, record.exit_code))
+        out.append(Failure(event, submission, record.state, record.exit_code,
+                           transient_failure(record)))
     return out
 
 

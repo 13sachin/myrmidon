@@ -395,6 +395,7 @@ class Stage(_Strict):
     #: the stage whose collected run this one continues from: unset, the stage before it; an
     #: earlier one when stages branch; itself to extend a finished run
     starts_from: str = ""
+    parallel_group: str | None = Field(default=None, min_length=1, exclude_if=_unset)
     ensemble: Ensemble | None = None
     temperature_k: float | Ramp | None = None
     pressure_bar: float | None = None
@@ -806,6 +807,14 @@ class SimulationSpec(_Strict):
         out += [endpoint.selection() for s in self.stages if s.qm_region
                 for pair in s.qm_region.boundaries for endpoint in (pair.core, pair.cap)]
         return out
+
+    def parallel_groups(self) -> dict[str, list[str]]:
+        """Explicit sibling groups in declaration order, as fixed by approval."""
+        groups = {}
+        for stage in self.stages:
+            if stage.parallel_group:
+                groups.setdefault(stage.parallel_group, []).append(stage.name)
+        return groups
 
     def guided_design(self) -> dict | None:
         """The guided design as an approval keeps it: the active-site design as stated and

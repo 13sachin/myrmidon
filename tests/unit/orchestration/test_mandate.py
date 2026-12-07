@@ -78,6 +78,40 @@ def test_a_protocol_written_again_within_the_approval_leaves_it_standing(approve
             (ws.root / "protocol.yaml").read_bytes() == before) == (code, True, code is not None)
 
 
+@pytest.mark.parametrize("group", [None, "equilibration"])
+def test_approved_parallel_groups_are_bound_to_the_design(ws_ctx, complex_system, group):
+    siblings = [{**stage, "starts_from": "em"} for stage in STAGES[1:3]]
+    if group is not None:
+        siblings = [{**stage, "parallel_group": group} for stage in siblings]
+    stages = [STAGES[0], *siblings, STAGES[3]]
+    _approved(ws_ctx, complex_system, stages=stages)
+    ws = ws_ctx.workspace
+    protocol = ws.root / "protocol.yaml"
+    approval = mandates.approvals(ws)[-1]
+    assert approval.baseline == mandates.protocol_baseline(ws)
+    assert (approval.baseline["design"] is None) == (group is None)
+    assert ("parallel_group:" in protocol.read_text()) == (group is not None)
+
+    unchanged = write_study_protocol(ws_ctx, ProtocolStatement(stages=stages))
+    assert unchanged.ok, unchanged.summary
+    assert mandates.holding(ws).digest == approval.digest
+    assert mandates.approval_deviations(ws)["design_changed"] is False
+
+    regrouped = [{**stage, "parallel_group": "diagnostics"} for stage in siblings]
+    changed = ProtocolStatement(stages=[stages[0], *regrouped, stages[-1]])
+    before = protocol.read_bytes()
+    refused = write_study_protocol(ws_ctx, changed)
+    assert refused.error and refused.error.code == "MANDATE_DECISION"
+    assert protocol.read_bytes() == before
+    assert mandates.holding(ws).digest == approval.digest
+
+    revised = write_mandate(ws_ctx, MandateStatement(revise=True, reason="Review diagnostics"))
+    assert revised.ok, revised.summary
+    written = write_study_protocol(ws_ctx, changed)
+    assert written.ok, written.summary
+    assert mandates.holding(ws) is None
+
+
 #: one classical stage a lock can name
 NVT = [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
         "duration_ps": 100}]

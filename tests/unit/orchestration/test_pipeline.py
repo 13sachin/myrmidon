@@ -11,15 +11,26 @@ from tests.conftest import (
     wait_for,
 )
 
+from myrmidon.config import PartitionCompute
 from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.validation import Finding
+from myrmidon.core.workspace import Workspace
 from myrmidon.execution.backend import JobStatus
-from myrmidon.execution.jobs import JobStatusRequest, StageRunRequest, job_status_of, submit_stage
+from myrmidon.execution.jobs import (
+    JobStatusRequest,
+    Spend,
+    StageRunRequest,
+    job_status_of,
+    spent_under_mandates,
+    submit_stage,
+)
+from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.execution.simulated import Completed, Failed, TimedOut
 from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.continuation import RECOVERY_FILE, State
 from myrmidon.orchestration.pipeline import _stopping, run_through
 
 #: a second classical stage that continues the first, a deliverable over each, and one over
@@ -58,6 +69,64 @@ def _calls(ctx, *tools) -> list[tuple[str, str]]:
 def _running(monkeypatch, ctx):
     monkeypatch.setattr(ctx.backend, "poll",
                         lambda handle, spec: JobStatus(state=JobState.RUNNING))
+
+
+@pytest.mark.parametrize(
+    "detail,outcomes,fixes,status,continuations,reruns",
+    [
+        ("sacct: NODE_FAIL|1:0", [Failed(CRASHED)] * 2, 0,
+         "needs_researcher", [False, False], 1),
+        ("sacct: FAILED|1:0", [Failed(CRASHED)], 1,
+         "needs_operator", [False], 0),
+        (None, [TimedOut(0.5), TimedOut(0), TimedOut(0)], 1,
+         "needs_operator", [False, True, True], 0),
+    ],
+    ids=["persisted-node-failure-and-limit", "unknown-cause", "consecutive-stalls"],
+)
+def test_recovery_uses_the_recorded_cause_progress_and_limits(
+    ws_ctx, monkeypatch, detail, outcomes, fixes, status, continuations, reruns,
+):
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    mandate = approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE, THEN],
+                             reruns=1, model_fixes=fixes)
+    ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "continued run input"})
+    pending = iter(outcomes)
+    ws_ctx.backend.outcomes = lambda spec: next(pending)
+    poll = ws_ctx.backend.poll
+
+    def poll_with_cause(handle, spec, **kwargs):
+        observed = poll(handle, spec, **kwargs)
+        if observed.state == JobState.FAILED:
+            return observed.model_copy(update={"detail": detail})
+        return observed
+
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll_with_cause)
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+    first = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    assert first.ok and first.job_id
+    assert wait_for(ws_ctx, first.job_id).state in (JobState.FAILED, JobState.TIMEOUT)
+    if detail is not None:
+        recorded = open_jobstore(ws_ctx.workspace).get(first.job_id)
+        assert recorded.meta["backend_detail"] == detail
+
+    root = ws_ctx.workspace.root
+    for _ in range(10):
+        ws_ctx.workspace = Workspace.open(root)
+        result = pipeline.advance(ws_ctx, wait_seconds=0)
+        if result.status != "running":
+            break
+        assert result.job_ids
+
+    assert (result.status, result.stage, list(result.job_ids)) == (status, "nvt", [])
+    assert result.blocker
+    calls = [ev.params for ev in ws_ctx.workspace.ledger.events()
+             if ev.tool == "stage_run" and ev.kind == "call"]
+    assert [(p["stage"], p.get("continue_run", False)) for p in calls] == [
+        ("nvt", flag) for flag in continuations]
+    saved = State(ws_ctx.workspace.state_dir / RECOVERY_FILE, mandate.digest)
+    assert sum(saved.reruns.values()) == reruns
+    assert saved.fixes == 0
 
 
 def test_a_walk_prepares_runs_collects_and_measures_each_stage_in_order(two_stages):
@@ -241,3 +310,203 @@ def test_a_walk_goes_on_past_a_minimisation_that_did_not_converge(ws_ctx, calls,
                                      for k, v in params.items()})
     assert (made.error.code if made.error else None,
             [stage for _, stage in _calls(ws_ctx, "stage_run")]) == (code, submitted)
+
+
+def _frontier_study(ctx, *, design="grouped", following=True, ceiling=5000.0):
+    from tests.conftest import sign
+
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    group = ({"parallel_group": "diagnostics"}
+             if design in {"grouped", "aliased-outputs", "internal-dependency"} else {})
+    siblings = [{**THEN, "name": name, **group} for name in ("left", "right")]
+    if design == "internal-dependency":
+        siblings[1]["starts_from"] = "left"
+    stages = [NVT_STAGE, *siblings]
+    if following:
+        stages.append({**THEN, "name": "after"})
+    comparisons = {}
+    if design == "matched":
+        comparisons["response"] = {
+            "hypothesis": "The diagnostics give the same temperature",
+            "competing_explanation": "The diagnostics give different temperatures",
+            "observable": "temperature",
+            "arms": ["left", "right"],
+            "matched_starts": [{"id": "common", "independence": "shared_start",
+                                "stages": {"left": "left", "right": "right"}}],
+        }
+    protocol = write_study_protocol(ctx, ProtocolStatement.model_validate({
+        "system_files": [{"path": files["structure"], "kind": "structure"},
+                         {"path": files["topology"], "kind": "topology"}],
+        "hamiltonian": {"mm": "amber"},
+        "stages": stages,
+        "comparisons": comparisons,
+        "observables": {f"temperature_{name}_common": {"property": "temperature", "over": name}
+                        for name in ("left", "right")},
+    }))
+    assert protocol.ok, protocol.summary
+    written = write_mandate(ctx, MandateStatement(question="Run the stages",
+                                                 ceiling_core_h=ceiling))
+    assert written.ok and written.status == "ready", written.summary
+    sign(ctx)
+    return read_mandate(ctx.workspace)
+
+
+def _hold_scheduler(ctx, monkeypatch):
+    """Release real simulated jobs in a test-controlled order and record scheduler events."""
+    events = []
+    elapsed = {}
+    ended = set()
+    submit, poll = ctx.backend.submit, ctx.backend.poll
+
+    def stage(spec):
+        return spec.argv[spec.argv.index("-deffnm") + 1]
+
+    def submit_job(spec):
+        handle = submit(spec)
+        events.append(("submit", stage(spec)))
+        return handle
+
+    def poll_job(handle, spec, *, timeout=60):
+        name = stage(spec)
+        if name not in elapsed:
+            return JobStatus(state=JobState.RUNNING)
+        status = poll(handle, spec, timeout=timeout)
+        if status.state == JobState.RUNNING:
+            status = poll(handle, spec, timeout=timeout)
+        if status.state.terminal and handle not in ended:
+            ended.add(handle)
+            events.append(("finish", name))
+        return status
+
+    monkeypatch.setattr(ctx.backend, "submit", submit_job)
+    monkeypatch.setattr(ctx.backend, "poll", poll_job)
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=elapsed[stage(spec)])
+    return events, elapsed
+
+
+def _job_ids(ctx, *stages):
+    labels = {f"stage:{name}" for name in stages}
+    return {rec.job_id for rec in open_jobstore(ctx.workspace).list()
+            if rec.label in labels}
+
+
+@pytest.mark.parametrize("design", ["grouped", "matched", "shared-parent-only",
+                                    "aliased-outputs", "internal-dependency"])
+def test_frontier_waits_for_all_required_siblings(ws_ctx, monkeypatch, design):
+    _frontier_study(ws_ctx, design=design)
+    events, elapsed = _hold_scheduler(ws_ctx, monkeypatch)
+    parallel = design in {"grouped", "matched"}
+    if design == "aliased-outputs":
+        left, right = (ws_ctx.workspace.stage(name) for name in ("left", "right"))
+        right.rmdir()
+        right.symlink_to(left, target_is_directory=True)
+        assert left.resolve() == right.resolve()
+
+    first = pipeline.advance(ws_ctx)
+    if design == "internal-dependency":
+        assert first.status == "needs_researcher"
+        assert "internal stage dependency" in first.blocker
+        assert not first.job_ids
+        assert not events
+        assert not _calls(ws_ctx, "stage_run")
+        return
+    assert first.status == "running"
+    assert set(first.job_ids) == _job_ids(ws_ctx, "nvt")
+    assert events == [("submit", "nvt")]
+
+    elapsed["nvt"] = 0.0
+    siblings = pipeline.advance(ws_ctx)
+    submitted = [("submit", "nvt"), ("finish", "nvt"), ("submit", "left")]
+    if parallel:
+        submitted.append(("submit", "right"))
+    assert events == submitted
+    assert siblings.status == "running"
+    assert set(siblings.job_ids) == _job_ids(ws_ctx, "left", "right")
+    if design == "aliased-outputs":
+        # A later tick must still withhold the other booking while the first is live.
+        waiting = pipeline.advance(ws_ctx)
+        assert waiting.status == "running"
+        assert waiting.job_ids == siblings.job_ids
+        assert events == submitted
+        return
+
+    early, late = ("right", "left") if parallel else ("left", "right")
+    elapsed[early] = 0.0
+    waiting = pipeline.advance(ws_ctx)
+    before_join = [*submitted, ("finish", early)]
+    if not parallel:
+        before_join.append(("submit", "right"))
+    assert events == before_join
+    assert waiting.status == "running"
+    assert set(waiting.job_ids) == _job_ids(ws_ctx, late)
+    assert _calls(ws_ctx, "stage_inspect", "observable_measure") == [
+        ("stage_inspect", "nvt"), ("stage_inspect", early),
+        ("observable_measure", f"temperature_{early}_common")]
+
+    elapsed[late] = 0.0
+    joined = pipeline.advance(ws_ctx)
+    assert events == [*before_join, ("finish", late), ("submit", "after")]
+    assert joined.status == "running"
+    assert set(joined.job_ids) == _job_ids(ws_ctx, "after")
+    order = _calls(ws_ctx, "stage_run", "stage_inspect", "observable_measure")
+    assert [row for row in order if row != ("stage_run", late)][-5:] == [
+        ("stage_inspect", early), ("observable_measure", f"temperature_{early}_common"),
+        ("stage_inspect", late), ("observable_measure", f"temperature_{late}_common"),
+        ("stage_run", "after"),
+    ]
+
+    elapsed["after"] = 0.0
+    finished = pipeline.advance(ws_ctx)
+    assert finished.status == "complete"
+    assert not finished.job_ids
+
+
+@pytest.mark.parametrize("billed_seconds", [0.0, 300.0], ids=["released", "spent"])
+def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, billed_seconds):
+    compute = ws_ctx.config.compute
+    compute.default_partition = "batch"
+    compute.partitions["batch"] = PartitionCompute(
+        cores_per_node=1, billed_per_node_h=12.0, max_walltime_min=5)
+    mandate = _frontier_study(ws_ctx, following=False, ceiling=1.0)
+    events, elapsed = _hold_scheduler(ws_ctx, monkeypatch)
+
+    def balance():
+        return spent_under_mandates(ws_ctx.workspace, {mandate.digest}, ws_ctx.backend, compute)
+
+    first = pipeline.advance(ws_ctx)
+    assert first.status == "running"
+    assert set(first.job_ids) == _job_ids(ws_ctx, "nvt")
+    assert events == [("submit", "nvt")]
+
+    elapsed["nvt"] = 0.0
+    held = pipeline.advance(ws_ctx)
+    expected = [("submit", "nvt"), ("finish", "nvt"), ("submit", "left")]
+    assert held.status == "running"
+    assert set(held.job_ids) == _job_ids(ws_ctx, "left")
+    assert events == expected
+    assert balance() == Spend(in_flight=1.0)
+
+    still_held = pipeline.advance(ws_ctx)
+    assert still_held.status == "running"
+    assert still_held.job_ids == held.job_ids
+    assert events == expected
+
+    elapsed["left"] = billed_seconds
+    next_step = pipeline.advance(ws_ctx)
+    expected.append(("finish", "left"))
+    if billed_seconds:
+        assert next_step.status == "needs_researcher"
+        assert next_step.stage == "right"
+        assert not next_step.job_ids
+        assert events == expected
+        assert balance() == Spend(used=1.0)
+    else:
+        assert next_step.status == "running"
+        assert set(next_step.job_ids) == _job_ids(ws_ctx, "right")
+        assert events == [*expected, ("submit", "right")]
+        assert balance() == Spend(in_flight=1.0)

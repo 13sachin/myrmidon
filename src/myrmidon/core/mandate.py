@@ -320,10 +320,21 @@ def protocol_baseline(ws) -> dict | None:
     spec = read_protocol(ws)
     if spec is None:
         return None
+    design = spec.guided_design()
+    if groups := spec.parallel_groups():
+        design = {**(design or {}), "parallel_groups": groups}
     return {"protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
-            "design": spec.guided_design(),
+            "design": design,
+            "matched_starts": [start.stages for comp in spec.comparisons.values()
+                               for start in comp.matched_starts],
             "stages": {s.name: {"steps": s.steps, "duration_ps": s.duration_ps}
                        for s in spec.stages}}
+
+
+def approved_protocol(ws, held: Mandate) -> dict:
+    """The protocol baseline recorded at the latest approval of this mandate."""
+    return next((a.baseline or {} for a in reversed(approvals(ws))
+                 if a.digest == held.digest), {})
 
 
 def approval_deviations(ws) -> dict:

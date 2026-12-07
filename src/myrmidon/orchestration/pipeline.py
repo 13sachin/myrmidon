@@ -8,22 +8,30 @@ from __future__ import annotations
 
 import time
 from collections.abc import Sequence
+from dataclasses import dataclass, replace
+from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
-from myrmidon.core.observation import Observation, ToolError
+from myrmidon.core import mandate as mandates
+from myrmidon.core.lineage import stage_files
+from myrmidon.core.observation import JobState, Observation, ToolError
+from myrmidon.core.simulation import read_protocol
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
     StageRunRequest,
+    existing_jobstore,
     job_status_of,
     left_a_restart,
     run_findings,
     submit_stage,
 )
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+from myrmidon.orchestration import continuation
 from myrmidon.orchestration.position import position
 
 #: the states of a stage's latest run that a job still owes its collection
@@ -214,3 +222,214 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
                                    f"still in flight. {again}"]))
     return Observation(ok=True, record=False, summary="\n".join(lines), walked=lines,
                        findings=findings)
+
+
+@dataclass(frozen=True)
+class Advance:
+    status: Literal["complete", "running", "needs_operator", "needs_researcher"]
+    stage: str = ""
+    blocker: str = ""
+    job_ids: tuple[str, ...] = ()
+    continue_run: bool = False
+
+
+def _live(ws):
+    store = existing_jobstore(ws)
+    return tuple(j.job_id for j in store.list(pending_only=True)) if store else ()
+
+
+def _blocks(ws, spec, baseline):
+    """Contiguous siblings with a common approved grouping and private output paths."""
+    explicit = spec.parallel_groups()
+    if explicit != (baseline.get("design") or {}).get("parallel_groups", {}):
+        raise ValueError("parallel group membership differs from the approved protocol")
+    names = [s.name for s in spec.stages]
+    candidates = list(explicit.values())
+    approved = baseline.get("matched_starts", [])
+    for comparison in spec.comparisons.values():
+        for start in comparison.matched_starts:
+            if start.stages in approved:
+                candidates.append(list(start.stages.values()))
+    blocks = {}
+    for members in candidates:
+        indices = sorted(names.index(n) for n in members)
+        if len(indices) < 2 or indices != list(range(indices[0], indices[-1] + 1)):
+            continue
+        stages = spec.stages[indices[0]:indices[-1] + 1]
+        parents = {p.name if (p := spec.starts_from(s)) else "" for s in stages}
+        if (parents | {s.parameters_from for s in stages}).intersection(members):
+            if members in explicit.values():
+                raise ValueError("parallel group contains an internal stage dependency")
+            continue
+        if len(parents) != 1 or any(sum(s.name in group for group in candidates) != 1
+                                     for s in stages):
+            continue
+        paths = [ws.stage(s.name) for s in stages]
+        if any(path.is_symlink() or any(child.is_symlink() for child in path.rglob("*"))
+               for path in paths):
+            continue
+        if any(not ws.resolve(value).resolve().is_relative_to(path.resolve())
+               for stage, path in zip(stages, paths, strict=True)
+               for value in stage_files(ws, stage.name).values()):
+            continue
+        if len({path.resolve() for path in paths}) == len(stages):
+            blocks[indices[0]] = stages
+    at = 0
+    while at < len(names):
+        block = blocks.get(at, spec.stages[at:at + 1])
+        yield block
+        at += len(block)
+
+
+def _recover_stage(ctx, stage, run, state, held):
+    ws = ctx.workspace
+    store = existing_jobstore(ws)
+    job = store.get(run.job_id)
+    root = state.chain.get(run.submission, run.submission)
+    retry = continuation.transient_failure(job)
+    continuing = job.state == JobState.TIMEOUT
+    collection = ws.ledger.get(run.source_event)
+    authority = (state.fixes < held.recovery.model_fixes + state.granted)
+    diagnosis = "needs_operator" if authority else "needs_researcher"
+    reason = run.error.message if run.error else f"{stage.name} ended {job.state.value}"
+    if collection and any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
+        return Advance("needs_researcher", stage.name, reason)
+    if continuing:
+        tracks = StageRun.all(ws, stage.name, include_failed=True)
+        if not tracks:
+            return Advance(diagnosis, stage.name, "no recorded segment")
+        track = tracks[-1]
+        checkpoint = track.file("checkpoint") or track.file("restart")
+        if not checkpoint:
+            return Advance(diagnosis, stage.name, "walltime reached without a restart")
+        try:
+            track.verified(checkpoint)
+        except StageRunError as exc:
+            return Advance("needs_researcher", stage.name, str(exc))
+        obs = inspect_run(ctx, RunInspectRequest(stage=stage.name, detail="full"))
+        facts = obs.model_extra or {}
+        steps = facts.get("stage_md_steps", facts.get("md_steps_completed"))
+        end = facts.get("md_time_ps")
+        previous = state.progress.get(stage.name, {})
+        if previous.get("job") != job.job_id:
+            if steps is not None:
+                advanced = steps > previous.get("steps", 0)
+            elif end is not None:
+                advanced = end > previous.get("end", 0)
+            elif not previous.get("checkpoint"):
+                return Advance(diagnosis, stage.name, "restart progress cannot be verified")
+            else:
+                advanced = checkpoint.sha256 != previous.get("checkpoint")
+            stalls = 0 if advanced else previous.get("stalls", 0) + 1
+            previous = {"job": job.job_id, "stalls": stalls,
+                        "steps": steps or 0, "end": end or 0, "checkpoint": checkpoint.sha256}
+            state.progress[stage.name] = previous
+            state.save()
+        if previous["stalls"] >= 2 or (stage.steps and steps is not None and steps >= stage.steps):
+            return Advance(diagnosis, stage.name, "walltime segments have no verified steps left")
+        if stage.duration_ps and end is not None and end >= stage.duration_ps:
+            return Advance(diagnosis, stage.name, "requested sampling time already reached")
+    elif not retry or state.reruns.get(root, 0) >= held.recovery.reruns:
+        return Advance(diagnosis, stage.name, reason)
+    prior = ws.ledger.get(run.submission)
+    if prior is None:
+        return Advance("needs_researcher", stage.name, "submission is missing from the ledger")
+    params = StageRunRequest.model_validate(prior.params) if retry else StageRunRequest(
+        stage=stage.name, continue_run=True, walltime_min=job.spec.resources.walltime_min)
+    if retry:
+        state.reruns[root] = state.reruns.get(root, 0) + 1
+        state.save()
+    again = submit_stage(ctx, params, rules=held.locks)
+    if not again.ok:
+        return Advance("needs_researcher", stage.name, again.summary)
+    state.chain[again.provenance_id] = root
+    state.save()
+    return Advance("running", job_ids=(again.job_id,))
+
+
+def _advance_once(ctx):
+    ws = ctx.workspace
+    held = mandates.holding(ws)
+    if held is None:
+        return Advance("needs_researcher", blocker=mandates.why_not_holding(ws))
+    spec = read_protocol(ws)
+    if spec is None:
+        return Advance("needs_researcher", blocker="approved study has no protocol")
+    state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+    inbox = continuation.Inbox(ws.root)
+    continuation._read_answers(inbox, state)
+    state.save()
+    waiting = [q.question for q in inbox.open_questions() if q.entry_id in state.parked]
+    if waiting or state.stopped or continuation._past_deadline(ws, held):
+        for job_id in _live(ws):
+            job_status_of(ctx, JobStatusRequest(job_id=job_id))
+        reason = "; ".join(waiting) or "researcher stop or mandate deadline"
+        return Advance("needs_researcher", blocker=reason)
+    try:
+        blocks = list(_blocks(ws, spec, mandates.approved_protocol(ws, held)))
+    except ValueError as exc:
+        return Advance("needs_researcher", blocker=str(exc))
+    # Jobs outside the stage walk still hold part of its ceiling. Reconcile them
+    # before pricing a new stage, including attempts interrupted before ledger append.
+    store = existing_jobstore(ws)
+    tracked = {r.job_id for s in position(ws).stages for r in s.runs if r.job_id}
+    for record in store.list() if store else ():
+        if record.job_id in tracked or record.meta.get("collected") or record.meta.get("rejected"):
+            continue
+        observed = job_status_of(ctx, JobStatusRequest(job_id=record.job_id))
+        if not record.handle and not store.get(record.job_id).handle:
+            return Advance("needs_researcher", blocker=observed.summary)
+        if (record.label or "").startswith("stage:") and not ws.ledger.get(
+                record.meta.get("event_id", "")):
+            return Advance("needs_researcher", blocker=f"{record.job_id} has no submission event")
+    for block in blocks:
+        blocker = None
+        deferred = False
+        for stage in block:
+            at = next(s for s in position(ws).stages if s.name == stage.name)
+            if blocker and not (at.present and at.present.state in LIVE):
+                continue
+            if at.present and at.present.state == "collected, failed" and not at.prior_mandate:
+                result = _recover_stage(ctx, stage, at.present, state, held)
+                if result.status != "running":
+                    blocker = result
+                continue
+            _, stopped, _, _ = _walk_stage(ctx, spec, stage, time.monotonic(), held.locks)
+            if stopped:
+                if blocker:
+                    continue  # only collect a sibling already in flight after a blocker
+                if stopped.error and stopped.error.code == "MANDATE_CEILING" and _live(ws):
+                    deferred = True
+                    continue
+                at = next(s for s in position(ws).stages if s.name == stage.name)
+                if at.present and at.present.state == "collected, failed" and not at.prior_mandate:
+                    result = _recover_stage(ctx, stage, at.present, state, held)
+                    if result.status != "running":
+                        blocker = result
+                else:
+                    blocker = Advance("needs_researcher", stage.name, stopped.summary)
+        if blocker:
+            return blocker
+        names = {m.name for m in block}
+        if deferred or any(s.present and s.present.state in LIVE for s in position(ws).stages
+               if s.name in names):
+            return Advance("running")
+    return Advance("running" if _live(ws) else "complete")
+
+
+def advance(ctx: ToolContext, *, wait_seconds: float = 0) -> Advance:
+    """Advance approved work without a model, dropping the shared lock between polls."""
+    deadline = time.monotonic() + wait_seconds
+    ctx = replace(ctx, person=None, unattended=True)
+    while True:
+        lock = continuation._lock(ctx.workspace.state_dir / continuation.LOCK_FILENAME)
+        if lock is None:
+            return Advance("running", blocker="another tick holds this study",
+                           job_ids=_live(ctx.workspace))
+        try:
+            result = replace(_advance_once(ctx), job_ids=_live(ctx.workspace))
+        finally:
+            lock.close()
+        if result.status != "running" or time.monotonic() >= deadline:
+            return result
+        time.sleep(min(1, max(0, deadline - time.monotonic())))

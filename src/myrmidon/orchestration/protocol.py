@@ -1182,7 +1182,10 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     unbound = step_problems(spec, locks, TemplateStore.default())
     if approved is not None:
         # what the researcher locked is theirs to change, by a revision
-        broken = mandates.lock_findings(spec, approved.locks)
+        broken = list(mandates.lock_findings(spec, approved.locks))
+        baseline = mandates.approved_protocol(ws, approved).get("design") or {}
+        if spec.parallel_groups() != baseline.get("parallel_groups", {}):
+            broken.append("parallel group membership differs from the approved protocol")
         if broken:
             return incoherent(broken, findings, code="MANDATE_DECISION").model_copy(update={
                 "error": ToolError(code="MANDATE_DECISION", message=broken[0],
