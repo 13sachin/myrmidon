@@ -23,6 +23,7 @@ from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution.simulated import SimulatedBackend
+from myrmidon.execution.study_context import POSE_PLOTS
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
 from myrmidon.orchestration.position import (
     LedgerView,
@@ -31,7 +32,7 @@ from myrmidon.orchestration.position import (
     measures,
     run_positions,
 )
-from myrmidon.orchestration.protocol import resolved_design
+from myrmidon.orchestration.protocol import resolved_design, write_study_protocol
 from myrmidon.orchestration.study import summarize
 
 #: the backend of a run nothing ran (``--mock``)
@@ -248,6 +249,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     s["figures"], figures = figure_rows(view.calls)
     fitted, fit_record = force_matching_rows(ws, spec, events, since)
     s["results"] += fitted
+    screened, pose_record = pose_rows(ws, spec, events, digests, since)
+    s["results"] += screened
     values += found
     # what a script or a call naming no deliverable measured, its numbers not stated above:
     # one of a deliverable's own definition is that deliverable's, the latest or an earlier
@@ -303,7 +306,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
                                for m in measurement_records(measured_of(ev))],
               "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
-              **({"force_matching": fit_record} if fit_record else {})}
+              **({"force_matching": fit_record} if fit_record else {}),
+              **({"cryoem_pose": pose_record} if pose_record else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
     return s, values, record
@@ -498,6 +502,193 @@ CALIBRATION_FIGURE_ROLES = ("parameter_shifts", "final_force_residuals", "ensemb
 #: parent, and those that leave too little evidence to recommend either
 _REGRESSED = ("regression", "coordinator_lost")
 _UNSETTLED = ("incomplete", "under_sampled", "indistinguishable", "unmeasured")
+
+
+def pose_rows(ws, spec, events, digests=frozenset(), since=None) -> tuple[list[str], dict]:
+    """(the Results lines, the record) of a pose screen: its verdict and every candidate's
+    map score, releases and what it lacks, as ``pose_classification`` reads them from
+    ``pose_evidence``; nothing without a design."""
+    evidence = pose_evidence(ws, spec, events, digests, since)
+    if evidence is None:
+        return [], {}
+    verdict = pose_classification(spec.cryoem_pose, evidence)
+    lines = ["", "### Pose screen", "",
+             f"- outcome: {verdict['outcome']}"
+             + (f" ({verdict['preferred']})" if verdict["preferred"] else
+                f" ({', '.join(verdict['set'])})" if verdict["set"] else "")
+             + (f"; {', '.join(verdict['reasons'])}" if verdict["reasons"] else ""),
+             f"- map scores: {verdict['score_kind'].replace('_', '-')}, of "
+             f"{verdict['attempted']} candidates", "",
+             "| candidate | map correlation | released displacement (Å) | persists | lacks |",
+             "|---|---|---|---|---|"]
+    for name, row in verdict["candidates"].items():
+        moved = ", ".join(f"{r['stage']} {r['displacement_a']:.2f}" if r["displacement_a"]
+                          is not None else f"{r['stage']} {r['status']}" for r in row["releases"])
+        lines.append(f"| {name} | " + (f"{row['score']:.3f}" if row["score"] is not None
+                                       else "unavailable")
+                     + f" | {moved} | {row['persists']} | {', '.join(row['missing'])} |")
+    return lines, {**verdict, "evidence": evidence}
+
+
+#: what a pose screen concludes (``pose_classification``)
+POSE_OUTCOMES = ("preferred", "indistinguishable", "insufficient_evidence")
+#: the figures a pose screen's report rests on (``study_context.POSE_PLOTS``)
+POSE_FIGURE_ROLES = POSE_PLOTS
+#: the measurements a pose screen reads, as a script records them, by the statistic read:
+#: a candidate's map correlation over its refinement stage, citing the map it read among
+#: its sources, and its released ligand displacement over a release stage, Å
+POSE_MEASUREMENTS = {"pose_map_score": "correlation", "pose_displacement": "rmsd_a"}
+
+
+def pose_classification(design, evidence: dict) -> dict:
+    """The deterministic verdict of a pose screen (``SimulationSpec.cryoem_pose``) from
+    its recorded ``evidence`` (``pose_evidence``), every candidate kept in it.
+
+    The scores read are the reserved half-map's where it was first cited after every
+    candidate's stages were settled (``frozen_at``, an order in the ledger), the score
+    labelled ``held_out``; else the work or full map's, ``in_sample``. A candidate
+    ``persists`` where each of its releases verifiably ran with neither density forces nor
+    restraints and displaced the ligand by no more than ``displacement_tolerance_a``; its
+    loss of the pose is ``repeated`` where two or more of its releases drifted past it.
+
+    ``insufficient_evidence`` where a candidate lacks its score, a release, its verification
+    or its displacement (``incomplete``). Else the candidates whose score is within
+    ``score_tolerance`` of the best are the contenders: one that drifted in a single
+    release leaves the evidence ``insufficient_evidence`` (``unrepeated_drift``), one whose
+    loss is repeated leaves the set, and those that persist are the set; none
+    (``no_supported_pose``) is ``insufficient_evidence``. Two or more are
+    ``indistinguishable``; one is ``preferred`` only on a ``held_out`` score and persistence
+    repeated over two or more releases, else ``insufficient_evidence`` (``in_sample_score``,
+    ``single_release``). A candidate is flagged ``density_forced`` only on corroboration:
+    its loss is repeated and its held-out score is below the best persisting one's by more
+    than the tolerance. No outcome depends on a candidate's name."""
+    half = design.maps == "half_maps"
+    opened, frozen = evidence.get("reserved_opened_at"), evidence.get("frozen_at")
+    sealed = half and frozen is not None and opened is not None and opened > frozen
+    reasons = set()
+    if half and not sealed and opened is not None:
+        reasons.add("reserved_map_opened_before_freeze")
+    kind = "held_out" if sealed else "in_sample"
+    rows = {}
+    for name, candidate in design.candidates.items():
+        held = evidence["candidates"].get(name, {})
+        score = held.get("scores", {}).get("reserved" if sealed else "work")
+        releases = [{"stage": stage, **held.get("releases", {}).get(
+            stage, {"status": "missing", "displacement_a": None})}
+            for stage in candidate.release]
+        missing = ([] if score is not None else ["map_score"]) + [
+            f"{r['stage']}:{what}" for r in releases for what, lacking in (
+                (r["status"], r["status"] != "released"),
+                ("displacement", r["displacement_a"] is None)) if lacking]
+        drifted = sum(r["displacement_a"] is not None
+                      and r["displacement_a"] > design.displacement_tolerance_a
+                      for r in releases)
+        rows[name] = {"score": score, "score_kind": kind, "releases": releases,
+                      "missing": missing, "drifted_releases": drifted,
+                      "persists": None if missing else drifted == 0,
+                      "density_forced": False}
+    best_persisting = max((r["score"] for r in rows.values() if r["persists"]), default=None)
+    for row in rows.values():
+        row["density_forced"] = bool(
+            sealed and best_persisting is not None and row["drifted_releases"] >= 2
+            and row["score"] is not None
+            and row["score"] < best_persisting - design.score_tolerance)
+    within: list[str] = []
+    if any(r["missing"] for r in rows.values()):
+        reasons.add("incomplete")
+    else:
+        best = max(r["score"] for r in rows.values())
+        contenders = [n for n, r in rows.items() if r["score"] >= best - design.score_tolerance]
+        if any(rows[n]["drifted_releases"] == 1 for n in contenders):
+            reasons.add("unrepeated_drift")
+        within = sorted(n for n in contenders if rows[n]["persists"])
+        if not within:
+            reasons.add("no_supported_pose")
+        elif len(within) == 1:
+            if not sealed:
+                reasons.add("in_sample_score")
+            if len(rows[within[0]]["releases"]) < 2:
+                reasons.add("single_release")
+    outcome = ("insufficient_evidence" if reasons - {"reserved_map_opened_before_freeze"}
+               else "indistinguishable" if len(within) > 1 else "preferred")
+    return {"outcome": outcome, "preferred": within[0] if outcome == "preferred" else "",
+            "set": within if outcome != "insufficient_evidence" else [],
+            "score_kind": kind, "attempted": len(rows), "candidates": rows,
+            "reasons": sorted(reasons),
+            "tolerances": {"score": design.score_tolerance,
+                           "displacement_a": design.displacement_tolerance_a}}
+
+
+def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | None:
+    """What a pose screen's verdict reads from the ledger; None without a design.
+    ``candidates``: each one's latest counted map score of its refinement stage's latest
+    run, by the map its sources cite (``work``, or ``reserved``), and each release stage's
+    latest run: ``released`` where its run input states it applied neither density forces
+    nor restraints, ``held`` where it applied either, ``unverified`` where it states
+    neither, ``failed`` or ``missing``; with the latest counted displacement of that run.
+    ``frozen_at``: the ledger order from which every candidate's stages stand (the latest
+    collection of each one's latest run; the design itself stands from the first
+    submission), None while a stage has no run. ``reserved_opened_at``: where the reserved
+    half-map was first cited: a measurement's source, kept or refused, or an input of a
+    call other than the protocol write that names it and a script it was handed to."""
+    from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.execution.scripts import run_script
+
+    design = spec.cryoem_pose
+    if design is None:
+        return None
+    events = list(events)
+    order = {ev.event_id: n for n, ev in enumerate(events)}
+    maps = {design.work_map: "work", **({design.reserved_map: "reserved"}
+                                         if design.reserved_map else {})}
+    of_stage = {stage: (name, kind) for name, c in design.candidates.items()
+                for stage, kind in ((c.refine, "refine"),
+                                    *((r, "release") for r in c.release))}
+    runs = {stage: StageRun.all(ws, stage, include_failed=True) for stage in of_stage}
+    latest = {stage: held[-1].run_id for stage, held in runs.items() if held}
+    found = {name: {"scores": {}, "releases": {}} for name in design.candidates}
+    displaced = {}
+    for ev in recorded_measurements(events, digests, since):
+        for m in measured_of(ev).get("measurements", []):
+            stage = m.get("stage", "")
+            statistic = POSE_MEASUREMENTS.get(m.get("name", ""))
+            name, kind = of_stage.get(stage, ("", ""))
+            value = (m.get("statistics") or {}).get(statistic)
+            if (not name or not isinstance(value, int | float)
+                    or (m.get("context") or {}).get("run_id") != latest.get(stage)):
+                continue
+            if m["name"] == "pose_map_score" and kind == "refine":
+                for role in {maps[s] for s in m.get("sources") or [] if s in maps}:
+                    found[name]["scores"][role] = float(value)
+            elif m["name"] == "pose_displacement" and kind == "release":
+                displaced[stage] = float(value)
+    settled = []
+    for stage, (name, kind) in of_stage.items():
+        run = runs[stage][-1] if runs[stage] else None
+        settled += ([order.get(seg.collection, -1) for seg in run.segments]
+                    if run is not None else [None])
+        if kind != "release":
+            continue
+        record = (run_input_record(ws, run.segments[0].file("run_input"))
+                  if run is not None and run.status == "collected" else {})
+        status = ("missing" if run is None else "failed" if run.status != "collected"
+                  else "unverified" if not {"density_guided", "restrained_atoms"} <= set(record)
+                  else "released" if not record["density_guided"]
+                  and record["restrained_atoms"] == 0 else "held")
+        found[name]["releases"][stage] = {"status": status,
+                                          "displacement_a": displaced.get(stage)}
+    reserved = design.reserved_map
+    handing = {write_study_protocol.step.name, run_script.step.name}
+
+    def cites(ev) -> bool:
+        cited = [*(m.get("sources") or [] for m in measured_of(ev).get("measurements", [])),
+                 *((f.details or {}).get("sources") or [] for f in ev.findings)]
+        return (any(reserved in sources for sources in cited)
+                or ev.tool not in handing and any(a.path == reserved for a in ev.inputs))
+
+    opened = next((order[ev.event_id] for ev in events if reserved and cites(ev)), None)
+    return {"candidates": found, "reserved_opened_at": opened,
+            "frozen_at": None if None in settled else max(settled, default=None)}
 
 
 def calibration_scorecard(ws, spec, events, since=None) -> dict | None:
@@ -1697,9 +1888,11 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     retained = {name for name, d in spec.observables.items() if d.digest() in bounded}
     open_roles = list(FIGURE_ROLES)
     calibration_roles = list(CALIBRATION_FIGURE_ROLES)
+    pose_roles = list(POSE_FIGURE_ROLES) if spec.cryoem_pose is not None else []
+    screen = spec.cryoem_pose.model_dump(mode="json") if spec.cryoem_pose else None
     out = []
     for figure in figure_rows(view.calls)[1]:
-        found = figure_evidence(ws.root, figure["path"], measured, calibration)
+        found = figure_evidence(ws.root, figure["path"], measured, calibration, screen)
         shows = sorted({*found.counted, *(
             name for name in found.cited.get("measurements") or [] if name not in measured
             and _ledger_measurement(name, view.events, digests, since))})
@@ -1718,6 +1911,9 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
             if role in calibration_roles:
                 roles["force_matching"] = role
                 calibration_roles.remove(role)
+        if not reason and found.plot in pose_roles:
+            roles["cryoem_pose"] = found.plot
+            pose_roles.remove(found.plot)
         out.append({"path": figure["path"], "type": mimetypes.guess_type(figure["path"])[0]
                     or "", "sha256": found.sha256, "event": figure["event"],
                     "plot": found.plot, "shows": shows, "role": next(iter(roles.values()), ""),
@@ -1737,7 +1933,8 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     (``SimulationSpec.force_matching``) owes a figure of each of
     ``CALIBRATION_FIGURE_ROLES``."""
     spec = read_protocol(ws)
-    if spec is None or (spec.active_site is None and spec.force_matching is None):
+    if spec is None or (spec.active_site is None and spec.force_matching is None
+                        and spec.cryoem_pose is None):
         return []
     out = []
     design = resolved_design(spec) if spec.active_site is not None else None
@@ -1762,7 +1959,8 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     view = LedgerView.read(ws)
     figures = figure_references(ws, spec, view, *_counted(ws))
     obligations = (("active_site", design, FIGURE_ROLES),
-                   ("force_matching", spec.force_matching, CALIBRATION_FIGURE_ROLES))
+                   ("force_matching", spec.force_matching, CALIBRATION_FIGURE_ROLES),
+                   ("cryoem_pose", spec.cryoem_pose, POSE_FIGURE_ROLES))
     for source, declared, roles in obligations:
         if declared is None:
             continue
@@ -1783,7 +1981,9 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             + ("the primary figure shows one of " + ", ".join(sorted({n for _, n in bound}))
                if source == "active_site" else "plot_calibration for the parameter shifts and the "
                "final force residuals, and the retention figure shows a non-regression "
-               "observable's deliverable"),
+               "observable's deliverable" if source == "force_matching" else
+               "save_figure with evidence whose plot is the role, naming every candidate "
+               "under candidates and the map it reads among its sources"),
             details={"source_design": source, "missing": missing,
                      "refused": [{"figure": f["path"], "reason": f["reason"]}
                                  for f in figures if f["reason"]]}))
@@ -1943,6 +2143,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
 
 ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
 CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
+POSE_GUIDE = 'skill_lookup(topic="cryo-em-density-guided-md")'
 
 
 def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> dict:
@@ -2091,7 +2292,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     if checkpoint == "post_analysis":
         evidence["outstanding_jobs"] = pending
     guides = [guide for declared, guide in ((spec.active_site, ACTIVE_SITE_GUIDE),
-                                            (spec.force_matching, CALIBRATION_GUIDE))
+                                            (spec.force_matching, CALIBRATION_GUIDE),
+                                            (spec.cryoem_pose, POSE_GUIDE))
               if declared is not None]
     funded = [(j.submitted_at, j.meta["mandate"]) for j in jobs
               if j.meta.get("mandate") in digests - {""}]
@@ -2102,6 +2304,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
         since and ev.timestamp >= since for ev in view.collections.values()))
     if checkpoint == "post_analysis" and spec.active_site and spec.force_matching:
         evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
+    screened = pose_rows(ws, spec, view.events, digests, since)[1] or None
+    if checkpoint == "post_analysis" and screened is not None:
+        evidence["cryoem_pose"] = {k: screened[k] for k in ("outcome", "preferred", "set",
+                                                             "score_kind", "reasons")}
     return {"checkpoint": checkpoint, "guides": guides,
             "approval": held.digest if held and not blocker else "", "execution_begun": begun,
             "work_outstanding": outstanding,
@@ -2113,7 +2319,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "figures": [{k: f[k] for k in ("path", "type", "sha256", "role",
                                            "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],
-            "calibration": scored, "evidence": evidence}
+            "calibration": scored, "pose_classification": screened, "evidence": evidence}
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))
@@ -2139,7 +2345,8 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
     sections["answer"], answered = answer_rows(params.claims, drawn, results)
     values += answered
     spec = read_protocol(ws)
-    if spec is not None and (spec.active_site or spec.force_matching) is not None:
+    if spec is not None and (spec.active_site or spec.force_matching
+                             or spec.cryoem_pose) is not None:
         roles = {f["path"]: f["role"] for f in figure_references(
             ws, spec, LedgerView.read(ws), *_counted(ws))}
         if spec.active_site is not None:

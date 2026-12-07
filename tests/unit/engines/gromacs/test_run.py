@@ -525,3 +525,47 @@ def test_a_stages_run_input_is_held_to_its_system(ws_ctx, engine, max_warn, pp, 
         stage, "nvt", max_warn, {"manifest": _two_atoms(), "restrained": set()})
     assert (made.error.code if made.error else None,
             [f.id for f in made.findings if f.id in COMPILED_CODES]) == (code, said)
+
+
+# (the density forces the stage's mdp sets, the axes its map's header names, the restraint
+# rows grompp preprocessed; what refuses the run input, what its sidecar states of it):
+# a density-guided stage's map is read as GROMACS reads it, and a transposed one refuses
+# before grompp; a released stage's run input states it applies neither density forces
+# nor restraints, and a release restraining atoms its stage does not ask is refused
+DENSITY_STAGES = [
+    ("yes", (3, 1, 2), "", "DENSITY_MAP_AXES", None),
+    ("yes", (1, 2, 3), "", None, (True, 0)),
+    ("no", (3, 1, 2), "", None, (False, 0)),
+    ("", None, "", None, (False, 0)),
+    ("", None, "1 1 1000 1000 1000\n", "RESTRAINT_COVERAGE", None),
+]
+
+
+@pytest.mark.parametrize(("active", "axes", "restrained", "code", "stated"), DENSITY_STAGES)
+def test_density_guided_stage_refuses_transposed_mrc_axes_and_verifies_off_release(
+        ws_ctx, engine, active, axes, restrained, code, stated):
+    import numpy as np
+
+    from myrmidon.engines.gromacs.run import compile_stage_run_input
+
+    mrcfile = pytest.importorskip("mrcfile")
+    stage = ws_ctx.workspace.stage("fit")
+    keys = f"density-guided-simulation-active = {active}\n" if active else ""
+    (stage / "fit.mdp").write_text(
+        "integrator = md\nnsteps = 10\n" + keys
+        + "density-guided-simulation-reference-density-filename = map.mrc\n")
+    if axes is not None:
+        with mrcfile.new(stage / "map.mrc") as mrc:
+            mrc.set_data(np.zeros((4, 5, 6), dtype=np.float32))
+            mrc.header.mapc, mrc.header.mapr, mrc.header.maps = axes
+    engine.answer("gromacs", "grompp", writes={"-o": "run input\n",
+                                               "-pp": _preprocessed(restrained=restrained)})
+    made = compile_stage_run_input(
+        ws_ctx, stage / "fit.mdp", {"structure": ACETONE / "acetone_equilibrated.gro",
+                                    "topology": ACETONE / "acetone_equilibrated.top"},
+        stage, "fit", 0, {"manifest": _two_atoms(), "restrained": set()})
+    sidecar = stage / "fit.tpr.myrmidon.json"
+    assert (made.error.code if made.error else None) == code
+    assert (tuple(json.loads(sidecar.read_text())[k] for k in ("density_guided",
+                                                                "restrained_atoms"))
+            if made.ok else None) == stated

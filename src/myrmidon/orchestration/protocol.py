@@ -255,6 +255,14 @@ class ProtocolStatement(BaseModel):
         "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
         "{groups: {<group>: {role: training|selection|final, conformer}}, "
         "block_separation_frames}}. It stands once a dataset is assembled")
+    cryoem_pose: simulation.CryoEMPoseDesign | None = Field(
+        default=None, description="the design a screen of ligand poses against a cryo-EM "
+        "map is held to, stated before any candidate is refined: {ligand: <selection>, "
+        "pocket: <selection>, candidates: {<pose>: {refine: <density-guided stage>, "
+        "release: [<density-off stage starting from it>, ...]}}, maps: half_maps|full_map, "
+        "work_map: <path>, reserved_map: <path of the other half-map; none for full_map>, "
+        "resolution_a, mask_radius_a, score_tolerance: <map correlation>, "
+        "displacement_tolerance_a}. It stands once a candidate's stage is submitted")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -418,7 +426,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables,
                              "comparisons": held.comparisons,
-                             "active_site": held.active_site}),
+                             "active_site": held.active_site,
+                             "cryoem_pose": held.cryoem_pose}),
         "force_matching": held.force_matching}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
@@ -984,6 +993,36 @@ def _held_design(existing: simulation.SimulationSpec, spec: simulation.Simulatio
         details={"reason": "design_changed", "fields": changed})]
 
 
+def _held_pose_screen(ws, existing: simulation.SimulationSpec | None,
+                      spec: simulation.SimulationSpec) -> list[Precondition]:
+    """What refuses a change to the pose screen the study holds: once a run of any
+    candidate's stage is submitted, its candidates, maps, mask and tolerances stand
+    (CRYOEM_POSE_DESIGN_FROZEN), so no candidate is dropped and no tolerance chosen after
+    an outcome is seen."""
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.position import LedgerView, run_positions
+
+    old = existing.cryoem_pose if existing is not None else None
+    if old is None or old == spec.cryoem_pose:
+        return []
+    store = existing_jobstore(ws)
+    ran = {run.stage for run in run_positions(LedgerView.read(ws),
+                                              store.list() if store else [])}
+    if not ran & set(old.stages()):
+        return []
+    new = spec.cryoem_pose
+    changed = [k for k in simulation.CryoEMPoseDesign.model_fields
+               if new is None or getattr(new, k) != getattr(old, k)]
+    return [Precondition(
+        id="CRYOEM_POSE_DESIGN_FROZEN", needs=["cryoem_pose"],
+        message=f"a candidate pose's stage was submitted under the pose screen, and this write "
+        f"changes its {', '.join(changed)}: what a screen is judged by is stated before any "
+        "pose is refined",
+        suggestion="protocol_write with cryoem_pose as the study holds it (leave it out to "
+        "keep it); another screen is a study of its own",
+        details={"reason": "design_changed", "fields": changed})]
+
+
 def _held_calibration(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec) -> list[Precondition]:
     """What refuses a change to the calibration design the study holds: once a reference
@@ -1144,7 +1183,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
             stages=stages, comparisons=params.comparisons, active_site=params.active_site,
-            force_matching=params.force_matching)
+            force_matching=params.force_matching, cryoem_pose=params.cryoem_pose)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
         bounds = spec.force_matching.non_regression if spec.force_matching else []
@@ -1162,7 +1201,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
     held_design = [*_held_comparisons(ws, existing, spec),
-                   *_held_calibration(ws, existing, spec)]
+                   *_held_calibration(ws, existing, spec), *_held_pose_screen(ws, existing, spec)]
     if held_design:
         return refused(held_design)
     design = resolved_design(spec) if spec.active_site is not None else None

@@ -731,6 +731,56 @@ class ForceMatchingDesign(_Strict):
         return self
 
 
+class PoseCandidate(_Strict):
+    """One supplied ligand pose: the density-guided stage that refines it into the map
+    (``refine``) and the unrestrained continuations from it with the density forces off
+    that release it (``release``), each an independent start."""
+
+    refine: str = Field(min_length=1)
+    release: list[str] = Field(min_length=1)
+
+
+class CryoEMPoseDesign(_Strict):
+    """The design a screen of ligand poses against a cryo-EM map is held to, stated before
+    any candidate is refined: the ligand and the pocket atoms its released displacement is
+    fitted on (selections), the candidate poses of one ligand in one system, and the maps:
+    two independent half-maps, every pose refined against the work map and scored on the
+    reserved one only once the design and every candidate's stages are settled, or the full
+    map alone, whose score is an in-sample fit. The calculated density is blurred to
+    ``resolution_a`` and compared over every voxel within ``mask_radius_a`` of any
+    candidate's ligand atoms; ``score_tolerance`` is the difference of map correlation and
+    ``displacement_tolerance_a`` the released ligand displacement that matter."""
+
+    ligand: str = Field(min_length=1)
+    pocket: str = Field(min_length=1)
+    candidates: dict[str, PoseCandidate] = Field(min_length=2)
+    maps: Literal["half_maps", "full_map"]
+    work_map: str = Field(min_length=1)
+    reserved_map: str = ""
+    resolution_a: float = Field(gt=0)
+    mask_radius_a: float = Field(gt=0)
+    score_tolerance: float = Field(gt=0)
+    displacement_tolerance_a: float = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _maps(self) -> CryoEMPoseDesign:
+        said = []
+        if (self.maps == "half_maps") != bool(self.reserved_map):
+            said.append("half_maps name a reserved_map; a full_map names none")
+        elif self.reserved_map == self.work_map:
+            said.append("the reserved half-map is another file than the work map")
+        stages = self.stages()
+        if len(set(stages)) != len(stages):
+            said.append("each candidate's stages are its own, each named once")
+        if said:
+            raise ValueError("cryoem_pose: " + "; ".join(said))
+        return self
+
+    def stages(self) -> list[str]:
+        """Every candidate's refinement and release stages, in the order stated."""
+        return [name for c in self.candidates.values() for name in (c.refine, *c.release)]
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -750,6 +800,8 @@ class SimulationSpec(_Strict):
     active_site: ActiveSiteDesign | None = Field(default=None, exclude_if=_unset)
     #: the design a guided force-field calibration is held to; unset otherwise
     force_matching: ForceMatchingDesign | None = Field(default=None, exclude_if=_unset)
+    #: the design a screen of ligand poses against a cryo-EM map is held to; unset otherwise
+    cryoem_pose: CryoEMPoseDesign | None = Field(default=None, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
@@ -762,7 +814,8 @@ class SimulationSpec(_Strict):
                 *(f"comparison {cid}: matched start {start.id} runs arm {arm} on "
                   f"{stage!r}, which is no stage"
                   for cid, comp in self.comparisons.items() for start in comp.matched_starts
-                  for arm, stage in start.stages.items() if stage not in names)]
+                  for arm, stage in start.stages.items() if stage not in names),
+                *self._pose_problems(names)]
         if said:
             raise ValueError(said[0])
         if (info.context or {}).get("schema", 4) < 3:
@@ -771,6 +824,25 @@ class SimulationSpec(_Strict):
             stage.restraints = [r if r.atoms else r.model_copy(
                 update={"atoms": self._restrained}) for r in stage.restraints]
         return self
+
+    def _pose_problems(self, names: set[str]) -> list[str]:
+        """What a pose screen's candidates ask of the stage graph: each stage there, each
+        release continuing from its candidate's refinement and holding no atom in place."""
+        design = self.cryoem_pose
+        if design is None:
+            return []
+        said = [f"cryoem_pose: {stage!r} is no stage" for stage in design.stages()
+                if stage not in names]
+        for name, candidate in design.candidates.items() if not said else ():
+            for release in candidate.release:
+                came = self.starts_from(release)
+                if came is None or came.name != candidate.refine:
+                    said.append(f"cryoem_pose: candidate {name}'s release {release} starts "
+                                f"from its refinement {candidate.refine}")
+                if self.stage(release).restraints:
+                    said.append(f"cryoem_pose: candidate {name}'s release {release} holds "
+                                "atoms in place; a release restrains nothing")
+        return said
 
     @property
     def default_restrained(self) -> str:
@@ -818,16 +890,18 @@ class SimulationSpec(_Strict):
 
     def guided_design(self) -> dict | None:
         """The guided design as an approval keeps it: the active-site design as stated and
-        the comparison it references, and the force-matching design, each without what it
-        leaves unset; None for a protocol that states none."""
-        if self.active_site is None and self.force_matching is None:
+        the comparison it references, the force-matching design and the pose screen, each
+        without what it leaves unset; None for a protocol that states none."""
+        if self.active_site is None and self.force_matching is None and self.cryoem_pose is None:
             return None
         compared = self.comparisons.get(getattr(self.active_site, "comparison", ""))
         return pruned({"design": self.active_site.model_dump(mode="json")
                        if self.active_site else None,
                        "force_matching": self.force_matching.model_dump(mode="json")
                        if self.force_matching else None,
-                       "comparison": compared.model_dump(mode="json") if compared else None})
+                       "comparison": compared.model_dump(mode="json") if compared else None,
+                       "cryoem_pose": self.cryoem_pose.model_dump(mode="json")
+                       if self.cryoem_pose else None})
 
     def simulation_digest(self) -> str:
         """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,

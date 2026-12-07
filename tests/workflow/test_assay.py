@@ -847,3 +847,166 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         (3, 1, 1), ("fit_001.r0", 1, True, {"fit_001.r0": "verified"}, []),
         [("within_bound", 2, "between_starts")], ("recommend_candidate", "recommended"),
         list(CALIBRATION_FIGURE_ROLES))
+
+
+POSE_QUESTION = "Which of the supplied acetone poses does the map support once released?"
+#: two candidate poses of one ligand, each refined against the work half-map and released
+#: twice with the density off; refinements run side by side, and so do each pose's releases
+POSES = ("A", "B")
+POSE_SCREEN = {"ligand": "solute", "pocket": "solute", "maps": "half_maps",
+               "work_map": "maps/half_1.mrc", "reserved_map": "maps/half_2.mrc",
+               "resolution_a": 3.0, "mask_radius_a": 2.5, "score_tolerance": 0.05,
+               "displacement_tolerance_a": 1.0,
+               "candidates": {p: {"refine": f"{p}_on", "release": [f"{p}_off1", f"{p}_off2"]}
+                              for p in POSES}}
+#: what the lead's script measures of each pose: its correlation with the reserved half-map,
+#: within the tolerance of the other's, and each release's displacement, both persisting
+POSE_SCORES = {"A": 0.81, "B": 0.79}
+POSE_MOVED = {"A_off1": 0.4, "A_off2": 0.6, "B_off1": 0.5, "B_off2": 0.7}
+#: the lead's analysis: both maps read in their own frames, every candidate scored and every
+#: release measured, and the screen's three figures, each naming every candidate
+POSE_ANALYSIS = """\
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+import myrmidon_study
+from myrmidon_study import poses
+
+study = myrmidon_study.open()
+screen = study.context["cryoem_pose"]
+work, reserved = (study.root / screen[k] for k in ("work_map", "reserved_map"))
+assert poses.read_map(work).sha256 != poses.read_map(reserved).sha256
+candidates = sorted(screen["candidates"])
+for pose, score in {scores}.items():
+    study.record_measurement("pose_map_score", {{"correlation": score}},
+                             stage=screen["candidates"][pose]["refine"], sources=[reserved])
+releases = []
+for stage, moved in {moved}.items():
+    releases.append(stage)
+    study.record_measurement("pose_displacement", {{"rmsd_a": moved}}, unit="Å", stage=stage,
+                             sources=[study.stage(stage)["trajectory"]])
+for plot, sources, more in (
+        ("pose_map_support", [reserved], {{}}),
+        ("released_persistence", [study.stage(s)["trajectory"] for s in releases],
+         {{"stages": releases}}),
+        ("pose_overlay", [work], {{}})):
+    figure, axes = plt.subplots()
+    axes.bar(candidates, [1.0] * len(candidates))
+    study.save_figure(figure, f"{{plot}}.png", evidence={{
+        "plot": plot, "candidates": candidates, "sources": sources, **more}})
+"""
+
+
+@pytest.fixture
+def pose_ctx(ws_ctx, engine):
+    """A study holding acetone in water, two independent half-maps of it, its classical
+    stages compiling, its booked runs simulated, and a script run as the program it is,
+    unconfined."""
+    import shutil
+
+    import mrcfile
+    import numpy as np
+    from tests.conftest import ACETONE as SOLVATED_DIR
+    from tests.conftest import GROMACS_FIXTURES, compiles
+
+    from myrmidon.engines import process
+
+    ws_ctx.config.sandbox.mode = "off"
+    held = ws_ctx.workspace.stage("input")
+    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
+        (held / name).write_text((SOLVATED_DIR / name).read_text())
+    shutil.copytree(SOLVATED_DIR / "amber03.ff", held / "amber03.ff")
+    maps = ws_ctx.workspace.root / "maps"
+    maps.mkdir()
+    for n, seed in ((1, 0), (2, 1)):
+        with mrcfile.new(maps / f"half_{n}.mrc") as mrc:
+            mrc.set_data(np.random.default_rng(seed).normal(size=(24, 24, 24))
+                         .astype(np.float32))
+            mrc.voxel_size = 1.0
+    compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    ws_ctx.process = lambda name, argv, cwd, stdin, env, timeout: (
+        process.run(None, name, argv, cwd, env=env, timeout=timeout) if name == "script"
+        else engine(name, argv, cwd, stdin, env, timeout))
+    return ws_ctx
+
+
+def screens():
+    """The lead's protocol: the solvated system settled, each pose's refinement from it, both
+    run side by side, then two releases of each continuing from it, and the pose screen
+    over them."""
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
+    return calls(
+        "protocol_write", hamiltonian={"mm": "amber"}, cryoem_pose=POSE_SCREEN,
+        system_files=[{"path": SOLVATED["structure"], "kind": "structure"},
+                      {"path": SOLVATED["topology"], "kind": "topology"}],
+        selections={"solute": {"of": "ligand"}},
+        stages=[{"name": "settle", **md},
+                *({"name": f"{p}_on", **md, "starts_from": "settle", "parallel_group": "refine"}
+                  for p in POSES),
+                *({"name": f"{p}_off{n}", **md, "starts_from": f"{p}_on",
+                   "parallel_group": f"release_{p}"} for p in POSES for n in (1, 2))])
+
+
+def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_coordinator_changes(
+        pose_ctx, tmp_path, monkeypatch):
+    """A pose screen worked through the shared assay runner, with no change to it. Setup
+    books nothing and the pre-spend critic passes the design. Approved and resumed: both
+    poses are refined side by side and each released twice with the density off, every run
+    input verified to apply neither density forces nor restraints; the reserved half-map is
+    handed to the script only then. The script scores and measures every pose and saves the
+    three figures; the report states the two poses as one indistinguishable set on held-out
+    scores within the tolerance, and a referee shown the three figures approves it."""
+    from tests.conftest import sign
+    from tests.unit.server.agent.test_assay import Referee
+
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
+
+    eps = tmp_path / "eps"
+    ws = pose_ctx.workspace
+    done = FakeMessage(content="Done.")
+    proposed = AssayRunner(
+        "fake", pose_ctx, transcript_dir=eps,
+        lead_completion_fn=led(
+            calls("skill_lookup", topic="cryo-em-density-guided-md"), screens(),
+            calls("mandate_write", question=POSE_QUESTION, ceiling_core_h=10.0), done),
+        critic_completion_fn=scripted(says("approve"))).run(POSE_QUESTION)
+    assert not open_jobstore(ws).list()
+    sign(pose_ctx)
+    referee = Referee()
+    result = AssayRunner(
+        "fake", pose_ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=led(
+            calls("script_run", walltime_min=2, code=POSE_ANALYSIS.format(
+                scores=POSE_SCORES, moved=POSE_MOVED)),
+            calls("study_report", claims=[]), done),
+        critic_completion_fn=referee.completion).run(POSE_QUESTION, resume=True)
+
+    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
+                                          result.lead_episodes[-1].error)
+    record = json.loads((ws.root / "report.json").read_text())
+    screened = record["cryoem_pose"]
+    refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
+               if e["kind"] == "tool_result" and not e["ok"]]
+    stage_bookings = sorted(job.label for job in open_jobstore(ws).list()
+                            if (job.label or "").startswith("stage:"))
+    assert (proposed.status, proposed.awaits_approval, result.status, result.guide, refused,
+            [(v.checkpoint, v.decision, v.visual_inspection)
+             for v in proposed.critic_verdicts + result.critic_verdicts]) == (
+        "needs_researcher", True, "completed", POSE_GUIDE, [],
+        [("pre_spend", "approve", "unavailable"), ("post_analysis", "approve", "inspected")])
+    assert stage_bookings == sorted(["stage:settle", *(
+        f"stage:{s}" for c in POSE_SCREEN["candidates"].values()
+        for s in (c["refine"], *c["release"]))])
+    assert (screened["outcome"], screened["set"], screened["preferred"], screened["reasons"],
+            screened["score_kind"], screened["attempted"],
+            {n: (c["score"], [(r["status"], r["displacement_a"]) for r in c["releases"]],
+                 c["density_forced"]) for n, c in screened["candidates"].items()}) == (
+        "indistinguishable", ["A", "B"], "", [], "held_out", 2,
+        {p: (POSE_SCORES[p], [("released", POSE_MOVED[f"{p}_off{n}"]) for n in (1, 2)], False)
+         for p in POSES})
+    assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
+    # the referee was shown the three figures as the study holds them
+    assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
+                                  for f in record["figures"]]

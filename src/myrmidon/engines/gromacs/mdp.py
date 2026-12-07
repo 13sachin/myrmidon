@@ -11,6 +11,7 @@ a cut-off) is the agent's.
 from __future__ import annotations
 
 import math
+import struct
 from pathlib import Path
 
 from myrmidon.core.contracts import Property, define_kind
@@ -171,9 +172,16 @@ RANDOM_SEED = Check(id="MDP_RANDOM_SEED", sources=(f"{_MDP_OPTIONS}#mdp-gen-seed
 GEN_VEL_ON_CONTINUATION = Check(id="MDP_GEN_VEL_ON_CONTINUATION",
                                 sources=(f"{_MDP_OPTIONS}#mdp-continuation",))
 NSTEPS_UNSET = Check(id="MDP_NSTEPS_UNSET", sources=(f"{_MDP_OPTIONS}#mdp-nsteps",))
-CHECKS = (*KEY_CHECKS.values(), MIMIC_NO_QMMM_GRPS, MIMIC_THERMOSTAT, MIMIC_CONSTRAINTS,
-          MIMIC_UNSUPPORTED,
-          RANDOM_SEED, GEN_VEL_ON_CONTINUATION, NSTEPS_UNSET)
+#: GROMACS 2021.6 reads an MRC map's MAPC, MAPR and MAPS words and ignores them: it lays the
+#: file's columns, rows and sections along x, y and z whatever axes the header names
+_MRC_READER = "https://gitlab.com/gromacs/gromacs/-/blob/v2021.6/src/gromacs/fileio/"
+DENSITY_MAP_AXES = Check(id="DENSITY_MAP_AXES", stops=True, sources=(
+    f"{_MRC_READER}mrcserializer.cpp#L236",
+    f"{_MRC_READER}mrcdensitymapheader.cpp#L100-L116",
+    f"{_MDP_OPTIONS}#mdp-density-guided-simulation-reference-density-filename"))
+CHECKS = (*KEY_CHECKS.values(), DENSITY_MAP_AXES, MIMIC_NO_QMMM_GRPS, MIMIC_THERMOSTAT,
+          MIMIC_CONSTRAINTS, MIMIC_UNSUPPORTED, RANDOM_SEED, GEN_VEL_ON_CONTINUATION,
+          NSTEPS_UNSET)
 #: integrators that minimise: their nsteps bounds the search, and unset it is GROMACS's own
 _MINIMISERS = ("steep", "cg", "l-bfgs")
 
@@ -181,6 +189,38 @@ _MINIMISERS = ("steep", "cg", "l-bfgs")
 def _says(params: dict[str, str], key: str, *words: str) -> bool:
     """Whether the mdp sets ``key`` to one of ``words`` (case aside); unset is none."""
     return str(params.get(key, "")).strip().lower() in words
+
+
+def density_guided(params: dict[str, str]) -> bool:
+    """Whether the mdp turns the density-guided forces on."""
+    return _says(params, "density_guided_simulation_active", "yes", "true", "on")
+
+
+def density_map_findings(params: dict[str, str], run_dir: Path) -> list[Finding]:
+    """What refuses the reference map a density-guided run reads (its name taken from the
+    run's directory, ``reference.mrc`` unset as GROMACS takes it): a header whose MAPC, MAPR
+    and MAPS are not 1, 2, 3, which GROMACS reads as if they were, fitting the atoms into a
+    transposed map. Read as GROMACS reads them, three words of the header at a fixed place
+    in the byte order its machine stamp states; a map not there is mdrun's to refuse."""
+    if not density_guided(params):
+        return []
+    name = (params.get("density_guided_simulation_reference_density_filename", "").strip()
+            or "reference.mrc")
+    path = run_dir / name
+    if not path.is_file():
+        return []
+    header = path.read_bytes()[:224]
+    if len(header) < 224:
+        return []
+    order = struct.unpack_from(">3i" if header[212] == 0x11 else "<3i", header, 64)
+    if order == (1, 2, 3):
+        return []
+    return [DENSITY_MAP_AXES.finding(
+        f"{name} states its columns, rows and sections along axes {order}",
+        means="GROMACS lays them along x, y and z regardless: the atoms are fitted into a "
+        "transposed map",
+        suggestion="write the map with its axes in x, y, z order (MAPC, MAPR, MAPS = 1, 2, 3), "
+        "its voxels transposed accordingly, and supply it again")]
 
 
 def mdp_findings(params: dict[str, str]) -> list[Finding]:

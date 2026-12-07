@@ -43,8 +43,9 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-# a script that reads the study draws its figures with matplotlib (sdk/myrmidon_study)
-analysis = ["matplotlib>=3.7"]
+# a script that reads the study draws its figures with matplotlib, and scores a ligand pose
+# against a density map read with mrcfile and calculated with gemmi (sdk/myrmidon_study)
+analysis = ["matplotlib>=3.7", "mrcfile>=1.4", "gemmi>=0.6"]
 # structure_select reads mmCIF with gemmi, and builds the heavy atoms a deposited residue
 # lacks and a mutated side chain with PDBFixer
 structure = ["pdbfixer>=1.10", "gemmi>=0.6"]

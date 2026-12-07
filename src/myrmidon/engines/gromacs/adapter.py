@@ -57,9 +57,10 @@ def _input_findings(ctx, _named: str, path: Path, _tpr: str | None, _rules=()) -
 
     if path.suffix.lower() != ".mdp":
         return None
-    findings, checked = mdp.validate_mdp(mdp.parse_mdp_file(path),
-                                         for_engine(ctx.engines, "gromacs"),
+    values = mdp.parse_mdp_file(path)
+    findings, checked = mdp.validate_mdp(values, for_engine(ctx.engines, "gromacs"),
                                          installed_version(ctx.engines, "gromacs"))
+    findings += mdp.density_map_findings(values, path.parent)
     return InputCheck("mdp", "MDP", findings, checked)
 
 

@@ -54,6 +54,9 @@ _AXIS_UNIT = {"time_ps": "ps", "r_angstrom": "Å"}
 #: the figures of a calibration drawn from its frozen candidate's evaluation, by the plot
 #: their evidence states (``measured_calibration``)
 CALIBRATION_PLOTS = ("parameter_shifts", "final_force_residuals")
+#: the figures of a pose screen: every candidate's map support beside its released contacts,
+#: its released displacement over time, and the poses laid over the map in its frame
+POSE_PLOTS = ("pose_map_support", "released_persistence", "pose_overlay")
 
 
 def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
@@ -471,6 +474,24 @@ def measured_calibration(ws) -> dict | None:
                                           "candidate": [r[2] for r in residuals]}}}
 
 
+def _pose_screen(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
+    """The protocol's pose screen as a script reads it, with the maps it is handed: the work
+    map, and the reserved half-map, named and handed, only once every candidate's stages
+    have a run collected, a failed one too (``reserved_sealed`` until then), so no pose is
+    scored on it while one can change."""
+    design = spec.cryoem_pose if spec is not None else None
+    if design is None:
+        return None, []
+    settled = all(StageRun.all(ws, stage, include_failed=True) for stage in design.stages())
+    root = Path(ws.root)
+    maps = [path for path in (design.work_map, design.reserved_map if settled else "")
+            if path and (root / path).is_file()]
+    stated = design.model_dump(mode="json")
+    return ({**stated, "reserved_map": stated["reserved_map"] if settled else "",
+             "reserved_sealed": not settled},
+            [_ref(root, root / path, "density_map") for path in maps])
+
+
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
     """Each other study a script compares against, by name: each stage's latest run and the
     files it left, every one of them hashed as an input of the call."""
@@ -569,6 +590,8 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     context["calibration"] = measured_calibration(ws)
     if context["calibration"] and (root / context["calibration"]["topology"]).is_file():
         handed.append(_ref(root, root / context["calibration"]["topology"], "topology"))
+    context["cryoem_pose"], maps = _pose_screen(ws, spec)
+    handed += maps
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}

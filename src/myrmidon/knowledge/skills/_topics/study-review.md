@@ -13,12 +13,17 @@ what anyone says about it, and changes nothing.
   (`single_state`), or a signed effect between two arms (`chemical_state_comparison`,
   `classical_baseline_comparison`); or, for a force-field calibration, its
   `force_matching`: targets, applicability, endpoint, fitted stages, non-regression bounds
-  and grouped split. Both reviews judge the study against that design; a guided study that
-  states none is an issue at either. The rows marked *calibration* apply to the latter.
+  and grouped split; or, for a screen of ligand poses against a cryo-EM map, its
+  `cryoem_pose`: candidates with their refinement and release stages, maps, mask and
+  tolerances. Both reviews judge the study against that design; a guided study that
+  states none is an issue at either. The rows marked *calibration* apply to a calibration,
+  those marked *pose screen* to a pose screen.
 - A calibration's record: each `force_matching_dataset`, `force_matching_fit` and
   `force_matching_evaluate` result in `study_open`'s ledger view, in order; after analysis,
   `report.json` `force_matching` (selection evidence, sealed final evaluation, paired
-  ensemble validation, recommendation and its reasons).
+  ensemble validation, recommendation and its reasons). A pose screen's: `report.json`
+  `cryoem_pose` (the outcome, its set, its reasons and every candidate's score, releases
+  and what it lacks).
 - A figure is audited by its evidence file (`<figure>.myrmidon.json`, beside it): the
   measurements, run, frames, sources and plotted axes it names.
 - A figure is seen only where its image is attached to the review. `file_read` returns
@@ -58,6 +63,9 @@ Would the design, as planned and priced, answer the question asked?
 | *calibration* groups | a conformer or a trajectory block sits in two roles; `final` is empty; a single trajectory's blocks (`single_trajectory_blocks`) carry no caveat on transferability |
 | *calibration* endpoint and bounds | the endpoint, its required improvement or a non-regression bound was stated after the first dataset; an observable the question depends on has no bound |
 | *calibration* final groups | they were opened for a candidate other than the one selected on the selection groups, before it was frozen, or before this review |
+| *pose screen* candidates | a supplied pose has no refinement or no release; the candidates differ in more than the pose (ligand parameters, system, conditions); a release keeps density forces or restraints |
+| *pose screen* maps | half-maps are refined and scored on the same file; the reserved map is used before every candidate has run; a full map's score is presented as independent |
+| *pose screen* tolerances | the score or displacement tolerance has no basis in resolution, calibration or independent variability |
 | *calibration* paired arms | parent and fitted arms do not start from the same reserved snapshots under one ensemble, temperature and length; the fitted arm runs on another file than the frozen bundle's topology; fewer than two starts where a bound is to be judged; the ceiling leaves them unpaid |
 
 ## After analysis
@@ -78,6 +86,8 @@ Does each claim state no more than the evidence of the design supports?
 | figures | the design's three are not all there; one has no evidence file, or its evidence names a run, source or measurement the study does not hold, or axes that are not the measurement's quantity against its own axis |
 | explanations | the evidence does not exclude a competing explanation the claim does not name |
 | scope | a claim reaches past the states, conformers and window sampled; an occupancy from unbiased sampling is read as a free energy, a barrier or a rate |
+| *pose screen* outcome | the prose names a preferred pose the outcome does not; drops a candidate, a failed one too, from what it rests on; calls a pose density-forced without corroboration from repeated releases and a lower held-out score; or reads `indistinguishable` or `insufficient_evidence` as a failure rather than the result |
+| *pose screen* figures | `pose_map_support`, `released_persistence` or `pose_overlay` is missing, leaves a candidate out, or was not shown (`visual_inspection` other than `inspected`) |
 | *calibration* figures | `parameter_shifts`, `final_force_residuals` or `ensemble_retention` is missing, or was not shown (`visual_inspection` other than `inspected`) |
 | *calibration* bundle | `bundle_changed` names a file, or a fitted arm ran on a topology outside the bundle frozen |
 | *calibration* sealed evaluation | more than one candidate was scored on the final groups, or a revision was fitted after they were opened and offered as the candidate |
