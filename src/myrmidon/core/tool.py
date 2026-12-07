@@ -555,8 +555,9 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         if step.contract is not None and obs.ok else [],
         synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
     )
-    booking_event = bool(getattr(obs, "job_id", None) and bound)
-    inline = step.name == "script_run" and getattr(obs, "exit_code", None) is not None
+    booking_event = bool(getattr(obs, "job_id", None) and (bound or obs.kind == "call"))
+    inline = (obs.job_id if booking_event and bound and getattr(obs, "exit_code", None)
+              is not None and kind == "call" else "")
     obs.provenance_id = workspace.ledger.append(event, once=booking_event, collected_inline=inline)
 
 

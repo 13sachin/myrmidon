@@ -44,6 +44,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
@@ -1094,7 +1095,7 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     collected = collect_script_job(store.get(job_id), ws.root)
     collected.artifacts = [*collected.artifacts, *wrote]
     # collected here, with this call's ledger event: job_status will not collect it again
-    store.set_meta(job_id, collected=True)
+    store.set_meta(job_id, collected=True, collection_event=CALL_EVENT.get())
     return script_observation(
         label, state, exit_code, collected,
         f"{label} completed{version}: {len(collected.artifacts)} output artifact(s) in "

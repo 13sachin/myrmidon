@@ -229,11 +229,13 @@ def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord]
     submitted = {r.submission for r in (runs if runs is not None
                                         else run_positions(view, jobs))}
     held = {}
+    deferred = False
     stated = None  # the protocol the latest preparation says it read, whatever it wrote
     for event in stage_preparations(ws, stage, events=events):
         if event.event_id not in submitted:
             if isinstance(event.result, StagePreparation):
                 stated = event.result
+                deferred = any(f.id == "STAGE_RUN_INPUT_LATER" for f in event.findings)
             for artifact in event.outputs:
                 held[canonical(artifact.role)] = (artifact, event)
     if not held:
@@ -259,6 +261,8 @@ def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord]
         elif not any(isinstance(r, StagePreparation) for r in identities) and not stale:
             # a file a nested render wrote is bound by the preparation that made the call
             state = 'prepared, protocol identity not recorded'
+    if state == 'prepared' and deferred:
+        state = "awaiting run input"
     return PreparationPosition(stage=stage, state=state,
                                source_event=latest.event_id,
                                files=tuple(artifact for artifact, _ in held.values()),

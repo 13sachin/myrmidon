@@ -2072,7 +2072,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "bundle_changed": final.get("bundle_changed", []),
             "recommendation": scored["recommendation"]}
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
-    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.execution.jobs import collection_recorded, existing_jobstore
     from myrmidon.orchestration.protocol import assay_design_blocker
 
     held = holding(ws)
@@ -2081,12 +2081,15 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     store = existing_jobstore(ws)
     jobs = store.list() if store else []
     latest = {r.stage: r for r in run_positions(view, jobs)}
-    outstanding = (any(j for j in jobs if not j.state.terminal)
+    pending = [j.job_id for j in jobs if not j.meta.get("rejected") and (
+        not j.state.terminal or j.meta.get("event_id") not in view.collections
+        and not collection_recorded(ws, j))]
+    outstanding = (bool(pending)
                    or any(s.name not in latest or latest[s.name].state != "collected, unmeasured"
                           for s in spec.stages) or bool(unmeasured_deliverables(ws))
                    or bool(scored and not scored["final_force_evaluation"]))
     if checkpoint == "post_analysis":
-        evidence["outstanding_jobs"] = [j.job_id for j in jobs if not j.state.terminal]
+        evidence["outstanding_jobs"] = pending
     guides = [guide for declared, guide in ((spec.active_site, ACTIVE_SITE_GUIDE),
                                             (spec.force_matching, CALIBRATION_GUIDE))
               if declared is not None]

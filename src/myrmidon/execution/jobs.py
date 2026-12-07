@@ -24,7 +24,13 @@ from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
 from myrmidon.core.lineage import COLLECTS, stage_files, written_with
 from myrmidon.core.observation import Observation, ToolError, failed
-from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS, CALL_MANDATE, ProvenanceEvent
+from myrmidon.core.provenance import (
+    CALL_EVENT,
+    CALL_INPUTS,
+    CALL_MANDATE,
+    ProvenanceEvent,
+    collection_event_id,
+)
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import (
@@ -655,6 +661,26 @@ def _unknown(exc: JobNotFoundError) -> Observation:
     return failed("JOB_NOT_FOUND", str(exc), "job_id: the id a submission returned")
 
 
+def collection_recorded(ws, record):
+    """Whether the collection marked in SQLite has actually reached the ledger."""
+    if not record.meta.get("collected"):
+        return False
+    event_id = record.meta.get("collection_event")
+    submission = record.meta.get("event_id")
+    if event_id and event_id != submission:
+        return ws.ledger.get(event_id) is not None
+    if not submission:
+        return True
+    event = ws.ledger.get(submission)
+    if event and event.exit_code is not None:
+        return True
+    if event_id:
+        return ws.ledger.get(collection_event_id(record.job_id)) is not None
+    # Older stores only marked collection. Its ledger link distinguishes a
+    # finished collection from a process interrupted after updating that flag.
+    return any(f"{COLLECTS}{submission}" in ev.knowledge_refs for ev in ws.ledger.events())
+
+
 def collected(ctx: ToolContext, job_id: str, state: JobState,
               exit_code: int | None) -> Observation:
     """A job that has ended, collected exactly once into the ledger.
@@ -665,7 +691,7 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     """
     store = open_jobstore(ctx.workspace)
     record = store.get(job_id)
-    already = bool(record.meta.get("collected"))
+    already = collection_recorded(ctx.workspace, record)
     from myrmidon.execution.collect import collect_job
 
     obs = collect_job(ctx, record, state, exit_code)
@@ -681,7 +707,11 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     if already:
         obs.kind, obs.record = "observe", False
     else:
-        store.set_meta(job_id, collected=True)
+        # Every collector of this job uses one stable identity, including a retry
+        # after process loss between the SQLite update and the ledger append.
+        collection_id = collection_event_id(job_id)
+        CALL_EVENT.set(collection_id)
+        store.set_meta(job_id, collected=True, collection_event=collection_id)
         obs.kind, obs.record = "call", True
         # the job's outputs were made from what its submission read: the ledger's edge
         # from a run's files back to its inputs is this event naming that call
@@ -723,7 +753,7 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
         return {}
     for job_id in jobs:
         rec, state, _, _ = refresh(ctx, job_id)
-        if state.terminal and not rec.meta.get("collected"):
+        if state.terminal and not collection_recorded(ctx.workspace, rec):
             job_status_of(ctx, JobStatusRequest(job_id=job_id))
     root = Path(ctx.workspace.root)
     out = {}

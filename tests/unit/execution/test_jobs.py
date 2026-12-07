@@ -1009,7 +1009,22 @@ def test_reconciled_stage_recovers_its_original_submission_before_collection(
     original = job.meta["event_id"]
     assert ws_ctx.workspace.ledger.get(original) is None
     monkeypatch.setattr(ws_ctx.backend, "reconcile", lambda key, at: handles[key], raising=False)
-    assert advance(ws_ctx).status in {"running", "complete"}
+    from myrmidon.core.lineage import COLLECTS
+    from myrmidon.core.provenance import ProvenanceLedger
+
+    append = ProvenanceLedger.append
+
+    def interrupt_collection(ledger, event, **options):
+        if f"{COLLECTS}{original}" in event.knowledge_refs:
+            raise Interrupted
+        return append(ledger, event, **options)
+
+    with monkeypatch.context() as during_collection:
+        during_collection.setattr(ProvenanceLedger, "append", interrupt_collection)
+        with pytest.raises(Interrupted):
+            advance(ws_ctx, wait_seconds=5)
+    ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+    assert open_jobstore(ws_ctx.workspace).get(job.job_id).meta["collected"]
     wait_for(ws_ctx, job.job_id)
     assert advance(ws_ctx).status == "complete"
     run = StageRun.of(ws_ctx.workspace, "nvt")

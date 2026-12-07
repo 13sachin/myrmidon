@@ -235,6 +235,11 @@ def _prepared_by_hand(ctx, monkeypatch):
     prepare_stage(ctx, StagePrepareRequest(stage="nvt"))
 
 
+def _prepared_before_parent(ctx, monkeypatch):
+    partial = prepare_stage(ctx, StagePrepareRequest(stage="longer"))
+    assert partial.ok and "STAGE_RUN_INPUT_LATER" in [f.id for f in partial.findings]
+
+
 def _collected_outside(ctx, monkeypatch):
     """The first stage's job submitted by a walk, and collected by a job_status of its own."""
     with monkeypatch.context() as held:
@@ -257,6 +262,8 @@ AGAIN = [
     (_prepared_anew_in_flight, "longer", "STAGE_JOB_IN_FLIGHT", "stage_run",
      [("stage_run", "nvt")]),
     (_failed, "longer", "STAGE_RUN_FAILED", "stage_run", [("stage_run", "nvt")]),
+    (_prepared_before_parent, "longer", None, "stage_prepare", [
+        ("stage_prepare", "longer"), ("stage_prepare", "nvt"), ("stage_prepare", "longer")]),
     (_prepared_by_hand, "nvt", None, "stage_prepare", [("stage_prepare", "nvt")]),
     (_collected_outside, "nvt", None, "stage_inspect", [("stage_inspect", "nvt")]),
     (_walked_once, "nvt", None, "observable_measure", [("observable_measure", "T nvt")]),

@@ -520,13 +520,19 @@ VIEW_FAILURES = ("STATUS_UPDATE_FAILED", "INBOX_UPDATE_FAILED")
 def _collect(ctx, state: State, report: Report, registry) -> None:
     """Every tracked job that has ended, collected through job_status; a job still
     running is named in the report."""
-    from myrmidon.execution.jobs import JobStatusRequest, existing_jobstore, job_status_of, refresh
+    from myrmidon.execution.jobs import (
+        JobStatusRequest,
+        collection_recorded,
+        existing_jobstore,
+        job_status_of,
+        refresh,
+    )
 
     store = existing_jobstore(ctx.workspace)
     if store is None:
         return
     for rec in store.list():
-        if rec.meta.get("collected"):
+        if collection_recorded(ctx.workspace, rec):
             continue
         _, job_state, _, changed = refresh(ctx, rec.job_id)
         if not job_state.terminal:

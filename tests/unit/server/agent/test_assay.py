@@ -212,6 +212,29 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
     assert review_snapshot(ws_ctx, checkpoint)["digest"] == original
 
 
+def test_interrupted_revision_that_changed_the_proposal_needs_the_researcher(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+    eps = tmp_path / "eps"
+    opening = scripted(did())
+
+    def edit(model, messages, tools, **kwargs):
+        if not any(e["kind"] == "review_revision" for e in Transcript(
+                eps, episode_id="lead").events()):
+            return opening(model, messages, tools, **kwargs)
+        _restated(ws_ctx)
+        raise KeyboardInterrupt
+
+    interrupted = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=edit,
+                              critic_completion_fn=scripted(says("revise", "sampling"))).run(
+                                  QUESTION)
+    assert interrupted.status == "stopped"
+    for _ in range(2):
+        resumed = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                              critic_completion_fn=scripted()).run(QUESTION, resume=True)
+        assert resumed.status == "needs_researcher"
+        assert not resumed.lead_episodes and not resumed.critic_verdicts
+
+
 def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_changes_a_study(
         ws_ctx, tmp_path, monkeypatch):
     eps = tmp_path / "eps"
@@ -239,6 +262,59 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
         assert opened[0]["content"] == PROMPTS[verdict.checkpoint]
         assert not [m for m in opened if m in lead]
     assert ws_ctx.config.tool_profile == "study"
+
+
+def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_path, monkeypatch):
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    _drafted(ws_ctx, monkeypatch)
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+
+    def finish_script(spec, outcome):
+        (spec.cwd / "checks.json").write_text('{"check": 1}')
+        return 0
+
+    ws_ctx.backend = SimulatedBackend(writers=[finish_script])
+    analysis = FakeMessage(tool_calls=[FakeToolCall("script_run", {
+        "code": "open('checks.json', 'w').write('{\"check\": 1}')",
+        "kind": "analysis", "results": "checks.json", "walltime_min": 6,
+    })])
+    report = FakeMessage(tool_calls=[FakeToolCall("study_report", {"claims": [PRIMARY]})])
+    answer_lead = scripted(did(), analysis, did(), report, did())
+    submitted = []
+
+    def lead(model, messages, tools, **kwargs):
+        if not submitted and store.list():
+            (job,) = store.list(pending_only=True)
+            submitted.append(job.job_id)
+        return answer_lead(model, messages, tools, **kwargs)
+
+    answer_critic = scripted(says("approve"), says("revise", "run the additional analysis"),
+                             says("approve"))
+    requests = []
+
+    def critic(model, messages, tools, **kwargs):
+        requests.append(model)
+        if len(requests) == 3:
+            (job_id,) = submitted
+            job = store.get(job_id)
+            if store.list(pending_only=True) or not job.meta.get("collected"):
+                pytest.fail("the referee was called before the analysis job was collected")
+            assert job.state.value == "COMPLETED"
+            assert (job.spec.cwd / "checks.json").is_file()
+            assert review_snapshot(ws_ctx, "post_analysis")["report"]["status"] == "current"
+        return answer_critic(model, messages, tools, **kwargs)
+
+    result = AssayRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path / "eps", images=True,
+        lead_completion_fn=lead, critic_completion_fn=critic).run(QUESTION)
+    assert result.status == "completed", result.blocker
+    assert [v.decision for v in result.critic_verdicts] == ["approve", "revise", "approve"]
+    assert len(submitted) == 1
+    assert result.live_job_ids == []
 
 
 def test_resume_routes_by_current_approval_and_evidence(

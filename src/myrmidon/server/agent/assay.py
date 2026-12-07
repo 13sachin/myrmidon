@@ -347,10 +347,17 @@ class AssayRunner:
             result.awaits_approval = not bool(proposal["approval"])
             return blocked(proposal["approval_blocker"] or "execution began under another mandate")
         for current in (proposal, post):
-            stopped = next((e for e in reversed(events) if e["kind"] == "review_stop"
-                            and e["checkpoint"] == current["checkpoint"]), None)
-            if stopped and stopped["digest"] == current["digest"]:
-                return blocked(stopped["reason"])
+            marker = next((e for e in reversed(events)
+                           if e.get("checkpoint") == current["checkpoint"]
+                           and e["kind"] in ("review_revision", "revision_complete",
+                                             "review_stop", REVIEW_EVENT)), {})
+            if marker.get("kind") == "review_revision":
+                reason = "the checkpoint revision was interrupted before completion"
+                transcript.emit("review_stop", checkpoint=current["checkpoint"],
+                                digest=current["digest"], reason=reason)
+                return blocked(reason)
+            if marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]:
+                return blocked(marker["reason"])
         if (post["approval"] and post["report"]["status"] == "current"
                 and not post["work_outstanding"] and passed("post_analysis", post)):
             result.status, result.report_status = "completed", "current"
@@ -421,10 +428,17 @@ class AssayRunner:
                 result.awaits_approval = True
                 blocked(after["approval_blocker"] or "the approved mandate changed")
                 return False
-            if after["digest"] != before["digest"]:
+            changed = after["digest"] != before["digest"]
+            if changed or after["work_outstanding"]:
                 if not execute():
                     return False
-                return ask(_SYNTHESIZE.format(guide=result.guide, digest=digest()))
+                needs_draft = (after["live_job_ids"]
+                               and snapshot("post_analysis")["report"]["status"] != "current")
+                if changed or needs_draft:
+                    if not ask(_SYNTHESIZE.format(guide=result.guide, digest=digest())):
+                        return False
+                    if snapshot("post_analysis")["work_outstanding"]:
+                        return execute()
             return True
 
         post = snapshot("post_analysis")
@@ -434,10 +448,13 @@ class AssayRunner:
             return self._closed(result)
         phase("referee", mandate_digest=proposal["approval"])
         if self._reviewed("post_analysis", question, synthesize, result, transcript):
-            if snapshot("post_analysis")["approval"] == proposal["approval"]:
-                result.status = "completed"
-            else:
+            current = snapshot("post_analysis")
+            if current["approval"] != proposal["approval"]:
                 return blocked("the reviewed mandate changed")
+            if (current["digest"] != result.critic_verdicts[-1].digest
+                    or current["live_job_ids"] or current["report"]["status"] != "current"):
+                return blocked("the reviewed evidence changed")
+            result.status = "completed"
         return self._closed(result)
 
     def _reviewed(self, checkpoint: Checkpoint, question: str, ask: Callable[[str], bool],
@@ -459,10 +476,6 @@ class AssayRunner:
                          and e.get("checkpoint") == checkpoint), {})
         snapshot = review_snapshot(self.ctx, checkpoint)
         same = previous.get("digest") == snapshot["digest"]
-        if same and previous.get("kind") == "review_revision":
-            result.status = "needs_researcher"
-            result.blocker = "the checkpoint revision was interrupted before completion"
-            return False
         start = int(same and previous.get("kind") in ("revision_complete", "review_retry"))
         issues = []
         for revision in range(start, MAX_REVISIONS + 1):

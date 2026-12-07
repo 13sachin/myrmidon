@@ -25,6 +25,7 @@ from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
     StageRunRequest,
+    collection_recorded,
     existing_jobstore,
     job_status_of,
     left_a_restart,
@@ -379,7 +380,7 @@ def _sealed_evaluation(ctx, spec):
         store = existing_jobstore(ws)
         job = next((j for j in store.list() if j.meta.get("event_id") == event.event_id), None
                    ) if store else None
-        if not job or not event.ok or job.meta.get("collected"):
+        if not job or not event.ok or collection_recorded(ws, job):
             return Advance("needs_researcher", blocker="the sealed evaluation has no scored result")
         observed = job_status_of(ctx, JobStatusRequest(job_id=job.job_id))
     else:
@@ -440,7 +441,7 @@ def _followup(ctx, spec, state, baseline):
     for at in position(ctx.workspace).stages:
         if at.name not in members or at.present and not at.prior_mandate:
             continue
-        if at.preparation.state != "prepared":
+        if at.preparation.state not in ("prepared", "awaiting run input"):
             prepared = prepare_stage(ctx, StagePrepareRequest(stage=at.name),
                                      rules=mandates.holding(ctx.workspace).locks)
             if _stopping(prepared):
@@ -550,7 +551,8 @@ def _advance_once(ctx, mandate_digest):
     store = existing_jobstore(ws)
     tracked = {r.job_id for s in position(ws).stages for r in s.runs if r.job_id}
     for record in store.list() if store else ():
-        if record.job_id in tracked or record.meta.get("collected") or record.meta.get("rejected"):
+        if (record.job_id in tracked or record.meta.get("rejected")
+                or collection_recorded(ws, record)):
             continue
         observed = job_status_of(ctx, JobStatusRequest(job_id=record.job_id))
         if not record.handle and not store.get(record.job_id).handle:

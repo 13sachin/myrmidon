@@ -46,6 +46,11 @@ def new_event_id() -> str:
     return "ev-" + uuid.uuid4().hex[:12]
 
 
+def collection_event_id(job_id: str) -> str:
+    """One ledger identity for a job's terminal evidence, across collectors."""
+    return "ev-" + uuid.uuid5(uuid.NAMESPACE_OID, job_id).hex
+
+
 class ProvenanceEvent(BaseModel):
     event_id: str = Field(default_factory=new_event_id)
     timestamp: datetime = Field(default_factory=lambda: datetime.now(UTC))
@@ -145,7 +150,7 @@ class ProvenanceLedger:
         self.path = path
 
     def append(self, event: ProvenanceEvent, *, once: bool = False,
-               collected_inline: bool = False) -> str:
+               collected_inline: str = "") -> str:
         with self.path.open("a") as fh:
             fcntl.flock(fh, fcntl.LOCK_EX)
             if once and self.get(event.event_id) is not None:
@@ -153,9 +158,12 @@ class ProvenanceLedger:
                     return event.event_id
                 # A concurrent poll restored the accepted submission while its caller
                 # waited. Preserve the caller's terminal evidence as a linked collection.
+                collection = collection_event_id(collected_inline)
+                if self.get(collection) is not None:
+                    return collection
                 event = event.model_copy(update={
                     "knowledge_refs": [*event.knowledge_refs, f"{COLLECTS}{event.event_id}"],
-                    "event_id": new_event_id()})
+                    "event_id": collection})
             fh.write(json.dumps(event.model_dump(mode="json"), sort_keys=True) + "\n")
         return event.event_id
 
