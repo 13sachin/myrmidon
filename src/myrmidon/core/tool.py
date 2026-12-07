@@ -51,6 +51,17 @@ from myrmidon.errors import MyrmidonError, UnknownToolError
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
 
 
+# The validated booking as it entered dispatch, for recovery if the process exits
+# before the normal observation reaches the ledger.
+CALL_SUBMISSION = ContextVar("submission", default=None)
+
+
+class StandingBooking(MyrmidonError):
+    def __init__(self, observation):
+        super().__init__(observation.summary)
+        self.observation = observation
+
+
 class Refused(MyrmidonError):
     """A tool's own check stopped the call: the findings, the stopping ones first."""
 
@@ -430,8 +441,13 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
     consumed = CALL_INPUTS.set(inputs)
     raised = CALL_FINDINGS.set([])
     checks = CALL_CHECKS.set("judged" if judged else None)
+    submission = CALL_SUBMISSION.set(
+        {"tool": name, "params": dumped, "warnings_acknowledged": approved_ids}
+        if booking else None)
     try:
         obs = body(ctx, params)
+    except StandingBooking as standing:
+        return standing.observation
     except Refused as exc:
         obs = _refusal(name, exc.findings, [])
     except MyrmidonError as exc:
@@ -449,6 +465,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
             error=ToolError(code="RAISED", message=f"{type(exc).__name__}: {exc}"),
         )
     finally:
+        CALL_SUBMISSION.reset(submission)
         noticed = CALL_FINDINGS.get()
         CALL_FINDINGS.reset(raised)
         CALL_INPUTS.reset(consumed)
@@ -538,7 +555,9 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         if step.contract is not None and obs.ok else [],
         synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
     )
-    obs.provenance_id = workspace.ledger.append(event)
+    booking_event = bool(getattr(obs, "job_id", None) and bound)
+    inline = step.name == "script_run" and getattr(obs, "exit_code", None) is not None
+    obs.provenance_id = workspace.ledger.append(event, once=booking_event, collected_inline=inline)
 
 
 class ToolRegistry:

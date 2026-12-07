@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 from pydantic_ai.messages import ModelResponse, TextPart
-from tests.conftest import sign, structure_mandate
+from tests.conftest import planted_segments, sign, structure_mandate
 from tests.unit.orchestration.test_report import (
     PRIMARY,
     THREE_FIGURES,
@@ -59,8 +59,22 @@ def _events(directory: Path, episode_id: str) -> list[dict]:
 def _proposed(ctx) -> str:
     """A study whose mandate is written and whose protocol states one state's design, its
     stages run and measured; the production's run."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
     structure_mandate(ctx)
-    return _single_state_study(ctx)
+    run = _single_state_study(ctx)
+    ws = ctx.workspace
+    spec = read_protocol(ws)
+    write_protocol(ws, spec.model_copy(update={"observables": {
+        name: stated for name, stated in spec.observables.items() if name != "never"}}))
+    for stage in spec.stages:
+        path = ws.root / f"{stage.name}.inspect.json"
+        path.write_text("{}")
+        ws.ledger.append(ProvenanceEvent(
+            tool="stage_inspect", params={"stage": stage.name},
+            outputs=[ArtifactRef.from_path(path, "inspection", ws.root)]))
+    return run
 
 
 def _approved(ctx):
@@ -165,6 +179,39 @@ def test_a_review_gets_one_revision_and_what_it_still_refuses_goes_to_the_resear
     assert result.workspace == str(ws_ctx.workspace.root)
 
 
+@pytest.mark.parametrize("checkpoint", ["pre_spend", "post_analysis"])
+@pytest.mark.parametrize("decisions", [("revise", "revise"), ("needs_researcher",)])
+def test_review_limit_survives_resume_on_unchanged_evidence(
+        ws_ctx, tmp_path, monkeypatch, checkpoint, decisions):
+    eps = tmp_path / "eps"
+    if checkpoint == "pre_spend":
+        _proposed(ws_ctx)
+        verdicts = decisions
+    else:
+        _drafted(ws_ctx, monkeypatch)
+        verdicts = ("approve", *decisions)
+    runner = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=scripted(did(), did()),
+        critic_completion_fn=scripted(*(says(d, "the evidence is insufficient")
+                                         for d in verdicts)))
+    first = runner.run(QUESTION)
+    assert first.status == "needs_researcher"
+    assert [v.decision for v in first.critic_verdicts if v.checkpoint == checkpoint] == [
+        *decisions]
+    original = review_snapshot(ws_ctx, checkpoint)["digest"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the unchanged evidence already exhausted this checkpoint")
+
+    resumed = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
+        critic_completion_fn=unexpected).run(QUESTION, resume=True)
+    assert resumed.status == "needs_researcher"
+    assert resumed.lead_episodes == resumed.critic_verdicts == []
+    assert review_snapshot(ws_ctx, checkpoint)["digest"] == original
+
+
 def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_changes_a_study(
         ws_ctx, tmp_path, monkeypatch):
     eps = tmp_path / "eps"
@@ -221,6 +268,11 @@ def test_resume_routes_by_current_approval_and_evidence(
     assert [v.checkpoint for v in resumed.critic_verdicts] == ["post_analysis"]
     assert resumed.critic_verdicts[0].digest != first.critic_verdicts[0].digest != ""
     assert model_calls(_events(eps, LEAD_EPISODE)) == asked
+    figures = {figure["path"]: figure["sha256"]
+               for figure in review_snapshot(ws_ctx, "post_analysis")["figures"]}
+    assert len(figures) == len(THREE_FIGURES)
+    assert {figure["path"]: figure["sha256"]
+            for figure in resumed.execution_digest["figures"]} == figures
 
     idle = AssayRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
@@ -228,6 +280,7 @@ def test_resume_routes_by_current_approval_and_evidence(
     completed = idle.run(QUESTION, resume=True)
     assert (completed.status, completed.report_status) == ("completed", "current")
     assert completed.lead_episodes == completed.critic_verdicts == []
+    assert completed.execution_digest == resumed.execution_digest
 
     _mandate_revised(ws_ctx)
     blocked = idle.run(QUESTION, resume=True)
@@ -236,11 +289,64 @@ def test_resume_routes_by_current_approval_and_evidence(
     assert model_calls(_events(eps, LEAD_EPISODE)) == asked
 
 
+@pytest.mark.parametrize("reviewed", [False, True])
+def test_a_current_draft_cannot_bypass_an_unfinished_approved_stage(
+        ws_ctx, tmp_path, monkeypatch, reviewed):
+    from myrmidon.core.mandate import holding
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import open_jobstore
+
+    eps = tmp_path / "eps"
+    ws = ws_ctx.workspace
+    run = _proposed(ws_ctx)
+    first = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert first.awaits_approval
+    _drafted(ws_ctx, monkeypatch, run=run)
+    if reviewed:
+        passed = AssayRunner(
+            "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(),
+            critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+        assert passed.status == "completed"
+    mandate_digest = holding(ws).digest
+    event = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "sample"}, knowledge_refs=["stage:sample"],
+        mandate=mandate_digest))
+    job = open_jobstore(ws).add(
+        ws_ctx.backend.name, "sim-sample", JobSpec(argv=["gmx", "mdrun"], cwd=ws.root),
+        label="stage:sample", meta={"event_id": event, "mandate": mandate_digest})
+    assert review_snapshot(ws_ctx, "post_analysis")["report"]["status"] == "current"
+
+    calls = []
+
+    def advance(ctx, *, wait_seconds, mandate_digest):
+        calls.append(mandate_digest)
+        return pipeline.Advance("needs_researcher", stage="sample",
+                                blocker="reconcile the current sample job", job_ids=(job,))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unfinished approved work comes before synthesis or the referee")
+
+    monkeypatch.setattr(pipeline, "advance", advance)
+    result = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
+        critic_completion_fn=unexpected).run(QUESTION, resume=True)
+    assert calls == [mandate_digest]
+    assert (result.status, result.blocker, result.live_job_ids) == (
+        "needs_researcher", "reconcile the current sample job", [job])
+
+
 def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
     ws = ws_ctx.workspace
     eps = tmp_path / "eps"
     structure_mandate(ws_ctx)
     evaluation = _calibration_study(ws_ctx)
+    for stage in read_protocol(ws).stages:
+        if stage.name != "parent_a":
+            planted_segments(ws_ctx, stage.name, [
+                {"trajectory": (f"{stage.name}/{stage.name}.trr", stage.name)}])
     _calibration_figures(ws, evaluation, ("shifts", "residuals", "retention"))
     monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", b"")
     first = AssayRunner(
@@ -288,11 +394,10 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
 
 
 def _restated(ctx):
-    """The protocol written again with one deliverable fewer: another proposal of the same
-    design."""
+    """The protocol written again with an additional deliverable of the same design."""
     spec = read_protocol(ctx.workspace)
     write_protocol(ctx.workspace, spec.model_copy(update={"observables": {
-        name: stated for name, stated in spec.observables.items() if name != "never"}}))
+        **spec.observables, "additional_settling": spec.observables["settling"]}}))
 
 
 def _design_dropped(ctx, paths=None):
@@ -377,7 +482,7 @@ class Referee(Provider):
 def _no_design(ctx, monkeypatch):
     """A drafted study whose protocol leaves its design out; the protocol that states it
     is kept beside the figures' paths."""
-    paths = _drafted(ctx, monkeypatch)
+    paths = _drafted(ctx, monkeypatch, approved=False)
     stated = (ctx.workspace.root / PROTOCOL_FILE).read_text()
     _design_dropped(ctx)
     return {**paths, "protocol": stated}
@@ -385,6 +490,7 @@ def _no_design(ctx, monkeypatch):
 
 def _design_stated(ctx, paths):
     (ctx.workspace.root / PROTOCOL_FILE).write_text(paths["protocol"])
+    _approved(ctx)
 
 
 def _lead(phases, then=None, at=2):
@@ -421,7 +527,7 @@ REVISED = [
 
 
 @pytest.mark.parametrize("reported,decisions,checkpoints", REVISED)
-def test_a_mandate_the_lead_revised_is_the_researchers_and_carried_on_once_approved(
+def test_assay_returns_a_replacement_mandate_to_the_researcher(
         ws_ctx, tmp_path, monkeypatch, reported, decisions, checkpoints):
     from myrmidon.core.mandate import holding
 
@@ -442,8 +548,8 @@ def test_a_mandate_the_lead_revised_is_the_researchers_and_carried_on_once_appro
     assert (first.status, first.awaits_approval, len(first.lead_episodes),
             [v.checkpoint for v in first.critic_verdicts], held) == (
         "needs_researcher", True, 2, checkpoints, None)
-    assert (resumed.status, [v.checkpoint for v in resumed.critic_verdicts]) == (
-        "completed", ["post_analysis"])
+    assert resumed.status == "needs_researcher" and resumed.blocker
+    assert resumed.lead_episodes == resumed.critic_verdicts == []
 
 
 def _unreported(ctx, monkeypatch):
@@ -557,8 +663,8 @@ def test_assay_carries_an_unfamiliar_workflow_through_review_and_resume(
                 current["report"]["status"] = "held"
         return current
 
-    def advance(ctx, *, wait_seconds):
-        assert mandates.holding(ctx.workspace)
+    def advance(ctx, *, wait_seconds, mandate_digest):
+        assert mandates.holding(ctx.workspace).digest == mandate_digest
         if not receipt():
             calls.append(ws.ledger.append(ProvenanceEvent(tool="reference_integral")))
         return pipeline.Advance("complete")

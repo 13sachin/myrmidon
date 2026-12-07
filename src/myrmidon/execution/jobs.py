@@ -11,6 +11,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, NamedTuple
@@ -23,10 +24,17 @@ from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
 from myrmidon.core.lineage import COLLECTS, stage_files, written_with
 from myrmidon.core.observation import Observation, ToolError, failed
-from myrmidon.core.provenance import CALL_INPUTS, CALL_MANDATE
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS, CALL_MANDATE, ProvenanceEvent
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
+from myrmidon.core.tool import (
+    CALL_SUBMISSION,
+    PREVIEW_HELP,
+    StandingBooking,
+    ToolContext,
+    precheck,
+    recorded,
+)
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
@@ -125,13 +133,19 @@ class StageRunRequest(BaseModel):
         return size_run(ctx, self)
 
 
+# A continuation rerun may use any booking tool. Carry the original failed
+# collection through that tool to the reservation made before backend dispatch.
+RECOVERY_ACTION = ContextVar("recovery_action", default=None)
+
+
 class SubmittedJob(NamedTuple):
     job_id: str
     core_h_estimate: float
 
 
 def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
-               meta: dict | None = None, after: list[str] | None = None) -> SubmittedJob:
+               meta: dict | None = None, after: list[str] | None = None,
+               inputs=(), outputs=(), result=None, identity_data=None) -> SubmittedJob:
     """Submit ``spec`` and record it in the study's job store with its kind (the collector
     that reads it when it ends), its core-hour estimate, and what that collector needs.
     ``after`` names tracked jobs that must complete OK first."""
@@ -147,13 +161,28 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         deps.append(ctx.backend.dep_for(rec.spec, rec.handle))
     ceiling, digests = booking_limit(ctx)
     request_key = request_identity()
-    identity = request_key or [CALL_MANDATE.get(), ctx.backend.name, kind, label, after,
-                               spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}),
-                               hashes, meta]
+    if request_key:
+        receipts = sorted((Path(path).name, sha) for path, sha in hashes.items())
+        identity = [request_key, identity_data if identity_data is not None else receipts,
+                    sorted((a.role, a.sha256) for a in inputs), after]
+    else:
+        identity = [CALL_MANDATE.get(), ctx.backend.name, kind, label, after,
+                    spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}), hashes, meta]
     key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
-    job_id, owner = store.reserve(ctx.backend.name, spec, label, {
-        **(meta or {}), "kind": kind, "core_h_estimate": est, "request_key": request_key,
-    }, key, ceiling, digests)
+    reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
+                   **(meta or {}), "kind": kind, "core_h_estimate": est,
+                   "request_key": request_key}
+    if call := CALL_SUBMISSION.get():
+        artifacts = {a.path: a for a in [*(CALL_INPUTS.get() or []), *inputs]}
+        event = ProvenanceEvent(
+            **call, event_id=CALL_EVENT.get(), mandate=CALL_MANDATE.get(), command=spec.argv,
+            inputs=list(artifacts.values()), outputs=list(outputs), result=result,
+            knowledge_refs=[label] if label.startswith("stage:") else [],
+            engine_versions=ctx.engine_versions(),
+            synthetic=ctx.workspace.ledger.synthetic(artifacts.values(), outputs))
+        reservation["submission"] = event.model_dump(mode="json", exclude_none=True)
+        reservation["submission"]["event_id"] = event.event_id
+    job_id, owner = store.reserve(ctx.backend.name, spec, label, reservation, key, ceiling, digests)
     record = store.get(job_id)
     if owner:
         try:
@@ -165,12 +194,40 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             store.reject(job_id, str(exc))
             raise
         except Exception as exc:
-            raise MyrmidonError(f"acceptance of {job_id} is uncertain: {exc}; "
-                                "check job_status before retrying") from exc
+            raise _unresolved_booking(job_id, str(exc)) from exc
         store.attach(job_id, handle)
-    elif not record.handle:
-        _adopt(store, record, ctx.backend)
+    else:
+        record = record if record.handle else _adopt(store, record, ctx.backend)
+        if not record.handle:
+            raise _unresolved_booking(job_id)
+        if event := recover_submission(ctx, record):
+            raise StandingBooking(Observation(
+                ok=True, record=False, job_id=job_id, state=record.state.value,
+                core_h_estimate=record.meta["core_h_estimate"], provenance_id=event.event_id,
+                command=event.command, artifacts=event.outputs, inputs=event.inputs,
+                result=event.result, summary=f"existing booking {job_id}: {record.state.value}"))
     return SubmittedJob(job_id, est)
+
+
+def _unresolved_booking(job_id, detail=""):
+    message = f"acceptance of {job_id} is uncertain" + (f": {detail}" if detail else "")
+    return StandingBooking(Observation(
+        ok=False, record=False, job_id=job_id, state=JobState.UNKNOWN.value, summary=message,
+        error=ToolError(code="FAILED", message=message,
+                        hint="reconcile the attempt with job_status")))
+
+
+def recover_submission(ctx, record):
+    """Attach the durable accepted request if dispatch outlived its original recorder."""
+    data = record.meta.get("submission")
+    if not record.handle or not data or record.meta["event_id"] == CALL_EVENT.get():
+        return None
+    ledger = ctx.workspace.ledger
+    if existing := ledger.get(record.meta["event_id"]):
+        return existing
+    event = ProvenanceEvent.model_validate(data)
+    ledger.append(event, once=True)
+    return event
 
 
 def _adopt(store, record, backend):
@@ -227,6 +284,7 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
     store = open_jobstore(ctx.workspace)
     record = store.get(job_id)
     if record.state.terminal:
+        recover_submission(ctx, record)
         return record, record.state, record.exit_code, False
     attempted = datetime.now(UTC).isoformat()
     try:
@@ -236,6 +294,7 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
             if not record.handle:
                 raise MyrmidonError(f"ask the researcher to reconcile attempt {job_id} "
                                     "with the scheduler before another submission")
+        recover_submission(ctx, record)
         status = backend.poll(record.handle, record.spec, **(
             {'timeout': timeout} if timeout is not None else {}))
     except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
@@ -490,7 +549,8 @@ def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
 
 @recorded("stage_run", expensive=True, gate=submission_gate,
           contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}))
-def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence = ()
+def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence = (),
+                 recovery: dict | None = None
                  ) -> Observation:
     """A protocol stage's run, sized and checked (``size_run``, ``run_findings`` under the
     researcher's lock ``rules``; omitted, the locks are checked at submission), held to the
@@ -512,7 +572,9 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
     if placed and job.spec.receipt_inputs:  # what the node reads is hashed, companions too
         job.spec.receipt_inputs = [*job.spec.receipt_inputs,
                                    *(str(ctx.workspace.resolve(a.path)) for a in placed)]
-    job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+    job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label,
+                             meta={**job.meta, **({"recovery": recovery} if recovery else {})},
+                             outputs=job.artifacts)
     walltime_why = params.layout.get("walltime_why")
     return Observation(
         ok=True,
@@ -559,6 +621,8 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
             changed = changed or moved
             if state.terminal:
                 break
+    if not record.handle and not state.terminal:
+        return _unresolved_booking(job_id).observation
     if state.terminal:
         return collected(ctx, job_id, state, exit_code)
 

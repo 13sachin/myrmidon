@@ -1945,7 +1945,7 @@ ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
 CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
 
 
-def execution_digest(ctx: ToolContext, operator_events=()) -> dict:
+def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> dict:
     """The report's measured quantities, plus the outstanding work and its sources."""
     from myrmidon.core.mandate import read_mandate
 
@@ -1968,6 +1968,15 @@ def execution_digest(ctx: ToolContext, operator_events=()) -> dict:
         for stage in spec.stages for source, finding in open_findings(view, spec, stage.name)]
     record["operator_events"] = [eid for eid in operator_events if eid in view.by_id]
     record["figures"] = figure_references(ws, spec, view, *_counted(ws))
+    # Keep the identities and exceptional arms when a comparison spans many starts.
+    # The full standard report is reproducible from the referenced ledger events.
+    for comparison in record.get("claim_evidence", {}).values():
+        rows = comparison["arms"]
+        if compact and len(rows) > 24:
+            comparison["arm_events"] = {r["stage"]: r["event"] for r in rows}
+            comparison["arms"] = [r for r in rows if r["reason"] or r["value"] is None
+                                  or r["start"] in comparison["unequal_window_starts"]]
+            comparison["detail_source"] = "myrmidon.ledger.jsonl"
     return record
 
 
@@ -2062,23 +2071,39 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "bundle_manifest_sha256": final.get("bundle_manifest_sha256", ""),
             "bundle_changed": final.get("bundle_changed", []),
             "recommendation": scored["recommendation"]}
-    from myrmidon.core.mandate import holding, why_not_holding
+    from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.protocol import assay_design_blocker
 
     held = holding(ws)
+    blocker = (assay_design_blocker(spec, approved_protocol(ws, held)) if held
+               else why_not_holding(ws))
     store = existing_jobstore(ws)
     jobs = store.list() if store else []
+    latest = {r.stage: r for r in run_positions(view, jobs)}
+    outstanding = (any(j for j in jobs if not j.state.terminal)
+                   or any(s.name not in latest or latest[s.name].state != "collected, unmeasured"
+                          for s in spec.stages) or bool(unmeasured_deliverables(ws))
+                   or bool(scored and not scored["final_force_evaluation"]))
+    if checkpoint == "post_analysis":
+        evidence["outstanding_jobs"] = [j.job_id for j in jobs if not j.state.terminal]
     guides = [guide for declared, guide in ((spec.active_site, ACTIVE_SITE_GUIDE),
                                             (spec.force_matching, CALIBRATION_GUIDE))
               if declared is not None]
-    begun = bool(digests - {""}) and (any(j.meta.get("mandate") in digests for j in jobs)
-        or any(ev.mandate in digests or (since and ev.timestamp >= since)
-               for ev in view.collections.values()))
+    funded = [(j.submitted_at, j.meta["mandate"]) for j in jobs
+              if j.meta.get("mandate") in digests - {""}]
+    funded += [(ev.timestamp.isoformat(), ev.mandate) for ev in view.events
+               if ev.mandate in digests - {""} and ev.event_id in view.collections]
+    original = min(funded, default=("", ""))[1]
+    begun = bool(original) or bool(digests - {""} and any(
+        since and ev.timestamp >= since for ev in view.collections.values()))
     if checkpoint == "post_analysis" and spec.active_site and spec.force_matching:
         evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
     return {"checkpoint": checkpoint, "guides": guides,
-            "approval": held.digest if held else "", "execution_begun": begun,
-            "approval_blocker": "" if held else why_not_holding(ws),
+            "approval": held.digest if held and not blocker else "", "execution_begun": begun,
+            "work_outstanding": outstanding,
+            "execution_approval": original,
+            "approval_blocker": blocker,
             "live_job_ids": [j.job_id for j in store.list(pending_only=True)] if store else [],
             "digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
             "guided": evidence["design"] is not None, "design": design, "report": report,

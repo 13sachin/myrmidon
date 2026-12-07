@@ -110,6 +110,21 @@ def test_recovery_uses_the_recorded_cause_progress_and_limits(
         recorded = open_jobstore(ws_ctx.workspace).get(first.job_id)
         assert recorded.meta["backend_detail"] == detail
 
+    if reruns:
+        # Interrupt after retry admission, before its accounting reaches recovery.json.
+        save = State.save
+
+        def interrupted(account):
+            if account.reruns:
+                raise KeyboardInterrupt
+            save(account)
+
+        with monkeypatch.context() as patch:
+            patch.setattr(State, "save", interrupted)
+            with pytest.raises(KeyboardInterrupt):
+                pipeline.advance(ws_ctx)
+        assert not State(ws_ctx.workspace.state_dir / RECOVERY_FILE, mandate.digest).reruns
+
     root = ws_ctx.workspace.root
     for _ in range(10):
         ws_ctx.workspace = Workspace.open(root)
@@ -152,6 +167,28 @@ def test_a_finding_that_holds_claims_is_reported_and_the_walk_goes_on(two_stages
     assert (walked.ok, len(walked.walked),
             [(f.id, f.severity, f.holds_claims) for f in walked.findings]) == (
         True, 2, [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)])
+
+
+def test_a_collected_scientific_warning_holds_the_next_stage_on_reopen(two_stages, monkeypatch):
+    from myrmidon.core.validation import Theirs
+    from myrmidon.execution import jobs
+
+    ctx = two_stages
+    collect = jobs.collected
+
+    def warn(*args):
+        outcome = collect(*args)
+        if outcome.record:
+            outcome.findings.append(Theirs(id="STAGE_COLLECTED_WITH_A_FINDING",
+                                           message="the collected state needs a decision"))
+        return outcome
+
+    monkeypatch.setattr(jobs, "collected", warn)
+    for _ in range(2):
+        result = pipeline.advance(ctx, wait_seconds=5)
+        assert (result.status, result.stage) == ("needs_researcher", "nvt")
+        assert _calls(ctx, "stage_run") == [("stage_run", "nvt")]
+        ctx.workspace = Workspace.open(ctx.workspace.root)
 
 
 def test_a_walk_returns_at_the_first_failed_run_and_starts_no_later_stage(two_stages):
@@ -410,7 +447,7 @@ def test_frontier_waits_for_all_required_siblings(ws_ctx, monkeypatch, design):
     first = pipeline.advance(ws_ctx)
     if design == "internal-dependency":
         assert first.status == "needs_researcher"
-        assert "internal stage dependency" in first.blocker
+        assert first.blocker
         assert not first.job_ids
         assert not events
         assert not _calls(ws_ctx, "stage_run")

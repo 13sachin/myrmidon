@@ -8,6 +8,7 @@ report, the summary and anyone checking a number.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import uuid
 from collections.abc import Iterator
@@ -20,6 +21,7 @@ from pydantic import BaseModel, Field, SerializeAsAny, field_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm  # noqa: F401 — a result type events carry
 from myrmidon.core.fitting import FitSummary  # noqa: F401 — a result type events carry
+from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
 from myrmidon.core.validation import Finding
@@ -142,8 +144,18 @@ class ProvenanceLedger:
     def __init__(self, path: Path):
         self.path = path
 
-    def append(self, event: ProvenanceEvent) -> str:
+    def append(self, event: ProvenanceEvent, *, once: bool = False,
+               collected_inline: bool = False) -> str:
         with self.path.open("a") as fh:
+            fcntl.flock(fh, fcntl.LOCK_EX)
+            if once and self.get(event.event_id) is not None:
+                if not collected_inline:
+                    return event.event_id
+                # A concurrent poll restored the accepted submission while its caller
+                # waited. Preserve the caller's terminal evidence as a linked collection.
+                event = event.model_copy(update={
+                    "knowledge_refs": [*event.knowledge_refs, f"{COLLECTS}{event.event_id}"],
+                    "event_id": new_event_id()})
             fh.write(json.dumps(event.model_dump(mode="json"), sort_keys=True) + "\n")
         return event.event_id
 

@@ -245,6 +245,24 @@ class State:
         for key, default in self.FIELDS.items():
             setattr(self, key, data.get(key, json.loads(json.dumps(default))))
 
+    def reconcile_bookings(self, ws):
+        """Recover allowances from reservations if dispatch outlived the previous tick."""
+        from myrmidon.execution.jobs import existing_jobstore
+
+        store = existing_jobstore(ws)
+        for job in store.list() if store else ():
+            action = job.meta.get("recovery")
+            event = job.meta.get("event_id")
+            if (not action or not event or event in self.chain or job.meta.get("rejected")
+                    or job.meta.get("mandate") != self.digest):
+                continue
+            root = action["root"]
+            self.chain[event] = root
+            if action["collection"] not in self.handled:
+                self.handled.append(action["collection"])
+            if action["kind"] == "rerun":
+                self.reruns[root] = self.reruns.get(root, 0) + 1
+
     def save(self) -> None:
         tmp = self.path.with_suffix(".tmp")
         tmp.write_text(json.dumps({k: getattr(self, k) for k in self.FIELDS},
@@ -252,10 +270,10 @@ class State:
         tmp.replace(self.path)
 
 
-def _lock(path: Path):
+def _lock(path: Path, *, wait: bool = False):
     handle = open(path, "a+")  # noqa: SIM115 — closed by the caller
     try:
-        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(handle, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
     except OSError:
         handle.close()
         return None
@@ -293,6 +311,7 @@ def tick(ctx: ToolContext, *, wake: Wake | None = None, rerun: Rerun | None = No
 def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> None:
     ws = ctx.workspace
     inbox = Inbox(ws.root)
+    state.reconcile_bookings(ws)
     _read_answers(inbox, state)
     if state.stopped:
         report.blocked = "the researcher stopped this study under this mandate"
@@ -325,7 +344,14 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
             state.pending.append(failure.collection.event_id)
             continue
         root = state.chain.get(failure.submission.event_id, failure.submission.event_id)
-        again = rerun(ctx, failure.submission.tool, dict(failure.submission.params))
+        from myrmidon.execution.jobs import RECOVERY_ACTION
+
+        token = RECOVERY_ACTION.set({"root": root, "collection": failure.collection.event_id,
+                                     "kind": "rerun"})
+        try:
+            again = rerun(ctx, failure.submission.tool, dict(failure.submission.params))
+        finally:
+            RECOVERY_ACTION.reset(token)
         if again.ok and getattr(again, "job_id", None) and again.provenance_id:
             state.reruns[root] = state.reruns.get(root, 0) + 1
             state.chain[again.provenance_id] = root
@@ -370,12 +396,16 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
     _wake(ctx, mandate, state, report, wake, waking, unseen, inbox)
 
 
+def changed_receipts(record) -> list[str]:
+    return [name for name, sha in record.meta.get("input_hashes", {}).items()
+            if not Path(name).is_file() or sha256_file(Path(name)) != sha]
+
+
 def transient_failure(record) -> bool:
     """A scheduler-confirmed node failure whose submitted input bytes still stand."""
     return (record.state == JobState.FAILED
             and bool(re.search(r"\bNODE_FAIL\b", record.meta.get("backend_detail") or ""))
-            and all(Path(name).is_file() and sha256_file(Path(name)) == sha
-                    for name, sha in record.meta.get("input_hashes", {}).items()))
+            and not changed_receipts(record))
 
 
 def _rerunnable(failure: Failure, state: State, mandate) -> bool:

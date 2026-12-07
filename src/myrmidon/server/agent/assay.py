@@ -322,10 +322,7 @@ class AssayRunner:
                        and e["digest"] == snap["digest"] for e in events)
 
         def digest():
-            ids = [e["provenance_id"] for path in self.transcript_dir.glob("operator-*.jsonl")
-                   for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
-                   if e.get("provenance_id")]
-            result.execution_digest = execution_digest(self.ctx, ids)
+            result.execution_digest = self._digest()
             return json.dumps(result.execution_digest, default=str)
 
         def blocked(reason):
@@ -342,16 +339,22 @@ class AssayRunner:
             return self._closed(result)
         post = snapshot("post_analysis")
         proposal = snapshot("pre_spend")
+        original = next((e["mandate_digest"] for e in events if e.get("kind") == "phase"
+                         and e.get("phase") in ("execute", "synthesis", "referee")
+                         and e.get("mandate_digest")), proposal["execution_approval"])
+        began = proposal["execution_begun"] or bool(original)
+        if began and (not proposal["approval"] or original and original != proposal["approval"]):
+            result.awaits_approval = not bool(proposal["approval"])
+            return blocked(proposal["approval_blocker"] or "execution began under another mandate")
+        for current in (proposal, post):
+            stopped = next((e for e in reversed(events) if e["kind"] == "review_stop"
+                            and e["checkpoint"] == current["checkpoint"]), None)
+            if stopped and stopped["digest"] == current["digest"]:
+                return blocked(stopped["reason"])
         if (post["approval"] and post["report"]["status"] == "current"
-                and passed("post_analysis", post)):
+                and not post["work_outstanding"] and passed("post_analysis", post)):
             result.status, result.report_status = "completed", "current"
             return self._closed(result)
-        began = proposal["execution_begun"] or any(
-            e.get("kind") == "phase" and e.get("phase") in ("execute", "synthesis", "referee")
-            for e in events)
-        if began and not proposal["approval"]:
-            result.awaits_approval = True
-            return blocked(proposal["approval_blocker"])
         if resume and not proposal["guided"] and began:
             return blocked(_NO_DESIGN)
         carried = resume and began and proposal["guided"] and any(
@@ -368,13 +371,17 @@ class AssayRunner:
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
-                work = pipeline.advance(self.ctx, wait_seconds=1)
+                work = pipeline.advance(self.ctx, wait_seconds=1,
+                                        mandate_digest=proposal["approval"])
                 result.live_job_ids = list(work.job_ids)
                 if work.status == "complete":
                     return True
-                if work.status == "running" and not work.blocker:
+                if work.status == "running":
+                    if work.blocker:
+                        import time
+                        time.sleep(1)
                     continue
-                incident = (pipeline.reserve_operator(self.ctx, work)
+                incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
                             if work.status == "needs_operator" else None)
                 if not incident:
                     blocked(work.blocker)
@@ -384,6 +391,8 @@ class AssayRunner:
                                   completion_fn=self.operator_completion_fn,
                                   tool_profile="operator",
                                   assigned_stage=work.stage, allow_continuation=work.continue_run,
+                                  assigned_submission=incident["submission"],
+                                  mandate_digest=proposal["approval"],
                                   transcript_dir=self.transcript_dir)
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
                 loop.start(transcript=diagnostic)
@@ -419,7 +428,9 @@ class AssayRunner:
             return True
 
         post = snapshot("post_analysis")
-        if post["report"]["status"] != "current" and not (execute() and synthesize("")):
+        if (post["work_outstanding"] or post["report"]["status"] != "current") and not execute():
+            return self._closed(result)
+        if snapshot("post_analysis")["report"]["status"] != "current" and not synthesize(""):
             return self._closed(result)
         phase("referee", mandate_digest=proposal["approval"])
         if self._reviewed("post_analysis", question, synthesize, result, transcript):
@@ -442,7 +453,19 @@ class AssayRunner:
         revision's place. After analysis an approval stands only on a report that is
         current, which is else the lead's to write, and on figures the referee was shown,
         which are else the researcher's to look at."""
-        for revision in range(MAX_REVISIONS + 1):
+        markers = ("review_revision", "revision_complete", "review_retry", "review_stop",
+                   REVIEW_EVENT)
+        previous = next((e for e in reversed(transcript.events()) if e["kind"] in markers
+                         and e.get("checkpoint") == checkpoint), {})
+        snapshot = review_snapshot(self.ctx, checkpoint)
+        same = previous.get("digest") == snapshot["digest"]
+        if same and previous.get("kind") == "review_revision":
+            result.status = "needs_researcher"
+            result.blocker = "the checkpoint revision was interrupted before completion"
+            return False
+        start = int(same and previous.get("kind") in ("revision_complete", "review_retry"))
+        issues = []
+        for revision in range(start, MAX_REVISIONS + 1):
             snapshot = review_snapshot(self.ctx, checkpoint)
             result.guided, result.guide = snapshot["guided"], assay_guide(snapshot)
             if not snapshot["guided"]:
@@ -453,7 +476,7 @@ class AssayRunner:
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
                     prompt=(f"The question the study is to answer:\n{question}" +
-                            ("\n" + json.dumps(execution_digest(self.ctx), default=str)
+                            ("\n" + json.dumps(self._digest(), default=str)
                              if checkpoint == "post_analysis" else "")),
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
@@ -462,6 +485,9 @@ class AssayRunner:
                 verdict.superseded = (
                     review_snapshot(self.ctx, checkpoint)["digest"] != verdict.digest)
                 if verdict.superseded or verdict.unread:
+                    if revision < MAX_REVISIONS:
+                        transcript.emit("review_retry", checkpoint=checkpoint,
+                                        digest=review_snapshot(self.ctx, checkpoint)["digest"])
                     continue
                 issues, report, drafted = verdict.issues, snapshot["report"], True
                 if checkpoint == "post_analysis":
@@ -482,13 +508,27 @@ class AssayRunner:
                     break
             if revision == MAX_REVISIONS:
                 break
+            transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"])
             issue_list = "\n".join(f"- {issue}" for issue in issues)
             if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
                 return False
+            transcript.emit("revision_complete", checkpoint=checkpoint,
+                            digest=review_snapshot(self.ctx, checkpoint)["digest"])
         result.status = "needs_researcher"
+        result.blocker = "; ".join(issues) or "the review needs researcher action"
+        transcript.emit("review_stop", checkpoint=checkpoint, digest=snapshot["digest"],
+                        reason=result.blocker)
         return False
+
+    def _digest(self):
+        ids = [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
+               for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
+               if e.get("provenance_id")]
+        return execution_digest(self.ctx, ids)
 
     def _closed(self, result: AssayResult) -> AssayResult:
         if self.ctx.workspace is not None:
             result.workspace = str(self.ctx.workspace.root)
+            if result.status == "completed":
+                result.execution_digest = self._digest()
         return result

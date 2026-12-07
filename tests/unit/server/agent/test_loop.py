@@ -91,7 +91,8 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
 
 
 @pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",
-                                      "uncollected"])
+                                      "uncollected", "deadline-during-inference",
+                                      "changed-input-after-collection"])
 def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         ws_ctx, nvt_system, tmp_path, monkeypatch, incident):
     from tests.conftest import GROMACS_FIXTURES, prepare_and_run, wait_for
@@ -178,6 +179,12 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                 assert newer.ok and newer.job_id != original.job_id
                 if incident == "replaced-stopped":
                     assert wait_for(ws_ctx, newer.job_id).state == JobState.FAILED
+            if incident == "deadline-during-inference":
+                from myrmidon.orchestration import continuation
+                monkeypatch.setattr(continuation, "_past_deadline", lambda ws, held: True)
+            if incident == "changed-input-after-collection":
+                receipt = store.get(original.job_id).meta["input_hashes"]
+                ws.resolve(next(iter(receipt))).write_bytes(b"changed after collection")
             before_recovery = state()
             return FakeResponse(FakeMessage(tool_calls=[
                 FakeToolCall("stage_run", {"stage": "nvt", "walltime_min": 7}, "recovery")]))

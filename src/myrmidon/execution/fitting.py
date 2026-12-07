@@ -443,7 +443,9 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
         return force_matcher().fit(ctx, fit, data, parent, fit_id, directory)
     job = force_matcher().fit_job(ctx, fit, data, parent, fit_id, directory,
                                   request.resources())
-    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
+                           outputs=job.artifacts, identity_data=[data.model_dump(mode="json"),
+                           parent.model_dump(mode="json") if parent else None])
     return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
                        summary=f"{job.summary}: submitted as {submitted.job_id} "
                        f"({placement.reason}); job_status collects it when it ends")
@@ -667,7 +669,9 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     placement = place(request.resources(), ctx.config.session)
     if not placement.in_session:
         job = engine.evaluation_job(ctx, data, frozen, directory, request.resources())
-        submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta)
+        submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
+                               outputs=[*artifacts, *job.artifacts], result=frozen,
+                               identity_data=[data.name, frozen.final_sha256, fit.fit, manifest])
         return Observation(ok=True, result=frozen, artifacts=[*artifacts, *job.artifacts],
                            job_id=submitted.job_id, summary=f"{job.summary}: submitted as "
                            f"{submitted.job_id} ({placement.reason}); job_status collects it "

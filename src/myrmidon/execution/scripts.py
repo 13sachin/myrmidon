@@ -1055,7 +1055,7 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
                                wrote=wrote, links=links, **identity)
 
     job_id, est = submit_job(
-        ctx, spec, kind="script", label=label, after=params.after,
+        ctx, spec, kind="script", label=label, after=params.after, inputs=inputs, outputs=wrote,
         meta={
             "script_kind": params.kind, "script": str(script),
             "outputs": params.outputs, "results": params.results,

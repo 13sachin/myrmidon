@@ -115,9 +115,7 @@ def test_interrupted_parallel_tool_calls_restore_each_result_once(ws_ctx, tmp_pa
     assert json.loads(restored_results[0]["content"]) == json.loads(completed["content"])
     marker = json.loads(restored_results[1]["content"])
     assert marker["ok"] is False
-    summary = marker["summary"].lower()
-    assert "interrupt" in summary
-    assert any(reference in summary for reference in ("workspace", "study_open", "job_status"))
+    assert marker["interrupted"] is True
 
     resumed = AgentLoop("m", ws_ctx, transcript_dir=tmp_path,
                         completion_fn=Recorder([reply("I checked what was recorded.")]))

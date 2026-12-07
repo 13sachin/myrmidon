@@ -287,6 +287,9 @@ def _recover_stage(ctx, stage, run, state, held):
     store = existing_jobstore(ws)
     job = store.get(run.job_id)
     root = state.chain.get(run.submission, run.submission)
+    if changed := continuation.changed_receipts(job):
+        return Advance("needs_researcher", stage.name,
+                       "submitted inputs changed: " + ", ".join(changed))
     retry = continuation.transient_failure(job)
     continuing = job.state == JobState.TIMEOUT
     collection = ws.ledger.get(run.source_event)
@@ -337,13 +340,13 @@ def _recover_stage(ctx, stage, run, state, held):
         return Advance("needs_researcher", stage.name, "submission is missing from the ledger")
     params = StageRunRequest.model_validate(prior.params) if retry else StageRunRequest(
         stage=stage.name, continue_run=True, walltime_min=job.spec.resources.walltime_min)
-    if retry:
-        state.reruns[root] = state.reruns.get(root, 0) + 1
-        state.save()
-    again = submit_stage(ctx, params, rules=held.locks)
+    again = submit_stage(ctx, params, rules=held.locks, recovery={
+        "root": root, "collection": run.source_event, "kind": "rerun" if retry else "continuation"})
     if not again.ok:
+        if again.error and again.error.code == "MANDATE_CEILING" and _live(ws):
+            return Advance("running")
         return Advance("needs_researcher", stage.name, again.summary)
-    state.chain[again.provenance_id] = root
+    state.reconcile_bookings(ws)
     state.save()
     return Advance("running", job_ids=(again.job_id,))
 
@@ -401,14 +404,14 @@ def _followup(ctx, spec, state, baseline):
     cid, start = chosen[0]
     identity = {"comparison": cid, "start": start.model_dump(mode="json")}
     previous = state.progress.get("assay.followup")
-    if previous:
-        return "" if previous["identity"] == identity else "another follow-up was already reserved"
+    if previous and previous["identity"] != identity:
+        return "another follow-up was already reserved"
     approved = baseline.get("design") or {}
     comparison = approved.get("comparison") or {}
     allowed = {f["id"]: f["trigger"] for f in comparison.get("allowed_followups", [])}
     if cid != (approved.get("design") or {}).get("comparison") or start.followup not in allowed:
         return "the requested follow-up has no approved trigger"
-    record = execution_digest(ctx)
+    record = execution_digest(ctx, compact=False)
     evidence = record.get("claim_evidence", {}).get(cid, {})
     trigger = allowed[start.followup]
     arms = [a for a in evidence.get("arms", []) if a["value"] is not None and a["event"]]
@@ -427,22 +430,62 @@ def _followup(ctx, spec, state, baseline):
             break
     if not confirmed:
         return "the follow-up needs a decision citing both measured arms for its approved trigger"
-    if record["core_h_used"] + record["core_h_in_flight"] >= record["core_h_ceiling"]:
+    from myrmidon.execution.accounting import estimate_core_h
+
+    # Include newly declared prerequisites; size each remaining booking with the
+    # same prepared files, layout and walltime that its submission gate will use.
+    members = set(start.stages.values()) | {s.name for s in spec.stages
+                                           if s.name not in baseline["stages"]}
+    cost = 0.0
+    for at in position(ctx.workspace).stages:
+        if at.name not in members or at.present and not at.prior_mandate:
+            continue
+        if at.preparation.state != "prepared":
+            prepared = prepare_stage(ctx, StagePrepareRequest(stage=at.name),
+                                     rules=mandates.holding(ctx.workspace).locks)
+            if _stopping(prepared):
+                return prepared.summary
+        sized = StageRunRequest(stage=at.name).sized(ctx)
+        if sized.walltime_min is None:
+            return f"the approved follow-up has no booking price for {at.name}"
+        cost += estimate_core_h(sized.resources(), ctx.config.compute)
+    left = record["core_h_ceiling"] - record["core_h_used"] - record["core_h_in_flight"]
+    if cost > left + 1e-9:
         return "the approved follow-up has no remaining budget"
-    state.progress["assay.followup"] = {"identity": identity, "trigger": trigger, "events": basis}
-    state.save()
+    if not previous:
+        state.progress["assay.followup"] = {"identity": identity, "trigger": trigger,
+                                            "events": basis}
+        state.save()
     return ""
 
 
-def reserve_operator(ctx, outcome):
+def operator_blocker(ctx, mandate_digest, stage, submission):
+    """Recheck a reserved diagnostic under the tick lock immediately before its action."""
+    ws = ctx.workspace
+    held = mandates.holding(ws)
+    if not held or held.digest != mandate_digest or continuation._past_deadline(ws, held):
+        return "the assigned mandate or its deadline has changed"
+    inbox = continuation.Inbox(ws.root)
+    state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+    continuation._read_answers(inbox, state)
+    if state.stopped or any(q.entry_id in state.parked for q in inbox.open_questions()):
+        return "the researcher has stopped or parked the study"
+    at = next((s for s in position(ws).stages if s.name == stage), None)
+    if (not at or not at.present or at.present.state != "collected, failed"
+            or at.prior_mandate or at.present.submission != submission):
+        return "the assigned stopped submission changed"
+    if continuation.changed_receipts(existing_jobstore(ws).get(at.present.job_id)):
+        return "submitted input bytes changed"
+    return ""
+
+
+def reserve_operator(ctx, outcome, mandate_digest):
     """Charge one wake against the stopped submission under the shared tick lock."""
     ws = ctx.workspace
-    lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME)
-    if lock is None:
-        return False
+    lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
     try:
         held = mandates.holding(ws)
-        if held is None or continuation._past_deadline(ws, held):
+        if held is None or held.digest != mandate_digest or continuation._past_deadline(ws, held):
             return False
         state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
         inbox = continuation.Inbox(ws.root)
@@ -452,10 +495,10 @@ def reserve_operator(ctx, outcome):
         if (state.stopped or parked
                 or state.fixes >= held.recovery.model_fixes + state.granted
                 or not at or not at.present or at.present.state != "collected, failed"
-                or at.prior_mandate or at.present.submission in state.handled):
+                or at.prior_mandate or at.present.source_event in state.handled):
             return False
         state.fixes += 1
-        state.handled.append(at.present.submission)
+        state.handled.append(at.present.source_event)
         state.save()
         collection = ws.ledger.get(at.present.source_event)
         from myrmidon.execution.jobs import spent_under_mandates
@@ -471,23 +514,32 @@ def reserve_operator(ctx, outcome):
         lock.close()
 
 
-def _advance_once(ctx):
+def _advance_once(ctx, mandate_digest):
     ws = ctx.workspace
     held = mandates.holding(ws)
     if held is None:
         return Advance("needs_researcher", blocker=mandates.why_not_holding(ws))
+    if mandate_digest and held.digest != mandate_digest:
+        return Advance("needs_researcher", blocker="execution began under another mandate")
     spec = read_protocol(ws)
     if spec is None:
         return Advance("needs_researcher", blocker="approved study has no protocol")
+    from myrmidon.orchestration.protocol import assay_design_blocker
+    baseline = mandates.approved_protocol(ws, held)
+    if changed := assay_design_blocker(spec, baseline):
+        return Advance("needs_researcher", blocker=changed)
     state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     inbox = continuation.Inbox(ws.root)
     continuation._read_answers(inbox, state)
+    state.reconcile_bookings(ws)
     state.save()
     waiting = [q.question for q in inbox.open_questions() if q.entry_id in state.parked]
     if waiting or state.stopped or continuation._past_deadline(ws, held):
         for job_id in _live(ws):
             job_status_of(ctx, JobStatusRequest(job_id=job_id))
-        reason = "; ".join(waiting) or "researcher stop or mandate deadline"
+        reason = ("; ".join(waiting) or ("the researcher stopped this study" if state.stopped
+                  else "the mandate deadline expired"))
+        reason += "; the study has no recorded authorization for partial synthesis"
         return Advance("needs_researcher", blocker=reason)
     try:
         blocks = list(_blocks(ws, spec, mandates.approved_protocol(ws, held)))
@@ -523,7 +575,19 @@ def _advance_once(ctx):
                 result = _recover_stage(ctx, stage, at.present, state, held)
                 if result.status != "running":
                     blocker = result
+                else:
+                    deferred = True
                 continue
+            if at.present and at.present.state not in LIVE and not at.prior_mandate:
+                from myrmidon.orchestration.position import LedgerView
+                from myrmidon.orchestration.report import open_findings
+
+                pending = [f for _, f in open_findings(LedgerView.read(ws), spec, stage.name)
+                           if f.severity in ("warn", "block")]
+                if pending:
+                    blocker = Advance("needs_researcher", stage.name,
+                                      "; ".join(f.message for f in pending))
+                    continue
             _, stopped, _, _ = _walk_stage(ctx, spec, stage, time.monotonic(), held.locks)
             if stopped:
                 if blocker:
@@ -536,6 +600,8 @@ def _advance_once(ctx):
                     result = _recover_stage(ctx, stage, at.present, state, held)
                     if result.status != "running":
                         blocker = result
+                    else:
+                        deferred = True
                 else:
                     blocker = Advance("needs_researcher", stage.name, stopped.summary)
         if blocker:
@@ -547,7 +613,7 @@ def _advance_once(ctx):
     return Advance("running" if _live(ws) else "complete")
 
 
-def advance(ctx: ToolContext, *, wait_seconds: float = 0) -> Advance:
+def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = "") -> Advance:
     """Advance approved work without a model, dropping the shared lock between polls."""
     deadline = time.monotonic() + wait_seconds
     ctx = replace(ctx, person=None, unattended=True)
@@ -557,7 +623,7 @@ def advance(ctx: ToolContext, *, wait_seconds: float = 0) -> Advance:
             return Advance("running", blocker="another tick holds this study",
                            job_ids=_live(ctx.workspace))
         try:
-            result = replace(_advance_once(ctx), job_ids=_live(ctx.workspace))
+            result = replace(_advance_once(ctx, mandate_digest), job_ids=_live(ctx.workspace))
         finally:
             lock.close()
         if result.status != "running" or time.monotonic() >= deadline:

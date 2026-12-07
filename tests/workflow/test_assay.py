@@ -299,6 +299,51 @@ def test_resumed_assay_preserves_followup_and_scientific_limits(complex_ctx, tmp
     assert [j.job_id for j in open_jobstore(ctx.workspace).list()] == initial
 
 
+def test_unaffordable_followup_books_neither_arm(complex_ctx, tmp_path):
+    from tests.conftest import sign
+
+    from myrmidon.execution.accounting import estimate_core_h
+    from myrmidon.execution.jobs import StageRunRequest
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import Completed
+
+    ctx, eps = complex_ctx, tmp_path / "sessions"
+    ceiling = 1.15
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=600)
+    done = FakeMessage(content="Done")
+    proposed = AssayRunner(
+        "lead", ctx, transcript_dir=eps,
+        lead_completion_fn=scripted(
+            calls("skill_lookup", skill="qmmm-simulation"), states("a"),
+            calls("mandate_write", question=QUESTION, ceiling_core_h=ceiling), done),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert proposed.awaits_approval
+    sign(ctx)
+    store = open_jobstore(ctx.workspace)
+    original = []
+
+    def measured(messages):
+        original.extend(job.job_id for job in store.list())
+        assert len(original) == 2
+        return measures(prot_a=0.62, deprot_a=0.31)
+
+    result = AssayRunner(
+        "lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+            measured, lambda _: followup_decision(ctx), states("ab", followup="b"), done),
+        critic_completion_fn=scripted()).run(QUESTION, resume=True)
+    assert result.status == "needs_researcher" and result.blocker
+    record = result.execution_digest
+    assert record["claim_evidence"][COMPARISON]["completed_starts"] == 1
+    remaining = ceiling - record["core_h_used"] - record["core_h_in_flight"]
+    costs = []
+    for arm in ARMS:
+        sized = StageRunRequest(stage=f"{arm}_b").sized(ctx)
+        assert sized.walltime_min is not None
+        costs.append(estimate_core_h(sized.resources(), ctx.config.compute))
+    assert 0 < max(costs) <= remaining < sum(costs)
+    assert [job.job_id for job in store.list()] == original
+
+
 #: a zinc site: three residues that each hold a donor atom at the ion, the ion, and one water
 SITE_TOP = """\
 [ defaults ]

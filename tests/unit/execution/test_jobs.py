@@ -555,7 +555,7 @@ def test_concurrent_admission_respects_the_remaining_ceiling(ws_ctx, duplicate):
 
     from tests.conftest import sign, structure_mandate
 
-    from myrmidon.core.tool import Refused
+    from myrmidon.core.tool import Refused, StandingBooking
     from myrmidon.core.workspace import Workspace
 
     mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=3.0)
@@ -592,6 +592,8 @@ def test_concurrent_admission_respects_the_remaining_ceiling(ws_ctx, duplicate):
             return _submit_recorded(ctx, job, mandate.digest, event_id)
         except Refused as exc:
             return [finding.id for finding in exc.findings]
+        except StandingBooking as pending:
+            return pending.observation
 
     def balance():
         return spent_under_mandates(ws, {mandate.digest}, backend, ws_ctx.config.compute)
@@ -611,7 +613,8 @@ def test_concurrent_admission_respects_the_remaining_ceiling(ws_ctx, duplicate):
         results = [call.result() for call in calls]
 
     if duplicate:
-        assert results == [second, second]
+        assert not second.ok and second.state == "UNKNOWN"
+        assert len({r.job_id for r in results}) == 1
     else:
         assert second == ["MANDATE_CEILING"]
     admitted, = [rec for rec in store.list() if rec.handle == "42"]
@@ -667,12 +670,15 @@ def test_interrupted_submission_reconciles_its_reservation(ws_ctx):
 
     assert balance() == Spend(in_flight=1.0)
     assert attempt_id
-    pending = _submit_recorded(ctx, spec, mandate.digest, "unresolved-call")
+    from myrmidon.core.tool import StandingBooking
+    with pytest.raises(StandingBooking) as pending:
+        _submit_recorded(ctx, spec, mandate.digest, "unresolved-call")
+    assert pending.value.observation.state == "UNKNOWN"
     assert balance() == Spend(in_flight=1.0)
 
     visible[attempt_id] = handle
     recovered = _submit_recorded(ctx, spec, mandate.digest, "recovery-call")
-    assert recovered == pending
+    assert recovered.job_id == pending.value.observation.job_id
     assert len(lookups) == 2
     assert lookups[0] == lookups[1]
     assert lookups[0][0] == attempt_id
@@ -941,3 +947,72 @@ def test_a_job_whose_refresh_failed_is_said_as_last_known(ws_ctx, monkeypatch):
         True, "RUNNING", False, observed, "failed", "OSError: scheduler unavailable",
         "last backend response", 9)
     assert len(list(ws_ctx.workspace.ledger.events())) == events
+
+
+def test_replayed_scheduled_script_keeps_its_inputs_and_standing_command(ws_ctx):
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.studies import record_decision
+
+    structure_mandate(ws_ctx)
+    sign(ws_ctx)
+    bare = {"code": "print(42)", "outputs": ["out.txt"]}
+    first = _script(ws_ctx, **bare)
+    replayed = _script(ws_ctx, **bare)
+    assert first.ok and replayed.ok
+    assert (replayed.job_id, replayed.command, replayed.provenance_id) == (
+        first.job_id, first.command, first.provenance_id)
+    sdk = {"code": "import myrmidon_study\nprint(myrmidon_study.open())",
+           "outputs": ["out.txt"]}
+    before = _script(ws_ctx, **sdk)
+    assert before.ok
+    decided = record_decision(ws_ctx, DecisionRequest.model_validate({
+        "category": "analysis", "subject": "window", "choice": "the recorded interval",
+        "by": "model",
+        "basis": {"says": "The interval bounds the observed signal."}}))
+    assert decided.ok
+    after = _script(ws_ctx, **sdk)
+    assert after.ok and before.job_id != after.job_id
+    store = open_jobstore(ws_ctx.workspace)
+    assert store.get(before.job_id).meta["context_sha256"] != store.get(after.job_id).meta[
+        "context_sha256"]
+    assert store.get(after.job_id).spec.argv == after.command
+
+
+def test_reconciled_stage_recovers_its_original_submission_before_collection(
+        ws_ctx, nvt_system, monkeypatch):
+    from tests.conftest import wait_for
+
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+    from myrmidon.orchestration.pipeline import advance
+
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+    dispatch = ws_ctx.backend.submit
+    handles = {}
+
+    class Interrupted(BaseException):
+        pass
+
+    def accepted(spec):
+        handles[spec.attempt_id] = dispatch(spec)
+        raise Interrupted
+
+    monkeypatch.setattr(ws_ctx.backend, "submit", accepted)
+    with pytest.raises(Interrupted):
+        submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+    job, = open_jobstore(ws_ctx.workspace).list()
+    original = job.meta["event_id"]
+    assert ws_ctx.workspace.ledger.get(original) is None
+    monkeypatch.setattr(ws_ctx.backend, "reconcile", lambda key, at: handles[key], raising=False)
+    assert advance(ws_ctx).status in {"running", "complete"}
+    wait_for(ws_ctx, job.job_id)
+    assert advance(ws_ctx).status == "complete"
+    run = StageRun.of(ws_ctx.workspace, "nvt")
+    assert run.root_submission == original and run.segments[-1].collection
+    assert ws_ctx.workspace.ledger.get(original).params["stage"] == "nvt"
+    assert len(open_jobstore(ws_ctx.workspace).list()) == len(handles) == 1

@@ -139,7 +139,9 @@ def restored_history(events: list[dict]) -> list[dict]:
          "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]
     answers = {e["tool_call_id"]: e["result_text"] for e in events[index + 1:]
                if e.get("tool_call_id") and "result_text" in e}
-    missing = json.dumps({"ok": False, "summary": "Interrupted before a result was recorded. "
-                          "Check the workspace and job_status before repeating this action."})
+    missing = json.dumps({
+        "ok": False, "interrupted": True,
+        "summary": "Interrupted before a result was recorded. Check the workspace and job_status "
+                   "before repeating this action."})
     return [*history, assistant, *({"role": "tool", "tool_call_id": c["id"],
                                     "content": answers.get(c["id"], missing)} for c in calls)]

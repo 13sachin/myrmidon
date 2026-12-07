@@ -631,6 +631,30 @@ _FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", 
                  "contrast", "meaningful_effect", "allowed_followups")
 
 
+def assay_design_blocker(spec, baseline):
+    """Match the signed design, retaining the one declared extension's new bindings."""
+    if not baseline:
+        return "the protocol has no recorded approval baseline"
+    approved = dict(baseline.get("design") or {})
+    current = spec.guided_design() or {}
+    groups = approved.pop("parallel_groups", {})
+    if groups != spec.parallel_groups():
+        return "parallel group membership differs from the approved protocol"
+    if current == approved:
+        return ""
+    old = approved.get("comparison") or {}
+    previous = {s["id"] for s in old.get("matched_starts", [])}
+    allowed = {f["id"] for f in old.get("allowed_followups", [])}
+    now = current.get("comparison") or {}
+    extra = [s for s in now.get("matched_starts", []) if s["id"] not in previous]
+    if len(extra) == 1 and extra[0].get("followup") in allowed:
+        now["matched_starts"].remove(extra[0])
+        (current.get("design", {}).get("bindings") or {}).pop(extra[0]["id"], None)
+        if current == approved:
+            return ""
+    return "the recorded scientific design differs from its approval"
+
+
 def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec
                       ) -> list[Precondition]:

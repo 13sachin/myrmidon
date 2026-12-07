@@ -196,6 +196,8 @@ class AgentLoop:
         tool_profile: str | None = None,
         assigned_stage: str | None = None,
         allow_continuation: bool = False,
+        assigned_submission: str | None = None,
+        mandate_digest: str | None = None,
     ):
         self.model = model
         # whether the model reads an image (session.image_capable): one that does not is
@@ -222,8 +224,14 @@ class AgentLoop:
         self.ctx = ctx
         self.assigned_stage = assigned_stage
         self.allow_continuation = allow_continuation
-        self.assigned_submission = (self._stopped_submission()
-                                    if self.tool_profile == "operator" else "")
+        self.assigned_submission = assigned_submission
+        self.mandate_digest = mandate_digest
+        if self.tool_profile == "operator" and ctx.workspace is not None:
+            from myrmidon.core.mandate import holding
+            if assigned_submission is None:
+                self.assigned_submission = self._stopped_submission()
+            if mandate_digest is None and (approved := holding(ctx.workspace)):
+                self.mandate_digest = approved.digest
         self._acted = False
         # the model makes these calls; nobody sees them as they happen
         ctx.unattended = unattended
@@ -622,11 +630,14 @@ class AgentLoop:
             return "record only the operator's own decision"
         if name == "stage_run" and (
                 not lock or not self.assigned_submission
-                or self._stopped_submission() != self.assigned_submission
                 or args.get("stage") != self.assigned_stage
                 or args.keys() - {"stage", "walltime_min", "continue_run"}
                 or args.get("continue_run", False) is not self.allow_continuation):
             return "only one authorized recovery of the assigned stopped stage is permitted"
+        if name == "stage_run":
+            from myrmidon.orchestration.pipeline import operator_blocker
+            return operator_blocker(self.ctx, self.mandate_digest, self.assigned_stage,
+                                    self.assigned_submission)
         return ""
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
