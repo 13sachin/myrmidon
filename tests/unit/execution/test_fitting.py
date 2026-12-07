@@ -215,10 +215,11 @@ def _sealed(name: str, final: str, frames=(3,)):
 
 
 # (the evaluations recorded on final groups: dataset, their content, revision, bundle, ok,
-# scored), the candidate asked for (and its final frames) -> the evaluation it answers with,
-# or the refusal: the same candidate is scored or booked once; once final groups are opened,
-# no other candidate (another revision, bundle, or a dataset assembled anew on any of the
-# same final references, whichever frames it holds) sees them
+# scored; dataset d recorded, its final groups read from reference x), the candidate asked
+# for (and its final frames) -> the evaluation it answers with, or the refusal: the same
+# candidate is scored or booked once; once final groups are opened, or a candidate frozen
+# alone for them, no other candidate (another revision, bundle, or a dataset assembled anew
+# on any of the same final references, whichever frames it holds) sees them
 @pytest.mark.parametrize("recorded,asked,found", [
     ([], ("d", "x", "fit_001.r1", "b1"), None),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("d", "x", "fit_001.r1", "b1"), 0),
@@ -244,8 +245,19 @@ def _sealed(name: str, final: str, frames=(3,)):
     ([("d", "x y", "fit_001.r1", "b1", True, True)], ("e", "y z", "fit_002.r0", "b2"),
      "FM_FINAL_SPLIT_EXPOSED"),
     ([("d", "x", "fit_001.r1", "b1", True, True)], ("e", "y", "fit_002.r0", "b2"), None),
-    # frozen alone, before any evaluation: no final group was opened for it
-    ([("d", "", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_002.r0", "b2"), None),
+    # frozen alone, before any evaluation: no final group was opened for it, and they score
+    # it alone, on this dataset or one read from its final references
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_001.r1", "b1"), None),
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_002.r0", "b2"),
+     "FM_CANDIDATE_ALREADY_FROZEN"),
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("d", "x", "fit_001.r1", "b2"),
+     "FM_CANDIDATE_ALREADY_FROZEN"),
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("e", "x z", "fit_002.r0", "b2"),
+     "FM_CANDIDATE_ALREADY_FROZEN"),
+    ([("d", "", "fit_001.r1", "b1", True, False)], ("e", "y", "fit_002.r0", "b2"), None),
+    # frozen alone, then scored: that evaluation stands
+    ([("d", "", "fit_001.r1", "b1", True, False), ("d", "x", "fit_001.r1", "b1", True, True)],
+     ("d", "x", "fit_001.r1", "b1"), 1),
 ])
 def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, found):
     from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
@@ -254,6 +266,8 @@ def test_final_groups_score_one_frozen_candidate_once(ws_ctx, recorded, asked, f
     from myrmidon.execution.fitting import recorded_evaluation
 
     errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
+    ws_ctx.workspace.ledger.append(ProvenanceEvent(tool="force_matching_dataset",
+                                                   result=_sealed("d", "x")))
     events = [ws_ctx.workspace.ledger.append(ProvenanceEvent(
         tool="force_matching_evaluate", ok=ok, result=FrozenEvaluationSummary(
             dataset=name, final_sha256=_sealed(name, final).final_sha256(), selected_fit=fit,
@@ -339,3 +353,43 @@ def test_an_evaluation_above_the_session_envelope_is_booked_and_a_lost_job_reboo
     assert (collected.ok, collected.result) == (False, booked.result), collected.summary
     assert (again.ok, bool(again.job_id), again.job_id != booked.job_id,
             again.result.bundle) == (True, True, True, booked.result.bundle)
+
+
+def test_a_candidate_frozen_alone_holds_the_final_groups_for_itself(ws_ctx):
+    """A candidate frozen alone before approval holds its dataset's final groups: another
+    candidate is refused, frozen or scored, before anything opens them, and the frozen one
+    is scored afterwards, its bundle as frozen."""
+    from tests.conftest import FOUR_ATOMS_TOP
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.fitting import FitSummary, FrozenEvaluationSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ws = ws_ctx.workspace
+    ws_ctx.backend = SimulatedBackend(writers=[lambda spec, outcome: 1])
+    (ws.root / "p").write_text(FOUR_ATOMS_TOP)
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=_sealed("s", "x")))
+    for fit, charge in (("fit_001.r0", "0.4"), ("fit_002.r0", "0.3")):
+        (ws.root / f"{fit}.top").write_text(FOUR_ATOMS_TOP.replace("0.5", charge))
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_fit", outputs=[ArtifactRef.from_path(
+                ws.root / f"{fit}.top", "topology", root=ws.root)],
+            result=FitSummary(fit=fit, dataset="s", stage="charges", topology=f"{fit}.top")))
+    frozen = evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_001.r0",
+                                                    freeze_only=True))
+    other = [evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_002.r0",
+                                                    walltime_min=600, freeze_only=alone))
+             for alone in (True, False)]
+    opened = [ev for ev in ws.ledger.events()
+              if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final_sha256]
+    scored = evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_001.r0",
+                                                    walltime_min=600))
+    assert (frozen.ok, frozen.result.final_sha256) == (True, [])
+    assert [(o.ok, o.error.code) for o in other] == [
+        (False, "FM_CANDIDATE_ALREADY_FROZEN")] * 2
+    assert opened == []
+    assert (scored.ok, bool(scored.job_id), scored.result.selected_fit,
+            scored.result.final_sha256, scored.result.bundle) == (
+        True, True, "fit_001.r0", ["x"], frozen.result.bundle)

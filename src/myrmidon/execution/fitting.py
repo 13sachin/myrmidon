@@ -528,14 +528,18 @@ def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
     collected; None where none is or the last was refused. Final groups read from any
     reference file another candidate was frozen against (another dataset, revision or
     bundle, scored, booked or refused) are refused (``FM_FINAL_SPLIT_EXPOSED``): once
-    opened, they hold out nothing."""
+    opened, they hold out nothing. Final groups another candidate was frozen alone for, on
+    this dataset or on one whose final groups read any of the same reference files, are
+    refused too (``FM_CANDIDATE_ALREADY_FROZEN``): the candidate frozen before approval is
+    the one they are opened for."""
+    events = list(ctx.workspace.ledger.events())
     final = set(data.final_sha256())
-    frozen = [ev for ev in ctx.workspace.ledger.events()
-              if isinstance(ev.result, FrozenEvaluationSummary)
+    candidate = (data.name, fit, manifest)
+    frozen = [ev for ev in events if isinstance(ev.result, FrozenEvaluationSummary)
               and final & set(ev.result.final_sha256)]
     other = sorted({ev.result.selected_fit for ev in frozen if (
-        ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256) != (
-        data.name, fit, manifest)})
+        ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256)
+        != candidate})
     if other:
         raise Refused([Precondition(
             id="FM_FINAL_SPLIT_EXPOSED", message=f"dataset {data.name}'s final groups were "
@@ -543,6 +547,24 @@ def recorded_evaluation(ctx: ToolContext, data: DatasetSummary, fit: str,
             suggestion="assemble a dataset whose final groups read references no "
             "candidate has seen",
             details={"frozen": other})])
+    read = {ev.result.name: set(ev.result.final_sha256()) for ev in events
+            if ev.ok and isinstance(ev.result, DatasetSummary)}
+    held = sorted({ev.result.selected_fit for ev in events
+                   if ev.ok and isinstance(ev.result, FrozenEvaluationSummary)
+                   and not ev.result.final_sha256 and (
+                       ev.result.dataset, ev.result.selected_fit,
+                       ev.result.bundle_manifest_sha256) != candidate
+                   and (ev.result.dataset == data.name
+                        or final & read.get(ev.result.dataset, set()))})
+    if held:
+        raise Refused([Precondition(
+            id="FM_CANDIDATE_ALREADY_FROZEN", message=f"dataset {data.name}'s final groups "
+            f"are held for {', '.join(held)}, frozen before they were opened: they score no "
+            "other candidate",
+            suggestion=f"force_matching_evaluate {' or '.join(held)}, the candidate frozen, "
+            "or assemble a dataset whose final groups read references no candidate was "
+            "frozen for",
+            details={"frozen": held})])
     return frozen[-1] if frozen and frozen[-1].ok else None
 
 
@@ -587,9 +609,9 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     opened (a bundle it was frozen as already, held as frozen, is the one scored), the
     evaluation bound to the dataset, its final groups, the calibration design, the
     revision, the parent topology and the bundle. The same candidate again answers with its
-    recorded evaluation; another is refused once the final groups are opened. Frozen alone
-    (``freeze_only``), the record binds no final groups (``final_sha256`` empty) and opens
-    nothing."""
+    recorded evaluation; another is refused, frozen or scored, once a candidate was frozen
+    for the final groups or they were opened. Frozen alone (``freeze_only``), the record
+    binds no final groups (``final_sha256`` empty) and opens nothing."""
     precheck(ctx, evaluation_findings(ctx, request))
     from myrmidon.core.lineage import fit_chain, fitted_parent
     from myrmidon.core.simulation import read_protocol
@@ -605,8 +627,8 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
         files = {a.path: a.sha256 for a in staged}
         manifest = digest(files)
         kept = frozen_bundle(ctx, data, fit.fit, manifest)
-        recorded_as = (recorded_evaluation(ctx, data, fit.fit, manifest)
-                       if not request.freeze_only else kept)
+        evaluated = recorded_evaluation(ctx, data, fit.fit, manifest)
+        recorded_as = kept if request.freeze_only else evaluated
         if recorded_as is not None:
             bundle = ws.resolve(recorded_as.result.bundle)
             return Observation(

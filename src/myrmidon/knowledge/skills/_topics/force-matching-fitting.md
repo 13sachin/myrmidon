@@ -59,6 +59,9 @@ revisions compared on `selection` ──► the one kept ──► force_matchin
 ```
 
 - The final groups never open before the pre-spend review and the approval.
+- Freeze one candidate. `FM_CANDIDATE_ALREADY_FROZEN` refuses freezing or scoring any other
+  on final groups read from the references of the dataset a candidate was frozen on: the
+  bundle the proposal pinned is the one the approval holds and the one scored.
 
 - The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
   them, or on final groups read from any of their reference files whatever frames they
