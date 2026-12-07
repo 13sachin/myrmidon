@@ -14,7 +14,7 @@ session compares the digest, reads whether a design is stated and how the report
 and shows the critic the figures that stand.
 
 ``myrmidon critic`` runs one checkpoint's review of a study (``run_critic``). ``myrmidon
-assay`` runs a whole one on the native loop (``AssayRunner``): it ends once the proposal
+workflow`` runs a whole one on the native loop (``WorkflowRunner``): it ends once the proposal
 passes its review, for the researcher to approve the mandate, and carries on when resumed.
 """
 
@@ -42,7 +42,7 @@ Checkpoint = Literal["pre_spend", "post_analysis"]
 
 #: the profile a critic's session is shown (tools/profiles.yaml)
 CRITIC_PROFILE = "critic"
-#: the lead's transcript within an assay's transcript directory: what a resumed assay reads
+#: the lead's transcript within a workflow's transcript directory: what a resumed workflow reads
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
@@ -125,7 +125,7 @@ class CriticVerdict(BaseModel):
     unread: Literal["", "no_verdict", "incomplete", "invalid", "contradictory"] = ""
     #: the digest of the study as it was reviewed (``review_snapshot``)
     digest: str = ""
-    #: an assay found the study another revision once the review ended: the verdict is of
+    #: a workflow found the study another revision once the review ended: the verdict is of
     #: a study that is gone
     superseded: bool = False
     #: ``inspected`` where the critic's request carried every figure that stands as an
@@ -133,8 +133,8 @@ class CriticVerdict(BaseModel):
     visual_inspection: Literal["inspected", "unavailable"] = "unavailable"
 
 
-class AssayResult(BaseModel):
-    """How an assay ended: ``completed`` (both reviews approved the study as it stands,
+class WorkflowResult(BaseModel):
+    """How a workflow ended: ``completed`` (both reviews approved the study as it stands,
     its report current and its figures seen), ``needs_researcher`` (a review did not, the
     protocol states no guided design, the figures could not be shown, or —
     ``awaits_approval`` — the proposal passed its review and the mandate is the
@@ -149,14 +149,14 @@ class AssayResult(BaseModel):
     execution_digest: dict = Field(default_factory=dict)
     awaits_approval: bool = False
     workspace: str = ""
-    #: whether the protocol stated a guided design when the assay last read it
+    #: whether the protocol stated a guided design when the workflow last read it
     #: (``review_snapshot``): a study that states none is neither approved nor completed
     guided: bool = False
-    #: how the report stood when the assay last read it (``review_snapshot``), "" where it
+    #: how the report stood when the workflow last read it (``review_snapshot``), "" where it
     #: read none
     report_status: str = ""
     #: where the lead was pointed to carry the study on, by the design the protocol stated
-    #: when the assay last read it (``assay_guide``), "" where it states none
+    #: when the workflow last read it (``workflow_guide``), "" where it states none
     guide: str = ""
 
 
@@ -206,7 +206,7 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
                 f"{episode.stop_reason.value}): {answer[-200:]}"])
 
 
-def assay_guide(snapshot: dict) -> str:
+def workflow_guide(snapshot: dict) -> str:
     """The guides applicable to the recorded study, in orchestration order."""
     return "\n".join(snapshot["guides"])
 
@@ -230,7 +230,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir,
                       **({} if images is None else {"images": images}))
-    prompt += "\nApplicable guidance:\n" + assay_guide(snapshot)
+    prompt += "\nApplicable guidance:\n" + workflow_guide(snapshot)
     if checkpoint == "post_analysis":
         prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
     shown = []
@@ -258,16 +258,16 @@ def _saved_history(transcript: Transcript) -> list[dict]:
     return restored_history(transcript.events())
 
 
-class AssayRunner:
+class WorkflowRunner:
     """One study taken from its question to its report: the lead prepares, a critic reviews
     the proposal, the researcher approves, the lead runs and measures, a referee reviews the
-    draft. The approval is the researcher's own act, outside any session: an assay whose
+    draft. The approval is the researcher's own act, outside any session: a workflow whose
     study holds no approved mandate ends there, and is resumed once it does.
 
     Each review is of one revision of the study (``review_snapshot``): a verdict stands
     only while the study is that revision, the proposal's review is kept in the lead's
     transcript and read again on resume, the protocol states a guided design at each of
-    them, and the assay completes only on a report that is current for the study as it
+    them, and the workflow completes only on a report that is current for the study as it
     stands, its figures shown to the referee."""
 
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
@@ -286,12 +286,12 @@ class AssayRunner:
         # whether a critic's model reads images; unset, what the endpoint states
         self.images = images
 
-    def run(self, question: str, *, resume: bool = False) -> AssayResult:
-        """The assay from its start, or — ``resume`` — from the researcher's approval on,
-        the lead's session restored from its transcript. A resumed assay whose proposal is
+    def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
+        """The workflow from its start, or — ``resume`` — from the researcher's approval on,
+        the lead's session restored from its transcript. A resumed workflow whose proposal is
         not the one its review passed, and that has not begun to carry it out, has it
         reviewed again first; one whose protocol states no design is the researcher's."""
-        result = AssayResult(status="stopped")
+        result = WorkflowResult(status="stopped")
         lead = build_loop(self.ctx, self.lead.model, endpoint=self.lead.endpoint,
                           completion_fn=self.lead_completion_fn,
                           max_turns=self.max_turns, transcript_dir=self.transcript_dir)
@@ -315,7 +315,7 @@ class AssayRunner:
 
         def snapshot(checkpoint):
             snap = review_snapshot(self.ctx, checkpoint)
-            result.guided, result.guide = snap["guided"], assay_guide(snap)
+            result.guided, result.guide = snap["guided"], workflow_guide(snap)
             result.live_job_ids = snap["live_job_ids"]
             return snap
 
@@ -418,7 +418,7 @@ class AssayRunner:
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
-            # Only the deterministic runner advances or polls stages during an assay.
+            # Only the deterministic runner advances or polls stages during a workflow.
             lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
                              not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
             if not ask(prompt + "\n" + _SYNTHESIZE.format(guide=result.guide, digest=digest())):
@@ -458,7 +458,7 @@ class AssayRunner:
         return self._closed(result)
 
     def _reviewed(self, checkpoint: Checkpoint, question: str, ask: Callable[[str], bool],
-                  result: AssayResult, transcript: Transcript) -> bool:
+                  result: WorkflowResult, transcript: Transcript) -> bool:
         """Whether the critic of this checkpoint approves the study as it stands, the lead
         given its one revision; a refusal that stands sets the result's status.
 
@@ -480,7 +480,7 @@ class AssayRunner:
         issues = []
         for revision in range(start, MAX_REVISIONS + 1):
             snapshot = review_snapshot(self.ctx, checkpoint)
-            result.guided, result.guide = snapshot["guided"], assay_guide(snapshot)
+            result.guided, result.guide = snapshot["guided"], workflow_guide(snapshot)
             if not snapshot["guided"]:
                 if checkpoint != "pre_spend":
                     break
@@ -539,7 +539,7 @@ class AssayRunner:
                if e.get("provenance_id")]
         return execution_digest(self.ctx, ids)
 
-    def _closed(self, result: AssayResult) -> AssayResult:
+    def _closed(self, result: WorkflowResult) -> WorkflowResult:
         if self.ctx.workspace is not None:
             result.workspace = str(self.ctx.workspace.root)
             if result.status == "completed":

@@ -409,7 +409,9 @@ def _followup(ctx, spec, state, baseline):
         return "only one additional matched start can run"
     cid, start = chosen[0]
     identity = {"comparison": cid, "start": start.model_dump(mode="json")}
-    previous = state.progress.get("assay.followup")
+    # the follow-up this mandate reserved, under the key the study's state was written with
+    previous = next((held for key, held in state.progress.items()
+                     if key.endswith(".followup")), None)
     if previous and previous["identity"] != identity:
         return "another follow-up was already reserved"
     approved = baseline.get("design") or {}
@@ -459,8 +461,8 @@ def _followup(ctx, spec, state, baseline):
     if cost > left + 1e-9:
         return "the approved follow-up has no remaining budget"
     if not previous:
-        state.progress["assay.followup"] = {"identity": identity, "trigger": trigger,
-                                            "events": basis}
+        state.progress["workflow.followup"] = {"identity": identity, "trigger": trigger,
+                                               "events": basis}
         state.save()
     return ""
 
@@ -530,9 +532,9 @@ def _advance_once(ctx, mandate_digest):
     spec = read_protocol(ws)
     if spec is None:
         return Advance("needs_researcher", blocker="approved study has no protocol")
-    from myrmidon.orchestration.protocol import assay_design_blocker
+    from myrmidon.orchestration.protocol import workflow_design_blocker
     baseline = mandates.approved_protocol(ws, held)
-    if changed := assay_design_blocker(spec, baseline):
+    if changed := workflow_design_blocker(spec, baseline):
         return Advance("needs_researcher", blocker=changed)
     state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     inbox = continuation.Inbox(ws.root)

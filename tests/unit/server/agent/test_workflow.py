@@ -27,14 +27,14 @@ from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE, review_snapshot
 from myrmidon.server.agent import pydantic_adapter
-from myrmidon.server.agent.assay import (
+from myrmidon.server.agent.transcript import Transcript, model_calls
+from myrmidon.server.agent.workflow import (
     LEAD_EPISODE,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
-    AssayRunner,
+    WorkflowRunner,
     run_critic,
 )
-from myrmidon.server.agent.transcript import Transcript, model_calls
 
 PROMPTS = {"pre_spend": PRE_SPEND_CRITIC_PROMPT, "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 QUESTION = "Which atoms hold the ion in the resting state?"
@@ -145,7 +145,7 @@ def test_a_critic_answer_is_read_as_its_verdict_or_as_a_request_to_revise(
         == ("pre_spend", decision, issues, unread)
 
 
-# (each review's decision in order; whether the study's mandate is approved; how the assay ends;
+# (each review's decision in order; whether the study's mandate is approved; how the workflow ends;
 # the lead's phases worked; the checkpoint of each review). One revision a checkpoint
 BOUNDS = [
     (["approve", "approve"], True, "completed", 1, ["pre_spend", "post_analysis"]),
@@ -167,7 +167,7 @@ BOUNDS = [
 def test_a_review_gets_one_revision_and_what_it_still_refuses_goes_to_the_researcher(
         ws_ctx, tmp_path, monkeypatch, decisions, approved, status, phases, checkpoints):
     _drafted(ws_ctx, monkeypatch, approved)
-    runner = AssayRunner(
+    runner = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=tmp_path / "eps", images=True,
         lead_completion_fn=scripted(*[did() for _ in range(phases)]),
         critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions]))
@@ -190,7 +190,7 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
     else:
         _drafted(ws_ctx, monkeypatch)
         verdicts = ("approve", *decisions)
-    runner = AssayRunner(
+    runner = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=scripted(did(), did()),
         critic_completion_fn=scripted(*(says(d, "the evidence is insufficient")
@@ -204,7 +204,7 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
     def unexpected(*args, **kwargs):
         pytest.fail("the unchanged evidence already exhausted this checkpoint")
 
-    resumed = AssayRunner(
+    resumed = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=unexpected).run(QUESTION, resume=True)
     assert resumed.status == "needs_researcher"
@@ -224,12 +224,12 @@ def test_interrupted_revision_that_changed_the_proposal_needs_the_researcher(ws_
         _restated(ws_ctx)
         raise KeyboardInterrupt
 
-    interrupted = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=edit,
+    interrupted = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=edit,
                               critic_completion_fn=scripted(says("revise", "sampling"))).run(
                                   QUESTION)
     assert interrupted.status == "stopped"
     for _ in range(2):
-        resumed = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+        resumed = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                               critic_completion_fn=scripted()).run(QUESTION, resume=True)
         assert resumed.status == "needs_researcher"
         assert not resumed.lead_episodes and not resumed.critic_verdicts
@@ -244,7 +244,7 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
         FakeToolCall("protocol_write", {"stages": []}, "c1"),
         FakeToolCall("stage_run", {"stage": "nvt"}, "c2"),
         FakeToolCall("decision_record", {"category": "analysis"}, "c3")])
-    runner = AssayRunner(
+    runner = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=scripted(did("The proposal is ready."), did("The draft is ready.")),
         critic_completion_fn=scripted(reach, says("approve"), says("approve")))
@@ -308,7 +308,7 @@ def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_pa
             assert review_snapshot(ws_ctx, "post_analysis")["report"]["status"] == "current"
         return answer_critic(model, messages, tools, **kwargs)
 
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=tmp_path / "eps", images=True,
         lead_completion_fn=lead, critic_completion_fn=critic).run(QUESTION)
     assert result.status == "completed", result.blocker
@@ -321,7 +321,7 @@ def test_resume_routes_by_current_approval_and_evidence(
         ws_ctx, tmp_path, monkeypatch):
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
-    first = AssayRunner(
+    first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps,
         lead_completion_fn=scripted(did("The proposal is ready.")),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
@@ -330,13 +330,13 @@ def test_resume_routes_by_current_approval_and_evidence(
     def unexpected(*args, **kwargs):
         pytest.fail("the existing workspace evidence makes this model call unnecessary")
 
-    waiting = AssayRunner(
+    waiting = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, lead_completion_fn=unexpected,
         critic_completion_fn=unexpected).run(QUESTION, resume=True)
     assert (waiting.status, waiting.awaits_approval) == ("needs_researcher", True)
 
     _drafted(ws_ctx, monkeypatch, run=run)
-    resumed = AssayRunner(
+    resumed = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
     assert (first.status, first.awaits_approval, resumed.status) \
@@ -350,7 +350,7 @@ def test_resume_routes_by_current_approval_and_evidence(
     assert {figure["path"]: figure["sha256"]
             for figure in resumed.execution_digest["figures"]} == figures
 
-    idle = AssayRunner(
+    idle = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=unexpected)
     completed = idle.run(QUESTION, resume=True)
@@ -376,13 +376,13 @@ def test_a_current_draft_cannot_bypass_an_unfinished_approved_stage(
     eps = tmp_path / "eps"
     ws = ws_ctx.workspace
     run = _proposed(ws_ctx)
-    first = AssayRunner(
+    first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     assert first.awaits_approval
     _drafted(ws_ctx, monkeypatch, run=run)
     if reviewed:
-        passed = AssayRunner(
+        passed = WorkflowRunner(
             "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(),
             critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
         assert passed.status == "completed"
@@ -406,7 +406,7 @@ def test_a_current_draft_cannot_bypass_an_unfinished_approved_stage(
         pytest.fail("unfinished approved work comes before synthesis or the referee")
 
     monkeypatch.setattr(pipeline, "advance", advance)
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=unexpected).run(QUESTION, resume=True)
     assert calls == [mandate_digest]
@@ -425,7 +425,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
                 {"trajectory": (f"{stage.name}/{stage.name}.trr", stage.name)}])
     _calibration_figures(ws, evaluation, ("shifts", "residuals", "retention"))
     monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", b"")
-    first = AssayRunner(
+    first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=scripted(did("The calibration design is ready.")),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
@@ -450,7 +450,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
             pytest.fail("the synthesis request omitted the recorded evaluation event")
         return scripted(did("The calibration was reported."))(model, messages, tools, **kwargs)
 
-    resumed = AssayRunner(
+    resumed = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=synthesize,
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
     assert resumed.status == "completed"
@@ -462,7 +462,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
     def unexpected(*args, **kwargs):
         pytest.fail("the scored evaluation and approved report already stand")
 
-    again = AssayRunner(
+    again = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=unexpected).run(QUESTION, resume=True)
     assert again.status == "completed"
@@ -491,17 +491,17 @@ RESUMED = [
 
 
 @pytest.mark.parametrize("change,status,guided,checkpoints,phases", RESUMED)
-def test_a_resumed_assay_carries_on_the_proposal_its_review_passed(
+def test_a_resumed_workflow_carries_on_the_proposal_its_review_passed(
         ws_ctx, tmp_path, monkeypatch, change, status, guided, checkpoints, phases):
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
-    AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+    WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                 critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     if change is None:
         _drafted(ws_ctx, monkeypatch, run=run)
     else:
         change(ws_ctx)
-    resumed = AssayRunner(
+    resumed = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"), says("approve"))
     ).run(QUESTION, resume=True)
@@ -514,9 +514,9 @@ def _undesigned(ctx):
     _design_dropped(ctx)
 
 
-# (the study the lead leaves for the proposal's review; where the assay points the lead to
+# (the study the lead leaves for the proposal's review; where the workflow points the lead to
 # carry it on, the lead's phases, the checkpoint of each review). The design the protocol
-# states routes the assay: an active-site design to its topic, a calibration alone to the
+# states routes the workflow: an active-site design to its topic, a calibration alone to the
 # force-matching skill; a proposal that states neither is the lead's to complete, once, and
 # no critic reads it
 ROUTES = [
@@ -527,10 +527,10 @@ ROUTES = [
 
 
 @pytest.mark.parametrize("study,guide,phases,checkpoints", ROUTES)
-def test_an_assay_is_carried_as_the_design_its_protocol_states_says(
+def test_an_workflow_is_carried_as_the_design_its_protocol_states_says(
         ws_ctx, tmp_path, study, guide, phases, checkpoints):
     study(ws_ctx)
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=tmp_path / "eps",
         lead_completion_fn=scripted(*[did() for _ in range(phases)]),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
@@ -603,14 +603,14 @@ REVISED = [
 
 
 @pytest.mark.parametrize("reported,decisions,checkpoints", REVISED)
-def test_assay_returns_a_replacement_mandate_to_the_researcher(
+def test_workflow_returns_a_replacement_mandate_to_the_researcher(
         ws_ctx, tmp_path, monkeypatch, reported, decisions, checkpoints):
     from myrmidon.core.mandate import holding
 
     eps = tmp_path / "eps"
     _drafted(ws_ctx, monkeypatch, reported=reported)
     monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
-    first = AssayRunner(
+    first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=_lead(2, lambda: _mandate_revised(ws_ctx)),
         critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions])).run(QUESTION)
@@ -618,7 +618,7 @@ def test_assay_returns_a_replacement_mandate_to_the_researcher(
     _approved(ws_ctx)
     written = REGISTRY.call("study_report", ws_ctx, {"claims": [PRIMARY]})
     assert written.ok, written.summary
-    resumed = AssayRunner(
+    resumed = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
     assert (first.status, first.awaits_approval, len(first.lead_episodes),
@@ -646,14 +646,14 @@ def _then(change):
 
 
 # (the study its lead leaves; what happens to it as the lead works its second phase, and
-# while the referee first reviews it; whether the critics' model reads images; how the assay
+# while the referee first reviews it; whether the critics' model reads images; how the workflow
 # ends, whether the protocol stated a guided design when last read, how the report stood
 # when a review last read it, the lead's phases, each review as (checkpoint, decision,
 # superseded, visual inspection), and the figures the last review's request carried, by
-# kind). Every critic approves. An assay completes on a current report whose figures the
+# kind). Every critic approves. A workflow completes on a current report whose figures the
 # referee was shown as the study holds them; a proposal with no design is the lead's to
 # complete, once, before any critic is asked, and a design gone after analysis ends the
-# assay; a report that is absent, stale, held or changed is the lead's to write, once; a
+# workflow; a report that is absent, stale, held or changed is the lead's to write, once; a
 # review the study changed under is no review; figures a referee could not be shown leave
 # its approval to the researcher
 PRE = ("pre_spend", "approve", False, "inspected")
@@ -691,7 +691,7 @@ STANDS = [
 @pytest.mark.parametrize(
     "study,revised,during,images,status,guided,report,phases,reviews,seen",
     [row[1:] for row in STANDS], ids=[row[0] for row in STANDS])
-def test_an_assay_completes_on_a_current_report_of_its_design_whose_figures_were_seen(
+def test_an_workflow_completes_on_a_current_report_of_its_design_whose_figures_were_seen(
         ws_ctx, tmp_path, monkeypatch, study, revised, during, images, status, guided,
         report, phases, reviews, seen):
     paths = study(ws_ctx, monkeypatch)
@@ -699,7 +699,7 @@ def test_an_assay_completes_on_a_current_report_of_its_design_whose_figures_were
     root = ws_ctx.workspace.root
     held = [((root / paths[kind]).read_bytes(), "image/png") for kind in seen]
     referee = Referee(during and (lambda: during(ws_ctx, paths)))
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=tmp_path / "eps", images=images,
         lead_completion_fn=_lead(phases, revised and (lambda: revised(ws_ctx, paths))),
         critic_completion_fn=referee.completion).run(QUESTION)
@@ -712,13 +712,13 @@ def test_an_assay_completes_on_a_current_report_of_its_design_whose_figures_were
             if v.checkpoint == "post_analysis"][:-1] == [not v[2] for v in reviews[1:-1]]
 
 
-def test_assay_carries_an_unfamiliar_workflow_through_review_and_resume(
+def test_workflow_carries_an_unfamiliar_workflow_through_review_and_resume(
         ws_ctx, tmp_path, monkeypatch):
     import hashlib
 
     from myrmidon.core import mandate as mandates
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.server.agent import assay
+    from myrmidon.server.agent import workflow
 
     ws = ws_ctx.workspace
     eps = tmp_path / "sessions"
@@ -745,9 +745,9 @@ def test_assay_carries_an_unfamiliar_workflow_through_review_and_resume(
             calls.append(ws.ledger.append(ProvenanceEvent(tool="reference_integral")))
         return pipeline.Advance("complete")
 
-    monkeypatch.setattr(assay, "review_snapshot", workflow_snapshot)
+    monkeypatch.setattr(workflow, "review_snapshot", workflow_snapshot)
     monkeypatch.setattr(pipeline, "advance", advance)
-    monkeypatch.setattr(assay, "execution_digest", lambda ctx, *ids: {"integral": receipt()})
+    monkeypatch.setattr(workflow, "execution_digest", lambda ctx, *ids: {"integral": receipt()})
 
     def setup(model, messages, tools, **kw):
         assert "skill_lookup" in messages[-1]["content"]
@@ -755,13 +755,13 @@ def test_assay_carries_an_unfamiliar_workflow_through_review_and_resume(
         return scripted(did())(model, messages, tools, **kw)
 
     def resume(lead, critic):
-        return AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=lead,
+        return WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=lead,
                            critic_completion_fn=critic).run(QUESTION, resume=True)
 
     def unexpected(*args, **kwargs):
         pytest.fail("the recorded state requires no model call")
 
-    proposed = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=setup,
+    proposed = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=setup,
                            critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     assert proposed.awaits_approval and not calls
     assert resume(unexpected, unexpected).awaits_approval

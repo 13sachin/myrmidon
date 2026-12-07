@@ -131,9 +131,9 @@ APPROVES = '{"decision": "approve", "issues": []}'
 # (whether the study's mandate is approved; what else the command line says; the lead's and
 # the critics' closing replies in the order asked, or an endpoint that fails; the status
 # printed; whether the study states a guided design and how its report stands, as the
-# assay last read them; the exit code). An assay ends for the approval, and goes on where
+# workflow last read them; the exit code). A workflow ends for the approval, and goes on where
 # it holds
-ASSAYS = [
+WORKFLOWS = [
     (False, [], ["Proposed.", APPROVES], "needs_researcher", (True, ""), 4),
     (True, [], ["Proposed.", APPROVES, APPROVES], "completed", (True, "current"), 0),
     (True, ["--max-turns", "0"], [], "stopped", (False, ""), 1),
@@ -144,20 +144,20 @@ REVIEWED = {"visual_inspection": "inspected", "unread": "", "superseded": False,
             "prompt_tokens": 100, "completion_tokens": 50}
 
 
-@pytest.mark.parametrize("approved,args,replies,status,read,code", ASSAYS)
-def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path, approved,
+@pytest.mark.parametrize("approved,args,replies,status,read,code", WORKFLOWS)
+def test_workflow_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path, approved,
                                                    args, replies, status, read, code):
     import json
 
-    from tests.unit.server.agent.test_assay import _drafted
     from tests.unit.server.agent.test_loop import FakeMessage
+    from tests.unit.server.agent.test_workflow import _drafted
 
     _drafted(ws_ctx, monkeypatch, approved)
     held = [True] if approved else []
     out = _scripted_run(
         monkeypatch, tmp_path, ["--study", str(ws_ctx.workspace.root), *args],
         *[r if callable(r) else FakeMessage(content=r) for r in replies],
-        command=("assay", "a question"))
+        command=("workflow", "a question"))
     printed = json.loads(out.output)
     assert (out.exit_code, printed["status"], printed["awaits_approval"],
             printed["workspace"]) == (code, status, not held, str(ws_ctx.workspace.root))
@@ -173,12 +173,12 @@ def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path
     (["--critic-endpoint", "alternate", "--operator-model", "recovery"],
      ("fake", "alternate"), ("recovery", "lead")),
 ], ids=["defaults", "critic-model-and-operator-endpoint", "critic-endpoint-and-operator-model"])
-def test_assay_role_overrides_and_telemetry(
+def test_workflow_role_overrides_and_telemetry(
         monkeypatch, ws_ctx, tmp_path, overrides, critic, operator):
     import json
 
-    from tests.unit.server.agent.test_assay import _drafted
     from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall
+    from tests.unit.server.agent.test_workflow import _drafted
 
     _drafted(ws_ctx, monkeypatch)
     endpoints = tmp_path / "endpoints.toml"
@@ -198,7 +198,7 @@ def test_assay_role_overrides_and_telemetry(
         return FakeResponse(FakeMessage(content="Proposed." if len(seen) == 1 else APPROVES))
 
     args = ["--study", str(ws_ctx.workspace.root), "--endpoint", "lead", *overrides]
-    command = ("assay", "Which atoms hold the ion?")
+    command = ("workflow", "Which atoms hold the ion?")
     out = _scripted_run(monkeypatch, tmp_path, args, model, command=command)
     assert out.exit_code == 0, out.output
     first = json.loads(out.output)

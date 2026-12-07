@@ -94,7 +94,7 @@ CHANGES_A_STUDY = {"protocol_write", "mandate_write", "stage_prepare", "stage_ru
 
 
 def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
-    from myrmidon.server.agent.assay import (
+    from myrmidon.server.agent.workflow import (
         POST_ANALYSIS_REFEREE_PROMPT,
         PRE_SPEND_CRITIC_PROMPT,
     )

@@ -1,7 +1,7 @@
-# Active-site assay
+# Active-site QM/MM workflow
 
 A request that names a structure, a focal site and a process question is a whole study,
-an active-site assay: an inhibitor in its pocket, an acid–base dyad, a metal with its
+an active-site workflow: an inhibitor in its pocket, an acid–base dyad, a metal with its
 cofactor and substrate. Carry it from the deposit to the report without asking for an
 engine setting.
 
@@ -43,7 +43,7 @@ The question selects the evidence, before anything is priced. Record the choice 
   energy needs, with those, a sampling method suited to the coordinate, an estimator, and
   checks of convergence and uncertainty. An unbiased trajectory supplies none of them. Say
   which of these the request needs and that no validated workflow here provides it, name
-  the narrower question the assay can answer (the sampled geometry or proton sharing of
+  the narrower question the study can answer (the sampled geometry or proton sharing of
   the states), and end the turn: the researcher agrees to the narrower objective before it
   replaces theirs. Until then nothing is written to the protocol and nothing is booked.
 
@@ -85,7 +85,7 @@ the focal site and the question; most pockets have several, in one region.
 - Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
 - At setup, discover the guides that apply, record the design and submit its priced
-  proposal for pre-spend review. The researcher signs the mandate. During an assay the
+  proposal for pre-spend review. The researcher signs the mandate. During a workflow the
   runner advances approved stages, collects their jobs and measures native observables.
   An operational stop can wake the assigned Operator. A change to the chemistry or
   ceiling is a researcher decision.
@@ -200,7 +200,7 @@ Plot from the measured deliverables by name, never from an array picked by posit
 draws and saves its standard trace with its evidence. A custom plot is saved with
 `save_figure(fig, name, evidence={...})`, naming its measurements, run, frames and sources.
 A figure saved any other way is reported `SCRIPT_FIGURE_UNPROVENANCED` and counts toward
-nothing. Save each of the assay's figures as PNG: only a PNG figure can be shown to the
+nothing. Save each of the workflow's figures as PNG: only a PNG figure can be shown to the
 referee.
 
 | Figure | One state | A comparison |
@@ -219,7 +219,7 @@ referee.
 
 ## Report
 
-- `study_report` comes after the figures are saved: an assay without the three figures
+- `study_report` comes after the figures are saved: a workflow without the three figures
   of its design, each with its evidence, is unfinished.
 - `study_report` `claims`: each names the evidence it rests on — an observation within
   one state's production, or the design's declared contrast — with its `kind` (the

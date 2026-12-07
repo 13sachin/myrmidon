@@ -46,7 +46,7 @@ convergence elsewhere.
 
 0. A request that gives a structure, a focal site (residues, a ligand, a metal, a cofactor)
    and a process question: load
-   `skill_lookup(topic="active-site-assay")` now, before any system call, and follow it
+   `skill_lookup(topic="active-site-qmmm")` now, before any system call, and follow it
    from the deposit to the report.
 1. State what the region is to explain and which observable tests it;
    `skill_lookup skill=trajectory-analysis` names the outputs the stages must write.

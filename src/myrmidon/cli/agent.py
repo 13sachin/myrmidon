@@ -164,9 +164,9 @@ def agent_critic(
     """
     from typing import get_args
 
-    from myrmidon.server.agent.assay import Checkpoint, run_critic
     from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.session import run_transcripts
+    from myrmidon.server.agent.workflow import Checkpoint, run_critic
 
     if checkpoint not in get_args(Checkpoint):
         typer.echo(f"error: --checkpoint is one of {', '.join(get_args(Checkpoint))}")
@@ -182,13 +182,13 @@ def agent_critic(
                      else CRITIC_EXIT_CODES[verdict.decision])
 
 
-#: what `myrmidon assay` exits with for each way an assay ends
-ASSAY_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
+#: what `myrmidon workflow` exits with for each way a workflow ends
+WORKFLOW_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
 
 
-def _assay_usage(directory, runner, result):
-    from myrmidon.server.agent.assay import LEAD_EPISODE
+def _workflow_usage(directory, runner, result):
     from myrmidon.server.agent.transcript import Transcript
+    from myrmidon.server.agent.workflow import LEAD_EPISODE
 
     roles = {}
     for name, sessions in (("lead", result.lead_episodes), ("critic", result.critic_verdicts),
@@ -213,7 +213,7 @@ def _assay_usage(directory, runner, result):
     return roles
 
 
-def _assay_counts(ws):
+def _workflow_counts(ws):
     from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.continuation import RECOVERY_FILE, State
@@ -231,10 +231,10 @@ def _assay_counts(ws):
             "fixes_used": state.fixes if state else 0}
 
 
-@app.command("assay", hidden=True)
-def agent_assay(
+@app.command("workflow", hidden=True)
+def agent_workflow(
     question: str,
-    resume: bool = typer.Option(False, "--resume", help="carry on the study's assay from "
+    resume: bool = typer.Option(False, "--resume", help="carry on the study's workflow from "
                                 "the researcher's approval of its mandate"),
     model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
     endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
@@ -266,16 +266,16 @@ def agent_assay(
     import json
 
     from myrmidon.errors import MyrmidonError
-    from myrmidon.server.agent.assay import AssayRunner
     from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.session import run_transcripts
+    from myrmidon.server.agent.workflow import WorkflowRunner
 
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
     ctx = loop_context(study, config, mock)
     try:
         directory = run_transcripts(ctx)
-        runner = AssayRunner(
+        runner = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
             critic_model=critic_model, operator_model=operator_model,
             critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
@@ -298,9 +298,9 @@ def agent_assay(
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,
         "execution_digest": result.execution_digest,
-        "roles": _assay_usage(directory, runner, result), **_assay_counts(ctx.workspace)}))
+        "roles": _workflow_usage(directory, runner, result), **_workflow_counts(ctx.workspace)}))
     raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
-                     else ASSAY_EXIT_CODES[result.status])
+                     else WORKFLOW_EXIT_CODES[result.status])
 
 
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:

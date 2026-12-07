@@ -1316,16 +1316,16 @@ THREE_FIGURES = ("trace", "occupancy", "gap")
 # the first shows the primary measurement, and a figure with no evidence, or one that states
 # the measured count in another unit, takes no role
 OWED = [
-    ([], (), [("ASSAY_PRIMARY_CLAIM_MISSING", "no_primary_claim"),
-              ("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])]),
+    ([], (), [("WORKFLOW_PRIMARY_CLAIM_MISSING", "no_primary_claim"),
+              ("WORKFLOW_FIGURES_MISSING", ["primary", "process", "motif"])]),
     ([PRIMARY], THREE_FIGURES, []),
     ([{**PRIMARY, "kind": "exploratory"}], THREE_FIGURES,
-     [("ASSAY_PRIMARY_CLAIM_MISSING", "no_primary_claim")]),
+     [("WORKFLOW_PRIMARY_CLAIM_MISSING", "no_primary_claim")]),
     ([{"claim": "six donors hold the ion", "status": "supported", "deliverables": ["shell"]}],
-     THREE_FIGURES, [("ASSAY_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]),
-    ([PRIMARY], ("trace", "occupancy", "raw"), [("ASSAY_FIGURES_MISSING", ["motif"])]),
-    ([PRIMARY], ("gap",), [("ASSAY_FIGURES_MISSING", ["primary", "motif"])]),
-    ([PRIMARY], ("trace_in_nm", "occupancy", "gap"), [("ASSAY_FIGURES_MISSING", ["motif"])]),
+     THREE_FIGURES, [("WORKFLOW_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]),
+    ([PRIMARY], ("trace", "occupancy", "raw"), [("WORKFLOW_FIGURES_MISSING", ["motif"])]),
+    ([PRIMARY], ("gap",), [("WORKFLOW_FIGURES_MISSING", ["primary", "motif"])]),
+    ([PRIMARY], ("trace_in_nm", "occupancy", "gap"), [("WORKFLOW_FIGURES_MISSING", ["motif"])]),
 ]
 
 
@@ -1351,7 +1351,7 @@ def _review_noted(ctx, paths):
     from myrmidon.core.provenance import ProvenanceEvent
 
     ctx.workspace.ledger.append(ProvenanceEvent(
-        tool="assay_review", params={"checkpoint": "post_analysis", "decision": "approve"}))
+        tool="workflow_review", params={"checkpoint": "post_analysis", "decision": "approve"}))
 
 
 def _measured_again(ctx, paths):
@@ -1670,7 +1670,7 @@ def test_a_calibrations_report_owes_its_three_figures_drawn_from_what_was_scored
 
     _calibration_figures(ws_ctx.workspace, _calibration_study(ws_ctx), saved)
     found, _ = study_report_gate(ws_ctx, StudyReportRequest())
-    assert [f.details["missing"] for f in found if f.id == "ASSAY_FIGURES_MISSING"] == (
+    assert [f.details["missing"] for f in found if f.id == "WORKFLOW_FIGURES_MISSING"] == (
         [owed] if owed else [])
 
 
@@ -1724,14 +1724,14 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
             "active_site": active_spec.active_site,
         }))
 
-    guides = (['skill_lookup(topic="active-site-assay")'] if active else []) + (
+    guides = (['skill_lookup(topic="active-site-qmmm")'] if active else []) + (
         ['skill_lookup(skill="force-matching")'] if calibration else [])
     claims = StudyReportRequest(claims=[PRIMARY] if active else [])
 
     def missing():
         findings, _ = study_report_gate(ws_ctx, claims)
         return {f.details["source_design"]: f.details["missing"] for f in findings
-                if f.id == "ASSAY_FIGURES_MISSING"}
+                if f.id == "WORKFLOW_FIGURES_MISSING"}
 
     # A complete active-site figure set never substitutes for the sealed force residuals.
     assert missing() == ({"force_matching": ["final_force_residuals"]} if calibration else {})

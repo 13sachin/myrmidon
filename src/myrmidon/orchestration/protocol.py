@@ -640,7 +640,7 @@ _FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", 
                  "contrast", "meaningful_effect", "allowed_followups")
 
 
-def assay_design_blocker(spec, baseline):
+def workflow_design_blocker(spec, baseline):
     """Match the signed design, retaining the one declared extension's new bindings."""
     if not baseline:
         return "the protocol has no recorded approval baseline"

@@ -11,7 +11,6 @@ from pydantic_ai.models.function import FunctionModel
 
 from myrmidon.core.tool import Refused
 from myrmidon.server.agent import pydantic_adapter
-from myrmidon.server.agent.assay import _saved_history
 from myrmidon.server.agent.loop import AgentLoop, StopReason
 from myrmidon.server.agent.pydantic_adapter import (
     PydanticCompletion,
@@ -28,6 +27,7 @@ from myrmidon.server.agent.transcript import (
     model_calls,
     trace_history,
 )
+from myrmidon.server.agent.workflow import _saved_history
 from myrmidon.server.endpoints import Endpoint
 
 

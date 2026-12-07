@@ -8,8 +8,8 @@ from pathlib import Path
 import pytest
 from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall, scripted
 
-from myrmidon.server.agent.assay import LEAD_EPISODE, AssayRunner
 from myrmidon.server.agent.transcript import Transcript
+from myrmidon.server.agent.workflow import LEAD_EPISODE, WorkflowRunner
 
 QUESTION = "Does protonating the lysine tighten the near-attack geometry?"
 COMPARISON = "lys_state_nac"
@@ -162,7 +162,7 @@ def says(decision, *issues):
 
 def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up_carries_it(
         complex_ctx, tmp_path):
-    """The proposal passes its review and the assay ends for the researcher's approval.
+    """The proposal passes its review and the workflow ends for the researcher's approval.
     Resumed: one paired start; the referee asks for a revision; the lead takes the
     comparison's one follow-up, both arms from a second conformer, where the contrast
     reverses; the report states the claim as inconclusive and the referee approves it. Of
@@ -172,13 +172,13 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
     eps = tmp_path / "eps"
     a = {"prot_a": 0.62, "deprot_a": 0.31}
     done = FakeMessage(content="Done.")
-    proposed = AssayRunner(
+    proposed = WorkflowRunner(
         "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=scripted(calls("skill_lookup", skill="qmmm-simulation"),
                                     states("a"), PROPOSES, done),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     sign(complex_ctx)
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=led(
             measures(**a), reports("supported"), done,
@@ -204,10 +204,10 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
         ["inconclusive"])
 
 
-def _signed_assay(ctx, eps, *, fixes=0):
+def _signed_workflow(ctx, eps, *, fixes=0):
     from tests.conftest import sign
 
-    result = AssayRunner(
+    result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps,
         lead_completion_fn=scripted(calls("skill_lookup", skill="qmmm-simulation"), states("a"),
                                     calls("mandate_write", question=QUESTION, ceiling_core_h=100,
@@ -218,7 +218,7 @@ def _signed_assay(ctx, eps, *, fixes=0):
 
 
 @pytest.mark.parametrize("diagnose", [False, True], ids=["clean", "operator"])
-def test_approved_assay_executes_without_model_polling(
+def test_approved_workflow_executes_without_model_polling(
         complex_ctx, tmp_path, monkeypatch, diagnose):
     from tests.conftest import failing_first
 
@@ -227,15 +227,15 @@ def test_approved_assay_executes_without_model_polling(
     from myrmidon.server.endpoints import Endpoint
 
     ctx, eps = complex_ctx, tmp_path / "sessions"
-    _signed_assay(ctx, eps, fixes=1)
+    _signed_workflow(ctx, eps, fixes=1)
     ctx.workspace = Workspace.open(ctx.workspace.root)
     seen = []
     if diagnose:
         from tests.unit.orchestration.test_pipeline import CRASHED
         ctx.backend.outcomes = failing_first(1, CRASHED)
-    monkeypatch.setenv("ASSAY_OPERATOR_TEST_KEY", "scripted")
+    monkeypatch.setenv("WORKFLOW_OPERATOR_TEST_KEY", "scripted")
     endpoint = Endpoint(name="operator", api_base="https://operator.invalid/v1",
-                        key_env="ASSAY_OPERATOR_TEST_KEY", api="openai-completions")
+                        key_env="WORKFLOW_OPERATOR_TEST_KEY", api="openai-completions")
 
     def operator(model, messages, tools, **kw):
         seen.append((model, kw["api_base"]))
@@ -246,7 +246,7 @@ def test_approved_assay_executes_without_model_polling(
         assert len(jobs) == 2 + diagnose and all(j.meta.get("collected") for j in jobs)
         return measures(prot_a=0.6, deprot_a=0.3)
 
-    result = AssayRunner(
+    result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps, operator_model="diagnostic", operator_endpoint=endpoint,
         operator_completion_fn=operator, lead_completion_fn=led(
             measured, reports("inconclusive", scope="one matched start",
@@ -266,26 +266,26 @@ def test_approved_assay_executes_without_model_polling(
     assert record["claims"][0]["status"] == "inconclusive"
 
 
-def test_resumed_assay_preserves_followup_and_scientific_limits(complex_ctx, tmp_path):
+def test_resumed_workflow_preserves_followup_and_scientific_limits(complex_ctx, tmp_path):
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution.jobstore import open_jobstore
 
     ctx, eps = complex_ctx, tmp_path / "sessions"
-    _signed_assay(ctx, eps)
+    _signed_workflow(ctx, eps)
     done = FakeMessage(content="Done")
     first = {"prot_a": 0.62, "deprot_a": 0.31}
 
     def interrupt(messages):
         raise KeyboardInterrupt
 
-    stopped = AssayRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+    stopped = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
         measures(**first), lambda _: followup_decision(ctx), states("ab", followup="b"),
         done, interrupt), critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert stopped.status == "stopped", stopped.blocker
     initial = [j.job_id for j in open_jobstore(ctx.workspace).list()]
     assert len(initial) == 4
     ctx.workspace = Workspace.open(ctx.workspace.root)
-    resumed = AssayRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+    resumed = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
         measures(**first, prot_b=0.30), reports("inconclusive", scope="one complete matched pair",
             next_test="measure the second conformer's other arm"), done),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
@@ -311,7 +311,7 @@ def test_unaffordable_followup_books_neither_arm(complex_ctx, tmp_path):
     ceiling = 1.15
     ctx.backend.outcomes = lambda spec: Completed(elapsed_s=600)
     done = FakeMessage(content="Done")
-    proposed = AssayRunner(
+    proposed = WorkflowRunner(
         "lead", ctx, transcript_dir=eps,
         lead_completion_fn=scripted(
             calls("skill_lookup", skill="qmmm-simulation"), states("a"),
@@ -327,7 +327,7 @@ def test_unaffordable_followup_books_neither_arm(complex_ctx, tmp_path):
         assert len(original) == 2
         return measures(prot_a=0.62, deprot_a=0.31)
 
-    result = AssayRunner(
+    result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps, lead_completion_fn=led(
             measured, lambda _: followup_decision(ctx), states("ab", followup="b"), done),
         critic_completion_fn=scripted()).run(QUESTION, resume=True)
@@ -603,10 +603,10 @@ def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx)
         [(f["path"].rpartition("/")[2], f["role"], f["event"]) for f in record["figures"]],
     ) == (
         [[("CLAIM_OVERSTATES_EVIDENCE", "unmeasured"),
-          ("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])],
-         [("ASSAY_FIGURES_MISSING", ["primary", "process", "motif"])],
+          ("WORKFLOW_FIGURES_MISSING", ["primary", "process", "motif"])],
+         [("WORKFLOW_FIGURES_MISSING", ["primary", "process", "motif"])],
          [("CLAIM_UNKNOWN_DELIVERABLE", "not_production"),
-          ("ASSAY_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]],
+          ("WORKFLOW_PRIMARY_CLAIM_MISSING", "primary_claim_unbound")]],
         (True, True, ["shell", "donors", "settling_temperature"]),
         {name: child["event"] for name, child in children.items()},
         (["donors", "shell"], [3.0 + inside for inside in in_shell], "",
@@ -747,7 +747,7 @@ def paired_runs(ctx, monkeypatch) -> None:
 
 def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and_figures(
         calibration_ctx, engine, tmp_path, monkeypatch):
-    """A force-field calibration assay. Setup books nothing: the design is stated, the
+    """A force-field calibration workflow. Setup books nothing: the design is stated, the
     grouped reference qualified and split, one charge revision fitted on the training group
     and compared on the selection group and frozen as a portable bundle, its sealed final
     group unopened, all in the session; the proposal pins the parent and the bundle, adds
@@ -757,7 +757,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     the three figures approves it. The candidate is recommended: its sealed heavy-atom force
     error falls by more than the design asks and the contact moves within its bound."""
     from tests.conftest import sign
-    from tests.unit.server.agent.test_assay import Referee
+    from tests.unit.server.agent.test_workflow import Referee
 
     from myrmidon.core.fitting import FrozenEvaluationSummary
     from myrmidon.execution.jobstore import open_jobstore
@@ -781,7 +781,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         (evaluated,) = [ev for ev in ws.ledger.events() if ev.tool == "force_matching_evaluate"]
         return calibrates(evaluated.result.topology)
 
-    proposed = AssayRunner(
+    proposed = WorkflowRunner(
         "fake", calibration_ctx, transcript_dir=eps,
         lead_completion_fn=led(
             calls("skill_lookup", skill="force-matching"), calibrates(),
@@ -808,7 +808,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
     paired_runs(calibration_ctx, monkeypatch)
     referee = Referee()
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", calibration_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=led(calls("script_run", code=FIGURES, walltime_min=2),
                                calls("study_report", claims=[]), done),
@@ -950,7 +950,7 @@ def screens():
 
 def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_coordinator_changes(
         pose_ctx, tmp_path, monkeypatch):
-    """A pose screen worked through the shared assay runner, with no change to it. Setup
+    """A pose screen worked through the shared workflow runner, with no change to it. Setup
     books nothing and the pre-spend critic passes the design. Approved and resumed: both
     poses are refined side by side and each released twice with the density off, every run
     input verified to apply neither density forces nor restraints; the reserved half-map is
@@ -958,7 +958,7 @@ def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_co
     three figures; the report states the two poses as one indistinguishable set on held-out
     scores within the tolerance, and a referee shown the three figures approves it."""
     from tests.conftest import sign
-    from tests.unit.server.agent.test_assay import Referee
+    from tests.unit.server.agent.test_workflow import Referee
 
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
@@ -966,7 +966,7 @@ def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_co
     eps = tmp_path / "eps"
     ws = pose_ctx.workspace
     done = FakeMessage(content="Done.")
-    proposed = AssayRunner(
+    proposed = WorkflowRunner(
         "fake", pose_ctx, transcript_dir=eps,
         lead_completion_fn=led(
             calls("skill_lookup", topic="cryo-em-density-guided-md"), screens(),
@@ -975,7 +975,7 @@ def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_co
     assert not open_jobstore(ws).list()
     sign(pose_ctx)
     referee = Referee()
-    result = AssayRunner(
+    result = WorkflowRunner(
         "fake", pose_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=led(
             calls("script_run", walltime_min=2, code=POSE_ANALYSIS.format(

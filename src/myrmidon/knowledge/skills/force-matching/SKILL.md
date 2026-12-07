@@ -66,7 +66,7 @@ A guided calibration (`force_matching` stated) replaces steps 7–8:
 1. Revisions are compared on the `selection` groups; keep one.
 2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`
    groups sealed.
-3. After pre-spend review and researcher approval, the assay runner scores that bundle
+3. After pre-spend review and researcher approval, the workflow runner scores that bundle
    once beside the parent on the sealed `final` groups
    (`skill_lookup(topic="force-matching-fitting")`).
 4. The runner collects the sealed evaluation, advances the paired replicas and measures
@@ -75,7 +75,7 @@ A guided calibration (`force_matching` stated) replaces steps 7–8:
    calibration figures and the scoped report. The referee checks their sources and
    the current scorecard before the report stands.
 
-As an assay: setup states the design, then, where the references hold forces, assembles,
+As a workflow: setup states the design, then, where the references hold forces, assembles,
 fits and freezes in the session, booking nothing and opening no final group; the proposal
 pins the parent and the bundle and prices the evaluation and the paired replicas, all run
 after approval. Where they hold none, the proposal prices the single points the dataset's

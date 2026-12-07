@@ -28,8 +28,8 @@
 4. **Open a session.** `study_open`, then `skill_lookup` for the kind of request; say in a
    line what both found (a finished study it reports is not by itself the one to carry on).
    A skill names the craft topics it may need: `skill_lookup` with `topic`. A request that
-   names a structure, a focal site and a process question (an active-site assay) is
-   carried as `skill_lookup(topic="active-site-assay")` says: load it before the first
+   names a structure, a focal site and a process question (an active-site workflow) is
+   carried as `skill_lookup(topic="active-site-qmmm")` says: load it before the first
    system call. Build the system in the session, tool by
    tool, reading each result; nothing there books a job.
 5. **A molecule's state.** A ligand's protonation, tautomer and net charge at the study's

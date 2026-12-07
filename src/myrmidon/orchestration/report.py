@@ -1921,14 +1921,14 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     return out
 
 
-def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
+def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """What a study with a guided design (``SimulationSpec.active_site``) owes before its
     report stands; nothing for a protocol that states none, whatever comparisons it holds.
     A primary claim whose typed evidence is the design's own: an observation of the
     design's state by a measurement it binds as primary, or the contrast of the comparison
-    it references (``ASSAY_PRIMARY_CLAIM_MISSING``). And a figure of each of
+    it references (``WORKFLOW_PRIMARY_CLAIM_MISSING``). And a figure of each of
     ``FIGURE_ROLES`` (``figure_references``), the first of them the primary state trace or
-    occupancy of one state, or the primary contrast (``ASSAY_FIGURES_MISSING``, naming the
+    occupancy of one state, or the primary contrast (``WORKFLOW_FIGURES_MISSING``, naming the
     roles ``missing`` and each figure refused with its reason). A calibration design alone
     (``SimulationSpec.force_matching``) owes a figure of each of
     ``CALIBRATION_FIGURE_ROLES``."""
@@ -1946,7 +1946,7 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
         and (c.evidence.stage, c.evidence.deliverable) in bound)]
     if design is not None and not of_design:
         out.append(Precondition(
-            id="ASSAY_PRIMARY_CLAIM_MISSING", needs=["claims"],
+            id="WORKFLOW_PRIMARY_CLAIM_MISSING", needs=["claims"],
             message="the protocol's design is " + design["kind"].replace("_", " ")
             + ", and no primary claim rests on it"
             + (": none of the primary claims' evidence is the design's" if primary else ""),
@@ -1969,7 +1969,7 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
         if not missing:
             continue
         out.append(Precondition(
-            id="ASSAY_FIGURES_MISSING", needs=["figures"],
+            id="WORKFLOW_FIGURES_MISSING", needs=["figures"],
             message="the report of a guided design rests on a figure of each of "
             + ", ".join(roles) + ", and none stands as " + ", ".join(missing)
             + "".join(f"; {f['path']} is no evidence ({f['reason']})"
@@ -2000,7 +2000,7 @@ def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
             message=f"{params.output!r}: the report is a .md file in the study's own directory",
             suggestion="give a file name such as report.md")], checked
     held = claim_findings(ctx.workspace, params.claims) if params.claims else []
-    return [*held, *assay_requirements(ctx.workspace, params.claims),
+    return [*held, *workflow_requirements(ctx.workspace, params.claims),
             *unmeasured_deliverables(ctx.workspace)], checked
 
 
@@ -2141,7 +2141,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     return lines[:-1], values
 
 
-ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
+ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-qmmm")'
 CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
 POSE_GUIDE = 'skill_lookup(topic="cryo-em-density-guided-md")'
 
@@ -2274,10 +2274,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "recommendation": scored["recommendation"]}
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import collection_recorded, existing_jobstore
-    from myrmidon.orchestration.protocol import assay_design_blocker
+    from myrmidon.orchestration.protocol import workflow_design_blocker
 
     held = holding(ws)
-    blocker = (assay_design_blocker(spec, approved_protocol(ws, held)) if held
+    blocker = (workflow_design_blocker(spec, approved_protocol(ws, held)) if held
                else why_not_holding(ws))
     store = existing_jobstore(ws)
     jobs = store.list() if store else []
