@@ -87,9 +87,9 @@ def test_boxed_coordinates_enter_the_map_frame_by_the_published_shift_vector(
 
 
 @pytest.mark.parametrize(("fill", "offset", "unavailable"), [
-    (1.0, (9.0, 8.0, 7.0), "the observed map is flat within the mask"),
-    (np.nan, (9.0, 8.0, 7.0), "the observed map has undefined values within the mask"),
-    (None, (0.5, 8.0, 7.0), "the mask leaves the map")])
+    (1.0, (9.0, 8.0, 7.0), "flat_map"),
+    (np.nan, (9.0, 8.0, 7.0), "undefined_values"),
+    (None, (0.5, 8.0, 7.0), "off_map")])
 def test_a_score_without_support_on_the_grid_is_unavailable(tmp_path, fill, offset,
                                                             unavailable):
     placed = LIGAND + offset

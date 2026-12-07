@@ -31,6 +31,10 @@ import numpy as np
 SIGMA_PER_RESOLUTION = 1 / (np.pi * np.sqrt(2))
 
 
+#: the symmetry mappings of a ligand enumerated at most; a ligand with more is refused
+MAX_AUTOMORPHISMS = 100_000
+
+
 @dataclass(frozen=True)
 class DensityMap:
     """A map's values on its grid, indexed ``[x, y, z]``, and where each voxel lies."""
@@ -102,7 +106,10 @@ def map_frame(positions_nm, map_shift_vector_nm) -> np.ndarray:
 @dataclass(frozen=True)
 class MapScore:
     """One candidate's local support: the Pearson correlation of the observed and the
-    calculated density over the shared mask, or None with the reason it is unavailable."""
+    calculated density over the shared mask, or None with why it is unavailable:
+    ``off_map`` (the mask leaves the map), ``too_few_voxels`` (it holds fewer than two),
+    ``undefined_values`` (the observed map is not finite within it), ``flat_map`` (the
+    observed map is flat within it) or ``flat_model`` (the calculated map is)."""
 
     correlation: float | None
     #: the share of the calculated density inside the mask that the ligand gives; a score
@@ -191,11 +198,9 @@ def local_map_correlation(density: DensityMap,
     model_settings = {"calculator": "gemmi.DensityCalculatorE", "gemmi": gemmi.__version__,
                       "resolution_a": resolution_a, "b_iso_a2": _b_iso(resolution_a),
                       "mask_radius_a": mask_radius_a}
-    reason = ("the mask leaves the map" if outside else
-              "the mask holds fewer than two voxels" if voxels < 2 else
-              "the observed map has undefined values within the mask"
-              if not np.isfinite(observed).all() else
-              "the observed map is flat within the mask" if np.ptp(observed) <= 1e-9 * max(
+    reason = ("off_map" if outside else "too_few_voxels" if voxels < 2 else
+              "undefined_values" if not np.isfinite(observed).all() else
+              "flat_map" if np.ptp(observed) <= 1e-9 * max(
                   1.0, float(np.abs(observed).max())) else "")
     if reason:
         return {name: MapScore(None, None, voxels, reason, model_settings)
@@ -222,8 +227,7 @@ def local_map_correlation(density: DensityMap,
         model = ligand + background
         share = float(ligand.sum() / model.sum()) if model.sum() > 0 else None
         if np.ptp(model) <= 0:
-            scores[name] = MapScore(None, share, voxels, "the calculated map is flat",
-                                    model_settings)
+            scores[name] = MapScore(None, share, voxels, "flat_model", model_settings)
             continue
         scores[name] = MapScore(float(np.corrcoef(observed, model)[0, 1]), share, voxels,
                                 model=model_settings)
@@ -261,8 +265,12 @@ def _automorphisms(binary: bytes) -> tuple[tuple[int, ...], ...]:
             for bond in group:
                 bond.SetBondType(Chem.BondType.ONEANDAHALF)
                 bond.GetOtherAtom(centre).SetFormalCharge(0)
-    return query.GetSubstructMatches(query, uniquify=False, useChirality=True,
-                                     maxMatches=100_000)
+    matches = query.GetSubstructMatches(query, uniquify=False, useChirality=True,
+                                        maxMatches=MAX_AUTOMORPHISMS)
+    if len(matches) >= MAX_AUTOMORPHISMS:
+        raise ValueError(f"the ligand has {MAX_AUTOMORPHISMS} or more symmetry mappings; a "
+                         "minimum over a truncated set would overstate its RMSD")
+    return matches
 
 
 def ligand_rmsd(mol, reference_pocket, reference_ligand, pocket, ligand,

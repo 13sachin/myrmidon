@@ -544,21 +544,24 @@ def pose_classification(design, evidence: dict) -> dict:
     """The deterministic verdict of a pose screen (``SimulationSpec.cryoem_pose``) from
     its recorded ``evidence`` (``pose_evidence``), every candidate kept in it.
 
-    The scores read are the reserved half-map's where it was first opened after the design
-    and every candidate's stages were settled (``frozen_at``, an order in the ledger), the
-    score labelled ``held_out``; else the work or full map's, ``in_sample``. A candidate
+    The scores read are the reserved half-map's where it was first cited after every
+    candidate's stages were settled (``frozen_at``, an order in the ledger), the score
+    labelled ``held_out``; else the work or full map's, ``in_sample``. A candidate
     ``persists`` where each of its releases verifiably ran with neither density forces nor
-    restraints and displaced the ligand by no more than ``displacement_tolerance_a``.
+    restraints and displaced the ligand by no more than ``displacement_tolerance_a``; its
+    loss of the pose is ``repeated`` where two or more of its releases drifted past it.
 
     ``insufficient_evidence`` where a candidate lacks its score, a release, its verification
-    or its displacement (``incomplete``), or none persists; else the persisting candidates
-    whose score is within ``score_tolerance`` of the best of them are one set:
-    ``indistinguishable`` where it holds two or more; ``preferred`` where it holds one whose
-    score is ``held_out`` and whose persistence is repeated over two or more releases, else
-    ``insufficient_evidence`` (``in_sample_score``, ``single_release``). A candidate is
-    flagged ``density_forced`` only on corroboration: it drifted in two or more releases and
-    its held-out score is below the best persisting one's by more than the tolerance. No
-    outcome depends on a candidate's name."""
+    or its displacement (``incomplete``). Else the candidates whose score is within
+    ``score_tolerance`` of the best are the contenders: one that drifted in a single
+    release leaves the evidence ``insufficient_evidence`` (``unrepeated_drift``), one whose
+    loss is repeated leaves the set, and those that persist are the set; none
+    (``no_supported_pose``) is ``insufficient_evidence``. Two or more are
+    ``indistinguishable``; one is ``preferred`` only on a ``held_out`` score and persistence
+    repeated over two or more releases, else ``insufficient_evidence`` (``in_sample_score``,
+    ``single_release``). A candidate is flagged ``density_forced`` only on corroboration:
+    its loss is repeated and its held-out score is below the best persisting one's by more
+    than the tolerance. No outcome depends on a candidate's name."""
     half = design.maps == "half_maps"
     opened, frozen = evidence.get("reserved_opened_at"), evidence.get("frozen_at")
     sealed = half and frozen is not None and opened is not None and opened > frozen
@@ -584,22 +587,28 @@ def pose_classification(design, evidence: dict) -> dict:
                       "missing": missing, "drifted_releases": drifted,
                       "persists": None if missing else drifted == 0,
                       "density_forced": False}
-    persisting = {n: r["score"] for n, r in rows.items() if r["persists"]}
-    best = max(persisting.values(), default=None)
-    within = sorted(n for n, v in persisting.items() if v >= best - design.score_tolerance)
+    best_persisting = max((r["score"] for r in rows.values() if r["persists"]), default=None)
     for row in rows.values():
         row["density_forced"] = bool(
-            sealed and best is not None and row["drifted_releases"] >= 2
-            and row["score"] is not None and row["score"] < best - design.score_tolerance)
+            sealed and best_persisting is not None and row["drifted_releases"] >= 2
+            and row["score"] is not None
+            and row["score"] < best_persisting - design.score_tolerance)
+    within: list[str] = []
     if any(r["missing"] for r in rows.values()):
         reasons.add("incomplete")
-    elif not persisting:
-        reasons.add("none_persist")
-    elif len(within) == 1:
-        if not sealed:
-            reasons.add("in_sample_score")
-        if len(rows[within[0]]["releases"]) < 2:
-            reasons.add("single_release")
+    else:
+        best = max(r["score"] for r in rows.values())
+        contenders = [n for n, r in rows.items() if r["score"] >= best - design.score_tolerance]
+        if any(rows[n]["drifted_releases"] == 1 for n in contenders):
+            reasons.add("unrepeated_drift")
+        within = sorted(n for n in contenders if rows[n]["persists"])
+        if not within:
+            reasons.add("no_supported_pose")
+        elif len(within) == 1:
+            if not sealed:
+                reasons.add("in_sample_score")
+            if len(rows[within[0]]["releases"]) < 2:
+                reasons.add("single_release")
     outcome = ("insufficient_evidence" if reasons - {"reserved_map_opened_before_freeze"}
                else "indistinguishable" if len(within) > 1 else "preferred")
     return {"outcome": outcome, "preferred": within[0] if outcome == "preferred" else "",
@@ -612,50 +621,54 @@ def pose_classification(design, evidence: dict) -> dict:
 
 def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | None:
     """What a pose screen's verdict reads from the ledger; None without a design.
-    ``candidates``: each one's latest counted map score on its refinement stage, by the map
-    its sources cite (``work``, or ``reserved``), and each release stage's latest run:
-    ``released`` where its run input states it applied neither density forces nor
-    restraints, ``held`` where it applied either, ``unverified`` where it states neither,
-    ``failed`` or ``missing``; with its latest counted displacement. ``frozen_at``: the
-    ledger order from which the design and every candidate's stages stand (the latest
-    protocol write and collection of them), None while a stage has no run;
-    ``reserved_opened_at``: where the reserved half-map was first an input or a source of a
-    call other than the protocol write that names it."""
+    ``candidates``: each one's latest counted map score of its refinement stage's latest
+    run, by the map its sources cite (``work``, or ``reserved``), and each release stage's
+    latest run: ``released`` where its run input states it applied neither density forces
+    nor restraints, ``held`` where it applied either, ``unverified`` where it states
+    neither, ``failed`` or ``missing``; with the latest counted displacement of that run.
+    ``frozen_at``: the ledger order from which every candidate's stages stand (the latest
+    collection of each one's latest run; the design itself stands from the first
+    submission), None while a stage has no run. ``reserved_opened_at``: where the reserved
+    half-map was first cited: a measurement's source, kept or refused, or an input of a
+    call other than the protocol write that names it and a script it was handed to."""
     from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.execution.scripts import run_script
 
     design = spec.cryoem_pose
     if design is None:
         return None
+    events = list(events)
     order = {ev.event_id: n for n, ev in enumerate(events)}
     maps = {design.work_map: "work", **({design.reserved_map: "reserved"}
                                          if design.reserved_map else {})}
     of_stage = {stage: (name, kind) for name, c in design.candidates.items()
                 for stage, kind in ((c.refine, "refine"),
                                     *((r, "release") for r in c.release))}
+    runs = {stage: StageRun.all(ws, stage, include_failed=True) for stage in of_stage}
+    latest = {stage: held[-1].run_id for stage, held in runs.items() if held}
     found = {name: {"scores": {}, "releases": {}} for name in design.candidates}
     displaced = {}
     for ev in recorded_measurements(events, digests, since):
         for m in measured_of(ev).get("measurements", []):
+            stage = m.get("stage", "")
             statistic = POSE_MEASUREMENTS.get(m.get("name", ""))
-            name, kind = of_stage.get(m.get("stage", ""), ("", ""))
+            name, kind = of_stage.get(stage, ("", ""))
             value = (m.get("statistics") or {}).get(statistic)
-            if not name or not isinstance(value, int | float):
+            if (not name or not isinstance(value, int | float)
+                    or (m.get("context") or {}).get("run_id") != latest.get(stage)):
                 continue
             if m["name"] == "pose_map_score" and kind == "refine":
                 for role in {maps[s] for s in m.get("sources") or [] if s in maps}:
                     found[name]["scores"][role] = float(value)
             elif m["name"] == "pose_displacement" and kind == "release":
-                displaced[m["stage"]] = float(value)
-    settled = [order[ev.event_id] for ev in events
-               if ev.ok and ev.tool == write_study_protocol.step.name]
+                displaced[stage] = float(value)
+    settled = []
     for stage, (name, kind) in of_stage.items():
-        runs = StageRun.all(ws, stage, include_failed=True)
-        settled += [order.get(seg.collection, -1) for run in runs[-1:] for seg in run.segments]
-        if not runs:
-            settled.append(None)
+        run = runs[stage][-1] if runs[stage] else None
+        settled += ([order.get(seg.collection, -1) for seg in run.segments]
+                    if run is not None else [None])
         if kind != "release":
             continue
-        run = runs[-1] if runs else None
         record = (run_input_record(ws, run.segments[0].file("run_input"))
                   if run is not None and run.status == "collected" else {})
         status = ("missing" if run is None else "failed" if run.status != "collected"
@@ -664,11 +677,16 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
                   and record["restrained_atoms"] == 0 else "held")
         found[name]["releases"][stage] = {"status": status,
                                           "displacement_a": displaced.get(stage)}
-    reserved, stating = design.reserved_map, write_study_protocol.step.name
-    opened = next((order[ev.event_id] for ev in events if reserved and ev.tool != stating and (
-        any(a.path == reserved for a in ev.inputs) or any(
-            reserved in (m.get("sources") or [])
-            for m in measured_of(ev).get("measurements", [])))), None)
+    reserved = design.reserved_map
+    handing = {write_study_protocol.step.name, run_script.step.name}
+
+    def cites(ev) -> bool:
+        cited = [*(m.get("sources") or [] for m in measured_of(ev).get("measurements", [])),
+                 *((f.details or {}).get("sources") or [] for f in ev.findings)]
+        return (any(reserved in sources for sources in cited)
+                or ev.tool not in handing and any(a.path == reserved for a in ev.inputs))
+
+    opened = next((order[ev.event_id] for ev in events if reserved and cites(ev)), None)
     return {"candidates": found, "reserved_opened_at": opened,
             "frozen_at": None if None in settled else max(settled, default=None)}
 

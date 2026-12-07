@@ -464,7 +464,8 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
         why = _not_handed(m, handed, runs, root)
         if why:
             out.findings.append(Finding(id=NOT_OF_THIS_STUDY, message=f"measurement "
-                                        f"{m.get('name')!r} not kept: {why}"))
+                                        f"{m.get('name')!r} not kept: {why}",
+                                        details={"sources": list(m.get("sources") or [])}))
             continue
         reference = m.get("reference")
         run = m.get("run", "")
@@ -494,7 +495,9 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
         why = _not_handed(found.cited, handed, runs, root)
         if why or found.findings:
             out.findings += ([Finding(id=NOT_OF_THIS_STUDY, message=f"the evidence of "
-                                      f"{figure.name} not kept: {why}")] if why
+                                      f"{figure.name} not kept: {why}",
+                                      details={"sources": list(found.cited.get("sources")
+                                                               or [])})] if why
                              else found.findings)
             side.unlink(missing_ok=True)
             continue

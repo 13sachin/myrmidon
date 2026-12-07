@@ -77,8 +77,8 @@ once a candidate's stage is submitted.
   stage under `stages`), `pose_overlay` (the poses over the map in its frame).
 - **Outcome.** `report.json` `cryoem_pose` states it from the recorded evidence:
   `preferred` (held-out support beyond the tolerance and persistence repeated over
-  releases), `indistinguishable` (the persisting poses within the tolerance of the best:
-  report them as one set), or `insufficient_evidence` (a candidate lacks its score, a
-  verified release or its displacement; none persists; or the scores are in-sample or the
-  release single). Both of the latter are results: report the measurements of every
+  releases), `indistinguishable` (the persisting poses within the tolerance of the best
+  score: report them as one set), or `insufficient_evidence` (a candidate lacks its score,
+  a verified release or its displacement; a pose within the tolerance drifted in a single
+  release; none within it persists; or the scores are in-sample or the release single). Both of the latter are results: report the measurements of every
   candidate and what is missing, and never drop a candidate to produce a winner.
