@@ -245,6 +245,16 @@ class ProtocolStatement(BaseModel):
         "comparison's name>, bindings: {<matched start>: {<arm>: {stage, deliverable, "
         "quantity, unit}}}, expected_sign: positive|negative, meaningful_effect}. A "
         "deliverable a script measures states its quantity and its stage (over)")
+    force_matching: simulation.ForceMatchingDesign | None = Field(
+        default=None, description="the design a guided force-field calibration is held to, "
+        "stated before any candidate is fitted: {targets: [<moleculetype>], net_charge, "
+        "multiplicity, applicability: <the bonding and coordination topology it describes>, "
+        "endpoint: {atoms: target_heavy|all_qm, metric: force_rmse|relative_force_rmse, "
+        "weighting: uniform, required_improvement: <fraction on selection>}, "
+        "stages: [charges|bonded|lj, in order], non_regression: [{observable: <an "
+        "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
+        "{groups: {<group>: {role: training|selection|final, conformer}}, "
+        "block_separation_frames}}. It stands once a dataset is assembled")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -391,7 +401,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
     """The call over the protocol the study holds: the fields it states, the held protocol's
     for the rest; the parts read from the system files only while the files stay, and the
     stages, with the observables, the comparisons and the guided design over them, only
-    while the call names no other published protocol to take them from."""
+    while the call names no other published protocol to take them from; the calibration
+    design, which names no stage, always."""
     s = held.system
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
@@ -407,7 +418,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables,
                              "comparisons": held.comparisons,
-                             "active_site": held.active_site})}
+                             "active_site": held.active_site}),
+        "force_matching": held.force_matching}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
@@ -948,6 +960,30 @@ def _held_design(existing: simulation.SimulationSpec, spec: simulation.Simulatio
         details={"reason": "design_changed", "fields": changed})]
 
 
+def _held_calibration(ws, existing: simulation.SimulationSpec | None,
+                      spec: simulation.SimulationSpec) -> list[Precondition]:
+    """What refuses a change to the calibration design the study holds: once a reference
+    dataset was assembled, its targets, endpoint, stages, bounds and split stand
+    (FORCE_MATCHING_DESIGN_FROZEN), so no endpoint is chosen after the data are seen."""
+    from myrmidon.core.fitting import DatasetSummary
+
+    old = existing.force_matching if existing is not None else None
+    if old is None or old == spec.force_matching or not any(
+            ev.ok and isinstance(ev.result, DatasetSummary) for ev in ws.ledger.events()):
+        return []
+    new = spec.force_matching
+    changed = [k for k in simulation.ForceMatchingDesign.model_fields
+               if new is None or getattr(new, k) != getattr(old, k)]
+    return [Precondition(
+        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["force_matching"],
+        message=f"a reference dataset was assembled under the calibration design, and this "
+        f"write changes its {', '.join(changed)}: what a calibration is judged by is stated "
+        "before its data are seen",
+        suggestion="protocol_write with force_matching as the study holds it (leave it out "
+        "to keep it); another endpoint is a calibration of its own in a new study",
+        details={"reason": "design_changed", "fields": changed})]
+
+
 #: what one state's design's reaction roles are resolved under, beside the comparisons'
 ACTIVE_SITE = "active_site"
 
@@ -1083,9 +1119,15 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages, comparisons=params.comparisons, active_site=params.active_site)
+            stages=stages, comparisons=params.comparisons, active_site=params.active_site,
+            force_matching=params.force_matching)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
+        bounds = spec.force_matching.non_regression if spec.force_matching else []
+        unknown = [b.observable for b in bounds if b.observable not in spec.observables]
+        if unknown:
+            raise ValueError(f"force_matching: non-regression observable(s) "
+                             f"{', '.join(unknown)} are no observables of the protocol")
     except (ValidationError, ValueError) as exc:  # the parts do not hold together
         said = ([e["msg"].removeprefix("Value error, ") for e in exc.errors()
                  if e["type"] == "value_error"] if isinstance(exc, ValidationError)
@@ -1095,7 +1137,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design = _held_comparisons(ws, existing, spec)
+    held_design = [*_held_comparisons(ws, existing, spec),
+                   *_held_calibration(ws, existing, spec)]
     if held_design:
         return refused(held_design)
     design = resolved_design(spec) if spec.active_site is not None else None

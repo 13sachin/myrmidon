@@ -552,10 +552,13 @@ def stage_parameters(ws, spec, stage) -> tuple[str | None, str]:
 
 def fit_chain(ws, topology: str) -> list:
     """The force-matching record a topology stands on, newest first: the revision that wrote
-    it at the bytes it holds now, each parent revision it was fitted from, and the dataset
-    they were all fitted against (core/fitting.py); [] for a topology no fit wrote."""
+    it at the bytes it holds now, every topology and include it wrote held at theirs (for a
+    frozen candidate's bundled topology at the bytes its freezing recorded, the revision
+    frozen), each parent revision it was fitted from, by the topology bytes that revision
+    recorded writing, and the dataset they were all fitted against (core/fitting.py); []
+    for a topology no fit wrote, or a revision fitted from other bytes than its parent's."""
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.fitting import DatasetSummary, FitSummary
+    from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
 
     events = [ev for ev in ws.ledger.events() if ev.ok]
     fits = {ev.result.fit: (ev.result, ev) for ev in events
@@ -564,16 +567,56 @@ def fit_chain(ws, topology: str) -> list:
                 if isinstance(ev.result, DatasetSummary)}
     path = ws.resolve(topology)
     held = sha256_cached(path) if path.is_file() else None
-    here = next(((fit, ev) for fit, ev in fits.values() if fit.topology == ws.relpath(path)
-                 and any(a.path == fit.topology and a.sha256 == held for a in ev.outputs)),
-                None)
+
+    def wrote(ev, rel: str) -> bool:  # and every topology and include it wrote is as written
+        return rel == ws.relpath(path) and any(a.path == rel and a.sha256 == held
+                                               for a in ev.outputs) and all(
+            (out := ws.resolve(a.path)).is_file() and sha256_cached(out) == a.sha256
+            for a in ev.outputs if a.role in ("topology", "itp"))
+
+    here = next(((fit, ev) for fit, ev in fits.values() if wrote(ev, fit.topology)), None)
+    if here is None:
+        here = fits.get(next((ev.result.selected_fit for ev in events
+                              if isinstance(ev.result, FrozenEvaluationSummary)
+                              and wrote(ev, ev.result.topology)), ""))
+    def handed(child, parent) -> bool:  # the child read the topology its parent wrote
+        read = {a.sha256 for a in child.inputs if a.role.split(".")[-1] == "topology"}
+        return bool(read & {a.sha256 for a in parent[1].outputs
+                            if a.role == "topology" and a.path == parent[0].topology})
+
     chain = []
     while here is not None:
         chain.append(here[0])
-        here = fits.get(here[0].parent_fit)
+        parent = fits.get(here[0].parent_fit)
+        if parent is not None and not handed(here[1], parent):
+            return []  # fitted from another topology than its parent revision wrote
+        here = parent
     if chain and chain[-1].dataset in datasets:
         chain.append(datasets[chain[-1].dataset])
     return chain
+
+
+def fitted_parent(ws, chain: list) -> str:
+    """The SHA-256 of the parent topology a revision chain (``fit_chain``) was fitted from,
+    as the ledger recorded it when its first revision read it: where that topology is the
+    dataset's isolated copy of the parent, the topology the dataset was assembled on; ""
+    where no record says."""
+    from myrmidon.core.fitting import DatasetSummary, FitSummary
+
+    def read(ev) -> str:
+        return next((a.sha256 for a in ev.inputs if a.role.split(".")[-1] == "topology"), "")
+
+    first = next((f for f in reversed(chain) if isinstance(f, FitSummary)), None)
+    if first is None:
+        return ""
+    events = [ev for ev in ws.ledger.events() if ev.ok]
+    started = next((read(ev) for ev in events if isinstance(ev.result, FitSummary)
+                    and ev.result.fit == first.fit), "")
+    assembled = next((ev for ev in events if isinstance(ev.result, DatasetSummary)
+                      and ev.result.name == first.dataset), None)
+    if assembled is not None and any(a.sha256 == started for a in assembled.outputs):
+        return read(assembled)
+    return started
 
 
 def stages_run(ws) -> set[str]:
@@ -616,15 +659,17 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     compiled)``, ``must_set`` when leaving the key unset breaks the lock too. Every
     other value is the model's. Empty when it may run."""
     from myrmidon.core.artifacts import consumed_inputs
+    from myrmidon.core.mandate import fitted_pins
     from myrmidon.core.validation import Finding, Precondition
 
     lin = lineage(ws)
-    # the approved system: its files, and the files of this stage's compiled seed, which is a
-    # system of its own, by their pins
+    # the approved system: its files, the files of this stage's compiled seed, which is a
+    # system of its own, by their pins, and its one frozen force-matching candidate's
     stage = spec.stage(params.get("stage")) if spec is not None else None
     seeded = [f for f in stage.seed.files if f.pin is not None] \
         if stage is not None and stage.seed is not None and stage.seed.compiled else []
-    system = {p.sha256 for p in mandate.system_pins} | {f.pin.sha256 for f in seeded}
+    system = ({p.sha256 for p in mandate.system_pins} | {f.pin.sha256 for f in seeded}
+              | fitted_pins(ws, mandate))
     names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
                                      *(f.pin.path for f in seeded)])) or "none"
     inputs = consumed_inputs(params, ws.root, ws.origin)

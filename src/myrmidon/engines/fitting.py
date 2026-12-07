@@ -1,5 +1,7 @@
 """The force-matching capability an engine offers: a reference dataset assembled and checked
-before any fit, and candidate parameter revisions of a topology fitted against it.
+before any fit, candidate parameter revisions of a topology fitted against it, and the one
+selected revision frozen as a portable topology and scored beside the parent on the
+dataset's sealed final groups.
 
 The requests here are what engine-blind code asks; the results are typed in
 ``core/fitting.py`` so the ledger reads them back. Which program fits, and how its inputs are
@@ -8,13 +10,22 @@ written, is the engine's (``engines/mimic/``): nothing here names a file format.
 
 from __future__ import annotations
 
+import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.fitting import DatasetSummary, FitStage, FitSummary, IdentifiabilityReport
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.fitting import (
+    DatasetSummary,
+    FitStage,
+    FitSummary,
+    FrozenEvaluationSummary,
+    IdentifiabilityReport,
+)
 from myrmidon.core.observation import Observation
+from myrmidon.core.simulation import ForceMatchingDesign, GroupedSplit
 from myrmidon.core.tool import ToolContext
 
 if TYPE_CHECKING:
@@ -31,12 +42,16 @@ READS = {"topology": "topology", "structure": "structure", "qm_selection": "qm_s
 
 
 class DatasetSource(BaseModel):
-    """One coupled run's reference forces pooled into a dataset: a stage's collected run, or
-    reference files with the trajectories written beside them, each pair one piece, the
-    pieces in frame order (a frame scan writes one piece per frame)."""
+    """One coupled run's reference forces pooled into a dataset: a stage's collected run (of
+    this study, or of another study of its project), or reference files with the
+    trajectories written beside them, each pair one piece, the pieces in frame order (a
+    frame scan writes one piece per frame). A stage source read from its run holds both its
+    stage and its pieces."""
 
     stage: str = Field(default="", description="a coupled stage whose collected run wrote "
                        "reference forces; its references and trajectories are read from the run")
+    study: str = Field(default="", description="another study of this project whose stage "
+                       "the source is; unset, this study")
     references: list[str] = Field(default_factory=list, description="reference force files, "
                                   "where no stage names them")
     trajectories: list[str] = Field(default_factory=list, description="the trajectory written "
@@ -44,22 +59,44 @@ class DatasetSource(BaseModel):
     logs: list[str] = Field(default_factory=list, description="the QM program's log of each "
                             "piece (its SCF convergence)")
     cpmd_input: str = Field(default="", description="the QM program's input the references "
-                            "were run on (its cell, its constraints)")
+                            "were run on (its cell, its constraints, its charge and "
+                            "multiplicity)")
     burn_in_frames: int = Field(default=0, ge=0, description="leading frames discarded as "
                                 "equilibration")
+    end_frame: int | None = Field(default=None, ge=1, description="the frame the source ends "
+                                  "before, which closes one block of a trajectory split into "
+                                  "blocks; unset, its last")
     stride: int = Field(default=1, ge=1, description="every n-th frame after the burn-in")
     weight: float = Field(default=1.0, gt=0, description="weight of this source's frames in "
                           "the fit (a displaced single-point window below one)")
     held_out: bool = Field(default=False, description="all of this source's frames are "
                            "held out: an independent run the fit never sees")
+    group: str = Field(default="", description="the group of the protocol's grouped split "
+                       "(force_matching.split) this source's frames belong to, whose role "
+                       "they play")
 
     @model_validator(mode="after")
     def _names_one(self) -> DatasetSource:
         pieces = bool(self.references) and len(self.references) == len(self.trajectories)
-        if bool(self.stage) == pieces or (self.logs and len(self.logs) != len(self.references)):
+        read = bool(self.stage) and not self.references and not self.trajectories
+        if (not (pieces or read) or (self.study and not self.stage)
+                or (self.logs and len(self.logs) != len(self.references))):
             raise ValueError("a source is a stage, or references each with its trajectory "
                              "(and log)")
+        if self.group and self.held_out:
+            raise ValueError("a grouped source plays its group's role: held_out is an open "
+                             "split's")
         return self
+
+    def label(self) -> str:
+        """Where its references come from: ``[<study>/]<stage>``, or the files."""
+        if self.stage:
+            return f"{self.study}/{self.stage}" if self.study else self.stage
+        return ", ".join(self.references)
+
+    def window(self) -> tuple[int, float]:
+        """The source's frames it pools, as [first, end)."""
+        return self.burn_in_frames, self.end_frame or math.inf
 
 
 class DatasetRequest(BaseModel):
@@ -126,15 +163,17 @@ class ForceMatcher(Protocol):
     against it, each written into a directory of its own.
 
     ``assemble`` answers with a :class:`~myrmidon.core.fitting.DatasetSummary` as its
-    observation's result; ``fit`` with a :class:`~myrmidon.core.fitting.FitSummary` holding
+    observation's result, its sources held to the protocol's calibration ``design`` (its
+    electronic state, its grouped split) where one is stated; ``fit`` with a
+    :class:`~myrmidon.core.fitting.FitSummary` holding
     the revision's ``force_closure_error`` and, for repulsion, its
     :class:`~myrmidon.core.fitting.IdentifiabilityReport`."""
 
     #: the engines its calls run
     requires: frozenset[str]
 
-    def assemble(self, ctx: ToolContext, request: DatasetRequest,
-                 directory: Path) -> Observation: ...
+    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
+                 design: ForceMatchingDesign | None = None) -> Observation: ...
 
     def fit(self, ctx: ToolContext, request: FitRequest, dataset: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation: ...
@@ -143,6 +182,54 @@ class ForceMatcher(Protocol):
                 parent: FitSummary | None, fit_id: str, directory: Path,
                 resources: object) -> StageJob:
         """The same fit as a job on ``resources``, its collector reading what it wrote."""
+
+    def freeze(self, ctx: ToolContext, topology: Path, directory: Path) -> list[ArtifactRef]:
+        """A revision's topology staged in ``directory`` as a portable bundle, verified to
+        stand alone: every file of it hashed, named from ``directory``, its topology
+        first."""
+
+    def evaluate(self, ctx: ToolContext, dataset: DatasetSummary,
+                 frozen: FrozenEvaluationSummary, directory: Path) -> Observation:
+        """The parent topology and the frozen candidate's scored on the dataset's sealed
+        final groups, answering with ``frozen`` scored as its observation's result."""
+
+    def evaluation_job(self, ctx: ToolContext, dataset: DatasetSummary,
+                       frozen: FrozenEvaluationSummary, directory: Path,
+                       resources: object) -> StageJob:
+        """The same evaluation as a job on ``resources``, its collector reading what it
+        wrote."""
+
+
+def split_leaks(sources: list[DatasetSource], split: GroupedSplit,
+                contents: list[set[str]]) -> tuple[list[str], bool]:
+    """(how a grouped split lets configurations of one role into another, whether it splits
+    one trajectory into blocks): sources whose reference files share content (by SHA-256,
+    ``contents``) are one trajectory, whose frames two sources hold at most once, and whose
+    blocks in two roles lie at least the split's ``block_separation_frames`` apart, which a
+    split of one trajectory states; groups of one parent conformer stay in one role."""
+    said, blocks = [], False
+    groups = split.groups
+    for i, a in enumerate(sources):
+        for j, b in enumerate(sources[i + 1:], i + 1):
+            if not contents[i] & contents[j]:
+                continue
+            (a0, a1), (b0, b1) = sorted([a.window(), b.window()])
+            if b0 < a1:
+                said.append(f"sources {i} and {j} ({a.label()}; {b.label()}) hold the same "
+                            "reference frames")
+            elif groups[a.group].role != groups[b.group].role:
+                gap = b0 - a1
+                if not split.block_separation_frames or gap < split.block_separation_frames:
+                    said.append(f"sources {i} and {j} are blocks of one trajectory {gap:g} "
+                                f"frames apart in {groups[a.group].role} and "
+                                f"{groups[b.group].role}, under the "
+                                f"{split.block_separation_frames} the split states")
+                blocks = True
+    named = sorted(groups.items())
+    said += [f"groups {g} and {h} split conformer {x.conformer} between {x.role} and {y.role}"
+             for n, (g, x) in enumerate(named) for h, y in named[n + 1:]
+             if x.conformer and x.conformer == y.conformer and x.role != y.role]
+    return said, blocks
 
 
 def underidentified(report: IdentifiabilityReport | None, max_condition: float) -> bool:

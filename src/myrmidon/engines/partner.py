@@ -129,7 +129,8 @@ class IsolatedTopology:
 
 class PartnerEngine(Protocol):
     """Launch, collection and compiled-input reading for a coupled partner, and the classical
-    reruns and topology derivations a fit of its parameters takes."""
+    reruns, topology derivations and portable topology bundles a fit of its parameters
+    takes."""
 
     def topology_graph(self, ctx: ToolContext, topology: Path, structure: Path,
                        context: Context) -> Reading[TopologyGraph | None]: ...
@@ -151,3 +152,8 @@ class PartnerEngine(Protocol):
 
     def isolate_moleculetype(self, ctx: ToolContext,
                              request: IsolationRequest) -> IsolatedTopology: ...
+
+    def bundle_topology(self, ctx: ToolContext, topology: Path,
+                        directory: Path) -> tuple[Path, tuple[Path, ...]]:
+        """The topology and every file it includes from beside it staged in ``directory``,
+        portable: (the bundle's topology, every file in it)."""

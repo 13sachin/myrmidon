@@ -91,3 +91,81 @@ def test_a_stage_measured_again_heating_and_restrained_runs_are_no_replicas():
     (row,) = comparisons(measured)
     assert (row["reference"]["stages"], row["classical"]["stages"], row["mean_deviation"]) == (
         ["qmmm"], ["md"], pytest.approx(0.5))
+
+
+def _shell(*serials):
+    """A coordination number held by ``serials``, most present first, over a run that saw
+    no other."""
+    return {"unique_coordinators": len(serials),
+            "coordinators": [{"first_serial": s, "occupancy": 1.0} for s in serials]}
+
+
+# (the property, the reference's shell, the bound (max change, direction), each reserved
+# start -> arm -> (mean, data, stage fields); the status, the starts paired, the mean change, the
+# uncertainty, the starts left unpaired)
+PAIRED = [
+    # a contact lengthens by 0.6 Å at both starts, past its 0.2 Å bound by more than the
+    # spread across starts
+    ("pair_distance", None, (0.2, "gain"),
+     {"a": {"parent": (2.0,), "fitted": (2.6,)}, "b": {"parent": (2.1,), "fitted": (2.75,)}},
+     ("regression", 2, 0.625, "between_starts", [])),
+    ("pair_distance", None, (0.2, "gain"),
+     {"a": {"parent": (2.0,), "fitted": (2.05,)}, "b": {"parent": (2.1,), "fitted": (2.15,)}},
+     ("within_bound", 2, 0.05, "between_starts", [])),
+    # past the bound on average, within one standard error of it
+    ("pair_distance", None, (0.2, "gain"),
+     {"a": {"parent": (2.0,), "fitted": (2.1,)}, "b": {"parent": (2.0,), "fitted": (2.5,)}},
+     ("indistinguishable", 2, 0.3, "between_starts", [])),
+    # a loss bound is not passed by a gain
+    ("pair_distance", None, (0.2, "loss"),
+     {"a": {"parent": (2.0,), "fitted": (2.6,)}, "b": {"parent": (2.1,), "fitted": (2.75,)}},
+     ("within_bound", 2, 0.625, "between_starts", [])),
+    # one start carries no spread across starts
+    ("pair_distance", None, (0.2, "either"), {"a": {"parent": (2.0,), "fitted": (2.6,)}},
+     ("under_sampled", 1, 0.6, "unavailable", [])),
+    # a start lacking its fitted arm, and one whose arms ran at different temperatures
+    ("pair_distance", None, (0.2, "either"),
+     {"a": {"parent": (2.0,), "fitted": (2.05,)}, "b": {"parent": (2.0,)},
+      "c": {"parent": (2.0,), "fitted": (2.0, {}, {"temperature_k": 310})}},
+     ("incomplete", 1, 0.05, "unavailable", ["b", "c"])),
+    # a dihedral changes on the circle
+    ("dihedral", None, (30.0, "either"),
+     {"a": {"parent": (170.0,), "fitted": (-170.0,)}, "b": {"parent": (175.0,),
+                                                            "fitted": (-175.0,)}},
+     ("within_bound", 2, 15.0, "between_starts", [])),
+    # the reference holds atoms 5, 9, 13 fixed; the fitted arm keeps the count with
+    # another coordinator in place of 13 at one start, which the parent keeps
+    ("coordination_number", _shell(5, 9, 13), (1.0, "either"),
+     {"a": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 21))},
+      "b": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 13))}},
+     ("coordinator_lost", 2, 0.0, "between_starts", [])),
+    # an exchanging reference shell is no fixed shell: only the count is held to the bound
+    ("coordination_number", _shell(5, 9, 13, 21), (1.0, "either"),
+     {"a": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 21))},
+      "b": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 13))}},
+     ("within_bound", 2, 0.0, "between_starts", [])),
+]
+
+
+@pytest.mark.parametrize("prop,reference,bound,starts,found", PAIRED)
+def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, bound, starts,
+                                                              found):
+    """The fitted arm minus the parent's at each reserved start both start from, held to
+    the design's bound; a fixed shell's coordinators held by identity, not count alone."""
+    from myrmidon.analysis.comparison import paired_changes
+    from myrmidon.core.simulation import NonRegressionBound
+
+    measured = [(_measured(prop, "qmmm", (3.0, 0.1), **(reference or {})),
+                 _stage("qmmm", "qmmm"))]
+    for start, arms in starts.items():
+        for arm, (mean, *more) in arms.items():
+            data, fields = (*more, {}, {})[:2]
+            name = f"{arm}_{start}"
+            measured.append((_measured(prop, name, (mean, 0.1), **data),
+                             _stage(name, starts_from=start, **fields,
+                                    parameters=("bundle/cand.top" if arm == "fitted" else ""))))
+    (row,) = paired_changes(measured, measured[0][0].observable_digest, "bundle/cand.top",
+                            NonRegressionBound(observable="x", max_change=bound[0],
+                                               direction=bound[1]))
+    assert (row["status"], row["n_starts"], row["mean_change"], row["uncertainty"],
+            row["unpaired"]) == (found[0], found[1], pytest.approx(found[2]), *found[3:])

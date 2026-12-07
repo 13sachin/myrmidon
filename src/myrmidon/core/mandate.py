@@ -423,10 +423,43 @@ def lock_findings(spec: SimulationSpec, locks: list[LockRule]) -> list[str]:
     return out
 
 
+def fitted_pins(ws, mandate: Mandate) -> set[str]:
+    """The SHA-256 of each file of the study's one frozen force-matching candidate, which
+    the approved mandate holds without pinning it: a calibration whose references, fits or
+    evaluation run after approval freezes its candidate after it too. Held only when the
+    candidate's revision chain (``fit_chain``) starts from a parent topology the mandate
+    pins, by the bytes its first revision read (``fitted_parent``), it was frozen under the
+    calibration design the approval was given over (``protocol_baseline``), and every file
+    of its bundle holds the bytes it was frozen at; empty otherwise, or where two candidates
+    were frozen."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.fitting import FrozenEvaluationSummary, digest
+    from myrmidon.core.lineage import fit_chain, fitted_parent
+
+    frozen = {ev.result.bundle_manifest_sha256: ev.result for ev in ws.ledger.events()
+              if ev.ok and isinstance(ev.result, FrozenEvaluationSummary)}
+    approval = next((a for a in reversed(approvals(ws)) if a.digest == mandate.digest), None)
+    design = ((approval.baseline or {}).get("design") or {}).get("force_matching") \
+        if approval is not None else None
+    if len(frozen) != 1 or design is None:
+        return set()
+    (candidate,) = frozen.values()
+    bundle = ws.resolve(candidate.bundle)
+    approved = simulation.ForceMatchingDesign.model_validate(design).model_dump(mode="json")
+    chain = fit_chain(ws, candidate.topology)
+    held = (fitted_parent(ws, chain) in {p.sha256 for p in mandate.system_pins}
+            and candidate.design_digest == digest(approved)
+            and all((bundle / p).is_file() and sha256_cached(bundle / p) == sha
+                    for p, sha in candidate.bundle_files.items())
+            and bool(chain) and chain[0].fit == candidate.selected_fit)
+    return set(candidate.bundle_files.values()) if held else set()
+
+
 def unpinned(ws, spec: SimulationSpec, mandate: Mandate) -> list[str]:
     """Each file the protocol holds as the system, or a seed supplies, whose bytes now are
-    none the mandate pins: what an approval of other files does not hold."""
-    pinned = {p.sha256 for p in mandate.system_pins}
+    none the mandate pins, nor a file of its frozen force-matching candidate
+    (``fitted_pins``): what an approval of other files does not hold."""
+    pinned = {p.sha256 for p in mandate.system_pins} | fitted_pins(ws, mandate)
     held = [*(f.path for f in spec.system.files),
             *(file.pin.path for stage in spec.stages if stage.seed
               for file in stage.seed.files if file.pin is not None)]
@@ -688,6 +721,22 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                 if value),
             *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
               + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
+    fm = spec.force_matching
+    if fm is not None:
+        e = fm.endpoint
+        lines += [
+            f"{pad}calibration: {', '.join(fm.targets)} (net charge {fm.net_charge:+d}, "
+            f"multiplicity {fm.multiplicity}), fitting {' then '.join(fm.stages)}; "
+            f"applies to {fm.applicability}",
+            f"{pad}  endpoint: {e.metric} over {e.atoms} ({e.unit}, {e.weighting} weights), "
+            f"reduced by {e.required_improvement:.0%} against the parent on selection",
+            *(f"{pad}  non-regression: {b.observable} moves at most {b.max_change:g}"
+              + (f" {b.unit}" if b.unit else "") + f" ({b.direction})"
+              for b in fm.non_regression)]
+        if fm.split is not None:
+            lines.append(f"{pad}  split: " + "; ".join(
+                f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")
+                for name, g in fm.split.groups.items()))
     return lines
 
 

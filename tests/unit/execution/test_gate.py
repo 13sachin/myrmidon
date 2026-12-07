@@ -9,6 +9,7 @@ from tests.conftest import RENDERS, _approved, _prepared
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.tool import CALL_MANDATE, REGISTRY
+from myrmidon.execution.fitting import EvaluationCall
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import StageRunRequest
 from myrmidon.execution.scripts import ScriptRequest
@@ -107,6 +108,7 @@ EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
 
 SUPPLIED = {"stage": "supplied", "walltime_min": 1, "cores": 2}
 GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
+EVALUATE = {"dataset": "d", "selected_fit": "fit_001.r0"}
 
 # (the study, the stages prepared in it, what its approved mandate is revised with, what is
 # done to the study, the call, the finding that decides, its severity). Under an approved
@@ -118,7 +120,8 @@ GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
 # temperature, a lock on a stage no protocol on disk states, a rendered file overridden or
 # edited by hand, an input set's key on a file no template rendered, a key decided on a stage
 # none of its files sets), and reads only what descends from the pinned system (no structure
-# or run input no recorded call built from it).
+# or run input no recorded call built from it). An evaluation on sealed final groups opens
+# them only under an approved mandate, in the session too; freezing its candidate does not.
 GATE = [
     ("supplied", [], {}, "none", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
     ("supplied", [], {"ceiling_core_h": 0.0001}, "none", ("stage", SUPPLIED),
@@ -127,6 +130,10 @@ GATE = [
     ("supplied", [], {}, "unapproved", ("script", {**GLUE, "walltime_min": 30}),
      "MANDATE_ABSENT", "warn"),
     ("supplied", [], {}, "none", ("script", {**GLUE, "walltime_min": 2}),
+     "RUNS_IN_SESSION", "info"),
+    ("supplied", [], {}, "unapproved", ("evaluate", EVALUATE), "MANDATE_ABSENT", "warn"),
+    ("supplied", [], {}, "none", ("evaluate", EVALUATE), "RUNS_IN_SESSION", "info"),
+    ("supplied", [], {}, "unapproved", ("evaluate", {**EVALUATE, "freeze_only": True}),
      "RUNS_IN_SESSION", "info"),
     ("supplied", [], {"locks": [{"said": "one step", "target": "supplied",
                                  "keys": {"&CPMD/MAXSTEP": 1}}]}, "none",
@@ -166,7 +173,8 @@ GATE = [
      "none", ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
 ]
 STUDIES = {"supplied": "supplied_study", "complex": "approved_complex"}
-REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run")}
+REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run"),
+            "evaluate": (EvaluationCall, "force_matching_evaluate")}
 
 
 @pytest.mark.parametrize("study,prepared,revised,edit,call,code,severity", GATE)

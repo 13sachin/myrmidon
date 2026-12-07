@@ -356,3 +356,57 @@ def test_a_qm_region_the_stage_before_stated_reads_as_the_same_region():
     alone = stage_words(stage.model_copy(update={"qm_region": None}))
     assert (stage_words(stage).startswith(alone + ", QM: ligand, charge 0"),
             stage_words(stage, same_qm=True)) == (True, alone + ", same QM region")
+
+
+CALIBRATION = {"targets": ["LIG"], "net_charge": -1,
+               "applicability": "the ligand in its one bonding and coordination topology",
+               "endpoint": {"atoms": "all_qm", "metric": "relative_force_rmse",
+                            "required_improvement": 0.2},
+               "stages": ["charges", "lj"],
+               "split": {"groups": {"a": {"role": "training", "conformer": "c1"},
+                                    "b": {"role": "selection", "conformer": "c2"},
+                                    "c": {"role": "final", "conformer": "c3"}}}}
+_BOUND = {"observable": "contact", "max_change": 0.1, "direction": "loss"}
+
+
+# (the calibration design stated, whether it holds): each fit stage and each bounded
+# observable is named once
+@pytest.mark.parametrize("stated,valid", [
+    ({}, True),
+    ({"non_regression": [_BOUND]}, True),
+    ({"stages": ["charges", "charges"]}, False),
+    ({"non_regression": [_BOUND, {**_BOUND, "max_change": 0.2}]}, False),
+])
+def test_a_calibration_design_names_each_stage_and_bounded_observable_once(stated, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.core.simulation import ForceMatchingDesign
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        ForceMatchingDesign.model_validate({**CALIBRATION, **stated})
+
+
+# (the active-site design, the calibration design a protocol states; the parts of the guided
+# design an approval keeps): a protocol stating neither keeps none, so its baseline is the
+# one it was approved with before calibration designs were, and a calibration design is
+# kept whole
+@pytest.mark.parametrize("active_site,force_matching,kept", [
+    (None, None, None),
+    (ONE_STATE, None, ["design"]),
+    (None, CALIBRATION, ["force_matching"]),
+    (ONE_STATE, CALIBRATION, ["design", "force_matching"]),
+])
+def test_an_approval_keeps_each_guided_design_a_protocol_states(active_site, force_matching,
+                                                                 kept):
+    from myrmidon.core.simulation import ForceMatchingDesign, SimulationSpec
+
+    spec = SimulationSpec.model_validate({
+        "stages": [{"name": "sampled", "kind": "energy_minimization"}],
+        "active_site": active_site, "force_matching": force_matching})
+    design = spec.guided_design()
+    restated = (design or {}).get("force_matching")
+    assert (sorted(design) if design is not None else None,
+            restated and ForceMatchingDesign.model_validate(restated)) == (
+        kept, spec.force_matching)

@@ -511,3 +511,40 @@ def test_paired_contrasts_withhold_an_interval_independent_conformers_do_not_sup
         "a_minus_b", attempted, completed, incomplete, independent, contrasts, mean,
         consistent, reason)
     assert found["across_start_interval"] == interval
+
+
+#: a frozen candidate's evaluation as the study's context hands it to a script
+CALIBRATION = {"event": "ev-scored", "selected_fit": "fit_001.r0",
+               "topology": "bundle/cand.top", "unit": "kJ/mol/nm", "arrays": {
+                   "parameter_shifts": {"label": ["charge C1 q"], "parent": [-0.1],
+                                        "fitted": [-0.2]},
+                   "final_force_residuals": {"label": ["all/all", "all/target_heavy"],
+                                             "parent": [12.0, 10.0],
+                                             "candidate": [10.0, 8.0]}}}
+
+
+# (what the context holds of the calibration, the plot asked; the code the figure is
+# refused with, the calibration plot the harness holds it to draw). The standard figure of
+# the evaluation names it, cites the candidate's topology and states each array it drew
+@pytest.mark.parametrize(("held", "plot", "found"), [
+    (CALIBRATION, "parameter_shifts", ("", "parameter_shifts")),
+    (CALIBRATION, "final_force_residuals", ("", "final_force_residuals")),
+    (None, "parameter_shifts", ("CALIBRATION_NOT_EVALUATED", "")),
+])
+def test_a_calibration_figure_draws_the_evaluation_the_harness_holds_it_to(
+        tmp_path, monkeypatch, held, plot, found):
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.execution.scripts import figure_evidence
+
+    monkeypatch.chdir(tmp_path)
+    top = tmp_path / "bundle" / "cand.top"
+    top.parent.mkdir()
+    top.write_text("; candidate\n")
+    calibration = {**held, "sha256": sha256_file(top)} if held else None
+    (tmp_path / "_myrmidon_study.json").write_text(json.dumps(
+        {"root": str(tmp_path), "study": "s", "calibration": calibration}))
+    view = study_sdk.open(tmp_path / "_myrmidon_study.json")
+    code = _refusal(lambda: view.plot_calibration(plot))
+    drew = (figure_evidence(tmp_path, f"{plot}.png", {}, calibration).calibration
+            if not code else "")
+    assert (code, drew) == found

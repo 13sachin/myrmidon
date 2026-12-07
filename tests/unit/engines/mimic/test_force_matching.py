@@ -95,6 +95,176 @@ def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(f
         ["ACT1:C2", "ACT1:C3"], [f"ACT1:H{i}" for i in range(1, 7)]]
 
 
+def _design(**stated):
+    """A calibration design of acetone whose split names groups a, b and c."""
+    from myrmidon.core.simulation import ForceMatchingDesign
+
+    return ForceMatchingDesign.model_validate({
+        "targets": ["ACT"], "net_charge": 0, "applicability": "acetone in water",
+        "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
+                     "required_improvement": 0.1},
+        "stages": ["charges"],
+        "split": {"groups": {"a": {"role": "training"}, "b": {"role": "selection"},
+                             "c": {"role": "final"}}}, **stated})
+
+
+def _copies(root: Path, *names: str) -> list[str]:
+    """The recorded reference under each name, each copy's bytes its own (an attribute naming
+    it), so no two are one source's content."""
+    import h5py
+
+    for name in names:
+        shutil.copy(root / "reference.h5", root / f"{name}.h5")
+        with h5py.File(root / f"{name}.h5", "r+") as f:
+            f.attrs["copy"] = name
+    return [f"inputs/{name}.h5" for name in names]
+
+
+def _grouped(root: Path, *windows: dict, names=("a", "b", "c")):
+    """A dataset request of one source per window, each a copy of the recorded reference
+    named after its window's group unless the window names its own reference."""
+    from myrmidon.engines.fitting import DatasetRequest
+
+    copies = dict(zip(names, _copies(root, *names), strict=True))
+    sources = [{"references": [w.pop("reference", copies.get(w["group"]))],
+                "trajectories": ["inputs/reference.trr"], "cpmd_input": "inputs/reference.inp",
+                **w} for w in windows]
+    return DatasetRequest(name="reference", topology="inputs/acetone_equilibrated.top",
+                          coords="inputs/acetone_equilibrated.gro", selection="inputs/sele.dat",
+                          index="inputs/index.ndx", parameters="inputs/reference.mdp",
+                          sources=sources)
+
+
+_SPLIT = ({"group": "a", "end_frame": 2}, {"group": "b", "end_frame": 1},
+          {"group": "c", "burn_in_frames": 2})
+
+
+def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_groups(fm_ctx):
+    """The candidates' reference and trajectory hold the training frames, then the
+    selection's; the final group's frames are in a sealed pair of their own, whose hashes
+    the dataset records."""
+    import h5py
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.engines.mimic.dataset import assemble
+
+    root = fm_ctx.workspace.root
+    found = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset",
+                     _design()).result
+    with h5py.File(root / found.reference, "r") as f:
+        pooled = len(f)
+    assert (found.training_frames, found.held_out_frames, pooled, found.final_frames) == (
+        [0, 1], [2], 3, 1)
+    assert [(g.group, g.role, g.frames) for g in found.groups] == [
+        ("a", "training", [0, 1]), ("b", "selection", [0]), ("c", "final", [2])]
+    assert (found.independence, found.groups[0].chemical_state) == (
+        "independent_sources", "QM charge +0, multiplicity 1")
+    assert found.sealed == {f"dataset/final_sealed.{x}": sha256_file(root / "dataset" /
+                                                                     f"final_sealed.{x}")
+                            for x in ("h5", "trr")}
+
+
+# (the sealed or bundled file altered after it was hashed) -> the evaluation's refusal, None
+# when it scores
+@pytest.mark.parametrize("altered,code", [
+    ("", None), ("dataset/final_sealed.h5", "FM_SEALED_SPLIT_ALTERED"),
+    ("final/bundle/fit_001.r0.top", "FM_TOPOLOGY_BUNDLE_BROKEN")])
+def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_frames(
+        fm_ctx, engine, altered, code):
+    """The selected revision is staged as a bundle of its own, and that bundle and the
+    parent topology are rerun on the sealed final frames, scored over all of them and each
+    final group's."""
+    from myrmidon.core.fitting import FrozenEvaluationSummary
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.fitting import FitRequest
+    from myrmidon.engines.mimic.dataset import assemble
+    from myrmidon.engines.mimic.force_matching import MATCHER, run_fit
+
+    root = fm_ctx.workspace.root
+    data = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset",
+                    _design()).result
+    engine.answer("mimicpy", "fm", writes=FITS["charges"])
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
+    fit = run_fit(fm_ctx, FitRequest(dataset="reference", stage="charges"), data, None,
+                  "fit_001.r0", root / "fit_001.r0").result
+    staged = MATCHER.freeze(fm_ctx, root / fit.topology, root / "final" / "bundle")
+    frozen = FrozenEvaluationSummary(
+        dataset=data.name, final_sha256=data.final_sha256(), selected_fit=fit.fit,
+        parent_topology_sha256="", topology=f"final/bundle/{staged[0].path}",
+        bundle="final/bundle", bundle_files={a.path: a.sha256 for a in staged},
+        bundle_manifest_sha256="", final_frames=data.final_frames)
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "parent_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
+    if altered:
+        with (root / altered).open("ab") as sealed:
+            sealed.write(b"\0")
+    try:
+        scored = MATCHER.evaluate(fm_ctx, data, frozen, root / "final").result
+    except Refused as exc:
+        assert [f.id for f in exc.findings] == [code]
+        return
+    compiled = [Path(a[a.index("-p") + 1]) for a in engine.argv("gromacs", "grompp")[-2:]]
+
+    assert compiled == [root / data.topology, root / frozen.topology]
+    assert [(c.group, c.parent.frames, c.candidate.frames) for c in scored.final] == [
+        ("all", 1, 1), ("c", 1, 1)]
+    # the charges moved: the candidate's potential is not the parent's
+    assert scored.final[0].esp_relative_error[0] != scored.final[0].esp_relative_error[1]
+    assert scored.worst_group.startswith("all/") and scored.worst_regression is not None
+
+
+# (the sources' windows, the design's changes, None for no design) -> the refusal's code
+@pytest.mark.parametrize("windows,design,code", [
+    # one reference under two names is one source's content, its frames in two roles
+    (({"group": "a", "end_frame": 2}, {"group": "b", "reference": "inputs/a.h5"},
+      _SPLIT[2]), {}, "FM_SPLIT_OVERLAP"),
+    ((*_SPLIT[:2], {"group": "c", "burn_in_frames": 3}), {}, "FM_SPLIT_INCOMPLETE"),
+    ((*_SPLIT[:2], {"group": "z", "reference": "inputs/c.h5"}), {}, "FM_SPLIT_INCOMPLETE"),
+    # a group named without a split would be read as an open split's training
+    (({"group": "a"},), None, "FM_SPLIT_INCOMPLETE"),
+    (_SPLIT, {"multiplicity": 3}, "FM_ELECTRONIC_STATE_MISMATCH"),
+    (_SPLIT, {"net_charge": 1}, "FM_ELECTRONIC_STATE_MISMATCH"),
+])
+def test_a_grouped_split_that_would_let_a_role_see_another_is_refused(fm_ctx, windows, design,
+                                                                      code):
+    from myrmidon.core.tool import Refused
+    from myrmidon.engines.mimic.dataset import assemble
+
+    root = fm_ctx.workspace.root
+    with pytest.raises(Refused) as refused:
+        assemble(fm_ctx, _grouped(root / "inputs", *map(dict, windows)), root / "dataset",
+                 _design(**design) if design is not None else None)
+    assert [f.id for f in refused.value.findings] == [code]
+
+
+# (each source's content and window, the split's separation; whether it leaks, whether it
+# splits one trajectory into blocks): content shared is one trajectory, whose blocks in two
+# roles lie the separation the split states apart; a conformer stays in one role
+@pytest.mark.parametrize("sources,separation,conformers,leaks,blocks", [
+    ((("x", 0, None), ("y", 0, None), ("z", 0, None)), 0, {}, False, False),
+    ((("x", 0, 10), ("x", 5, None), ("z", 0, None)), 0, {}, True, False),
+    ((("x", 0, 10), ("x", 15, None), ("z", 0, None)), 0, {}, True, True),
+    ((("x", 0, 10), ("x", 15, None), ("z", 0, None)), 5, {}, False, True),
+    ((("x", 0, 10), ("x", 12, None), ("z", 0, None)), 5, {}, True, True),
+    ((("x", 0, None), ("y", 0, None), ("z", 0, None)), 0, {"a": "c1", "c": "c1"}, True,
+     False),
+])
+def test_a_split_keeps_each_trajectory_block_and_conformer_to_one_role(
+        sources, separation, conformers, leaks, blocks):
+    from myrmidon.core.simulation import GroupedSplit
+    from myrmidon.engines.fitting import DatasetSource, split_leaks
+
+    split = GroupedSplit(groups={g: {"role": role, "conformer": conformers.get(g, "")}
+                                 for g, role in zip("abc", ("training", "selection", "final"),
+                                                    strict=True)},
+                         block_separation_frames=separation)
+    named = [DatasetSource(references=[f"{content}.h5"], trajectories=["t.trr"], group=g,
+                           burn_in_frames=start, end_frame=end)
+             for g, (content, start, end) in zip("abc", sources, strict=True)]
+    said, split_blocks = split_leaks(named, split, [{c} for c, _, _ in sources])
+    assert (bool(said), split_blocks) == (leaks, blocks)
+
+
 # (a stage, the recorded fm outputs it wrote) -> what its revision states
 FITS = {
     "charges": {"resp_acetone.itp": FM / "fit_charges" / "resp_acetone.itp",
@@ -338,5 +508,5 @@ def test_a_constrained_qm_bond_is_said_to_leave_no_force_to_fit(tmp_path, atoms,
 
     deck = tmp_path / "cpmd.inp"
     deck.write_text(f"&CPMD\n MIMIC\n&END\n&ATOMS\n{atoms}&END\n")
-    source = _Source([], [], [], [], 1.0, deck, [])
+    source = _Source([], [], {}, 1.0, deck, [], set())
     assert [f.id for f in _source_findings(source, method())] == found

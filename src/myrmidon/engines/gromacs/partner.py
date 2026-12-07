@@ -80,6 +80,10 @@ class GromacsPartner:
                              request: IsolationRequest) -> IsolatedTopology:
         return isolate_moleculetype(ctx, request)
 
+    def bundle_topology(self, ctx: ToolContext, topology: Path,
+                        directory: Path) -> tuple[Path, tuple[Path, ...]]:
+        return bundle_topology(ctx, topology, directory)
+
 
 #: the stage template whose fixed values make a coupled run's MM half a classical rerun
 RERUN_TEMPLATE = "gromacs.single_point_calculation"
@@ -200,6 +204,40 @@ def isolate_moleculetype(ctx: ToolContext, request: IsolationRequest) -> Isolate
             "the derivation changed an interaction", suggestion=f"compare {derived.name} with "
             f"{request.topology.name}")])
     return IsolatedTopology(derived, tuple(written), molecule, copy, types, difference)
+
+
+def bundle_topology(ctx: ToolContext, topology: Path,
+                    directory: Path) -> tuple[Path, tuple[Path, ...]]:
+    """A topology staged as a portable bundle in ``directory`` (itp.py::bundled), held to
+    what it was staged from before anything runs on it: copied alone into an isolated
+    directory, every include resolves inside the copy or on GROMACS's force-field path, and
+    the copy reads, its includes inlined, what the topology reads. A bundle that does not is
+    refused as ``FM_TOPOLOGY_BUNDLE_BROKEN``. Returns (the bundle's topology, every file
+    in it)."""
+    import shutil
+    import tempfile
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+    from myrmidon.engines.gromacs.itp import bundle_problems, bundled, expanded_topology
+
+    data = ctx.engines.get("gromacs")
+    search = (Path(data.data_dir),) if data is not None and data.data_dir else ()
+    top, written = bundled(topology, directory, search)
+    with tempfile.TemporaryDirectory() as held:
+        alone = Path(held) / directory.name
+        shutil.copytree(directory, alone)
+        moved = alone / top.relative_to(directory)
+        problems = [f"{inc} ({why})" for inc, why in bundle_problems(moved, alone, search)]
+        if not problems and (expanded_topology(moved, search)[0]
+                             != expanded_topology(topology, search)[0]):
+            problems = [f"{top.name} reads otherwise than {topology.name}"]
+    if problems:
+        raise Refused([Precondition(
+            id="FM_TOPOLOGY_BUNDLE_BROKEN", message=f"{topology.name} does not stand as a "
+            f"bundle of its own: {'; '.join(problems)}", suggestion="write every file the "
+            "topology includes beside it, or on GROMACS's force-field path")])
+    return top, tuple(written)
 
 
 PARTNER: PartnerEngine = GromacsPartner()

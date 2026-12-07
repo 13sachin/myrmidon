@@ -9,7 +9,8 @@ here: the subsystems as MDAnalysis selections of the atom indices the protocol p
 residues, the study's decisions, each stage's settings with their sources, each
 energy file's terms, and the series only an engine's tool or reader reads (an energy file's
 terms, a coupled log's per-step table), and where each measured deliverable's data lies in
-the file its measurement wrote. The engines are reached through their adapters, so a
+the file its measurement wrote, and the frozen force-field candidate's scored evaluation as the
+arrays a calibration figure draws. The engines are reached through their adapters, so a
 script runs no engine of its own. ``script_run`` writes the context only for a Python script
 that imports ``myrmidon_study``."""
 
@@ -50,6 +51,9 @@ CONTEXT = "_myrmidon_study.json"
 SERIES = "_myrmidon_series"
 #: the unit of an axis an extractor writes, by the key it writes it under; "" an index
 _AXIS_UNIT = {"time_ps": "ps", "r_angstrom": "Å"}
+#: the figures of a calibration drawn from its frozen candidate's evaluation, by the plot
+#: their evidence states (``measured_calibration``)
+CALIBRATION_PLOTS = ("parameter_shifts", "final_force_residuals")
 
 
 def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
@@ -425,6 +429,48 @@ def measured_deliverables(ws, spec) -> dict[str, dict]:
     return out
 
 
+def measured_calibration(ws) -> dict | None:
+    """The latest evaluation of a frozen candidate scored on its final groups, as a figure
+    draws it: its ``event``, the revision frozen, its bundled ``topology`` and that file's
+    SHA-256 as frozen, and per plot of ``CALIBRATION_PLOTS`` its arrays by name, each a
+    ``label`` per row: ``parameter_shifts``, each parameter the revisions it was fitted
+    through moved, its ``parent`` value and its ``fitted`` one (the first revision's parent,
+    the last's fitted); ``final_force_residuals``, each final group's force error over all
+    QM atoms and each QM atom group, the ``parent``'s and the ``candidate``'s, in
+    kJ mol^-1 nm^-1. None before a candidate is scored."""
+    from pathlib import PurePosixPath
+
+    from myrmidon.core.fitting import FitSummary, FrozenEvaluationSummary
+    from myrmidon.core.lineage import fit_chain
+
+    found = next((ev for ev in reversed(list(ws.ledger.events())) if ev.ok
+                  and isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final),
+                 None)
+    if found is None:
+        return None
+    frozen = found.result
+    moved: dict[tuple, list[float]] = {}
+    for fit in reversed([f for f in fit_chain(ws, frozen.topology)
+                         if isinstance(f, FitSummary)]):
+        for shift in fit.shifts:
+            key = (shift.term, "-".join(shift.atoms), shift.quantity)
+            moved.setdefault(key, [shift.parent, shift.fitted])[1] = shift.fitted
+    residuals = [(f"{c.group}/{name}", p.force_rmse, q.force_rmse) for c in frozen.final
+                 for name, p, q in [("all", c.parent, c.candidate), *(
+                     (p.group, p, q) for p, q in zip(c.parent.groups, c.candidate.groups,
+                                                     strict=True))]]
+    inside = str(PurePosixPath(frozen.topology).relative_to(frozen.bundle))
+    return {"event": found.event_id, "selected_fit": frozen.selected_fit,
+            "topology": frozen.topology, "sha256": frozen.bundle_files.get(inside, ""),
+            "unit": frozen.unit, "arrays": {
+                "parameter_shifts": {"label": [" ".join(k) for k in moved],
+                                     "parent": [v[0] for v in moved.values()],
+                                     "fitted": [v[1] for v in moved.values()]},
+                "final_force_residuals": {"label": [r[0] for r in residuals],
+                                          "parent": [r[1] for r in residuals],
+                                          "candidate": [r[2] for r in residuals]}}}
+
+
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
     """Each other study a script compares against, by name: each stage's latest run and the
     files it left, every one of them hashed as an input of the call."""
@@ -520,6 +566,9 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     context["deliverables"] = measured_deliverables(ws, spec)
     handed += [_ref(root, root / d["file"], "measurement_data")
                for d in context["deliverables"].values() if d["available"]]
+    context["calibration"] = measured_calibration(ws)
+    if context["calibration"] and (root / context["calibration"]["topology"]).is_file():
+        handed.append(_ref(root, root / context["calibration"]["topology"], "topology"))
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}

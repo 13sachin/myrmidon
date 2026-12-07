@@ -13,7 +13,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Make the classical model of this molecule reproduce its QM/MM forces, and show it holds on dynamics."
-  myrmidon-tools: "study_open catalog_lookup protocol_write mandate_write stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit observable_measure viz_command decision_record study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_write mandate_write stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit force_matching_evaluate observable_measure script_run viz_command decision_record study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.single_point_calculation gromacs.molecular_dynamics"
 ---
@@ -33,6 +33,7 @@ metadata:
 | researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
 | researcher | the reference: dynamics, single points, scans, and their cost | the protocol and mandate |
 | researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
+| researcher | a guided calibration: targets, applicability, endpoint and its required improvement, fitted stages, non-regression bounds, grouped split | `protocol_write` `force_matching`, before the first dataset |
 | defaults | weights, regularization, bounds, the held-out block | `catalog_lookup kind=method` (`mimic_force_matching`) |
 | yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
 
@@ -60,13 +61,34 @@ metadata:
    measure the same observables over them and the reference; `study_report` states the
    comparison.
 
+A guided calibration (`force_matching` stated) replaces steps 7–8:
+
+1. Revisions are compared on the `selection` groups; keep one.
+2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`
+   groups sealed.
+3. After the pre-spend review and the approval, `force_matching_evaluate` scores that bundle
+   once beside the parent on the sealed `final` groups
+   (`skill_lookup(topic="force-matching-fitting")`).
+4. Paired replicas run on the bundle's topology; `observable_measure deliverables=["*"]`;
+   the three calibration figures in one `script_run`; `study_report`.
+
+As an assay: setup states the design, then, where the references hold forces, assembles,
+fits and freezes in the session, booking nothing and opening no final group; the proposal
+pins the parent and the bundle and prices the evaluation and the paired replicas, all run
+after approval. Where they hold none, the proposal prices the single points the dataset's
+refusal names; the dataset, fits, freeze and evaluation follow approval, and the approval
+holds the bundle so frozen while its revision chain starts from the pinned parent under the
+approved design and its files keep the bytes frozen. Each review is
+`skill_lookup(topic="study-review")`'s.
+
 Stop when:
 
 - a dataset refusal names a hygiene failure: fix the reference, never the check;
 - `force_closure_error` exceeds the method's bound: discard that revision;
 - the held-out error rises while training falls: overfit; fewer free parameters or more
   frames;
-- a residual floor stays in pinned or boundary roles: report it as the model's limit.
+- a residual floor stays in pinned or boundary roles: report it as the model's limit;
+- the final groups are opened: no further candidate is scored on them.
 
 ## Topics on demand
 
@@ -77,6 +99,7 @@ Stop when:
 | the QM region cuts a covalent bond | `skill_lookup(topic="covalent-qmmm-boundary")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
+| what the proposal and the report of a guided calibration are reviewed for | `skill_lookup(topic="study-review")` |
 
 ## Reporting
 
@@ -86,3 +109,7 @@ Stop when:
 - The ensemble comparison: per observable, `mean_deviation`, `fluctuation_ratio` and
   `retention_difference` (coordination retention or hydrogen-bond occupancy) for parent and
   fitted arms, the stages pooled stated; a claim of improvement only where the held-out error and the ensembles agree.
+- A guided calibration: the selection evidence, the sealed final evaluation and the
+  ensemble validation apart, as `report.json` `force_matching` holds them; the
+  recommendation is the scorecard's, its reasons stated, and a one-trajectory split's scope
+  that environment alone.

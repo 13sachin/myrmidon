@@ -436,6 +436,52 @@ class StudyView:
                                       "sha256": array_sha256(values)}
                                for side, (of, unit, values) in drawn.items()}})
 
+    def calibration(self) -> dict:
+        """The frozen force-field candidate's evaluation on its sealed final groups: its
+        ``event``, the revision frozen, its bundled ``topology``, the force ``unit`` and,
+        per plot (``parameter_shifts``, ``final_force_residuals``), its arrays by name, each
+        with a ``label`` per row. A study whose candidate is not scored is refused
+        (``CALIBRATION_NOT_EVALUATED``)."""
+        held = self.context.get("calibration")
+        if not held:
+            raise StudyError("the study holds no frozen candidate scored on its final groups",
+                             code="CALIBRATION_NOT_EVALUATED")
+        return held
+
+    def plot_calibration(self, plot: str, *, filename: str | None = None,
+                         dpi: int = 120) -> Path:
+        """The standard figure of the frozen candidate's evaluation: ``parameter_shifts``,
+        each parameter's parent and fitted value; ``final_force_residuals``, the parent's
+        and the candidate's force error by final group and QM atom group. Bars side by side
+        per label, saved with ``save_figure`` under evidence that names the evaluation,
+        cites the candidate's topology and states the SHA-256 of each array drawn, so the
+        harness checks what was drawn against what was evaluated."""
+        from matplotlib.figure import Figure
+
+        held = self.calibration()
+        if plot not in held["arrays"]:
+            raise _known("calibration plot", plot, held["arrays"])
+        arrays = held["arrays"][plot]
+        labels, drawn = arrays["label"], [k for k in arrays if k != "label"]
+        unit = held["unit"] if plot == "final_force_residuals" else ""
+        figure = Figure(figsize=(max(6.0, 0.4 * len(labels)), 4.0))
+        axes = figure.subplots()
+        width = 0.8 / len(drawn)
+        at = np.arange(len(labels))
+        for n, name in enumerate(drawn):
+            axes.bar(at + n * width, arrays[name], width, label=name)
+        axes.set_xticks(at + 0.4 - width / 2, labels, rotation=60, ha="right")
+        axes.set_ylabel(f"force error ({unit})" if unit else "parameter value")
+        axes.set_title(f"{plot.replace('_', ' ')}: {held['selected_fit']}")
+        axes.legend()
+        return self.save_figure(
+            figure, filename or f"{plot}.png", dpi,
+            evidence={"plot": plot, "calibration": held["event"],
+                      "sources": [self._path(held["topology"])],
+                      "axes": {name: {"quantity": name, "unit": unit, "n": len(arrays[name]),
+                                      "sha256": array_sha256(arrays[name])}
+                               for name in drawn}})
+
     def _joined(self, stage: str, extracted: dict, series: list[str]) -> None:
         """Refuse series the harness kept segment by segment: their times do not join."""
         apart = [s for s in series if f"{s}:values" not in extracted
