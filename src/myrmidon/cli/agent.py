@@ -186,6 +186,51 @@ def agent_critic(
 ASSAY_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
 
 
+def _assay_usage(directory, runner, result):
+    from myrmidon.server.agent.assay import LEAD_EPISODE
+    from myrmidon.server.agent.transcript import Transcript
+
+    roles = {}
+    for name, sessions in (("lead", result.lead_episodes), ("critic", result.critic_verdicts),
+                           ("operator", result.operator_episodes)):
+        model = getattr(runner, name)
+        row = dict(model=model.model, endpoint=model.endpoint, calls=0, episodes=0,
+                   prompt_tokens=0, completion_tokens=0)
+        for episode_id in dict.fromkeys(s.episode_id for s in sessions):
+            events = Transcript(directory, episode_id=episode_id).events()
+            if episode_id == LEAD_EPISODE:
+                start = max(i for i, ev in enumerate(events) if ev["kind"] == "trace")
+                events = events[start:]
+            for event in events:
+                if event["kind"] == "episode_end":
+                    row["episodes"] += 1
+                if event["kind"] == "model_call":
+                    row["calls"] += 1
+                    usage = event.get("response", {}).get("usage") or {}
+                    for key in ("prompt_tokens", "completion_tokens"):
+                        row[key] += usage.get(key) or 0
+        roles[name] = row
+    return roles
+
+
+def _assay_counts(ws):
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.continuation import RECOVERY_FILE, State
+    from myrmidon.orchestration.position import LedgerView, run_positions
+
+    mandate = read_mandate(ws) if ws else None
+    state = State(ws.state_dir / RECOVERY_FILE, mandate.digest) if mandate else None
+    jobs = existing_jobstore(ws) if ws else None
+    runs = run_positions(LedgerView.read(ws), jobs.list() if jobs else []) if ws else []
+    latest = {r.stage: r for r in runs}
+    chain = state.chain if state else {}
+    return {"stages_completed": sum(r.state == "collected, unmeasured" for r in latest.values()),
+            "walltime_continuations": sum(r.continues and r.submission in chain for r in runs),
+            "identical_reruns": sum(state.reruns.values()) if state else 0,
+            "fixes_used": state.fixes if state else 0}
+
+
 @app.command("assay", hidden=True)
 def agent_assay(
     question: str,
@@ -193,6 +238,10 @@ def agent_assay(
                                 "the researcher's approval of its mandate"),
     model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
     endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
+    critic_model: str = typer.Option("", help="model for both independent reviews"),
+    critic_endpoint: str = typer.Option("", help="endpoint for both independent reviews"),
+    operator_model: str = typer.Option("", help="model for a stopped stage's diagnostic"),
+    operator_endpoint: str = typer.Option("", help="endpoint for a stopped stage's diagnostic"),
     max_turns: int = typer.Option(40),
     study: str = typer.Option("", "--study", help="study to work in (default: active)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
@@ -225,12 +274,17 @@ def agent_assay(
     model = agent_model(model, chosen)
     ctx = loop_context(study, config, mock)
     try:
-        result = AssayRunner(model, ctx, transcript_dir=run_transcripts(ctx),
-                             max_turns=max_turns, endpoint=chosen).run(question, resume=resume)
+        directory = run_transcripts(ctx)
+        runner = AssayRunner(
+            model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
+            critic_model=critic_model, operator_model=operator_model,
+            critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
+            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None)
+        result = runner.run(question, resume=resume)
     except MyrmidonError as exc:
         typer.echo(f"error: {exc}")
         raise typer.Exit(2) from None
-    sessions = [*result.lead_episodes, *result.critic_verdicts]
+    sessions = [*result.lead_episodes, *result.critic_verdicts, *result.operator_episodes]
     typer.echo(json.dumps({
         "status": result.status, "awaits_approval": result.awaits_approval,
         "guided": result.guided, "report_status": result.report_status,
@@ -241,7 +295,10 @@ def agent_assay(
         "lead_episodes": [e.model_dump(mode="json", include={
             "episode_id", "stop_reason", "prompt_tokens", "completion_tokens"})
             for e in result.lead_episodes],
-        "workspace": result.workspace}))
+        "workspace": result.workspace, "blocker": result.blocker,
+        "live_job_ids": result.live_job_ids,
+        "execution_digest": result.execution_digest,
+        "roles": _assay_usage(directory, runner, result), **_assay_counts(ctx.workspace)}))
     raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
                      else ASSAY_EXIT_CODES[result.status])
 

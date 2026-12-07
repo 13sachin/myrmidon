@@ -133,18 +133,15 @@ def led(*steps):
     return fn
 
 
-def _collects(messages):
-    """The collection of the job the lead's last call submitted."""
-    submitted = json.loads(messages[-1]["content"])["freshness"]["jobs"][-1]
-    return calls("job_status", job_id=submitted["job_id"], wait_seconds=15)
+def followup_decision(ctx):
+    from myrmidon.orchestration.report import execution_digest
 
-
-def runs(start):
-    """Both arms of ``start`` prepared, run and collected, stage by stage: a deliverable a
-    script measures is the lead's to record once its stage is collected."""
-    return [step for arm in ARMS for step in (
-        calls("stage_prepare", stage=f"{arm}_{start}"),
-        calls("stage_run", stage=f"{arm}_{start}"), _collects)]
+    arms = execution_digest(ctx)["claim_evidence"][COMPARISON]["arms"]
+    return calls("decision_record", category="protocol", subject=FOLLOWUP["id"],
+                 choice=FOLLOWUP["trigger"], basis={
+                     "says": "A single paired contrast does not resolve a conformer effect.",
+                     "references": [{"kind": "event", "ref": e, "claim": "one paired start"}
+                                    for e in sorted({a["event"] for a in arms if a["event"]})]})
 
 
 def measures(**nac):
@@ -177,14 +174,15 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
     done = FakeMessage(content="Done.")
     proposed = AssayRunner(
         "fake", complex_ctx, transcript_dir=eps,
-        lead_completion_fn=scripted(states("a"), PROPOSES, done),
+        lead_completion_fn=scripted(calls("skill_lookup", skill="qmmm-simulation"),
+                                    states("a"), PROPOSES, done),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     sign(complex_ctx)
     result = AssayRunner(
         "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=led(
-            *runs("a"), measures(**a), reports("supported"), done,
-            states("ab", followup="b"), *runs("b"),
+            measures(**a), reports("supported"), done,
+            lambda _: followup_decision(complex_ctx), states("ab", followup="b"), done,
             measures(**a, prot_b=0.30, deprot_b=0.55),
             reports("inconclusive", scope="two conformers, opposite in sign",
                     next_test="both arms from further independent conformers"), done),
@@ -192,6 +190,8 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
             calls("study_open"), says("revise", "the claim rests on one start"),
             says("approve")),
     ).run(QUESTION, resume=True)
+    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
+                                          result.lead_episodes[-1].error)
     record = json.loads((complex_ctx.workspace.root / "report.json").read_text())
     refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
                if e["kind"] == "tool_result" and not e["ok"]]
@@ -202,6 +202,101 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
         "needs_researcher", True, "completed", ["study_report"],
         [("pre_spend", "approve"), ("post_analysis", "revise"), ("post_analysis", "approve")],
         ["inconclusive"])
+
+
+def _signed_assay(ctx, eps, *, fixes=0):
+    from tests.conftest import sign
+
+    result = AssayRunner(
+        "lead", ctx, transcript_dir=eps,
+        lead_completion_fn=scripted(calls("skill_lookup", skill="qmmm-simulation"), states("a"),
+                                    calls("mandate_write", question=QUESTION, ceiling_core_h=100,
+                                          model_fixes=fixes), FakeMessage(content="Proposed.")),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert result.awaits_approval
+    sign(ctx)
+
+
+@pytest.mark.parametrize("diagnose", [False, True], ids=["clean", "operator"])
+def test_approved_assay_executes_without_model_polling(
+        complex_ctx, tmp_path, monkeypatch, diagnose):
+    from tests.conftest import failing_first
+
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.server.endpoints import Endpoint
+
+    ctx, eps = complex_ctx, tmp_path / "sessions"
+    _signed_assay(ctx, eps, fixes=1)
+    ctx.workspace = Workspace.open(ctx.workspace.root)
+    seen = []
+    if diagnose:
+        from tests.unit.orchestration.test_pipeline import CRASHED
+        ctx.backend.outcomes = failing_first(1, CRASHED)
+    monkeypatch.setenv("ASSAY_OPERATOR_TEST_KEY", "scripted")
+    endpoint = Endpoint(name="operator", api_base="https://operator.invalid/v1",
+                        key_env="ASSAY_OPERATOR_TEST_KEY", api="openai-completions")
+
+    def operator(model, messages, tools, **kw):
+        seen.append((model, kw["api_base"]))
+        return FakeResponse(calls("stage_run", stage="prot_a", walltime_min=2))
+
+    def measured(messages):
+        jobs = open_jobstore(ctx.workspace).list()
+        assert len(jobs) == 2 + diagnose and all(j.meta.get("collected") for j in jobs)
+        return measures(prot_a=0.6, deprot_a=0.3)
+
+    result = AssayRunner(
+        "lead", ctx, transcript_dir=eps, operator_model="diagnostic", operator_endpoint=endpoint,
+        operator_completion_fn=operator, lead_completion_fn=led(
+            measured, reports("inconclusive", scope="one matched start",
+                              next_test="repeat on independent starts"),
+            FakeMessage(content="Done")),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:])
+    assert seen == [("diagnostic", endpoint.api_base)] * diagnose
+    events = Transcript(eps, episode_id=LEAD_EPISODE).events()
+    executing = False
+    for event in events:
+        if event["kind"] == "phase":
+            executing = event["phase"] == "execute"
+        assert not (executing and event["kind"] == "model_call")
+    record = json.loads((ctx.workspace.root / "report.json").read_text())
+    assert record["claim_evidence"][COMPARISON]["completed_starts"] == 1
+    assert record["claims"][0]["status"] == "inconclusive"
+
+
+def test_resumed_assay_preserves_followup_and_scientific_limits(complex_ctx, tmp_path):
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ctx, eps = complex_ctx, tmp_path / "sessions"
+    _signed_assay(ctx, eps)
+    done = FakeMessage(content="Done")
+    first = {"prot_a": 0.62, "deprot_a": 0.31}
+
+    def interrupt(messages):
+        raise KeyboardInterrupt
+
+    stopped = AssayRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+        measures(**first), lambda _: followup_decision(ctx), states("ab", followup="b"),
+        done, interrupt), critic_completion_fn=scripted()).run(QUESTION, resume=True)
+    assert stopped.status == "stopped", stopped.blocker
+    initial = [j.job_id for j in open_jobstore(ctx.workspace).list()]
+    assert len(initial) == 4
+    ctx.workspace = Workspace.open(ctx.workspace.root)
+    resumed = AssayRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+        measures(**first, prot_b=0.30), reports("inconclusive", scope="one complete matched pair",
+            next_test="measure the second conformer's other arm"), done),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+    assert resumed.status == "completed", resumed.blocker
+    record = json.loads((ctx.workspace.root / "report.json").read_text())
+    evidence = record["claim_evidence"][COMPARISON]
+    assert evidence["completed_starts"] == 1 and evidence["incomplete_starts"] == ["conformer_b"]
+    missing = next(a for a in evidence["arms"] if a["stage"] == "deprot_b")
+    assert missing["value"] is None and missing["reason"]
+    assert record["claims"][0]["status"] == "inconclusive"
+    assert [j.job_id for j in open_jobstore(ctx.workspace).list()] == initial
 
 
 #: a zinc site: three residues that each hold a donor atom at the ion, the ion, and one water
@@ -568,48 +663,45 @@ def calibrates(fitted: str = ""):
                       *([{"path": fitted, "kind": "topology"}] if fitted else [])],
         stages=[*({"name": f"reserve_{s}", **md} for s in "ab"),
                 *({"name": f"{arm}_{s}", **md, "starts_from": f"reserve_{s}",
+                   **({"parallel_group": f"pair_{s}"} if fitted else {}),
                    **({"parameters_from": fitted} if arm == "fitted" else {})}
                   for s in "ab" for arm in arms)],
         observables={("contact" if (arm, s) == ("parent", "a") else f"contact_{arm}_{s}"):
                      {**CONTACT, "over": f"{arm}_{s}"} for s in "ab" for arm in arms})
 
 
-def paired_runs(ctx) -> None:
-    """The collected classical runs of the paired arms, each prepared on the acetone
-    structure and writing three frames with the first water ``PAIRED`` from the carbonyl
-    oxygen (± 0.05 Å)."""
+def paired_runs(ctx, monkeypatch) -> None:
+    """Write three paired-arm frames before the simulated scheduler records completion."""
     import MDAnalysis as mda
 
-    from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.provenance import ProvenanceEvent
+    land = ctx.backend._land
+    structure = ctx.workspace.root / ACETONE["structure"]
 
-    ws = ctx.workspace
-    prepared_on = ArtifactRef.from_path(ws.root / ACETONE["structure"], "structure",
-                                        root=ws.root)
-    for stage, distance in PAIRED.items():
-        where = ws.root / stage
-        where.mkdir()
-        (where / "run.tpr").write_bytes(b"run input of the classical stage")
-        box = mda.Universe(str(ws.root / ACETONE["structure"]))
+    def land_paired(spec, outcome):
+        code = land(spec, outcome)
+        if code or "-deffnm" not in spec.argv:
+            return code
+        stage = spec.argv[spec.argv.index("-deffnm") + 1]
+        if stage not in PAIRED:
+            return code
+        distance = PAIRED[stage]
+        box = mda.Universe(str(structure))
         oxygen = box.atoms[3].position.copy()
-        with mda.Writer(str(where / "traj.trr"), n_atoms=len(box.atoms)) as written:
-            for n, d in enumerate((distance - 0.05, distance + 0.05, distance)):
-                box.atoms[10].position = oxygen + (0.0, 0.0, d)
-                box.trajectory.ts.data["step"] = n * 100
-                box.trajectory.ts.time = n * 0.2
-                written.write(box.atoms)
-        ws.ledger.append(ProvenanceEvent(tool="stage_prepare", params={"stage": stage},
-                                         inputs=[prepared_on], knowledge_refs=[f"stage:{stage}"]))
-        submitted = ws.ledger.append(ProvenanceEvent(
-            tool="stage_run", params={"stage": stage}, knowledge_refs=[f"stage:{stage}"],
-            inputs=[ArtifactRef.from_path(where / "run.tpr", "tpr", root=ws.root)]))
-        ws.ledger.append(ProvenanceEvent(
-            tool="job_status", knowledge_refs=[f"collects:{submitted}"],
-            outputs=[ArtifactRef.from_path(where / "traj.trr", "trajectory", root=ws.root)]))
+        for extension in ("xtc", "trr"):
+            path = Path(spec.cwd) / f"{stage}.{extension}"
+            with mda.Writer(str(path), n_atoms=len(box.atoms)) as written:
+                for n, separation in enumerate((distance - 0.05, distance + 0.05, distance)):
+                    box.atoms[10].position = oxygen + (0.0, 0.0, separation)
+                    box.trajectory.ts.data["step"] = n * 5
+                    box.trajectory.ts.time = n * 0.01
+                    written.write(box.atoms)
+        return code
+
+    monkeypatch.setattr(ctx.backend, "_land", land_paired)
 
 
 def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and_figures(
-        calibration_ctx, engine, tmp_path):
+        calibration_ctx, engine, tmp_path, monkeypatch):
     """A force-field calibration assay. Setup books nothing: the design is stated, the
     grouped reference qualified and split, one charge revision fitted on the training group
     and compared on the selection group and frozen as a portable bundle, its sealed final
@@ -623,8 +715,8 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     from tests.unit.server.agent.test_assay import Referee
 
     from myrmidon.core.fitting import FrozenEvaluationSummary
-    from myrmidon.orchestration.report import CALIBRATION_FIGURE_ROLES
-    from myrmidon.server.agent.assay import CALIBRATION_GUIDE
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.report import CALIBRATION_FIGURE_ROLES, CALIBRATION_GUIDE
 
     eps = tmp_path / "eps"
     ws = calibration_ctx.workspace
@@ -644,14 +736,10 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         (evaluated,) = [ev for ev in ws.ledger.events() if ev.tool == "force_matching_evaluate"]
         return calibrates(evaluated.result.topology)
 
-    def measured(messages):
-        paired_runs(calibration_ctx)
-        return calls("observable_measure", deliverables=["*"])
-
     proposed = AssayRunner(
         "fake", calibration_ctx, transcript_dir=eps,
         lead_completion_fn=led(
-            calibrates(),
+            calls("skill_lookup", skill="force-matching"), calibrates(),
             calls("force_matching_dataset", name="reference", topology=ACETONE["topology"],
                   coords=ACETONE["structure"], selection=f"{HELD}/sele.dat",
                   index=f"{HELD}/index.ndx", parameters=f"{HELD}/reference.mdp", sources=[
@@ -669,22 +757,31 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     # nothing opened the sealed final group before the review and the approval
     opened = [ev.event_id for ev in ws.ledger.events()
               if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final_sha256]
+    assert not open_jobstore(ws).list()
     sign(calibration_ctx)
+    engine.answer("gromacs", "mdrun", writes={"-o": FM / "parent_rerun.trr"})
+    engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
+    paired_runs(calibration_ctx, monkeypatch)
     referee = Referee()
     result = AssayRunner(
         "fake", calibration_ctx, transcript_dir=eps, images=True,
-        lead_completion_fn=led(
-            reruns(calls("force_matching_evaluate", dataset="reference",
-                         selected_fit="fit_001.r0"),
-                   FM / "parent_rerun.trr", FM / "fit_charges" / "verification.trr"),
-            measured, calls("script_run", code=FIGURES, walltime_min=2),
+        lead_completion_fn=led(calls("script_run", code=FIGURES, walltime_min=2),
                                calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(CALIBRATION_QUESTION, resume=True)
 
+    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
+                                          result.lead_episodes[-1].error)
     record = json.loads((ws.root / "report.json").read_text())
     scored = record["force_matching"]
     (dataset,) = scored["datasets"]
     final, paired = scored["final_force_evaluation"], scored["ensemble_validation"]
+    stage_bookings = [job.label for job in open_jobstore(ws).list()
+                      if (job.label or "").startswith("stage:")]
+    assert sorted(stage_bookings) == sorted(
+        f"stage:{stage}" for stage in ("reserve_a", "reserve_b", *PAIRED))
+    assert [ev.event_id for ev in ws.ledger.events()
+            if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final] == [
+        final["evaluation"]]
     refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
                if e["kind"] == "tool_result" and not e["ok"]]
     assert (opened, proposed.status, proposed.awaits_approval, result.status, result.guide,

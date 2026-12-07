@@ -84,11 +84,16 @@ the focal site and the question; most pockets have several, in one region.
   every arm of every matched start.
 - Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
-- A coupled price marked unmeasured is a guess. Once approved, walk to the first coupled
-  stage only (`stage_run` with `through=<the quench>`): collecting it measures the step.
-  Then give the coupled equilibration and every production the lengths the ceiling holds
-  at the measured pace (`protocol_write`, an unlocked length under the standing approval)
-  and walk on to the coupled equilibration, never past it in the same call.
+- At setup, discover the guides that apply, record the design and submit its priced
+  proposal for pre-spend review. The researcher signs the mandate. During an assay the
+  runner advances approved stages, collects their jobs and measures native observables.
+  An operational stop can wake the assigned Operator. A change to the chemistry or
+  ceiling is a researcher decision.
+- A coupled price marked unmeasured is an estimate. Use the first collected coupled
+  stage to check the measured pace against the approved production lengths and ceiling.
+- At synthesis, read the execution digest for the achieved sampling, open findings and
+  outstanding scripted deliverables. Record the measurements, their figures and a claim
+  scoped to the sampled arms and windows. The independent referee reads that evidence.
 - A follow-up is taken only where the result calls for it scientifically (a comparison's
   stated trigger; a single state's coverage too short for its primary observable), never
   to use up the ceiling. Price it from the measured pace before taking it, and record the
@@ -137,8 +142,11 @@ The comparison a comparison design names:
 - With it: the hypothesis, the strongest competing explanation, the primary observable,
   the reacting atoms as `roles` where a hydrogen or an attack is followed, and the
   follow-ups allowed, each with its trigger. One at most is taken:
-  record the decision (`decision_record`), then add its start naming that `followup` and
-  bind its arms.
+  record the decision (`decision_record`) with the follow-up ID as its subject, the
+  declared trigger as its choice, and event references for both measured arms. Add its
+  matched start naming that `followup`, bind the arms and end the synthesis turn.
+  The runner checks the evidence and remaining budget before dispatch. Resume synthesis
+  with the new measurements and the original evidence limits.
 - Both arms of a start continue from one recorded stage (`starts_from`); conditioning that
   only one arm has after that stage is named in the competing explanation.
 - Every observable the question names is declared once per arm, `<observable>_<arm>_<start>`

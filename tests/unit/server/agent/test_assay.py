@@ -528,3 +528,80 @@ def test_an_assay_completes_on_a_current_report_of_its_design_whose_figures_were
     # a referee's earlier verdict is of the study the last one read unless it was superseded
     assert [v.digest == result.critic_verdicts[-1].digest for v in result.critic_verdicts
             if v.checkpoint == "post_analysis"][:-1] == [not v[2] for v in reviews[1:-1]]
+
+
+def test_assay_carries_an_unfamiliar_workflow_through_review_and_resume(
+        ws_ctx, tmp_path, monkeypatch):
+    import hashlib
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.server.agent import assay
+
+    ws = ws_ctx.workspace
+    eps = tmp_path / "sessions"
+    guide = ['skill_lookup(topic="spectral-reference")']
+    calls = []
+
+    def receipt():
+        return next((e.event_id for e in ws.ledger.events() if e.tool == "reference_integral"), "")
+
+    def workflow_snapshot(ctx, checkpoint):
+        current = review_snapshot(ctx, checkpoint)
+        current.update(guided=True, guides=guide.copy())
+        if checkpoint == "post_analysis":
+            current["evidence"]["required_integral"] = receipt()
+            current["digest"] = hashlib.sha256(json.dumps(
+                current["evidence"], sort_keys=True).encode()).hexdigest()
+            if not receipt() and current["report"]["status"] == "current":
+                current["report"]["status"] = "held"
+        return current
+
+    def advance(ctx, *, wait_seconds):
+        assert mandates.holding(ctx.workspace)
+        if not receipt():
+            calls.append(ws.ledger.append(ProvenanceEvent(tool="reference_integral")))
+        return pipeline.Advance("complete")
+
+    monkeypatch.setattr(assay, "review_snapshot", workflow_snapshot)
+    monkeypatch.setattr(pipeline, "advance", advance)
+    monkeypatch.setattr(assay, "execution_digest", lambda ctx, *ids: {"integral": receipt()})
+
+    def setup(model, messages, tools, **kw):
+        assert "skill_lookup" in messages[-1]["content"]
+        structure_mandate(ws_ctx)
+        return scripted(did())(model, messages, tools, **kw)
+
+    def resume(lead, critic):
+        return AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=lead,
+                           critic_completion_fn=critic).run(QUESTION, resume=True)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the recorded state requires no model call")
+
+    proposed = AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=setup,
+                           critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert proposed.awaits_approval and not calls
+    assert resume(unexpected, unexpected).awaits_approval
+    sign(ws_ctx)
+
+    def interrupted(*args, **kwargs):
+        raise KeyboardInterrupt
+
+    stopped = resume(interrupted, unexpected)
+    assert stopped.status == "stopped" and len(calls) == 1
+    guide[0] = 'skill_lookup(topic="revised-spectral-reference")'
+
+    def synthesize(model, messages, tools, **kw):
+        assert guide[0] in messages[-1]["content"] and calls[0] in messages[-1]["content"]
+        written = REGISTRY.call("study_report", ws_ctx, {})
+        assert written.ok, written.summary
+        return scripted(did())(model, messages, tools, **kw)
+
+    def referee(model, messages, tools, **kw):
+        assert guide[0] in messages[-1]["content"] and calls[0] in messages[-1]["content"]
+        return scripted(says("approve"))(model, messages, tools, **kw)
+
+    finished = resume(synthesize, referee)
+    assert finished.status == "completed" and finished.report_status == "current"
+    assert resume(unexpected, unexpected).status == "completed" and calls == [receipt()]

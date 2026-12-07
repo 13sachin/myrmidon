@@ -135,7 +135,7 @@ APPROVES = '{"decision": "approve", "issues": []}'
 # it holds
 ASSAYS = [
     (False, [], ["Proposed.", APPROVES], "needs_researcher", (True, ""), 4),
-    (True, [], ["Proposed.", APPROVES, "Drafted.", APPROVES], "completed", (True, "current"), 0),
+    (True, [], ["Proposed.", APPROVES, APPROVES], "completed", (True, "current"), 0),
     (True, ["--max-turns", "0"], [], "stopped", (False, ""), 1),
     (True, [], [_unreachable], "stopped", (False, ""), 3),
 ]
@@ -163,7 +163,76 @@ def test_assay_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_path
             printed["workspace"]) == (code, status, not held, str(ws_ctx.workspace.root))
     assert (printed["guided"], printed["report_status"]) == read
     assert [({k: v[k] for k in REVIEWED}, v["decision"], len(v["digest"]))
-            for v in printed["verdicts"]] == [(REVIEWED, "approve", 64)] * (len(replies) // 2)
+            for v in printed["verdicts"]] == [(REVIEWED, "approve", 64)] * replies.count(APPROVES)
+
+
+@pytest.mark.parametrize("overrides,critic,operator", [
+    ([], ("fake", "lead"), ("fake", "lead")),
+    (["--critic-model", "referee", "--operator-endpoint", "alternate"],
+     ("referee", "lead"), ("fake", "alternate")),
+    (["--critic-endpoint", "alternate", "--operator-model", "recovery"],
+     ("fake", "alternate"), ("recovery", "lead")),
+], ids=["defaults", "critic-model-and-operator-endpoint", "critic-endpoint-and-operator-model"])
+def test_assay_role_overrides_and_telemetry(
+        monkeypatch, ws_ctx, tmp_path, overrides, critic, operator):
+    import json
+
+    from tests.unit.server.agent.test_assay import _drafted
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall
+
+    _drafted(ws_ctx, monkeypatch)
+    endpoints = tmp_path / "endpoints.toml"
+    endpoints.write_text(
+        '[endpoints.lead]\napi_base = "https://lead.invalid/v1"\nkey_env = "TEST_LEAD_KEY"\n'
+        '[endpoints.alternate]\napi_base = "https://alternate.invalid/v1"\n'
+        'key_env = "TEST_ALTERNATE_KEY"\n')
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(endpoints))
+    monkeypatch.setenv("TEST_LEAD_KEY", "scripted-lead-key")
+    monkeypatch.setenv("TEST_ALTERNATE_KEY", "scripted-alternate-key")
+    seen = []
+
+    def model(model, messages, tools, *, api_base, **kwargs):
+        seen.append((model, api_base))
+        if len(seen) == 2:
+            return FakeResponse(FakeMessage(tool_calls=[FakeToolCall("doctor", {})]))
+        return FakeResponse(FakeMessage(content="Proposed." if len(seen) == 1 else APPROVES))
+
+    args = ["--study", str(ws_ctx.workspace.root), "--endpoint", "lead", *overrides]
+    command = ("assay", "Which atoms hold the ion?")
+    out = _scripted_run(monkeypatch, tmp_path, args, model, command=command)
+    assert out.exit_code == 0, out.output
+    first = json.loads(out.output)
+    assert first["status"] == "completed"
+    routed_critic = (critic[0], f"https://{critic[1]}.invalid/v1")
+    assert seen == [("fake", "https://lead.invalid/v1"), *([routed_critic] * 3)]
+    assert [v["checkpoint"] for v in first["verdicts"]] == ["pre_spend", "post_analysis"]
+    assert len(first["lead_episodes"]) == 1
+
+    def role(model_endpoint, calls=0, episodes=0):
+        model, endpoint = model_endpoint
+        return {"model": model, "endpoint": endpoint, "calls": calls, "episodes": episodes,
+                "prompt_tokens": 100 * calls, "completion_tokens": 50 * calls}
+
+    assert first["roles"] == {"lead": role(("fake", "lead"), 1, 1),
+                              "critic": role(critic, 3, 2), "operator": role(operator)}
+    counters = {"stages_completed": 2, "walltime_continuations": 0,
+                "identical_reruns": 0, "fixes_used": 0}
+    assert {key: first[key] for key in counters} == counters
+
+    def unexpected(**kwargs):
+        pytest.fail("a clean resume must use the recorded review without a model call")
+
+    resumed = _scripted_run(monkeypatch, tmp_path, [*args, "--resume"], unexpected, command=command)
+    assert resumed.exit_code == 0, resumed.output
+    restored = json.loads(resumed.output)
+    assert restored["status"] == "completed"
+    assert restored["report_status"] == "current"
+    assert restored["lead_episodes"] == restored["verdicts"] == []
+    assert restored["roles"] == {"lead": role(("fake", "lead")), "critic": role(critic),
+                                 "operator": role(operator)}
+    assert {key: restored[key] for key in counters} == counters
+    assert "scripted-lead-key" not in out.output + resumed.output
+    assert "scripted-alternate-key" not in out.output + resumed.output
 
 
 def test_the_last_transcript_event_says_how_the_run_ended(monkeypatch, tmp_path):
