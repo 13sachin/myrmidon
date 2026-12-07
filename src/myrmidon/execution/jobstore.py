@@ -53,14 +53,25 @@ class JobRecord(BaseModel):
 JOBSTORE_FILENAME = "jobs.sqlite"
 
 
+#: what a record is read from, in order; a column an older store lacks reads as NULL
+_COLUMNS = ("job_id", "backend", "handle", "spec", "state", "submitted_at", "finished_at",
+            "exit_code", "label", "meta")
+
+
 def open_jobstore(workspace) -> JobStore:
     """The workspace's job store — the one durable record of every submission."""
     return JobStore(workspace.state_dir / JOBSTORE_FILENAME)
 
 
 class JobStore:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, read_only: bool = False):
+        """The store at ``path``: made, or brought to the current columns, when opened to
+        write; ``read_only`` opens an existing one as it stands, and every read of it
+        leaves its file, schema and rows as they were."""
         self.path = path
+        self.read_only = read_only
+        if read_only:
+            return
         with self._conn() as conn:
             conn.executescript(_SCHEMA)
             conn.execute("BEGIN IMMEDIATE")
@@ -73,7 +84,25 @@ class JobStore:
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS job_attempt ON jobs(attempt_key)")
 
     def _conn(self) -> sqlite3.Connection:
+        if self.read_only:
+            return sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True)
         return sqlite3.connect(self.path)
+
+    def _rows(self, where: str = "", args: tuple = ()) -> list[tuple]:
+        """The records' columns in ``_COLUMNS`` order, submission order."""
+        with self._conn() as conn:
+            have = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
+            columns = ", ".join(c if c in have else "NULL" for c in _COLUMNS)
+            return conn.execute(f"SELECT {columns} FROM jobs {where} "
+                                "ORDER BY submitted_at, rowid", args).fetchall()
+
+    @staticmethod
+    def _record(row: tuple) -> JobRecord:
+        return JobRecord(job_id=row[0], backend=row[1], handle=row[2],
+                         spec=JobSpec.model_validate(json.loads(row[3])),
+                         state=JobState(row[4]), submitted_at=row[5], finished_at=row[6],
+                         exit_code=row[7], label=row[8],
+                         meta=json.loads(row[9]) if row[9] else {})
 
     def add(
         self,
@@ -140,26 +169,10 @@ class JobStore:
                          (JobState.FAILED.value, datetime.now(UTC).isoformat(), reason, job_id))
 
     def get(self, job_id: str) -> JobRecord:
-        with self._conn() as conn:
-            row = conn.execute(
-                "SELECT job_id, backend, handle, spec, state, submitted_at, finished_at,"
-                " exit_code, label, meta FROM jobs WHERE job_id = ?",
-                (job_id,),
-            ).fetchone()
-        if row is None:
+        rows = self._rows("WHERE job_id = ?", (job_id,))
+        if not rows:
             raise JobNotFoundError(f"unknown job '{job_id}'")
-        return JobRecord(
-            job_id=row[0],
-            backend=row[1],
-            handle=row[2],
-            spec=JobSpec.model_validate(json.loads(row[3])),
-            state=JobState(row[4]),
-            submitted_at=row[5],
-            finished_at=row[6],
-            exit_code=row[7],
-            label=row[8],
-            meta=json.loads(row[9]) if row[9] else {},
-        )
+        return self._record(rows[0])
 
     def update(self, job_id: str, state: JobState, exit_code: int | None = None) -> None:
         finished = (
@@ -187,9 +200,7 @@ class JobStore:
             )
 
     def list(self, pending_only: bool = False) -> list[JobRecord]:
-        with self._conn() as conn:
-            rows = conn.execute("SELECT job_id FROM jobs ORDER BY submitted_at, rowid").fetchall()
-        records = [self.get(r[0]) for r in rows]
+        records = [self._record(row) for row in self._rows()]
         if pending_only:
             records = [r for r in records if not r.state.terminal]
         return records

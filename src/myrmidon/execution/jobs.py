@@ -42,6 +42,7 @@ from myrmidon.core.tool import (
     recorded,
 )
 from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.workspace import STATE_DIRNAME
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
@@ -267,9 +268,10 @@ def _receipt(ctx: ToolContext, spec: JobSpec) -> dict[str, str]:
 
 
 def existing_jobstore(workspace) -> JobStore | None:
-    """The study's job store if it has one. Never creates it: a look writes nothing."""
-    db = workspace.state_dir / JOBSTORE_FILENAME
-    return JobStore(db) if db.exists() else None
+    """The study's job store if it has one, opened to read: a look creates neither the store
+    nor the state directory, and migrates or writes nothing."""
+    db = workspace.root / STATE_DIRNAME / JOBSTORE_FILENAME
+    return JobStore(db, read_only=True) if db.is_file() else None
 
 
 def booked_on(backend, record: JobRecord):
@@ -330,7 +332,7 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
     if elapsed is None:
         return None
     billed = spec_core_h(record.spec, compute, minutes=elapsed / 60.0)
-    store.set_meta(record.job_id, core_h_billed=billed)
+    JobStore(store.path).set_meta(record.job_id, core_h_billed=billed)
     return billed
 
 

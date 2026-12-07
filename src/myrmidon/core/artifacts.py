@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -53,6 +54,9 @@ _MAX_PATH_CHARS = 4096
 _HASH_CACHE: dict[tuple[str, int, int], str] = {}
 #: what a study hashed, kept in its state directory (core/workspace.py::STATE_DIRNAME)
 HASHES_FILE = "hashes.json"
+#: whether a hash read now is kept in its study's ``hashes.json``; a look at a study that
+#: must leave it as it found it (``orchestration/lab.py``) keeps hashes in memory alone
+KEEP_HASHES: ContextVar[bool] = ContextVar("keep_hashes", default=True)
 #: a file smaller than this is read again rather than kept: rewriting the record costs more
 PERSISTED_BYTES = 1 << 20
 #: a file last written this recently is hashed afresh and its hash not kept: a rewrite of the
@@ -161,7 +165,7 @@ def sha256_cached(path: Path) -> str:
         _HASH_CACHE[key] = entry[2]
         return entry[2]
     _HASH_CACHE[key] = sha256_file(path)
-    if root is not None:
+    if root is not None and KEEP_HASHES.get():
         _persist(root, rel, [st.st_mtime_ns, st.st_size, _HASH_CACHE[key]])
     return _HASH_CACHE[key]
 

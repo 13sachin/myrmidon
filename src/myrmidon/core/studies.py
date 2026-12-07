@@ -4,7 +4,7 @@ was made from; and the decisions a study records on its ledger."""
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 from myrmidon.core.evidence import DecisionRequest, StudyDecision, unresolved
@@ -43,6 +43,29 @@ def workspace_strays(studies_root: Path) -> list[str]:
             continue
         strays.append(child.name)
     return strays
+
+
+def iter_workspaces(studies_root: Path) -> Iterator[Path]:
+    """Every study directory under ``studies_root`` at any depth, ``_scratch`` included, in
+    path order: each directory that holds a workspace manifest, not descended into further.
+    Hidden directories (the native agent sessions among them) are passed over, and so is a
+    directory that cannot be listed; a linked directory is a study only where it is one, and
+    never walked."""
+    from myrmidon.core.workspace import META_FILENAME
+
+    def walk(directory: Path) -> Iterator[Path]:
+        try:
+            children = sorted(child for child in directory.iterdir()
+                              if not child.name.startswith(".") and child.is_dir())
+        except OSError:
+            return
+        for child in children:
+            if (child / META_FILENAME).is_file():
+                yield child
+            elif not child.is_symlink():
+                yield from walk(child)
+
+    return walk(studies_root)
 
 
 def resolve_study_path(studies_root: Path, given: str) -> Path:

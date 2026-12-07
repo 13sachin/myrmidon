@@ -819,3 +819,78 @@ def _spin_open(text: str) -> str:
 def _unreadable(text: str) -> str:
     """A QM region's chemistry record cut short."""
     return "{"
+
+
+def planted_study(studies_root: Path, name: str, *, origin: Path, stages=(),
+                  observables=None, mandate: str = "approved"):
+    """A study made from its records alone: its manifest; a protocol of these NVT stages
+    and observables; a mandate pinning one structure file, ``ready`` and, where
+    ``approved``, approved by the researcher (``none``: no mandate). Nothing has run."""
+    from myrmidon.core.mandate import Mandate, write_mandate
+    from myrmidon.core.simulation import Observable, Pin, SimulationSpec, Stage, write_protocol
+    from myrmidon.core.workspace import Workspace
+
+    ws = Workspace.create(studies_root / name, name=Path(name).name,
+                          description=f"what {Path(name).name} asks", origin=origin)
+    if stages or observables:
+        write_protocol(ws, SimulationSpec(
+            stages=[Stage(name=s, kind="molecular_dynamics", ensemble="NVT", temperature_k=300,
+                          steps=100) for s in stages],
+            observables={n: Observable.model_validate(o) for n, o in (observables or {}).items()}))
+    if mandate != "none":
+        (ws.root / "conf.gro").write_text("planted structure\n")
+        held = write_mandate(ws, Mandate(question=f"Does {Path(name).name} hold?", status="ready",
+                                         ceiling_core_h=10.0,
+                                         system_pins=[Pin(path="conf.gro", sha256="")]))
+        if mandate == "approved":
+            mandates.record_approval(ws, held, approver="researcher", via="terminal")
+    return ws
+
+
+def planted_run(ws, stage: str, *, job=None, collected: bool = True, ok: bool = True) -> str:
+    """One submission of ``stage`` on the ledger under the mandate on disk: collected
+    (successfully unless ``ok`` is False) where ``collected``, and booked in the job store
+    in ``job`` state (a JobState) where one is given. Returns the submission event id."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import open_jobstore
+
+    digest = mandates.read_mandate(ws).digest
+    submission = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", kind="call", ok=True, params={"stage": stage},
+        knowledge_refs=[f"stage:{stage}"], mandate=digest))
+    if job is not None:
+        store = open_jobstore(ws)
+        job_id = store.add("simulated", f"h-{stage}", JobSpec(argv=["engine"], cwd=str(ws.root)),
+                           label=stage, meta={"event_id": submission, "mandate": digest,
+                                              "core_h_estimate": 1.5, "kind": "stage"})
+        store.update(job_id, job)
+        if collected:
+            store.set_meta(job_id, collected=True)
+    if collected:
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_status", kind="call", ok=ok, knowledge_refs=[f"collects:{submission}"],
+            outputs=[ArtifactRef(path=f"{stage}/traj.xtc", sha256="a" * 64, role="trajectory",
+                                 size_bytes=10)]))
+    return submission
+
+
+def planted_measurement(ws, deliverable: str, *, mean: float, unit: str,
+                        start_ps: float, end_ps: float) -> str:
+    """A measurement of the protocol's ``deliverable`` under the mandate on disk, of mean
+    ``mean`` in ``unit`` over the observed window. Returns its event id."""
+    from myrmidon.core.evidence import CoverageSpan
+    from myrmidon.core.observable import Measurement, MeasurementContext, Quantity
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+
+    observable = read_protocol(ws).observables[deliverable]
+    measurement = Measurement.of(
+        observable, deliverable=deliverable,
+        quantities=[Quantity(name=observable.property, unit=unit, statistics={"mean": mean})],
+        context=MeasurementContext(coverage=CoverageSpan(observed_start_ps=start_ps,
+                                                         observed_end_ps=end_ps)))
+    return ws.ledger.append(ProvenanceEvent(
+        tool="observable_measure", kind="call", ok=True, result=measurement,
+        mandate=mandates.read_mandate(ws).digest))

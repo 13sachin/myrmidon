@@ -32,7 +32,8 @@ def _booked(tmp_path, outcome, polls: int):
     spec = JobSpec(argv=["engine", "run"], cwd=tmp_path / "run",
                    resources=Resources(ntasks=128, walltime_min=5))
     handle = backend.submit(spec)
-    store = open_jobstore(NS(state_dir=tmp_path))
+    (tmp_path / ".myrmidon").mkdir(exist_ok=True)
+    store = open_jobstore(NS(state_dir=tmp_path / ".myrmidon"))
     job = store.add(backend.name, handle, spec,
                     meta={"mandate": DIGEST, "core_h_estimate": spec_core_h(spec, COMPUTE)})
     for _ in range(polls):
@@ -43,20 +44,20 @@ def _booked(tmp_path, outcome, polls: int):
 
 def test_a_job_booked_for_5_minutes_that_ran_18_s_holds_what_it_was_billed(tmp_path):
     _, _, backend = _booked(tmp_path, Completed(elapsed_s=18), polls=2)
-    spent = spent_under_mandates(NS(state_dir=tmp_path), {DIGEST}, backend, COMPUTE)
+    spent = spent_under_mandates(NS(root=tmp_path), {DIGEST}, backend, COMPUTE)
     assert spent == Spend(used=0.64, in_flight=0.0)
 
 
 def test_a_job_in_flight_holds_its_booking(tmp_path):
     _, _, backend = _booked(tmp_path, Completed(elapsed_s=18), polls=1)
-    spent = spent_under_mandates(NS(state_dir=tmp_path), {DIGEST}, backend, COMPUTE)
+    spent = spent_under_mandates(NS(root=tmp_path), {DIGEST}, backend, COMPUTE)
     assert spent == Spend(used=0.0, in_flight=10.667)
 
 
 def test_an_ended_job_whose_billing_is_not_known_holds_its_booking(tmp_path):
     job, store, backend = _booked(tmp_path, Completed(elapsed_s=18), polls=0)
     store.update(job, JobState.COMPLETED, 0)  # ended, and nothing accounts its time yet
-    spent = spent_under_mandates(NS(state_dir=tmp_path), {DIGEST}, backend, COMPUTE)
+    spent = spent_under_mandates(NS(root=tmp_path), {DIGEST}, backend, COMPUTE)
     assert spent == Spend(used=10.667, in_flight=0.0)
 
 
