@@ -94,7 +94,7 @@ Stop when:
 | frames to start other runs from | `skill_lookup(topic="snapshot-sampling")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane or polyanion | `skill_lookup(topic="membranes-and-polyanions")` |
-| a cryo-EM map | `skill_lookup(topic="cryo-em-density-guided-md")` |
+| a cryo-EM map, or candidate ligand poses to screen against one | `skill_lookup(topic="cryo-em-density-guided-md")` |
 
 ## Reporting
 

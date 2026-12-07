@@ -619,7 +619,8 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
     ``failed`` or ``missing``; with its latest counted displacement. ``frozen_at``: the
     ledger order from which the design and every candidate's stages stand (the latest
     protocol write and collection of them), None while a stage has no run;
-    ``reserved_opened_at``: where the reserved half-map was first an input or a source."""
+    ``reserved_opened_at``: where the reserved half-map was first an input or a source of a
+    call other than the protocol write that names it."""
     from myrmidon.analysis.inspection import run_input_record
 
     design = spec.cryoem_pose
@@ -663,8 +664,8 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
                   and record["restrained_atoms"] == 0 else "held")
         found[name]["releases"][stage] = {"status": status,
                                           "displacement_a": displaced.get(stage)}
-    reserved = design.reserved_map
-    opened = next((order[ev.event_id] for ev in events if reserved and (
+    reserved, stating = design.reserved_map, write_study_protocol.step.name
+    opened = next((order[ev.event_id] for ev in events if reserved and ev.tool != stating and (
         any(a.path == reserved for a in ev.inputs) or any(
             reserved in (m.get("sources") or [])
             for m in measured_of(ev).get("measurements", [])))), None)
