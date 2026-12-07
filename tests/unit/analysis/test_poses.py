@@ -1,12 +1,13 @@
 """A ligand pose's evidence: its local support in a map read in the frame the build placed it
 in, and its released persistence compared over the ligand's chemical symmetry."""
 
-import mrcfile
 import numpy as np
 import pytest
 
 from myrmidon.engines.gromacs.build import box_translation
 from myrmidon_study import poses
+
+mrcfile = pytest.importorskip("mrcfile")
 
 #: an asymmetric six-atom ligand, Å
 LIGAND = np.array([[0.0, 0.0, 0.0], [1.5, 0.0, 0.0], [2.2, 1.2, 0.0], [3.6, 1.2, 0.3],
@@ -16,15 +17,16 @@ SIGMA = 0.9
 
 
 def write_map(path, atoms, *, shape=(44, 40, 36), spacing=0.5, origin=(0, 0, 0),
-              start=(0, 0, 0), order=(1, 2, 3), noise=0.0, flat=False):
+              start=(0, 0, 0), order=(1, 2, 3), noise=0.0, fill=None):
     """A map of Gaussians at ``atoms`` computed here, independently of the scorer's gemmi
     density, written with its axes in ``order`` and placed by ``origin`` or ``start``."""
     corner = np.array(origin, float) if any(origin) else np.array(start) * spacing
     grid = np.stack(np.meshgrid(*(np.arange(n) for n in shape), indexing="ij"), -1)
     points = corner + grid * spacing
     values = sum(np.exp(-((points - a) ** 2).sum(-1) / (2 * SIGMA ** 2)) for a in atoms)
-    values = np.ones(shape) if flat else values + noise * np.random.default_rng(0).normal(
-        size=shape)
+    values = values + noise * np.random.default_rng(0).normal(size=shape)
+    if fill is not None:
+        values[:] = fill
     data = np.transpose(values, [order[2] - 1, order[1] - 1, order[0] - 1])
     with mrcfile.new(path, overwrite=True) as mrc:
         mrc.set_data(data.astype(np.float32))
@@ -84,13 +86,14 @@ def test_boxed_coordinates_enter_the_map_frame_by_the_published_shift_vector(
     assert (score.correlation is not None and score.correlation > 0.9) is supported
 
 
-@pytest.mark.parametrize(("flat", "offset", "unavailable"), [
-    (True, (9.0, 8.0, 7.0), "the observed map is flat within the mask"),
-    (False, (0.5, 8.0, 7.0), "the mask leaves the map")])
-def test_a_score_without_support_on_the_grid_is_unavailable(tmp_path, flat, offset,
+@pytest.mark.parametrize(("fill", "offset", "unavailable"), [
+    (1.0, (9.0, 8.0, 7.0), "the observed map is flat within the mask"),
+    (np.nan, (9.0, 8.0, 7.0), "the observed map has undefined values within the mask"),
+    (None, (0.5, 8.0, 7.0), "the mask leaves the map")])
+def test_a_score_without_support_on_the_grid_is_unavailable(tmp_path, fill, offset,
                                                             unavailable):
     placed = LIGAND + offset
-    density = poses.read_map(write_map(tmp_path / "m.mrc", placed, flat=flat))
+    density = poses.read_map(write_map(tmp_path / "m.mrc", placed, fill=fill))
     scores = poses.local_map_correlation(density, {"A": (ELEMENTS, placed),
                                                    "B": (ELEMENTS, placed + [0, 1, 0])},
                                          resolution_a=3.0, mask_radius_a=2.5)
@@ -147,3 +150,29 @@ def test_released_ligand_rmsd_fits_the_pocket_only_and_counts_only_chemical_symm
     assert found > 0.3 if rmsd is None else found == pytest.approx(rmsd, abs=1e-6)
     assert mapping == (tuple(int(i) for i in np.argsort(exchanged)) if rmsd is not None
                        else tuple(range(len(ligand))))
+
+
+@pytest.mark.parametrize(("smiles", "matches", "swapped"), [
+    ("CO[P@](=O)([O-])OCC", 2, (0, 1, 2, 4, 3, 5, 6, 7)),
+    ("CC[S@](=O)[O-]", 2, (0, 1, 2, 4, 3)),
+    ("CO[P@](=S)([O-])OCC", 1, None),
+    ("OC(=O)CCCC[C@@H]1SC[C@@H]2NC(=O)N[C@H]12", 2,
+     (2, 1, 0, *range(3, 16)))])
+def test_phosphodiester_and_sulfinate_oxygens_are_equivalent_while_chiral_phosphorus_stays_distinct(
+        smiles, matches, swapped):
+    """Terminal oxygens drawn on a stereocentre are one group, so exchanging them is no
+    displacement; a centre whose terminal atoms differ in element keeps its configuration."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=7)
+    mol = Chem.RemoveHs(mol)
+    ligand = mol.GetConformer().GetPositions()
+    pocket = np.random.default_rng(2).normal(scale=4.0, size=(6, 3))
+    assert len(poses.automorphisms(mol)) == matches
+    if swapped is not None:
+        found, mapping = poses.ligand_rmsd(mol, pocket, ligand, pocket, ligand[list(swapped)])
+        assert (found, mapping) == (pytest.approx(0.0, abs=1e-9), swapped)
+    with pytest.raises(ValueError):
+        poses.ligand_rmsd(mol, pocket, ligand, pocket, ligand[:-1])

@@ -1865,3 +1865,71 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     assert missing["value"] is None and missing["reason"]
     sample = next(row for row in digest["stages"] if row["stage"] == stage)
     assert (sample["target"], sample["reached"]) == ("10 steps", "1000 steps")
+
+
+def _screen(maps="half_maps", releases=2):
+    from myrmidon.core.simulation import CryoEMPoseDesign
+
+    return CryoEMPoseDesign.model_validate({
+        "ligand": "ligand", "pocket": "pocket", "maps": maps, "work_map": "maps/half_1.mrc",
+        "reserved_map": "maps/half_2.mrc" if maps == "half_maps" else "",
+        "resolution_a": 3.0, "mask_radius_a": 2.5, "score_tolerance": 0.05,
+        "displacement_tolerance_a": 2.0,
+        "candidates": {pose: {"refine": f"{pose}_on",
+                              "release": [f"{pose}_off{n}" for n in range(1, releases + 1)]}
+                       for pose in ("A", "B")}})
+
+
+def _screened(scores, moved, opened=9, frozen=5):
+    """Evidence of poses A and B: (work, reserved) score and released displacements of each;
+    a displacement None is a release that never ran."""
+    return {"reserved_opened_at": opened, "frozen_at": frozen, "candidates": {
+        pose: {"scores": dict(zip(("work", "reserved"), scores[pose], strict=False)),
+               "releases": {f"{pose}_off{n}": {"status": "released", "displacement_a": d}
+                            for n, d in enumerate(moved[pose], 1) if d is not None}}
+        for pose in ("A", "B")}}
+
+
+# (maps, releases each, scores, displacements, reserved opened and design frozen at; the
+# outcome, its set, why, the poses flagged density-forced): a held-out score beyond the
+# tolerance with repeated persistence prefers; persisting poses within it are one set; an
+# in-sample score or one release prefers none; a candidate missing its release is kept, and
+# the comparison incomplete; a reserved map opened before the design stood scores in sample
+POSE_VERDICTS = [
+    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)},
+     (9, 5), "preferred", ["A"], [], ["B"]),
+    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.78)}, {"A": (0.5, 0.7), "B": (0.6, 1.1)},
+     (9, 5), "indistinguishable", ["A", "B"], [], []),
+    ("full_map", 1, {"A": (0.80,), "B": (0.79,)}, {"A": (0.5,), "B": (3.0,)},
+     (None, 5), "insufficient_evidence", [], ["in_sample_score", "single_release"], []),
+    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, None)},
+     (9, 5), "insufficient_evidence", [], ["incomplete"], []),
+    ("half_maps", 2, {"A": (0.80, 0.80), "B": (0.60, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)},
+     (3, 5), "insufficient_evidence", [],
+     ["in_sample_score", "reserved_map_opened_before_freeze"], []),
+]
+
+
+@pytest.mark.parametrize(("maps", "releases", "scores", "moved", "timing", "outcome", "chosen",
+                          "reasons", "forced"), POSE_VERDICTS)
+def test_pose_classification_is_permutation_invariant_keeps_missing_candidates_and_seals_half_map(
+        maps, releases, scores, moved, timing, outcome, chosen, reasons, forced):
+    from myrmidon.orchestration.report import pose_classification
+
+    design = _screen(maps, releases)
+    verdict = pose_classification(design, _screened(scores, moved, *timing))
+    swap = {"A": "B", "B": "A"}
+    relabelled = design.model_copy(update={"candidates": {
+        swap[k]: v for k, v in design.candidates.items()}})
+    evidence = _screened(scores, moved, *timing)
+    evidence["candidates"] = {swap[k]: v for k, v in evidence["candidates"].items()}
+    again = pose_classification(relabelled, evidence)
+    assert (verdict["outcome"], verdict["set"] or [verdict["preferred"]] * bool(
+        verdict["preferred"]), verdict["reasons"], verdict["attempted"]) == (
+        outcome, chosen, reasons, 2)
+    assert sorted(n for n, r in verdict["candidates"].items() if r["density_forced"]) == forced
+    assert (again["outcome"], again["set"], again["preferred"], again["reasons"]) == (
+        outcome, sorted(swap[n] for n in verdict["set"]), swap.get(verdict["preferred"], ""),
+        reasons)
+    assert {swap[n]: r["score"] for n, r in again["candidates"].items()} == {
+        n: r["score"] for n, r in verdict["candidates"].items()}

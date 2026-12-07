@@ -59,6 +59,7 @@ from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.study_context import (
     CALIBRATION_PLOTS,
     CONTEXT,
+    POSE_PLOTS,
     atom_vectors,
     opened,
     write_study_context,
@@ -308,6 +309,27 @@ def _not_drawn(root: Path, cited: dict, calibration: dict | None) -> tuple[str, 
     return ("", "") if drawn else ("axes", "no axis it declares is an array of its plot")
 
 
+def _not_screened(cited: dict, screen: dict | None) -> tuple[str, str]:
+    """Why a pose figure's evidence (its ``plot`` one of ``POSE_PLOTS``) does not show the
+    pose screen (``screen``, the protocol's ``cryoem_pose``) whole, as (a reason's name,
+    the reason); ("", "") when it does. It names every candidate under ``candidates``, a
+    failed or unscored one too; a map support or an overlay cites a map of the design
+    among its sources; a persistence figure names every candidate's release stages under
+    ``stages``."""
+    if screen is None:
+        return "design", "the protocol states no pose screen"
+    if set(cited.get("candidates") or []) != set(screen["candidates"]):
+        return "candidates", ("it shows " + ", ".join(sorted(cited.get("candidates") or []))
+                              + " of the candidates " + ", ".join(sorted(screen["candidates"])))
+    if cited["plot"] == "released_persistence":
+        released = {r for c in screen["candidates"].values() for r in c["release"]}
+        if not released <= set(cited.get("stages") or []):
+            return "stages", "it names not every candidate's release stage"
+    elif not {screen["work_map"], screen.get("reserved_map")} & set(cited.get("sources", [])):
+        return "map", "it cites no map of the pose screen among its sources"
+    return "", ""
+
+
 def _not_plotted(root: Path, cited: dict, entry: dict) -> tuple[str, str]:
     """Why a figure's evidence does not show the measured deliverable ``entry`` (of
     ``measured_deliverables``), as (a reason's name, the reason); ("", "") when it does.
@@ -363,14 +385,17 @@ def _not_plotted(root: Path, cited: dict, entry: dict) -> tuple[str, str]:
 
 
 def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict],
-                    calibration: dict | None = None) -> FigureEvidence:
+                    calibration: dict | None = None, screen: dict | None = None
+                    ) -> FigureEvidence:
     """What the sidecar of ``figure`` (its path in the study ``root``) establishes against
     the measured ``deliverables`` (``study_context.measured_deliverables``): the figure is
     counted toward each deliverable its evidence names under ``measurements`` whose data it
     plots (:func:`_not_plotted`), with a finding for each it names and does not; a
     measurement it names that is no deliverable is the script's own and is not judged. A
     figure whose ``plot`` is one of ``CALIBRATION_PLOTS`` draws the frozen candidate's
-    evaluation (``calibration``, :func:`_not_drawn`) or has a finding. A figure with no
+    evaluation (``calibration``, :func:`_not_drawn`) or has a finding; one whose ``plot`` is
+    one of ``POSE_PLOTS`` shows the whole pose screen (``screen``, :func:`_not_screened`) or
+    has a finding. A figure with no
     sidecar, or one that cites no source, has a finding and counts toward none. Whether the
     sources are the bytes a script was handed is its collection's check."""
     from myrmidon.core.artifacts import sha256_file
@@ -394,6 +419,9 @@ def figure_evidence(root: Path, figure: str, deliverables: dict[str, dict],
         reason, why = _not_drawn(root, cited, calibration)
         findings += [refused(reason, why)] if reason else []
         drew = "" if reason else cited["plot"]
+    if cited.get("plot") in POSE_PLOTS:
+        reason, why = _not_screened(cited, screen)
+        findings += [refused(reason, why)] if reason else []
     for name in cited.get("measurements") or []:
         if name not in deliverables:
             continue
@@ -459,7 +487,7 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
     for figure in figures:
         side = figure.with_name(figure.name + ".myrmidon.json")
         found = figure_evidence(root, where(figure, root), held.get("deliverables", {}),
-                                held.get("calibration"))
+                                held.get("calibration"), held.get("cryoem_pose"))
         if not found.cited:
             out.findings += found.findings if made(figure) else ()
             continue

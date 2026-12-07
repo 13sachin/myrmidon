@@ -20,7 +20,8 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
@@ -109,6 +110,14 @@ class MapScore:
     ligand_share: float | None
     voxels: int
     unavailable: str = ""
+    #: how the calculated density was made and the mask drawn: the calculator and its
+    #: version, the resolution, the isotropic B of the blur and the mask radius
+    model: Mapping = field(default_factory=dict)
+
+
+def _b_iso(resolution_a: float) -> float:
+    """The isotropic B, Å², of a Gaussian blur of σ = ``SIGMA_PER_RESOLUTION`` × resolution."""
+    return float(8 * np.pi ** 2 * (SIGMA_PER_RESOLUTION * resolution_a) ** 2)
 
 
 def calculated_density(density: DensityMap, elements: Sequence[str], positions_a,
@@ -126,7 +135,7 @@ def calculated_density(density: DensityMap, elements: Sequence[str], positions_a
     structure.spacegroup_hm = "P 1"
     residue = gemmi.Residue()
     residue.name = "LIG"
-    b_iso = 8 * np.pi ** 2 * (SIGMA_PER_RESOLUTION * resolution_a) ** 2
+    b_iso = _b_iso(resolution_a)
     corner = density.positions(low)
     for i, (element, xyz) in enumerate(zip(elements, np.asarray(positions_a), strict=True)):
         atom = gemmi.Atom()
@@ -177,12 +186,20 @@ def local_map_correlation(density: DensityMap,
     mask = np.isfinite(near).reshape(grid.shape[:3])
     observed = density.values[low[0]:high[0] + 1, low[1]:high[1] + 1, low[2]:high[2] + 1][mask]
     voxels = int(mask.sum())
+    import gemmi
+
+    model_settings = {"calculator": "gemmi.DensityCalculatorE", "gemmi": gemmi.__version__,
+                      "resolution_a": resolution_a, "b_iso_a2": _b_iso(resolution_a),
+                      "mask_radius_a": mask_radius_a}
     reason = ("the mask leaves the map" if outside else
               "the mask holds fewer than two voxels" if voxels < 2 else
+              "the observed map has undefined values within the mask"
+              if not np.isfinite(observed).all() else
               "the observed map is flat within the mask" if np.ptp(observed) <= 1e-9 * max(
                   1.0, float(np.abs(observed).max())) else "")
     if reason:
-        return {name: MapScore(None, None, voxels, reason) for name in candidates}
+        return {name: MapScore(None, None, voxels, reason, model_settings)
+                for name in candidates}
     # the calculated density is laid on a periodic box padded past the mask by 4σ of its
     # blur and an atom's own width, so none of it wraps back into the mask
     pad = np.ceil((4 * SIGMA_PER_RESOLUTION * resolution_a + 2.0) / density.spacing_a).astype(int)
@@ -205,9 +222,11 @@ def local_map_correlation(density: DensityMap,
         model = ligand + background
         share = float(ligand.sum() / model.sum()) if model.sum() > 0 else None
         if np.ptp(model) <= 0:
-            scores[name] = MapScore(None, share, voxels, "the calculated map is flat")
+            scores[name] = MapScore(None, share, voxels, "the calculated map is flat",
+                                    model_settings)
             continue
-        scores[name] = MapScore(float(np.corrcoef(observed, model)[0, 1]), share, voxels)
+        scores[name] = MapScore(float(np.corrcoef(observed, model)[0, 1]), share, voxels,
+                                model=model_settings)
     return scores
 
 
@@ -216,10 +235,21 @@ def automorphisms(mol) -> tuple[tuple[int, ...], ...]:
     atom's element, each bond's order and each stereocentre's configuration. Terminal O or N
     atoms of one element on one centre, one of them double-bonded to it (a carboxylate's,
     a nitro group's, a sulfonate's or a phosphate's oxygens), count as one group whatever
-    their drawn bond orders and charges, as RDKit's ``CalcRMS`` symmetrizes them."""
+    their drawn bond orders and charges, as RDKit's ``CalcRMS`` symmetrizes them; such a
+    centre is no stereocentre once its terminal atoms are one group (a phosphodiester's
+    phosphorus, a sulfinate's sulfur). Computed once per molecule graph."""
     from rdkit import Chem
 
-    query = Chem.RWMol(Chem.RemoveHs(mol, sanitize=False))
+    graph = Chem.Mol(mol)
+    graph.RemoveAllConformers()
+    return _automorphisms(graph.ToBinary())
+
+
+@lru_cache(maxsize=64)
+def _automorphisms(binary: bytes) -> tuple[tuple[int, ...], ...]:
+    from rdkit import Chem
+
+    query = Chem.RWMol(Chem.RemoveHs(Chem.Mol(binary), sanitize=False))
     for centre in query.GetAtoms():
         terminal = [b for b in centre.GetBonds() if b.GetOtherAtom(centre).GetDegree() == 1
                     and b.GetOtherAtom(centre).GetAtomicNum() in (7, 8)]
@@ -227,6 +257,7 @@ def automorphisms(mol) -> tuple[tuple[int, ...], ...]:
             group = [b for b in terminal if b.GetOtherAtom(centre).GetAtomicNum() == element]
             if len(group) < 2 or all(b.GetBondType() != Chem.BondType.DOUBLE for b in group):
                 continue
+            centre.SetChiralTag(Chem.ChiralType.CHI_UNSPECIFIED)
             for bond in group:
                 bond.SetBondType(Chem.BondType.ONEANDAHALF)
                 bond.GetOtherAtom(centre).SetFormalCharge(0)
@@ -243,14 +274,16 @@ def ligand_rmsd(mol, reference_pocket, reference_ligand, pocket, ligand,
     atoms in order; pocket rows pair one to one."""
     from MDAnalysis.analysis.align import rotation_matrix
 
+    heavy = sum(1 for atom in mol.GetAtoms() if atom.GetAtomicNum() > 1)
+    if heavy != len(ligand) or heavy != len(reference_ligand):
+        raise ValueError(f"the molecule has {heavy} heavy atoms, the ligand {len(ligand)} rows "
+                         f"and its reference {len(reference_ligand)}")
     ref_pocket, mobile_pocket = (np.asarray(x, dtype=np.float64)
                                  for x in (reference_pocket, pocket))
     ref_centre, centre = ref_pocket.mean(axis=0), mobile_pocket.mean(axis=0)
     rotation, _ = rotation_matrix(mobile_pocket - centre, ref_pocket - ref_centre)
     moved = (np.asarray(ligand, dtype=np.float64) - centre) @ np.asarray(rotation).T + ref_centre
     reference = np.asarray(reference_ligand, dtype=np.float64)
-    if moved.shape != reference.shape:
-        raise ValueError(f"the ligand has {len(moved)} atoms, its reference {len(reference)}")
     best = min(((float(np.sqrt(((reference - moved[list(m)]) ** 2).sum(axis=1).mean())), m)
                 for m in automorphisms(mol)), key=lambda found: found[0])
     return best

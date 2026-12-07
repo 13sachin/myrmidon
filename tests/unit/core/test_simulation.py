@@ -388,6 +388,57 @@ def test_a_calibration_design_names_each_stage_and_bounded_observable_once(state
         ForceMatchingDesign.model_validate({**CALIBRATION, **stated})
 
 
+def _pose_stages(release_from: str = "A_on", extra: list[dict] | None = None) -> list[dict]:
+    """Two candidates' density-guided refinements and their releases, A's release starting
+    from ``release_from``."""
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
+          "duration_ps": 10}
+    return [{**md, "name": "A_on"}, {**md, "name": "A_off", "starts_from": release_from},
+            {**md, "name": "B_on"}, {**md, "name": "B_off", "starts_from": "B_on"},
+            *(extra or [])]
+
+
+def _pose_screen(**stated) -> dict:
+    """A pose screen over the stages of ``_pose_stages``, as ``stated`` words it otherwise."""
+    return {"ligand": "ligand", "pocket": "pocket",
+            "candidates": {"A": {"refine": "A_on", "release": ["A_off"]},
+                           "B": {"refine": "B_on", "release": ["B_off"]}},
+            "maps": "half_maps", "work_map": "maps/half1.mrc", "reserved_map": "maps/half2.mrc",
+            "resolution_a": 3.0, "mask_radius_a": 6.0, "score_tolerance": 0.02,
+            "displacement_tolerance_a": 0.5, **stated}
+
+
+_HELD_BY_RESTRAINT = _pose_stages(extra=[])
+_HELD_BY_RESTRAINT[1] = {**_HELD_BY_RESTRAINT[1], "restraints": [{"target": "protein"}]}
+
+# (the stages, the pose screen stated over them; whether the protocol holds): each release
+# continues from its own candidate's refinement and restrains nothing, each stage is a
+# candidate's alone and exists, and the maps are two files for half-maps and one for a full map
+@pytest.mark.parametrize("stages,screen,valid", [
+    (_pose_stages(), _pose_screen(), True),
+    (_pose_stages("B_on"), _pose_screen(), False),
+    (_HELD_BY_RESTRAINT, _pose_screen(), False),
+    (_pose_stages(), _pose_screen(candidates={
+        "A": {"refine": "A_on", "release": ["A_off"]},
+        "B": {"refine": "B_on", "release": ["B_gone"]}}), False),
+    (_pose_stages(), _pose_screen(maps="full_map"), False),
+    (_pose_stages(), _pose_screen(reserved_map="maps/half1.mrc"), False),
+    (_pose_stages(), _pose_screen(candidates={
+        "A": {"refine": "A_on", "release": ["A_off"]},
+        "B": {"refine": "A_on", "release": ["A_off"]}}), False),
+])
+def test_a_pose_screen_releases_each_candidate_from_its_own_refinement(stages, screen, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+    from myrmidon.core.simulation import SimulationSpec
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        spec = SimulationSpec.model_validate({"stages": stages, "cryoem_pose": screen})
+        assert sorted(spec.guided_design()) == ["cryoem_pose"]
+
+
 # (the active-site design, the calibration design a protocol states; the parts of the guided
 # design an approval keeps): a protocol stating neither keeps none, so its baseline is the
 # one it was approved with before calibration designs were, and a calibration design is
