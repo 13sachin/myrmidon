@@ -1,0 +1,87 @@
+"""`myrmidon studies`, `attention` and `status`: one read model at a terminal, offline by
+default, the backend asked only by an explicit refresh of the study named."""
+
+import json
+
+import pytest
+from tests.conftest import planted_run, planted_study
+from tests.unit.orchestration.test_lab import _ask, _snapshot
+from typer.testing import CliRunner
+
+from myrmidon.cli import app
+from myrmidon.execution.backend import JobState
+from myrmidon.orchestration.lab import attention_items, study_cards
+
+
+def _run(*args):
+    result = CliRunner().invoke(app, list(args))
+    return result.exit_code, result.output
+
+
+@pytest.fixture
+def lab(cli_env, tmp_path, monkeypatch):
+    """A project directory to run in, and its studies: one awaiting approval, one running
+    with a question parked, one idle under _scratch, and another project's."""
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    studies = {name: planted_study(cli_env, name, origin=origin, stages=["production"],
+                                   mandate=mandate)
+               for name, origin, mandate in [("approval", project, "ready"),
+                                             ("running", project, "approved"),
+                                             ("_scratch/idle", project, "approved"),
+                                             ("foreign", tmp_path / "other", "approved")]}
+    planted_run(studies["running"], "production", job=JobState.RUNNING, collected=False)
+    _ask(studies["running"])
+    return cli_env, project, studies
+
+
+def test_studies_attention_status_json_and_help(lab):
+    root, project, studies = lab
+    before = _snapshot(root)
+
+    listed = json.loads(_run("studies", "--json")[1])
+    queued = json.loads(_run("attention", "--json")[1])
+    code, board = _run("status", "--json", "--study", str(studies["running"].root))
+    everything = json.loads(_run("studies", "--json", "--all", "--no-scratch")[1])
+
+    assert listed == [c.model_dump(mode="json")
+                      for c in study_cards(root, origin=str(project))]
+    assert queued == [i.model_dump(mode="json")
+                      for i in attention_items(root, origin=str(project))]
+    assert [c["path"] for c in everything] == ["approval", "running", "foreign"]
+    board = json.loads(board)
+    assert code == 0 and {k: board[k] for k in listed[0]} == next(
+        c for c in listed if c["path"] == "running")
+    assert [(i["kind"], i["study"]) for i in queued] == [
+        ("approval", "approval"), ("inbox", "running")]
+    assert _snapshot(root) == before
+    assert all(_run(*args)[0] == 0 for args in (["studies"], ["attention"],
+                                                 ["status", "--study", "running"]))
+    assert _run("status", "--study", str(root / "absent"))[0] == 2
+    shown = _run("--help")[1].split()
+    assert {"studies", "attention", "status", "study"} <= set(shown)
+
+
+def test_only_explicit_refresh_polls_selected_study(lab, monkeypatch):
+    from myrmidon.execution.jobstore import open_jobstore
+
+    root, _, studies = lab
+    other = studies["_scratch/idle"]
+    planted_run(other, "production", job=JobState.RUNNING, collected=False)
+    asked = []
+
+    def refresh(ctx, job_id, timeout=None):
+        asked.append((ctx.workspace.root.name, job_id))
+        record = open_jobstore(ctx.workspace).get(job_id)
+        return record, record.state, None, False
+
+    monkeypatch.setattr("myrmidon.execution.collect.refresh", refresh)
+    for args in (["studies", "--all"], ["attention", "--all"],
+                 ["status", "--study", "running"], ["status", "--json", "--study", "running"]):
+        assert _run(*args)[0] == 0
+    assert asked == []
+
+    code, _ = _run("status", "--refresh", "--study", "running")
+    running_job = open_jobstore(studies["running"]).list()[0].job_id
+    assert (code, asked) == (0, [("running", running_job)])

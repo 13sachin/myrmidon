@@ -1,11 +1,20 @@
-"""Named commands that are one tool call: study create and open, plan show (the mandate
-and the trace), input sets listed and shown."""
+"""The lab and its studies at a terminal: every study and what waits on a person
+(`studies`, `attention`); and named commands that are one tool call: study create and open,
+plan show (the mandate and the trace), input sets listed and shown."""
 
 from __future__ import annotations
 
 import typer
 
-from myrmidon.cli._app import app, call_and_exit, tool_context
+from myrmidon.cli._app import (
+    CONFIG_HELP,
+    PANEL_WORK,
+    app,
+    call_and_exit,
+    config_file,
+    studies_root_path,
+    tool_context,
+)
 
 study_app = typer.Typer(
     help="Studies: one question each, with its directory, its ledger, and which is active.",
@@ -13,12 +22,74 @@ study_app = typer.Typer(
 )
 
 
-app.add_typer(study_app, name="study", hidden=True)
+app.add_typer(study_app, name="study", rich_help_panel=PANEL_WORK)
 
 
 # `workspace` is an alias for `study`, so existing scripts keep working; hidden so the
 # help lists one word for it
 app.add_typer(study_app, name="workspace", hidden=True)
+
+
+def _lab(all_studies: bool, config: str):
+    """(the studies root, the project whose studies are shown — None for all —, the study
+    the active pointer names for this project)."""
+    from pathlib import Path
+
+    from myrmidon.core.studies import active_workspace_path, project_dir
+
+    root = studies_root_path(config_file(config))
+    return (root, None if all_studies else str(project_dir()),
+            active_workspace_path(root, Path.cwd()))
+
+
+@app.command("studies", rich_help_panel=PANEL_WORK)
+def studies(
+    all_studies: bool = typer.Option(False, "--all", help="every study under the studies "
+                                     "root, other projects' and those recording none too"),
+    scratch: bool = typer.Option(True, "--scratch/--no-scratch", help="with the studies "
+                                 "under _scratch/ (shown with ~)"),
+    as_json: bool = typer.Option(False, "--json", help="the cards as JSON"),
+    config: str = typer.Option("", "--config", help=CONFIG_HELP),
+) -> None:
+    """Every study of this project, those waiting on you first: what each asks, how far it
+    ran, what it measured, its live jobs and what it waits on.
+
+    Read from each study's own records, jobs as last recorded: no scheduler is asked, no
+    model, and nothing is written. `myrmidon status --study PATH` opens one; `myrmidon study
+    create NAME` makes one."""
+    import json
+
+    from myrmidon.orchestration.lab import render_cards, study_cards
+
+    root, origin, active = _lab(all_studies, config)
+    cards = study_cards(root, origin=origin, scratch=scratch, active=active)
+    typer.echo(json.dumps([c.model_dump(mode="json") for c in cards], indent=2) if as_json
+               else render_cards(cards))
+
+
+@app.command("attention", rich_help_panel=PANEL_WORK)
+def attention(
+    all_studies: bool = typer.Option(False, "--all", help="across every study under the "
+                                     "studies root"),
+    scratch: bool = typer.Option(True, "--scratch/--no-scratch", help="with the studies "
+                                 "under _scratch/"),
+    as_json: bool = typer.Option(False, "--json", help="the items as JSON"),
+    config: str = typer.Option("", "--config", help=CONFIG_HELP),
+) -> None:
+    """What waits on you across this project's studies: a mandate to approve, a question to
+    answer, a finding to accept or resolve; each with its record and the command that
+    answers it, which is named here and never run.
+
+    Read from each study's own records: no scheduler is asked and nothing is written. An
+    empty queue is an answer: `myrmidon studies` shows what is running."""
+    import json
+
+    from myrmidon.orchestration.lab import attention_items, render_attention
+
+    root, origin, active = _lab(all_studies, config)
+    items = attention_items(root, origin=origin, scratch=scratch, active=active)
+    typer.echo(json.dumps([i.model_dump(mode="json") for i in items], indent=2) if as_json
+               else render_attention(items))
 
 
 @study_app.command("create")

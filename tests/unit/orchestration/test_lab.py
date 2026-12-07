@@ -9,7 +9,7 @@ import pytest
 from tests.conftest import planted_measurement, planted_run, planted_study
 
 from myrmidon.execution.backend import JobState
-from myrmidon.orchestration.lab import attention_items, study_card, study_cards
+from myrmidon.orchestration.lab import attention_items, study_board, study_card, study_cards
 
 RMSD = {"property": "rmsd", "target": "solute", "over": "production"}
 
@@ -19,21 +19,26 @@ def project(tmp_path):
     return tmp_path / "project"
 
 
+def _forbidden(*args, **kwargs):
+    pytest.fail("a read must not poll a job, ask a backend, digest or review here")
+
+
 @pytest.fixture
-def no_backend_or_digest(monkeypatch):
-    """A lab read that polls a job, asks a backend, or builds the full digest or a review
-    fails the test."""
+def no_backend(monkeypatch):
+    """A read that polls a job or asks a backend anything fails the test."""
     from myrmidon.execution.simulated import SimulatedBackend
 
-    def forbidden(*args, **kwargs):
-        pytest.fail("a lab read must not poll, digest or review")
-
-    for target in ("myrmidon.execution.jobs.refresh",
-                   "myrmidon.orchestration.report.execution_digest",
-                   "myrmidon.orchestration.report.review_snapshot"):
-        monkeypatch.setattr(target, forbidden)
+    monkeypatch.setattr("myrmidon.execution.jobs.refresh", _forbidden)
     for method in ("poll", "elapsed_s", "submit"):
-        monkeypatch.setattr(SimulatedBackend, method, forbidden)
+        monkeypatch.setattr(SimulatedBackend, method, _forbidden)
+
+
+@pytest.fixture
+def no_backend_or_digest(no_backend, monkeypatch):
+    """A lab read that also builds the full digest or a review fails the test."""
+    for target in ("myrmidon.orchestration.report.execution_digest",
+                   "myrmidon.orchestration.report.review_snapshot"):
+        monkeypatch.setattr(target, _forbidden)
 
 
 def test_study_card_is_cheap_and_ledger_only(tmp_path, project, no_backend_or_digest):
@@ -232,3 +237,135 @@ def test_answer_removes_question_while_sibling_job_continues(tmp_path, project,
     assert (before.state, [i.source for i in before.attention]) == ("needs_you", [question])
     assert (after.state, after.attention) == ("running", [])
     assert after.execution.jobs == before.execution.jobs and after.jobs_live == 1
+
+
+def _board(ws, root):
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.core.tool import ToolContext
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ctx = ToolContext(config=MyrmidonConfig(studies_root=root), workspace=ws,
+                      backend=SimulatedBackend())
+    return study_board(ctx, root), ctx
+
+
+def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_backend):
+    from dataclasses import replace
+
+    from myrmidon.core.validation import Finding
+    from myrmidon.orchestration.report import execution_digest
+
+    root = tmp_path / "studies"
+    ws = planted_study(root, "motion", origin=project, stages=["equilibrate", "production"],
+                       observables={"rmsd": RMSD})
+    planted_run(ws, "equilibrate", job=ENDED)
+    drift = Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)
+    planted_run(ws, "production", job=ENDED, findings=[drift])
+    measured = planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0,
+                                   end_ps=200.0)
+
+    board, ctx = _board(ws, root)
+    digest = execution_digest(replace(ctx, backend=None))
+
+    assert [(s.name, s.reached, s.target, s.checks) for s in board.stages] == [
+        ("equilibrate", "collected, unmeasured", "100 steps", []),
+        ("production", "collected, unmeasured", "100 steps", ["DRIFT_UNEXPLAINED"])]
+    row = board.deliverables[0]
+    recorded = digest["deliverables"]["rmsd"]
+    assert (row.measured, row.source, row.quantities, row.window, row.uncertainty) == (
+        True, measured, recorded["quantities"], recorded["window"], None)
+    assert [f["id"] for f in board.open_findings] == ["DRIFT_UNEXPLAINED"]
+    assert [i.kind for i in board.attention] == ["finding"]
+    assert board.review.status == "absent"
+    assert (board.spend.used, board.spend.in_flight, board.spend.ceiling) == (
+        digest["core_h_used"], digest["core_h_in_flight"], 10.0)
+    assert board.model_dump(include=set(type(board).__mro__[1].model_fields)) == \
+        study_card(ws.root, root).model_dump()
+
+
+def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_backend):
+    from myrmidon.orchestration.continuation import Inbox
+
+    root = tmp_path / "studies"
+    stages = [f"stage{n}" for n in range(1, 10)]
+    ws = planted_study(root, "shell", origin=project, stages=stages,
+                       observables={"coordination": {"property": "rmsd", "target": "solute",
+                                                     "over": "stage9"}})
+    for stage in stages:
+        planted_run(ws, stage, job=ENDED)
+    last = list(ws.ledger.events())[-1].event_id
+    question = _ask(ws).entry_id
+
+    parked, _ = _board(ws, root)
+    Inbox(ws.root).answer(question, "continue", by="researcher")
+    unknown, _ = _board(ws, root)
+    event = planted_measurement(ws, "coordination", mean=5.9, unit="", start_ps=1000.0,
+                                end_ps=5000.0)
+    measured, _ = _board(ws, root)
+
+    assert (parked.stages_done, parked.handoff["execution"].source) == (9, last)
+    assert (parked.evidence.owed, parked.handoff["evidence"].source) == (
+        ["coordination"], "protocol.yaml")
+    assert (parked.state, parked.handoff["decision"].source) == ("needs_you", question)
+    assert (unknown.state, unknown.attention, unknown.handoff["decision"].source) == (
+        "idle", [], "")
+    assert unknown.review.status == "absent"
+    row = measured.deliverables[0]
+    assert (row.quantities[0]["unit"], row.quantities[0]["statistics"], row.window) == (
+        "", {"mean": 5.9}, {"start_ps": 1000.0, "end_ps": 5000.0, "sampled_ps": 4000.0})
+    assert (measured.handoff["evidence"].source, measured.evidence.owed) == (event, [])
+    assert measured.handoff["execution"].source == event
+
+
+def _report(ws):
+    """A report written by the report's own call: its files and the event naming them."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    (ws.root / "report.md").write_text("# report\n")
+    (ws.root / "report.json").write_text(json.dumps({"design": None, "claims": []}))
+    ws.ledger.append(ProvenanceEvent(tool="study_report", kind="call", ok=True, outputs=[
+        ArtifactRef.from_path(ws.root / name, "report", ws.root)
+        for name in ("report.md", "report.json")]))
+
+
+def test_changed_pins_stale_review_and_unequal_windows(tmp_path, project, no_backend,
+                                                       monkeypatch):
+    from myrmidon.core.mandate import why_not_holding
+    from myrmidon.orchestration import report
+
+    root = tmp_path / "studies"
+    pinned = planted_study(root, "pinned", origin=project, stages=["production"])
+    _pin_changed(pinned)
+    card = study_card(pinned.root, root)
+    assert (card.state, card.attention, card.wait) == ("blocked", [], why_not_holding(pinned))
+
+    ws = planted_study(root, "motion", origin=project, stages=["production"],
+                       observables={"rmsd": RMSD})
+    planted_run(ws, "production", job=ENDED)
+    _measured(ws)
+    _report(ws)
+    reviewed, _ = _board(ws, root)
+    _measured(ws)
+    stale, _ = _board(ws, root)
+    assert (reviewed.review.status, reviewed.handoff["conclusion"].source) == (
+        "current", "report.md")
+    assert stale.review.status == "stale"
+    assert stale.review.evidence_digest != reviewed.review.evidence_digest
+    assert stale.handoff["conclusion"].source == "report.md" and stale.state == "reported"
+
+    arms = [{"start": "a", "arm": "wild", "stage": "wild_a", "run": "completed", "value": 1.0,
+             "unit": "Å", "window": {"sampled_ps": 100.0}, "reason": "", "event": "ev-1"},
+            {"start": "a", "arm": "mutant", "stage": "mutant_a", "run": "completed",
+             "value": 1.4, "unit": "Å", "window": {"sampled_ps": 40.0}, "reason": "",
+             "event": "ev-2"},
+            {"start": "b", "arm": "mutant", "stage": "mutant_b", "run": "not run",
+             "value": None, "unit": "", "window": None, "reason": "run_not_run", "event": ""}]
+    digest = report.execution_digest
+    monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: {
+        **digest(ctx, *a, **k), "claim_evidence": {"mutation": {
+            "arms": arms, "unequal_window_starts": ["a"]}}})
+    compared, _ = _board(ws, root)
+    assert [(c.name, [a["arm"] for a in c.arms], c.unequal_windows) for c in
+            compared.comparisons] == [("mutation", ["wild", "mutant", "mutant"], ["a"])]
+    assert len(compared.comparisons[0].missing) == 1

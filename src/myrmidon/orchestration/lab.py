@@ -382,3 +382,299 @@ def attention_items(studies_root: Path, *, origin: str | None, scratch: bool = T
     filters: each card's items, in the lab's order. An empty list is an answer."""
     return [item for card in study_cards(studies_root, origin=origin, scratch=scratch,
                                           active=active) for item in card.attention]
+
+
+# --- one study's board ----------------------------------------------------------------
+
+
+class Line(BaseModel):
+    """One line of the handoff, and the stage, event or file that records it."""
+
+    text: str
+    source: str = ""
+
+
+class StageRow(BaseModel):
+    """A protocol stage: how far its latest run got, what it was set to run, and the open
+    findings its latest collection left."""
+
+    name: str
+    kind: str
+    reached: str
+    target: str
+    checks: list[str] = Field(default_factory=list)
+    source: str | None = None
+
+
+class DeliverableRow(BaseModel):
+    """A deliverable as the report's record states it: whether it was measured and, where
+    it was, each quantity with its unit and statistics, the window it sampled, its
+    uncertainty (None: not estimated) and the measuring event."""
+
+    name: str
+    property: str
+    stage: str
+    measured: bool
+    quantities: list[dict] = Field(default_factory=list)
+    window: dict | None = None
+    uncertainty: float | None = None
+    frames: int | None = None
+    source: str = ""
+
+
+class ComparisonRow(BaseModel):
+    """A comparison as the report's record states it: each arm of each matched start, the
+    arms with no value and why, and the starts whose arms sampled unequal windows."""
+
+    name: str
+    arms: list[dict] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    unequal_windows: list[str] = Field(default_factory=list)
+
+
+class ReportReview(BaseModel):
+    """The report as ``review_snapshot`` reads it: its status (``absent``, ``changed``,
+    ``stale``, ``held`` or ``current``), its file and the digest of the evidence it is
+    read against; a review stands only for that digest."""
+
+    status: str = "absent"
+    path: str = ""
+    evidence_digest: str = ""
+    findings: list[str] = Field(default_factory=list)
+
+
+class Spend(BaseModel):
+    used: float | None = None
+    booked: float | None = None
+    in_flight: float | None = None
+    ceiling: float | None = None
+
+
+class StudyBoard(StudyCard):
+    """One study opened: its card, the handoff (execution, last milestone, evidence,
+    conclusion, decision), the stage ladder, the deliverables and comparisons, what stands
+    against trusting the answer, the spend and where to read further."""
+
+    mandate_digest: str = ""
+    handoff: dict[str, Line] = Field(default_factory=dict)
+    stages: list[StageRow] = Field(default_factory=list)
+    deliverables: list[DeliverableRow] = Field(default_factory=list)
+    comparisons: list[ComparisonRow] = Field(default_factory=list)
+    deviations: list[dict] = Field(default_factory=list)
+    open_findings: list[dict] = Field(default_factory=list)
+    decisions: list[dict] = Field(default_factory=list)
+    review: ReportReview = Field(default_factory=ReportReview)
+    spend: Spend = Field(default_factory=Spend)
+    links: dict[str, str] = Field(default_factory=dict)
+
+
+def study_board(ctx, studies_root: Path) -> StudyBoard:
+    """The board of the study ``ctx`` is in: its card, and the measured evidence, report
+    status and spend as the report's own readers state them (``execution_digest``,
+    ``review_snapshot``), read once with no backend to ask, so nothing is polled."""
+    from dataclasses import replace
+
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.report import execution_digest, review_snapshot
+
+    ws = ctx.workspace
+    look = replace(ctx, backend=None)
+    with _looking():
+        card = _card(ws.root, studies_root, None)
+        board = StudyBoard(**card.model_dump())
+        try:
+            view = LedgerView.read(ws)
+        except (OSError, ValueError, ValidationError):
+            return board
+        digest = execution_digest(look)
+        snapshot = review_snapshot(look, "post_analysis")
+        spec = read_protocol(ws)
+        mandate = read_mandate(ws)
+    board.mandate_digest = mandate.digest[:12] if mandate is not None else ""
+    board.deliverables = [_deliverable_row(name, rec)
+                          for name, rec in digest.get("deliverables", {}).items()]
+    board.comparisons = [_comparison_row(name, rec)
+                         for name, rec in digest.get("claim_evidence", {}).items()]
+    board.deviations = digest.get("deviations", [])
+    board.open_findings = digest.get("open_findings", [])
+    board.stages = _stage_rows(view, spec, _stored_jobs(ws) or [], board.open_findings)
+    board.decisions = [{k: d.get(k) for k in ("category", "subject", "choice", "by", "event")}
+                       for d in digest.get("decisions", [])]
+    report = snapshot["report"]
+    board.review = ReportReview(status=report["status"], path=report["path"],
+                                evidence_digest=snapshot["digest"],
+                                findings=report["findings"])
+    board.spend = Spend(used=digest.get("core_h_used"), booked=digest.get("core_h_booked"),
+                        in_flight=digest.get("core_h_in_flight"),
+                        ceiling=digest.get("core_h_ceiling"))
+    board.handoff = _handoff(board)
+    board.links = {"study": str(ws.root), "ledger": "myrmidon watch",
+                   "report": report["path"] or "myrmidon report",
+                   "mandate": "myrmidon plan show"}
+    return board
+
+
+def _stage_rows(view: LedgerView, spec, jobs: list, findings: list[dict]) -> list[StageRow]:
+    """Each protocol stage's latest run, its target length, and as its checks the codes its
+    collection surfaced and the open findings it raised (``open_findings``)."""
+    rows = []
+    latest = {r.stage: r for r in run_positions(view, jobs)}
+    for stage in spec.stages if spec is not None else []:
+        run = latest.get(stage.name)
+        target = ", ".join(t for t in (f"{stage.steps} steps" if stage.steps else "",
+                                       f"{stage.duration_ps:g} ps" if stage.duration_ps else "")
+                           if t)
+        rows.append(StageRow(name=stage.name, kind=stage.kind,
+                             reached=run.state if run is not None else "not run",
+                             target=target, checks=list(dict.fromkeys(
+                                 [*(run.findings if run else ()),
+                                  *(f["id"] for f in findings
+                                    if f.get("source_stage") == stage.name)])),
+                             source=run.source_event if run is not None else None))
+    return rows
+
+
+def _deliverable_row(name: str, rec: dict) -> DeliverableRow:
+    errors = [q["statistics"].get("standard_error") for q in rec.get("quantities", [])
+              if "standard_error" in q.get("statistics", {})]
+    return DeliverableRow(name=name, property=rec.get("property", ""),
+                          stage=rec.get("stage", ""), measured=rec.get("measured", False),
+                          quantities=rec.get("quantities", []), window=rec.get("window"),
+                          uncertainty=errors[0] if errors else None,
+                          frames=rec.get("frames"), source=rec.get("event", ""))
+
+
+def _comparison_row(name: str, rec: dict) -> ComparisonRow:
+    keep = ("start", "arm", "stage", "run", "value", "unit", "uncertainty", "window",
+            "reason", "event")
+    arms = [{k: a.get(k) for k in keep} for a in rec.get("arms", [])]
+    return ComparisonRow(
+        name=name, arms=arms,
+        missing=[f"{a['start']}/{a['arm']} ({a['stage']}): {a['reason'] or 'no value'}"
+                 for a in arms if a["value"] is None],
+        unequal_windows=list(rec.get("unequal_window_starts", [])))
+
+
+def _handoff(board: StudyBoard) -> dict[str, Line]:
+    """The four questions in one line each, every line naming its record: what ran, what
+    was measured, what is concluded, and who acts next. A stop with no record of its reason
+    is said to be unknown."""
+    ex = board.execution
+    ran = (f"{board.stages_done}/{board.stages_total} stages collected"
+           if board.stages_total is not None else "no protocol recorded")
+    live = "; ".join(f"{j.stage or j.job_id} {j.state.lower()} ({j.job_id}, last check "
+                     f"{j.observed_at or 'unknown'})" for j in ex.jobs)
+    last = ex.last
+    execution = Line(text=ran + (f"; {live}" if live else "") + (
+        f". Last recorded: {last.what}{' of ' + last.stage if last.stage else ''} at {last.at}"
+        if last else ". Nothing recorded yet"), source=last.event if last else "")
+    owed, measured = board.evidence.owed, [d for d in board.deliverables if d.measured]
+    said = [f"{d.name}: {_measured_text(d)}" for d in measured] + (
+        ["owed: " + ", ".join(owed)] if owed else [])
+    evidence = Line(text="; ".join(said) or "the protocol states no deliverable",
+                    source=measured[-1].source if measured and not owed else "protocol.yaml")
+    if board.review.status == "current":
+        conclusion = Line(text=f"report current for the evidence as it stands "
+                          f"({board.review.evidence_digest[:12]})", source=board.review.path)
+    else:
+        conclusion = Line(text=f"open: the report is {board.review.status}; nothing is "
+                          "concluded from the runs alone", source=board.review.path)
+    if board.attention:
+        first = board.attention[0]
+        decision = Line(text=f"{first.owner}: {first.kind} — {first.subject} "
+                        f"(`{first.hint}`)", source=first.source)
+    elif board.state == "blocked":
+        decision = Line(text=f"repair: {board.wait}")
+    elif board.state == "running":
+        decision = Line(text="none: jobs are in flight", source=ex.jobs[0].job_id
+                        if ex.jobs else "")
+    else:
+        decision = Line(text="unknown: no record names a stop reason or who acts next")
+    return {"execution": execution, "evidence": evidence, "conclusion": conclusion,
+            "decision": decision}
+
+
+# --- terminal text --------------------------------------------------------------------
+
+
+def _count(value) -> str:
+    return "?" if value is None else f"{value:g}" if isinstance(value, float) else str(value)
+
+
+def _measured_text(d: DeliverableRow) -> str:
+    """A measured deliverable as recorded: each quantity's statistics and unit (or that it
+    is dimensionless), the window sampled and the uncertainty, unknown where not estimated."""
+    values = "; ".join(
+        f"{q.get('name')} " + ", ".join(f"{k} {v:g}" for k, v in q.get("statistics", {}).items())
+        + (f" {q['unit']}" if q.get("unit") else " (dimensionless)") for q in d.quantities)
+    window = (f"{d.window['start_ps']:g}–{d.window['end_ps']:g} ps sampled" if d.window
+              else "window not recorded")
+    error = "unknown" if d.uncertainty is None else f"{d.uncertainty:g}"
+    return f"{values} · {window} · uncertainty {error}"
+
+
+def render_cards(cards: list[StudyCard]) -> str:
+    """The lab list: one row per study, attention first."""
+    if not cards:
+        return "no studies under the studies root (`myrmidon study create NAME` makes one)"
+    lines = []
+    for c in cards:
+        flags = "".join(f for f, on in (("*", c.active), ("~", c.scratch)) if on)
+        stages = f"{_count(c.stages_done)}/{_count(c.stages_total)} stages"
+        evidence = (f"{_count(c.deliverables_measured)} measured, "
+                    f"{_count(c.deliverables_owed)} owed")
+        lines.append(f"{c.state:<9} {flags:<2} {c.path}  — {c.question}")
+        lines.append(f"            {stages} · {evidence} · {_count(c.jobs_live)} live job(s)"
+                     + (f" · {c.wait}" if c.wait else ""))
+    return "\n".join(lines + ["", "* active  ~ scratch · jobs as last recorded; "
+                              "`myrmidon status --study PATH` opens one"])
+
+
+def render_attention(items: list[AttentionItem]) -> str:
+    """The attention queue: each item, its record and the command that answers it."""
+    if not items:
+        return "nothing waits on you"
+    return "\n".join(f"{i.kind:<8} {i.study}: {i.subject}\n         {i.source} · {i.owner}"
+                     f" · {i.hint}" for i in items)
+
+
+def render_board(board: StudyBoard) -> str:
+    """The study board as a researcher reads it, every line from a record."""
+    lines = [board.question or board.name, f"{board.path} · {board.state}"
+             + (f" · mandate {board.mandate_digest}" if board.mandate_digest else "")]
+    for key in ("execution", "evidence", "conclusion", "decision"):
+        line = board.handoff.get(key)
+        if line is not None:
+            lines.append(f"{key.capitalize():<13} {line.text}"
+                         + (f"  [{line.source}]" if line.source else ""))
+    if board.attention:
+        lines += ["", "WAITING ON YOU"] + [f"  {i.kind} {i.source}: {i.hint}"
+                                            for i in board.attention]
+    if board.stages:
+        lines += ["", "STAGES"] + [f"  {s.name:<16} {s.reached}"
+                                   + (f" · {s.target}" if s.target else "")
+                                   + (f" · {', '.join(s.checks)}" if s.checks else "")
+                                   for s in board.stages]
+    if board.deliverables:
+        lines += ["", "EVIDENCE"]
+        for d in board.deliverables:
+            if not d.measured:
+                lines.append(f"  {d.name:<16} owed ({d.property} over {d.stage})")
+                continue
+            lines.append(f"  {d.name:<16} {_measured_text(d)}  [{d.source}]")
+    for c in board.comparisons:
+        lines.append(f"  comparison {c.name}: {len(c.arms)} arm(s)"
+                     + (f"; missing {', '.join(c.missing)}" if c.missing else "")
+                     + (f"; unequal windows at {', '.join(c.unequal_windows)}"
+                        if c.unequal_windows else ""))
+    lines += ["", "HONESTY", f"  report {board.review.status}"
+              + (f" ({board.review.path})" if board.review.path else ""),
+              f"  {len(board.deviations)} deviation(s), {len(board.open_findings)} open "
+              f"finding(s), {len(board.decisions)} decision(s)",
+              "", f"SPEND  {_count(board.spend.used)} used · {_count(board.spend.in_flight)} "
+              f"in flight · {_count(board.spend.ceiling)} ceiling core-h",
+              "", "jobs as last recorded (`myrmidon status --refresh` asks the backend); "
+              "Ctrl-C never stops a cluster job; deeper: `myrmidon watch`, `myrmidon report`, "
+              "`myrmidon plan show`"]
+    return "\n".join(lines)

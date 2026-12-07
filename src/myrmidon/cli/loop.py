@@ -295,33 +295,27 @@ def answer_cmd(
 def status_cmd(
     study: str = typer.Option("", "--study", help="the study (default: the active one)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
+    as_json: bool = typer.Option(False, "--json", help="the study board as JSON"),
+    refresh: bool = typer.Option(False, "--refresh", help="ask the backend about this "
+                                 "study's jobs not yet collected before reading"),
 ) -> None:
-    """Where the study stands, from its own files and no model: the mandate and what it has
-    booked, the continuation, the jobs, what waits on a person, the study's decisions."""
-    from myrmidon.core.evidence import study_decisions
-    from myrmidon.core.tool import REGISTRY
-    from myrmidon.execution.collect import pending_lines
-    from myrmidon.orchestration.continuation import Inbox, progress
+    """The study board: what ran, what was measured, what remains open and who acts next,
+    then the stages, the evidence, the report's standing and the spend.
+
+    Read from the study's own records with no model; jobs as last recorded unless
+    --refresh asks the backend, for this study's jobs only. Ctrl-C never stops a cluster
+    job. Deeper: `myrmidon watch`, `myrmidon report`, `myrmidon plan show`."""
+    import json
+
+    from myrmidon.cli._app import studies_root_path
+    from myrmidon.orchestration.lab import render_board, study_board
 
     ctx = loop_context(study, config, mock=False)
-    ws = ctx.workspace
-    typer.echo(f"study {ws.meta.get('name', ws.root.name)} · {ws.root}")
-    typer.echo("  " + REGISTRY.call("mandate_show", ctx, {}).summary)
-    line = progress(ws)
-    if line:
-        typer.echo("  " + line)
-    jobs = pending_lines(ctx)
-    if jobs:
-        typer.echo("jobs:")
-        for line in jobs:
-            typer.echo(f"  {line}")
-    questions = Inbox(ws.root).open_questions()
-    if questions:
-        typer.echo("waiting on you:")
-        for q in questions:
-            typer.echo(f"  {q.entry_id}  {q.subject}: {q.question[:120]}")
-    decisions = study_decisions(ws.ledger.events())
-    if decisions:
-        typer.echo("decisions:")
-        for _, d in decisions:
-            typer.echo(f"  [{d.category}, {d.by}] {d.subject}: {d.choice[:140]}")
+    if refresh:
+        from myrmidon.execution.collect import pending_lines
+
+        for line in pending_lines(ctx):
+            typer.echo(f"refreshed: {line}", err=as_json)
+    board = study_board(ctx, studies_root_path(ctx.config))
+    typer.echo(json.dumps(board.model_dump(mode="json"), indent=2) if as_json
+               else render_board(board))

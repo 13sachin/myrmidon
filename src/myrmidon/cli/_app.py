@@ -65,8 +65,8 @@ app = typer.Typer(
     help="Myrmidon: an agent harness for molecular simulation. `myrmidon` in your project "
          "starts your agent (Pi, Claude Code, ...) wired to the harness; `myrmidon "
          "'QUESTION'` starts it with the question typed. Then `approve` the mandate it writes, "
-         "and read back with `status`. Everything else is the workshop: `myrmidon workshop` "
-         "lists it.",
+         "and read back with `status`; `studies` lists every study and `attention` what "
+         "waits on you. Everything else is the workshop: `myrmidon workshop` lists it.",
     no_args_is_help=False,
     invoke_without_command=True,
 )
