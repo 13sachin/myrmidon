@@ -188,8 +188,14 @@ def local_map_correlation(density: DensityMap,
     pad = np.ceil((4 * SIGMA_PER_RESOLUTION * resolution_a + 2.0) / density.spacing_a).astype(int)
     box, crop = (low - pad, high + pad), tuple(slice(p, -p) for p in pad)
 
+    lowest, highest = density.positions(box[0]), density.positions(box[1])
+
     def calculated(elements, xyz):
-        return calculated_density(density, elements, xyz, resolution_a=resolution_a,
+        # an atom outside the padded box would wrap into it: it reaches no masked voxel
+        xyz = np.atleast_2d(np.asarray(xyz, dtype=np.float64))
+        inside = ((xyz >= lowest) & (xyz <= highest)).all(axis=1)
+        return calculated_density(density, [e for e, kept in zip(elements, inside, strict=True)
+                                            if kept], xyz[inside], resolution_a=resolution_a,
                                   box=box)[crop][mask]
 
     background = calculated(*receptor) if receptor else 0.0
@@ -207,18 +213,21 @@ def local_map_correlation(density: DensityMap,
 
 def automorphisms(mol) -> tuple[tuple[int, ...], ...]:
     """Every mapping of an RDKit molecule's heavy atoms onto themselves that keeps each
-    atom's element, each bond's order and each stereocentre's configuration; a terminal
-    group whose conjugated atoms share a centre (a carboxylate's oxygens) counts as one
-    group whatever its drawn bond orders, as RDKit's ``CalcRMS`` symmetrizes it."""
+    atom's element, each bond's order and each stereocentre's configuration. Terminal O or N
+    atoms of one element on one centre, one of them double-bonded to it (a carboxylate's,
+    a nitro group's, a sulfonate's or a phosphate's oxygens), count as one group whatever
+    their drawn bond orders and charges, as RDKit's ``CalcRMS`` symmetrizes them."""
     from rdkit import Chem
 
     query = Chem.RWMol(Chem.RemoveHs(mol, sanitize=False))
     for centre in query.GetAtoms():
         terminal = [b for b in centre.GetBonds() if b.GetOtherAtom(centre).GetDegree() == 1
-                    and b.GetIsConjugated() and b.GetOtherAtom(centre).GetAtomicNum() in (7, 8, 16)]
+                    and b.GetOtherAtom(centre).GetAtomicNum() in (7, 8)]
         for element in {b.GetOtherAtom(centre).GetAtomicNum() for b in terminal}:
             group = [b for b in terminal if b.GetOtherAtom(centre).GetAtomicNum() == element]
-            for bond in group if len(group) > 1 else ():
+            if len(group) < 2 or all(b.GetBondType() != Chem.BondType.DOUBLE for b in group):
+                continue
+            for bond in group:
                 bond.SetBondType(Chem.BondType.ONEANDAHALF)
                 bond.GetOtherAtom(centre).SetFormalCharge(0)
     return query.GetSubstructMatches(query, uniquify=False, useChirality=True,

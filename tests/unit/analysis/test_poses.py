@@ -103,13 +103,19 @@ def test_a_receptor_dominated_mask_reports_the_ligands_share_and_still_reads_the
     receptor = np.concatenate([placed + d for d in ([0, 0, 1.8], [0, 0, -1.8], [0, 1.8, 0])])
     density = poses.read_map(write_map(tmp_path / "m.mrc", np.concatenate([placed, receptor]),
                                        noise=0.01))
-    pocket = (ELEMENTS * 3, receptor)
+    # the receptor beyond the mask, a periodic box's length away, adds nothing to it
+    far = placed + [60.0, 0, 0]
+    pocket = (ELEMENTS * 4, np.concatenate([receptor, far]))
     alone, = poses.local_map_correlation(density, {"A": (ELEMENTS, placed)}, resolution_a=3.0,
                                          mask_radius_a=2.5).values()
     held = poses.local_map_correlation(
         density, {"A": (ELEMENTS, placed), "B": (ELEMENTS, placed + [1.5, 0, 0])},
         resolution_a=3.0, mask_radius_a=2.5, receptor=pocket)
-    assert alone.ligand_share == pytest.approx(1.0)
+    unbounded, = poses.local_map_correlation(density, {"A": (ELEMENTS, placed)},
+                                             resolution_a=3.0, mask_radius_a=2.5,
+                                             receptor=(ELEMENTS, far)).values()
+    assert alone.ligand_share == unbounded.ligand_share == pytest.approx(1.0)
+    assert alone.correlation == pytest.approx(unbounded.correlation)
     assert held["A"].ligand_share < 0.5
     assert held["A"].correlation > held["B"].correlation
 
@@ -118,6 +124,7 @@ def test_a_receptor_dominated_mask_reports_the_ligands_share_and_still_reads_the
     ("CC(=O)[O-]", (0, 1, 3, 2), 0.0, 0.0),
     ("C[C@@H](O)[C@@H](C)O", (4, 3, 5, 1, 0, 2), 0.0, 0.0),
     ("C[C@@H](O)[C@H](C)O", (4, 3, 5, 1, 0, 2), 0.0, None),
+    ("CS(=O)(=O)[O-]", (0, 1, 3, 4, 2), 0.0, 0.0),
     ("CC(=O)[O-]", (0, 1, 2, 3), 1.2, 1.2)])
 def test_released_ligand_rmsd_fits_the_pocket_only_and_counts_only_chemical_symmetry(
         smiles, exchanged, displaced, rmsd):
@@ -138,4 +145,5 @@ def test_released_ligand_rmsd_fits_the_pocket_only_and_counts_only_chemical_symm
     found, mapping = poses.ligand_rmsd(mol, pocket, ligand, pocket @ turn.T + [3.0, -1.0, 2.0],
                                        released)
     assert found > 0.3 if rmsd is None else found == pytest.approx(rmsd, abs=1e-6)
-    assert mapping == (exchanged if rmsd is not None else tuple(range(len(ligand))))
+    assert mapping == (tuple(int(i) for i in np.argsort(exchanged)) if rmsd is not None
+                       else tuple(range(len(ligand))))
