@@ -66,7 +66,11 @@ class WorkspaceOpenParams(StudyOpenRequest):
     tags={"workspace"},
 )
 def study_open(ctx: ToolContext, params: WorkspaceOpenParams) -> Observation:
-    return open_study(ctx, params)
+    obs = open_study(ctx, params)
+    if obs.error is not None and obs.error.code == "STUDY_NOT_OPENED":
+        obs.error.hint = "study_list names every study of this project by its path"
+        obs.next_call = [{"study_list": {}}]
+    return obs
 
 
 # --- the lab: every study, what waits on a person, one study's board --------------------
@@ -203,4 +207,7 @@ class EmptyParams(DoctorRequest):
     tags={"diagnostics"},
 )
 def doctor(ctx: ToolContext, params: EmptyParams) -> Observation:
-    return check_doctor(ctx, params)
+    obs = check_doctor(ctx, params)
+    if obs.ok and obs.workspace_strays:
+        obs.summary += "; study_list names the studies themselves"
+    return obs
