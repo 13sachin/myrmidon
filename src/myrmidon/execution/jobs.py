@@ -5,6 +5,8 @@ inputs its submission hashed (``job_status``), or cancelled (``job_cancel``)."""
 
 from __future__ import annotations
 
+import hashlib
+import json
 import subprocess
 import time
 import uuid
@@ -21,7 +23,7 @@ from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
 from myrmidon.core.lineage import COLLECTS, stage_files, written_with
 from myrmidon.core.observation import Observation, ToolError, failed
-from myrmidon.core.provenance import CALL_INPUTS
+from myrmidon.core.provenance import CALL_INPUTS, CALL_MANDATE
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, ToolContext, precheck, recorded
@@ -32,8 +34,8 @@ from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFi
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.accounting import spec_core_h
-from myrmidon.execution.backend import JobSpec, JobState, Resources
-from myrmidon.execution.gate import submission_gate
+from myrmidon.execution.backend import JobSpec, JobState, Resources, SubmissionRejected
+from myrmidon.execution.gate import booking_limit, request_identity, submission_gate
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
 from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
 from myrmidon.knowledge.methods import running_adapter
@@ -138,14 +140,46 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     hashes = _receipt(ctx, spec)
     if hashes:
         meta = {**(meta or {}), "input_hashes": hashes, **({"after": after} if after else {})}
-    if after:
-        deps = [ctx.backend.dep_for(rec.spec, rec.handle) for rec in map(store.get, after)]
-        handle = ctx.backend.submit_with_deps(spec, deps, mode="ok")
-    else:
-        handle = ctx.backend.submit(spec)
-    job_id = store.add(ctx.backend.name, handle, spec, label=label,
-                       meta={**(meta or {}), "kind": kind, "core_h_estimate": est})
+    deps = []
+    for rec in map(store.get, after or []):
+        if not rec.handle:
+            raise MyrmidonError(f"dependency {rec.job_id} is awaiting submission reconciliation")
+        deps.append(ctx.backend.dep_for(rec.spec, rec.handle))
+    ceiling, digests = booking_limit(ctx)
+    request_key = request_identity()
+    identity = request_key or [CALL_MANDATE.get(), ctx.backend.name, kind, label, after,
+                               spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}),
+                               hashes, meta]
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    job_id, owner = store.reserve(ctx.backend.name, spec, label, {
+        **(meta or {}), "kind": kind, "core_h_estimate": est, "request_key": request_key,
+    }, key, ceiling, digests)
+    record = store.get(job_id)
+    if owner:
+        try:
+            if deps:
+                handle = ctx.backend.submit_with_deps(record.spec, deps, mode="ok")
+            else:
+                handle = ctx.backend.submit(record.spec)
+        except SubmissionRejected as exc:
+            store.reject(job_id, str(exc))
+            raise
+        except Exception as exc:
+            raise MyrmidonError(f"acceptance of {job_id} is uncertain: {exc}; "
+                                "check job_status before retrying") from exc
+        store.attach(job_id, handle)
+    elif not record.handle:
+        _adopt(store, record, ctx.backend)
     return SubmittedJob(job_id, est)
+
+
+def _adopt(store, record, backend):
+    lookup = getattr(backend, "reconcile", None)
+    if backend.name == record.backend and lookup:
+        handle = lookup(record.job_id, record.submitted_at)
+        if handle:
+            store.attach(record.job_id, handle)
+    return store.get(record.job_id)
 
 
 def _receipt(ctx: ToolContext, spec: JobSpec) -> dict[str, str]:
@@ -197,6 +231,11 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
     attempted = datetime.now(UTC).isoformat()
     try:
         backend = booked_on(ctx.backend, record)
+        if not record.handle:
+            record = _adopt(store, record, backend)
+            if not record.handle:
+                raise MyrmidonError(f"ask the researcher to reconcile attempt {job_id} "
+                                    "with the scheduler before another submission")
         status = backend.poll(record.handle, record.spec, **(
             {'timeout': timeout} if timeout is not None else {}))
     except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
@@ -645,6 +684,10 @@ def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
         return failed("JOB_ALREADY_ENDED", f"{job_id} already {record.state.value}",
                       "job_status: what the job left", job_id=job_id,
                       state=record.state.value)
+    if not record.handle:
+        record = _adopt(store, record, ctx.backend)
+        if not record.handle:
+            raise MyrmidonError(f"cannot cancel {job_id} until its scheduler handle is known")
     booked_on(ctx.backend, record).cancel(record.handle, record.spec)
     store.update(job_id, JobState.CANCELLED)
     return Observation(

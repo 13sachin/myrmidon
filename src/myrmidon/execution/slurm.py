@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 import uuid
+from datetime import datetime
 from pathlib import Path
 
 from myrmidon.config import SlurmDefaults
@@ -24,6 +25,7 @@ from myrmidon.execution.backend import (
     JobSpec,
     JobState,
     JobStatus,
+    SubmissionRejected,
     confined,
     scan_lines,
 )
@@ -217,27 +219,30 @@ class SlurmBackend(ExecutionBackend):
         run_dir = Path(spec.cwd) / f".slurm-{uuid.uuid4().hex[:8]}"
         run_dir.mkdir(parents=True, exist_ok=True)
         script = run_dir / "job.sbatch"
-        script.write_text(self.render_script(spec, job_name=f"myrmidon-{run_dir.name}"))
+        name = spec.attempt_id or f"myrmidon-{run_dir.name}"
+        script.write_text(self.render_script(spec, job_name=name))
         argv = [self.sbatch, str(script)]
         if dependency:
             argv.insert(1, f"--dependency={dependency}")
         attempt = 0
         while True:
-            proc = subprocess.run(  # noqa: S603
-                argv,
-                cwd=spec.cwd,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            try:
+                proc = subprocess.run(  # noqa: S603
+                    argv, cwd=spec.cwd, capture_output=True, text=True, timeout=60)
+            except FileNotFoundError as exc:
+                raise SubmissionRejected(str(exc)) from exc
             if proc.returncode == 0:
                 break
             refusal = proc.stderr.strip() or proc.stdout.strip()
             wait_s = self.retry_wait_for(refusal, attempt)
             if wait_s is None:
-                raise MyrmidonError(
-                    f"sbatch failed (exit {proc.returncode}): {refusal[:500]}"
-                )
+                reason = f"sbatch failed (exit {proc.returncode}): {refusal[:500]}"
+                confirmed = self.retry_wait_for(refusal, 0) is not None or re.search(
+                    r"invalid (account|partition|time|constraint)|requested node configuration "
+                    r"is not available|job violates accounting", refusal, re.I)
+                if confirmed:
+                    raise SubmissionRejected(reason)
+                raise MyrmidonError(reason)
             with (run_dir / "submit.log").open("a") as fh:
                 fh.write(
                     f"attempt {attempt + 1} refused: {refusal[:300]}\n"
@@ -249,6 +254,19 @@ class SlurmBackend(ExecutionBackend):
         if job_id is None:
             raise MyrmidonError(f"could not parse sbatch output: {proc.stdout[:200]!r}")
         return job_id
+
+    def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
+        start = datetime.fromisoformat(reserved_at).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [self.sacct, "-S", start, "-X", "-n", "-P", "--name", attempt_id,
+                 "-o", "JobIDRaw,JobName%64"], capture_output=True, text=True, timeout=60)
+        except (OSError, subprocess.SubprocessError):
+            return None
+        matches = {fields[0] for line in proc.stdout.splitlines()
+                   if len(fields := line.strip().split("|")) >= 2
+                   and fields[0].isdigit() and fields[1] == attempt_id}
+        return matches.pop() if proc.returncode == 0 and len(matches) == 1 else None
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         deadline = time.monotonic() + timeout

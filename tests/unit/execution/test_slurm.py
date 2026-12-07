@@ -1,7 +1,9 @@
 """What SlurmBackend reads of the scheduler's answers, on output recorded from a real Slurm
 (tests/fixtures/slurm/README.md)."""
 
+from datetime import UTC, datetime
 from pathlib import Path
+from subprocess import CompletedProcess
 
 import pytest
 
@@ -69,6 +71,44 @@ def test_failed_scheduler_commands_are_not_an_unknown_job_observation(tmp_path, 
 
 def test_the_job_id_is_read_from_what_sbatch_says():
     assert submitted_job_id((SLURM / "sbatch_submitted.txt").read_text()) == "15832962"
+
+
+def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch):
+    from myrmidon.execution import slurm
+
+    attempt_id = "job-0123456789abcdef0123456789abcdef"
+    submitted_before_midnight = datetime(2026, 12, 6, 23, 58, 12)
+    reserved_at = submitted_before_midnight.astimezone(UTC).isoformat()
+    accounting_rows = []
+    commands = []
+
+    def command(argv, **kwargs):
+        commands.append(argv[0])
+        if argv[0] == "sbatch":
+            script = Path(argv[-1]).read_text()
+            job_name = next(line.partition("=")[2] for line in script.splitlines()
+                            if line.startswith("#SBATCH --job-name="))
+            assert job_name == attempt_id
+            accounting_rows.append(f"42|{job_name}")
+            return CompletedProcess(argv, 0, stdout="Submitted batch job 42\n", stderr="")
+
+        assert argv[0] == "sacct"
+        # A query after midnight without -S would default to the new day and miss job 42.
+        assert argv[argv.index("-S") + 1] == submitted_before_midnight.isoformat()
+        rows = [f"43|{attempt_id}-other", *accounting_rows]
+        return CompletedProcess(argv, 0, stdout="\n".join(rows), stderr="")
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id=attempt_id)
+    assert SlurmBackend().submit(spec) == "42"
+
+    restarted_backend = SlurmBackend()
+    assert restarted_backend.reconcile(attempt_id, reserved_at) == "42"
+    accounting_rows.append(f"44|{attempt_id}")
+    assert restarted_backend.reconcile(attempt_id, reserved_at) is None
+    accounting_rows.clear()
+    assert restarted_backend.reconcile(attempt_id, reserved_at) is None
+    assert commands == ["sbatch", "sacct", "sacct", "sacct"]
 
 
 @pytest.mark.parametrize("answer,state", [("squeue_pending.txt", JobState.QUEUED),

@@ -21,6 +21,11 @@ from pydantic import BaseModel, Field
 
 from myrmidon.config import SessionEnvelope
 from myrmidon.core.observation import JobState
+from myrmidon.errors import MyrmidonError
+
+
+class SubmissionRejected(MyrmidonError):
+    """The backend confirmed that it did not accept the job."""
 
 
 class Resources(BaseModel):
@@ -43,6 +48,7 @@ class CoupledCmd(BaseModel):
 
 
 class JobSpec(BaseModel):
+    attempt_id: str | None = None
     argv: list[str]
     cwd: Path
     env: dict[str, str] = Field(default_factory=dict)
@@ -125,6 +131,10 @@ class ExecutionBackend(ABC):
     @abstractmethod
     def submit(self, spec: JobSpec) -> str:
         """Start the job and return a backend handle immediately."""
+
+    def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
+        """The unique accepted handle for this reservation, if the backend knows it."""
+        return None
 
     @abstractmethod
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:

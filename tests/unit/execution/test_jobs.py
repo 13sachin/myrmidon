@@ -533,6 +533,195 @@ def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
                                                                    written.digest)
 
 
+def _submit_recorded(ctx, spec, digest, event_id):
+    from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
+    from myrmidon.execution.jobs import submit_job
+
+    mandate_token = CALL_MANDATE.set(digest)
+    event_token = CALL_EVENT.set(event_id)
+    try:
+        return submit_job(ctx, spec, kind="script", label="analysis")
+    finally:
+        CALL_EVENT.reset(event_token)
+        CALL_MANDATE.reset(mandate_token)
+
+
+@pytest.mark.parametrize("duplicate", [False, True], ids=["distinct", "duplicate"])
+def test_concurrent_admission_respects_the_remaining_ceiling(ws_ctx, duplicate):
+    from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
+    from dataclasses import replace
+    from itertools import count
+    from threading import Barrier, Event
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.workspace import Workspace
+
+    mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=3.0)
+    sign(ws_ctx)
+    ws = ws_ctx.workspace
+    spec = JobSpec(argv=["engine", "first"], cwd=ws.root)
+    other = spec if duplicate else JobSpec(argv=["engine", "second"], cwd=ws.root)
+    store = open_jobstore(ws)
+    meta = {"mandate": mandate.digest, "core_h_estimate": 1.0}
+    ended = store.add("fake", "40", spec, meta={**meta, "core_h_billed": 1.0})
+    store.update(ended, JobState.COMPLETED, 0)
+    store.add("fake", "41", spec, meta=meta)
+
+    start = Barrier(2, timeout=5)
+    entered_dispatch = Event()
+    finish_dispatch = Event()
+    submissions = []
+    handles = count(42)
+
+    def submit(job):
+        handle = next(handles)
+        submissions.append(getattr(job, "attempt_id", ""))
+        if handle == 42:
+            entered_dispatch.set()
+            assert finish_dispatch.wait(10), "the second caller could not access the store"
+        return str(handle)
+
+    backend = NS(name="fake", submit=submit, reconcile=lambda attempt_id, reserved_at: None)
+
+    def book(job, event_id):
+        ctx = replace(ws_ctx, workspace=Workspace.open(ws.root), backend=backend)
+        start.wait()
+        try:
+            return _submit_recorded(ctx, job, mandate.digest, event_id)
+        except Refused as exc:
+            return [finding.id for finding in exc.findings]
+
+    def balance():
+        return spent_under_mandates(ws, {mandate.digest}, backend, ws_ctx.config.compute)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        calls = [pool.submit(book, spec, "first-call"), pool.submit(book, other, "second-call")]
+        try:
+            done, _ = wait(calls, timeout=5, return_when=FIRST_COMPLETED)
+            assert len(done) == 1
+            second = done.pop().result()
+            assert entered_dispatch.wait(5)
+            assert len(submissions) == 1
+            assert submissions[0]
+            assert balance() == Spend(used=1.0, in_flight=2.0)
+        finally:
+            finish_dispatch.set()
+        results = [call.result() for call in calls]
+
+    if duplicate:
+        assert results == [second, second]
+    else:
+        assert second == ["MANDATE_CEILING"]
+    admitted, = [rec for rec in store.list() if rec.handle == "42"]
+    assert admitted.job_id in [result.job_id for result in results if not isinstance(result, list)]
+    assert len(submissions) == 1
+    assert balance() == Spend(used=1.0, in_flight=2.0)
+
+
+def test_interrupted_submission_reconciles_its_reservation(ws_ctx):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.core.workspace import Workspace
+
+    class Interrupted(BaseException):
+        pass
+
+    mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=1.0)
+    sign(ws_ctx)
+    ws = ws_ctx.workspace
+    spec = JobSpec(argv=["engine"], cwd=ws.root)
+    accepted = []
+    started = datetime.now(UTC)
+
+    def submit(job):
+        accepted.append((getattr(job, "attempt_id", ""), "42"))
+        raise Interrupted
+
+    ctx = replace(ws_ctx, backend=NS(name="fake", submit=submit))
+    with pytest.raises(Interrupted):
+        _submit_recorded(ctx, spec, mandate.digest, "interrupted-call")
+    (attempt_id, handle), = accepted
+
+    visible = {}
+    lookups = []
+
+    def reconcile(identity, reserved_at):
+        lookups.append((identity, reserved_at))
+        return visible.get(identity)
+
+    def duplicate(job):
+        pytest.fail(f"replay dispatched attempt {job.attempt_id} a second time")
+
+    backend = NS(name="fake", submit=duplicate, reconcile=reconcile,
+                 elapsed_s=lambda handle, spec: 900)
+    reopened = Workspace.open(ws.root)
+    ctx = replace(ws_ctx, workspace=reopened, backend=backend)
+
+    def balance():
+        return spent_under_mandates(reopened, {mandate.digest}, backend, ctx.config.compute)
+
+    assert balance() == Spend(in_flight=1.0)
+    assert attempt_id
+    pending = _submit_recorded(ctx, spec, mandate.digest, "unresolved-call")
+    assert balance() == Spend(in_flight=1.0)
+
+    visible[attempt_id] = handle
+    recovered = _submit_recorded(ctx, spec, mandate.digest, "recovery-call")
+    assert recovered == pending
+    assert len(lookups) == 2
+    assert lookups[0] == lookups[1]
+    assert lookups[0][0] == attempt_id
+    reserved_at = datetime.fromisoformat(lookups[0][1])
+    assert started.replace(microsecond=0) <= reserved_at <= datetime.now(UTC)
+    store = open_jobstore(reopened)
+    record, = store.list()
+    assert (record.job_id, record.handle) == (recovered.job_id, handle)
+    assert len(accepted) == 1
+    assert balance() == Spend(in_flight=1.0)
+
+    store.update(recovered.job_id, JobState.COMPLETED, 0)
+    assert balance() == Spend(used=0.25)
+    assert store.get(recovered.job_id).meta["core_h_billed"] == 0.25
+
+
+def test_confirmed_rejection_releases_the_reservation_for_retry(ws_ctx):
+    from dataclasses import replace
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.execution.backend import SubmissionRejected
+
+    mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=1.0)
+    sign(ws_ctx)
+    ws = ws_ctx.workspace
+    spec = JobSpec(argv=["engine"], cwd=ws.root)
+    submissions = []
+
+    def submit(job):
+        submissions.append(job.attempt_id)
+        if len(submissions) == 1:
+            raise SubmissionRejected("scheduler rejected the job")
+        return "42"
+
+    backend = NS(name="fake", submit=submit)
+    ctx = replace(ws_ctx, backend=backend)
+    with pytest.raises(SubmissionRejected, match="scheduler rejected the job"):
+        _submit_recorded(ctx, spec, mandate.digest, "rejected-call")
+    assert spent_under_mandates(ws, {mandate.digest}, backend, ctx.config.compute) == Spend()
+
+    retried = _submit_recorded(ctx, spec, mandate.digest, "retry-call")
+    assert len(submissions) == 2 and all(submissions)
+    store = open_jobstore(ws)
+    assert store.get(retried.job_id).handle == "42"
+    booked = spent_under_mandates(ws, {mandate.digest}, backend, ctx.config.compute)
+    assert booked == Spend(in_flight=1.0)
+
+
 # --- a stage's run sized, submitted and collected on the study's ledger ------------------
 
 #: what this machine measured of a classical engine's pace
