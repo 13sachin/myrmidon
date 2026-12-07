@@ -1,10 +1,12 @@
-"""Evidence for a ligand pose: its local support in a density map.
+"""Evidence for a ligand pose: its local support in a density map, and how far it moves once
+the density forces are released.
 
     from myrmidon_study import poses
 
     density = poses.read_map("emd_half_1.map")
     scores = poses.local_map_correlation(density, {"A": (elements, xyz_a), "B": ...},
                                          resolution_a=3.2, mask_radius_a=2.5)
+    rmsd, mapping = poses.ligand_rmsd(mol, ref_pocket, ref_ligand, pocket, ligand)
 
 Every candidate is scored on one grid over one mask, the union of every candidate's ligand
 atoms, so their correlations compare. A map is read with ``mrcfile`` and its voxels placed
@@ -202,3 +204,44 @@ def local_map_correlation(density: DensityMap,
         scores[name] = MapScore(float(np.corrcoef(observed, model)[0, 1]), share, voxels)
     return scores
 
+
+def automorphisms(mol) -> tuple[tuple[int, ...], ...]:
+    """Every mapping of an RDKit molecule's heavy atoms onto themselves that keeps each
+    atom's element, each bond's order and each stereocentre's configuration; a terminal
+    group whose conjugated atoms share a centre (a carboxylate's oxygens) counts as one
+    group whatever its drawn bond orders, as RDKit's ``CalcRMS`` symmetrizes it."""
+    from rdkit import Chem
+
+    query = Chem.RWMol(Chem.RemoveHs(mol, sanitize=False))
+    for centre in query.GetAtoms():
+        terminal = [b for b in centre.GetBonds() if b.GetOtherAtom(centre).GetDegree() == 1
+                    and b.GetIsConjugated() and b.GetOtherAtom(centre).GetAtomicNum() in (7, 8, 16)]
+        for element in {b.GetOtherAtom(centre).GetAtomicNum() for b in terminal}:
+            group = [b for b in terminal if b.GetOtherAtom(centre).GetAtomicNum() == element]
+            for bond in group if len(group) > 1 else ():
+                bond.SetBondType(Chem.BondType.ONEANDAHALF)
+                bond.GetOtherAtom(centre).SetFormalCharge(0)
+    return query.GetSubstructMatches(query, uniquify=False, useChirality=True,
+                                     maxMatches=100_000)
+
+
+def ligand_rmsd(mol, reference_pocket, reference_ligand, pocket, ligand,
+                ) -> tuple[float, tuple[int, ...]]:
+    """The heavy-atom RMSD, Å, of ``ligand`` from ``reference_ligand`` once ``pocket`` is
+    superposed on ``reference_pocket`` (the ligand itself is never fitted), minimized over
+    ``automorphisms(mol)``; with the mapping that gave it, ``mapping[i]`` the atom of
+    ``ligand`` matched to atom ``i`` of the reference. Ligand rows follow ``mol``'s heavy
+    atoms in order; pocket rows pair one to one."""
+    from MDAnalysis.analysis.align import rotation_matrix
+
+    ref_pocket, mobile_pocket = (np.asarray(x, dtype=np.float64)
+                                 for x in (reference_pocket, pocket))
+    ref_centre, centre = ref_pocket.mean(axis=0), mobile_pocket.mean(axis=0)
+    rotation, _ = rotation_matrix(mobile_pocket - centre, ref_pocket - ref_centre)
+    moved = (np.asarray(ligand, dtype=np.float64) - centre) @ np.asarray(rotation).T + ref_centre
+    reference = np.asarray(reference_ligand, dtype=np.float64)
+    if moved.shape != reference.shape:
+        raise ValueError(f"the ligand has {len(moved)} atoms, its reference {len(reference)}")
+    best = min(((float(np.sqrt(((reference - moved[list(m)]) ** 2).sum(axis=1).mean())), m)
+                for m in automorphisms(mol)), key=lambda found: found[0])
+    return best

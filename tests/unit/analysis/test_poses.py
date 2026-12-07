@@ -1,5 +1,5 @@
 """A ligand pose's evidence: its local support in a map read in the frame the build placed it
-in."""
+in, and its released persistence compared over the ligand's chemical symmetry."""
 
 import mrcfile
 import numpy as np
@@ -113,3 +113,29 @@ def test_a_receptor_dominated_mask_reports_the_ligands_share_and_still_reads_the
     assert held["A"].ligand_share < 0.5
     assert held["A"].correlation > held["B"].correlation
 
+
+@pytest.mark.parametrize(("smiles", "exchanged", "displaced", "rmsd"), [
+    ("CC(=O)[O-]", (0, 1, 3, 2), 0.0, 0.0),
+    ("C[C@@H](O)[C@@H](C)O", (4, 3, 5, 1, 0, 2), 0.0, 0.0),
+    ("C[C@@H](O)[C@H](C)O", (4, 3, 5, 1, 0, 2), 0.0, None),
+    ("CC(=O)[O-]", (0, 1, 2, 3), 1.2, 1.2)])
+def test_released_ligand_rmsd_fits_the_pocket_only_and_counts_only_chemical_symmetry(
+        smiles, exchanged, displaced, rmsd):
+    """A rigid motion of the whole site is no displacement; exchanging equivalent atoms
+    is none either, unless the exchange inverts a stereocentre; a ligand moved in its pocket
+    is displaced by exactly that move."""
+    from rdkit import Chem
+    from rdkit.Chem import AllChem
+    from scipy.spatial.transform import Rotation
+
+    mol = Chem.AddHs(Chem.MolFromSmiles(smiles))
+    AllChem.EmbedMolecule(mol, randomSeed=7)
+    mol = Chem.RemoveHs(mol)
+    ligand = mol.GetConformer().GetPositions()
+    pocket = np.random.default_rng(1).normal(scale=4.0, size=(8, 3))
+    turn = Rotation.from_euler("xyz", [40, -25, 70], degrees=True).as_matrix()
+    released = (ligand[list(exchanged)] + [displaced, 0, 0]) @ turn.T + [3.0, -1.0, 2.0]
+    found, mapping = poses.ligand_rmsd(mol, pocket, ligand, pocket @ turn.T + [3.0, -1.0, 2.0],
+                                       released)
+    assert found > 0.3 if rmsd is None else found == pytest.approx(rmsd, abs=1e-6)
+    assert mapping == (exchanged if rmsd is not None else tuple(range(len(ligand))))
