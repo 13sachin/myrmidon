@@ -630,12 +630,11 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
     collection of each one's latest run; the design itself stands from the first
     submission), None while a stage has no run. ``reserved_opened_at``: where the reserved
     half-map was first cited: a measurement's source, kept or refused, or an input of a
-    call that names it or holds its bytes, other than the protocol write's and the
-    ``density_map`` the study context hands a script once every stage stands; a script's
-    own declared input cites it. Paths compare as POSIX paths (``./maps/half_2.mrc`` is
-    ``maps/half_2.mrc``)."""
+    call other than the protocol write that names it or holds its bytes, a script's own
+    declared input and the map the study context hands it alike, so a stage run again
+    after a script received the map unseals it. Paths compare as POSIX paths
+    (``./maps/half_2.mrc`` is ``maps/half_2.mrc``)."""
     from myrmidon.analysis.inspection import run_input_record
-    from myrmidon.execution.scripts import run_script
 
     design = spec.cryoem_pose
     if design is None:
@@ -684,16 +683,13 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
     reserved = design.reserved_map
     reserved_sha = file_hash(ws, reserved) if reserved else None
 
-    def handed(ev, a) -> bool:
-        return (ev.tool == write_study_protocol.step.name
-                or ev.tool == run_script.step.name and a.role == "density_map")
-
     def cites(ev) -> bool:
         cited = [*(m.get("sources") or [] for m in measured_of(ev).get("measurements", [])),
                  *((f.details or {}).get("sources") or [] for f in ev.findings)]
         return (any(posix_path(s) == reserved for sources in cited for s in sources)
-                or any(posix_path(a.path) == reserved or a.sha256 == reserved_sha
-                       for a in ev.inputs if not handed(ev, a)))
+                or ev.tool != write_study_protocol.step.name
+                and any(posix_path(a.path) == reserved or a.sha256 == reserved_sha
+                        for a in ev.inputs))
 
     opened = next((order[ev.event_id] for ev in events if reserved and cites(ev)), None)
     return {"candidates": found, "reserved_opened_at": opened,

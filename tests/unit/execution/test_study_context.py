@@ -149,16 +149,21 @@ def test_a_coupled_stage_whose_topology_is_refused_says_so_to_the_script(ws_ctx)
 
 
 HALF_1, HALF_2 = ("maps/half_1.mrc", "density_map"), ("maps/half_2.mrc", "density_map")
+BEFORE_B_OFF = [("A_on", True), ("A_off1", True), ("B_on", True)]
 
 
-# (the candidate stages with a collected run, of A's refinement and release and B's; the
-# reserved half-map the screen names, whether it is sealed, the maps handed): the work map
-# is handed throughout, the reserved half-map only once every candidate's stages ran
-@pytest.mark.parametrize(("ran", "named", "sealed", "maps"), [
-    (3, "", True, [HALF_1]),
-    (4, "maps/half_2.mrc", False, [HALF_1, HALF_2])])
-def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_ran(
-        ws_ctx, ran, named, sealed, maps):
+# (the runs collected, each a stage and whether it succeeded; the reserved half-map the
+# screen names, whether it is sealed, the maps handed): the work map is handed throughout,
+# the reserved half-map only once every candidate stage's latest run is collected and
+# succeeded, not while one has no run or its latest failed
+@pytest.mark.parametrize(("runs", "named", "sealed", "maps"), [
+    (BEFORE_B_OFF, "", True, [HALF_1]),
+    ([*BEFORE_B_OFF, ("B_off1", False)], "", True, [HALF_1]),
+    ([*BEFORE_B_OFF, ("B_off1", True), ("B_off1", False)], "", True, [HALF_1]),
+    ([*BEFORE_B_OFF, ("B_off1", False), ("B_off1", True)], "maps/half_2.mrc", False,
+     [HALF_1, HALF_2])])
+def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_is_collected(
+        ws_ctx, runs, named, sealed, maps):
     from tests.unit.orchestration.test_report import _pose_spec, _ran, _screen
 
     from myrmidon.execution.study_context import _pose_screen
@@ -167,8 +172,8 @@ def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_ran
     (ws.root / "maps").mkdir()
     for path in (design.work_map, design.reserved_map):
         (ws.root / path).write_bytes(path.encode())
-    for stage in design.stages()[:ran]:
-        _ran(ws, stage)
+    for stage, ok in runs:
+        _ran(ws, stage, ok)
     stated, handed = _pose_screen(ws, _pose_spec(design))
     assert (stated["reserved_map"], stated["reserved_sealed"],
             sorted((a.path, a.role) for a in handed)) == (named, sealed, maps)

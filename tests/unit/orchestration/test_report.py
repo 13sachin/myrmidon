@@ -1949,26 +1949,27 @@ def _pose_spec(design):
         for stage in design.stages()]})
 
 
-def _ran(ws, stage) -> str:
-    """A run of ``stage`` submitted and collected, its trajectory written; its run id."""
+def _ran(ws, stage, ok=True) -> str:
+    """A run of ``stage`` submitted and collected, its trajectory written, failed where not
+    ``ok``; its run id."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
 
     submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run", params={"stage": stage},
                                                  knowledge_refs=[f"stage:{stage}"]))
     ws.ledger.append(ProvenanceEvent(
-        tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
+        tool="job_collect", ok=ok, knowledge_refs=[f"collects:{submitted}"],
         outputs=[ArtifactRef(path=f"{stage}/traj.xtc", role="trajectory", sha256="0" * 64,
                              size_bytes=1)]))
     return f"{stage}@{submitted}"
 
 
 def _cited(ws, runs, step):
-    """One step of a pose screen's ledger: a run, a protocol write, the reserved map's
-    score of a refinement's latest run (or of a run superseded since), a script's
-    measurement citing it refused, or a script it is an input of: declared by the script
-    (``input``, spelled ``./maps/half_2.mrc``), its bytes under another path (``copy``), or
-    handed by the study context (``handed``)."""
+    """One step of a pose screen's ledger: a run, a protocol write naming the reserved map
+    among its inputs, its score of a refinement's latest run (or of a run superseded
+    since), a script's measurement citing it refused, or a script it is an input of:
+    declared by the script (``input``, spelled ``./maps/half_2.mrc``), its bytes under
+    another path (``copy``), or handed by the study context (``handed``)."""
     import hashlib
 
     from myrmidon.core.artifacts import ArtifactRef
@@ -1985,7 +1986,8 @@ def _cited(ws, runs, step):
         (ws.root / "maps/half_2.mrc").write_bytes(b"half-map")
     declared = {"input": ("./maps/half_2.mrc", "input", "0" * 64),
                 "copy": ("scratch/half.mrc", "input", hashlib.sha256(b"half-map").hexdigest()),
-                "handed": ("maps/half_2.mrc", "density_map", "0" * 64)}.get(act)
+                "handed": ("maps/half_2.mrc", "density_map", "0" * 64),
+                "write": ("maps/half_2.mrc", "input", "0" * 64)}.get(act)
     ws.ledger.append(ProvenanceEvent(
         tool="protocol_write" if act == "write" else "script_run",
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
@@ -2003,19 +2005,21 @@ BEFORE_B = ["run:A_on", "run:A_off1"]
 HELD_OUT, IN_SAMPLE = ("held_out", "preferred"), ("in_sample", "insufficient_evidence")
 # (the ledger's steps; whether the stages stand, whether the reserved map was first cited
 # after they did, A's reserved score, the score kind and outcome of a screen otherwise
-# preferring A): a score after every run is held out, whatever protocol is written after;
-# a stage run again after a score, or a refused citation, a script's own input naming the
-# map or holding its bytes before the last run, unseals it, the map the study context
-# hands a script not; a score of a run since superseded is none; a stage not run leaves
-# nothing settled
+# preferring A): a score, or a script handed the map, after every run is held out,
+# whatever protocol naming the map is written before or after; a stage run again after a
+# score or after a script received the map, or a refused citation or a script's own input
+# naming the map or holding its bytes before the last run, unseals it; a score of a run
+# since superseded is none; a stage not run leaves nothing settled
 POSE_LEDGERS = [
     ([*EVERY_RUN, "score:A_on"], True, True, 0.8, HELD_OUT),
     ([*EVERY_RUN, "score:A_on", "write"], True, True, 0.8, HELD_OUT),
+    ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_on"], True, True, 0.8, HELD_OUT),
     ([*EVERY_RUN, "score:A_on", "run:B_off1"], True, False, 0.8, IN_SAMPLE),
     ([*BEFORE_B, "refused", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
     ([*BEFORE_B, "input", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
     ([*BEFORE_B, "copy", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
-    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_on"], True, True, 0.8, HELD_OUT),
+    ([*EVERY_RUN, "handed", "score:A_on"], True, True, 0.8, HELD_OUT),
+    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
     ([*EVERY_RUN, "score:A_on", "run:A_on"], True, False, None, IN_SAMPLE),
     (EVERY_RUN[:3], False, False, None, IN_SAMPLE),
 ]

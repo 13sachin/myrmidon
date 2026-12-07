@@ -286,6 +286,21 @@ def test_a_figure_counts_only_toward_the_measurement_its_evidence_plots(
         counted, [("SCRIPT_FIGURE_UNPROVENANCED", r) for r in reasons], kept)
 
 
+SCREEN = {"candidates": {"A": {"refine": "A_on", "release": ["A_off"]}},
+          "work_map": "maps/half_1.mrc", "reserved_map": "maps/half_2.mrc"}
+
+
+# (the sources a map-support figure cites; the reason it is refused, "" where it is not):
+# a map of the pose screen counts however its path is spelled, another file does not
+@pytest.mark.parametrize(("sources", "reason"), [
+    (["./maps/half_2.mrc"], ""), (["maps/half_1.mrc"], ""), (["maps/other.mrc"], "map")])
+def test_a_pose_figure_cites_a_map_of_the_screen_by_any_spelling_of_its_path(sources, reason):
+    from myrmidon.execution.scripts import _not_screened
+
+    cited = {"plot": "pose_map_support", "candidates": ["A"], "sources": sources}
+    assert _not_screened(cited, SCREEN)[0] == reason
+
+
 SCRIPTS = Path(__file__).parents[2] / "fixtures" / "scripts"
 # (a failed script's stderr, the lines of it kept, the exception its failure states): the
 # launcher's line after the exception, an exception alone, a traceback cut before its

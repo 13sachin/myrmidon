@@ -45,6 +45,7 @@ from myrmidon.core.access import Operation, SessionPolicy, authorize
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
+from myrmidon.core.simulation import posix_path
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
@@ -314,8 +315,8 @@ def _not_screened(cited: dict, screen: dict | None) -> tuple[str, str]:
     pose screen (``screen``, the protocol's ``cryoem_pose``) whole, as (a reason's name,
     the reason); ("", "") when it does. It names every candidate under ``candidates``, a
     failed or unscored one too; a map support or an overlay cites a map of the design
-    among its sources; a persistence figure names every candidate's release stages under
-    ``stages``."""
+    among its sources, compared as POSIX paths; a persistence figure names every
+    candidate's release stages under ``stages``."""
     if screen is None:
         return "design", "the protocol states no pose screen"
     if set(cited.get("candidates") or []) != set(screen["candidates"]):
@@ -325,7 +326,8 @@ def _not_screened(cited: dict, screen: dict | None) -> tuple[str, str]:
         released = {r for c in screen["candidates"].values() for r in c["release"]}
         if not released <= set(cited.get("stages") or []):
             return "stages", "it names not every candidate's release stage"
-    elif not {screen["work_map"], screen.get("reserved_map")} & set(cited.get("sources", [])):
+    elif not ({screen["work_map"], screen.get("reserved_map")}
+              & set(map(posix_path, cited.get("sources") or []))):
         return "map", "it cites no map of the pose screen among its sources"
     return "", ""
 

@@ -476,13 +476,14 @@ def measured_calibration(ws) -> dict | None:
 
 def _pose_screen(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
     """The protocol's pose screen as a script reads it, with the maps it is handed: the work
-    map, and the reserved half-map, named and handed, only once every candidate's stages
-    have a run collected, a failed one too (``reserved_sealed`` until then), so no pose is
+    map, and the reserved half-map, named and handed, only once every candidate stage's
+    latest run is collected and succeeded (``reserved_sealed`` until then), so no pose is
     scored on it while one can change."""
     design = spec.cryoem_pose if spec is not None else None
     if design is None:
         return None, []
-    settled = all(StageRun.all(ws, stage, include_failed=True) for stage in design.stages())
+    settled = all((runs := StageRun.all(ws, stage, include_failed=True))
+                  and runs[-1].status == "collected" for stage in design.stages())
     root = Path(ws.root)
     maps = [path for path in (design.work_map, design.reserved_map if settled else "")
             if path and (root / path).is_file()]
