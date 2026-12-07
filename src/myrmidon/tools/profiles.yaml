@@ -97,3 +97,8 @@ critic:
   - knowledge_search
   - lookup
   - doctor
+
+# Additional tools for an operator reading a stopped stage with the critic tools.
+operator:
+  - decision_record
+  - stage_run

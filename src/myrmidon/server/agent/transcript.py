@@ -114,3 +114,32 @@ def model_calls(events: list[dict]) -> list[dict]:
 def trace_history(events: list[dict], check: bool = True) -> list[dict]:
     """The message history as far as the trace has recorded it."""
     return _replay(events, check)[0]
+
+
+def restored_history(events: list[dict]) -> list[dict]:
+    """Close the final recorded reply with its durable results in provider call order."""
+    history = trace_history(events, check=False)
+    for index in range(len(events) - 1, -1, -1):
+        event = events[index]
+        if event["kind"] == "resumed":
+            return history
+        if event["kind"] == "model_call":
+            break
+    else:
+        return history
+    reply = event.get("response")
+    if not reply:
+        return history
+    assistant = {"role": "assistant", "content": reply.get("content")}
+    calls = reply.get("tool_calls", [])
+    if not calls:
+        return [*history, assistant]
+    assistant["tool_calls"] = [
+        {"id": c["id"], "type": "function",
+         "function": {"name": c["name"], "arguments": c["arguments"]}} for c in calls]
+    answers = {e["tool_call_id"]: e["result_text"] for e in events[index + 1:]
+               if e.get("tool_call_id") and "result_text" in e}
+    missing = json.dumps({"ok": False, "summary": "Interrupted before a result was recorded. "
+                          "Check the workspace and job_status before repeating this action."})
+    return [*history, assistant, *({"role": "tool", "tool_call_id": c["id"],
+                                    "content": answers.get(c["id"], missing)} for c in calls)]

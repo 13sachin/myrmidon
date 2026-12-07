@@ -10,6 +10,7 @@ import hashlib
 import json
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 
@@ -18,6 +19,8 @@ from pydantic import BaseModel, Field
 from myrmidon.core.observation import model_view
 from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
+from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
+from myrmidon.orchestration.position import position
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
@@ -133,7 +136,7 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
     """OpenAI-style tool definitions from the same specs the MCP server shows: the
     profile's tools whose engines are present on this machine."""
     specs = exposed(registry, engines, profile)
-    return [
+    schemas = [
         {
             "type": "function",
             "function": {
@@ -144,6 +147,17 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
         }
         for spec in specs
     ]
+    if profile == "operator":
+        for schema in schemas:
+            fn = schema["function"]
+            if fn["name"] == "stage_run":
+                params = fn["parameters"]
+                fields = params["properties"]
+                params["properties"] = {k: fields[k] for k in (
+                    "stage", "walltime_min", "continue_run")}
+                params["additionalProperties"] = False
+                fn["description"] = "Run the assigned stopped stage once under its mandate."
+    return schemas
 
 
 def _dump_message(msg) -> dict:
@@ -179,6 +193,9 @@ class AgentLoop:
         opening: dict | None = None,
         retry_waits: tuple[float, ...] | None = None,
         images: bool = False,
+        tool_profile: str | None = None,
+        assigned_stage: str | None = None,
+        allow_continuation: bool = False,
     ):
         self.model = model
         # whether the model reads an image (session.image_capable): one that does not is
@@ -192,7 +209,22 @@ class AgentLoop:
         # passed on every call and recorded on the episode; a provider that rejects one
         # fails the call visibly rather than running with its own default
         self.sampling = dict(sampling or {})
+        self.tool_profile = tool_profile or ctx.config.tool_profile
+        if self.tool_profile in ("critic", "operator"):
+            config = ctx.config.model_copy(update={"tool_profile": self.tool_profile})
+            ctx = replace(ctx, config=config, person=None, unattended=True)
+            unattended = True
+        if self.tool_profile == "operator":
+            opening = None
+            max_turns = min(max_turns, 10)
+            token_budget = min(token_budget, 250_000)
+            wall_clock_s = min(wall_clock_s, 900)
         self.ctx = ctx
+        self.assigned_stage = assigned_stage
+        self.allow_continuation = allow_continuation
+        self.assigned_submission = (self._stopped_submission()
+                                    if self.tool_profile == "operator" else "")
+        self._acted = False
         # the model makes these calls; nobody sees them as they happen
         ctx.unattended = unattended
         self.registry = registry
@@ -240,9 +272,10 @@ class AgentLoop:
             self.messages = list(messages)
             events = self.transcript.events()
             self._schemas = tool_schemas(self.registry, self.ctx.engines,
-                                         self.ctx.config.tool_profile)
+                                         self.tool_profile)
             self._schema_hashes = {e["sha256"] for e in events
                                    if e.get("kind") == "tool_schemas"}
+            self._acted = any(e["kind"] == "operator_action" for e in events)
             self._calls = sum(1 for e in events if e.get("kind") == "model_call")
             # a resumed session's results age from here
             self._briefs = {i: (self._calls, _resumed_brief(m["content"]))
@@ -285,7 +318,7 @@ class AgentLoop:
                         **({"attachments": attachments} if attachments else {}))
         if self._schemas is None:
             self._schemas = tool_schemas(self.registry, self.ctx.engines,
-                                         self.ctx.config.tool_profile)
+                                         self.tool_profile)
             transcript.emit("tools", n_tools=len(self._schemas),
                             schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
         if self._opening_due:
@@ -387,6 +420,9 @@ class AgentLoop:
         transcript, messages = self.transcript, self.messages
 
         while True:
+            if self.tool_profile == "operator" and self._acted:
+                episode.stop_reason = StopReason.COMPLETED
+                break
             if episode.n_turns >= self.max_turns:
                 episode.stop_reason = StopReason.MAX_TURNS
                 break
@@ -418,6 +454,13 @@ class AgentLoop:
             waits = list(self.retry_waits)
             while True:
                 called = time.monotonic()
+                if self.tool_profile == "operator":
+                    remaining = self.wall_clock_s - (called - started)
+                    if remaining <= 0:
+                        episode.stop_reason = StopReason.WALL_CLOCK
+                        return
+                    forced["timeout"] = min(self.sampling.get("timeout", remaining), remaining)
+                    request["settings"] = {**self.sampling, **forced}
                 try:
                     response = self.completion_fn(
                         model=self.model, messages=sent, tools=tools,
@@ -498,9 +541,10 @@ class AgentLoop:
                         messages.append(
                             {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                         )
-                        transcript.emit("tool_call", tool=name, error="bad-args", turn=turn)
+                        transcript.emit("tool_call", tool=name, tool_call_id=tc.id,
+                                        result_text=result_text, error="bad-args", turn=turn)
                         continue
-                    if name not in {s["function"]["name"] for s in self._schemas}:
+                    if name not in {s["function"]["name"] for s in tools}:
                         # a name the model was not given is its mistake to recover from,
                         # told like unparsable arguments; raising would end the episode as
                         # a harness error and excuse the model
@@ -510,10 +554,32 @@ class AgentLoop:
                         messages.append(
                             {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                         )
-                        transcript.emit("tool_call", tool=name, args=args,
-                                        error="unknown-tool", turn=turn)
+                        transcript.emit("tool_call", tool=name, args=args, tool_call_id=tc.id,
+                                        result_text=result_text, error="unknown-tool", turn=turn)
                         continue
-                    obs, result_text = self._execute(name, args, turn, started, episode)
+                    lock = None
+                    if self.tool_profile == "operator":
+                        if name == "stage_run" and self.ctx.workspace:
+                            lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
+                        reason = self._operator_refusal(name, args, lock, episode, started)
+                        if reason:
+                            if lock:
+                                lock.close()
+                            result_text = json.dumps({"ok": False, "summary": reason})
+                            messages.append({"role": "tool", "tool_call_id": tc.id,
+                                             "content": result_text})
+                            transcript.emit("tool_call", tool=name, args=args, tool_call_id=tc.id,
+                                            result_text=result_text, error="role-scope", turn=turn)
+                            continue
+                    try:
+                        if lock:
+                            self._acted = True
+                            transcript.emit("operator_action", stage=self.assigned_stage,
+                                            submission=self.assigned_submission)
+                        obs, result_text = self._execute(name, args, turn, started, episode, tc.id)
+                    finally:
+                        if lock:
+                            lock.close()
                     self._briefs[len(messages)] = (self._calls, brief(obs.ok, obs.summary))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
@@ -533,12 +599,42 @@ class AgentLoop:
             episode.stop_reason = StopReason.MAX_TURNS if closing else StopReason.COMPLETED
             break
 
+    def _stopped_submission(self):
+        if not self.ctx.workspace or not self.assigned_stage:
+            return ""
+        at = next((s for s in position(self.ctx.workspace).stages
+                   if s.name == self.assigned_stage), None)
+        if at and at.present and not at.prior_mandate and at.present.state == "collected, failed":
+            return at.present.submission
+        return ""
+
+    def _operator_refusal(self, name, args, lock, episode, started):
+        if self._acted:
+            return "the assigned recovery action has already been attempted"
+        if (time.monotonic() - started >= self.wall_clock_s
+                or episode.prompt_tokens + episode.completion_tokens >= self.token_budget):
+            return "the operator episode has reached its limit"
+        if not isinstance(args, dict):
+            return "tool arguments must be an object"
+        if name == "study_open" and args.get("path"):
+            return "read the assigned study with an empty path"
+        if name == "decision_record" and args.get("by", "model") != "model":
+            return "record only the operator's own decision"
+        if name == "stage_run" and (
+                not lock or not self.assigned_submission
+                or self._stopped_submission() != self.assigned_submission
+                or args.get("stage") != self.assigned_stage
+                or args.keys() - {"stage", "walltime_min", "continue_run"}
+                or args.get("continue_run", False) is not self.allow_continuation):
+            return "only one authorized recovery of the assigned stopped stage is permitted"
+        return ""
+
     def _execute(self, name: str, args: dict, turn: int, started: float,
-                 episode: Episode) -> tuple:
+                 episode: Episode, call_id: str) -> tuple:
         """One registry call, recorded in the transcript; (observation, what the model is
         shown)."""
         transcript = self.transcript
-        transcript.emit("tool_call", tool=name, args=args, turn=turn)
+        transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id)
         call_started = time.monotonic()
         try:
             obs = self.registry.call(name, self.ctx, args)
@@ -557,7 +653,7 @@ class AgentLoop:
             result_text = result_text[:_MAX_TOOL_RESULT_CHARS] + "…[truncated]"
         transcript.emit(
             "tool_result",
-            tool=name,
+            tool=name, tool_call_id=call_id, result_text=result_text,
             ok=obs.ok,
             provenance_id=obs.provenance_id,
             obs=dump,  # full observation: graders inspect values here

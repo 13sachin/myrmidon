@@ -4,12 +4,22 @@ adapter, the endpoint and model used last."""
 from __future__ import annotations
 
 import os
+from dataclasses import dataclass
 from pathlib import Path
 
 from pydantic import BaseModel
 
 from myrmidon.core.studies import SESSIONS_DIRNAME as SESSIONS_DIR
 from myrmidon.server.agent.loop import AgentLoop
+
+
+@dataclass(frozen=True)
+class RoleModel:
+    model: str
+    endpoint: object = None
+
+    def override(self, model=None, endpoint=None) -> RoleModel:
+        return RoleModel(model or self.model, self.endpoint if endpoint is None else endpoint)
 
 
 def sessions_root(studies_root: Path) -> Path:
@@ -49,6 +59,9 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
     loop shows its model images where ``image_capable`` says the endpoint's read them."""
     from myrmidon.core.tool import REGISTRY
 
+    profile = loop_kwargs.get("tool_profile", ctx.config.tool_profile)
+    if profile in ("critic", "operator"):
+        loop_kwargs.setdefault("opening", None)
     connection = name = None
     if endpoint:
         if isinstance(endpoint, str):

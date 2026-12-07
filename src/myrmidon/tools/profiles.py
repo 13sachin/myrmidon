@@ -18,7 +18,8 @@ ALL = "all"
 @cache
 def profiles() -> dict[str, tuple[str, ...]]:
     data = yaml.safe_load(PROFILES_FILE.read_text()) or {}
-    return {name: tuple(tools) for name, tools in data.items()}
+    return {name: tuple([*data["critic"], *tools] if name == "operator" else tools)
+            for name, tools in data.items()}
 
 
 def shown(profile: str) -> set[str] | None:

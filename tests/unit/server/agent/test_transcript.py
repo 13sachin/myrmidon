@@ -11,6 +11,7 @@ from pydantic_ai.models.function import FunctionModel
 
 from myrmidon.core.tool import Refused
 from myrmidon.server.agent import pydantic_adapter
+from myrmidon.server.agent.assay import _saved_history
 from myrmidon.server.agent.loop import AgentLoop, StopReason
 from myrmidon.server.agent.pydantic_adapter import (
     PydanticCompletion,
@@ -78,6 +79,52 @@ def test_a_trace_that_does_not_add_up_is_refused(ws_ctx, tmp_path):
     events = [e for e in loop.transcript.events() if e["kind"] != "tool_schemas"]
     with pytest.raises(TraceError, match="never wrote"):
         model_calls(events)
+
+
+def test_interrupted_parallel_tool_calls_restore_each_result_once(ws_ctx, tmp_path):
+    class ProcessLost(BaseException):
+        """Stop after a durable event, bypassing normal interrupt cleanup."""
+
+    completed_path = "completed.txt"
+    missing_path = "missing.txt"
+    completed_text = "The first call read this from the workspace."
+    (ws_ctx.workspace.root / completed_path).write_text(completed_text)
+    batch = reply(calls=[
+        ("file_read", json.dumps({"path": path}))
+        for path in (completed_path, missing_path)
+    ])
+    completed_id, missing_id = (tc.id for tc in batch.choices[0].message.tool_calls)
+
+    def interrupt_second_call(event):
+        if event["kind"] == "tool_call" and event["args"]["path"] == missing_path:
+            raise ProcessLost
+
+    loop = AgentLoop("m", ws_ctx, transcript_dir=tmp_path, completion_fn=Recorder([batch]),
+                     on_event=interrupt_second_call)
+    with pytest.raises(ProcessLost):
+        loop.run("Read both files.")
+    (completed,) = [m for m in loop.messages if m["role"] == "tool"]
+    assert completed_text in completed["content"]
+
+    transcript = Transcript(tmp_path, episode_id=loop.transcript.episode_id)
+    restored = _saved_history(transcript)
+    assert [m["role"] for m in restored[:5]] == ["system", "user", "assistant", "tool", "tool"]
+    assert [tc["id"] for tc in restored[2]["tool_calls"]] == [completed_id, missing_id]
+    restored_results = [m for m in restored if m["role"] == "tool"]
+    assert [m["tool_call_id"] for m in restored_results] == [completed_id, missing_id]
+    assert json.loads(restored_results[0]["content"]) == json.loads(completed["content"])
+    marker = json.loads(restored_results[1]["content"])
+    assert marker["ok"] is False
+    summary = marker["summary"].lower()
+    assert "interrupt" in summary
+    assert any(reference in summary for reference in ("workspace", "study_open", "job_status"))
+
+    resumed = AgentLoop("m", ws_ctx, transcript_dir=tmp_path,
+                        completion_fn=Recorder([reply("I checked what was recorded.")]))
+    resumed.start(transcript=transcript, messages=restored)
+    assert _saved_history(transcript) == restored
+    assert resumed.ask("What was recorded?").stop_reason is StopReason.COMPLETED
+    assert _saved_history(transcript) == resumed.messages
 
 
 def test_the_key_never_reaches_the_transcript(ws_ctx, tmp_path):

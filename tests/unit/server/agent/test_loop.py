@@ -90,6 +90,128 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
     assert [c.get("error") for c in calls] == ["unknown-tool"]
 
 
+@pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",
+                                      "uncollected"])
+def test_operator_dispatch_is_limited_to_its_assigned_recovery(
+        ws_ctx, nvt_system, tmp_path, monkeypatch, incident):
+    from tests.conftest import GROMACS_FIXTURES, prepare_and_run, wait_for
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.workspace import PROTOCOL_FILE
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import Failed
+    from myrmidon.server.agent.session import build_loop
+
+    ws = ws_ctx.workspace
+    ws_ctx.backend.outcomes = lambda spec: Failed(GROMACS_FIXTURES / "mdrun_settle_crash.log")
+    dispatches = []
+    submit = ws_ctx.backend.submit
+
+    def count_dispatch(spec):
+        dispatches.append(spec)
+        return submit(spec)
+
+    monkeypatch.setattr(ws_ctx.backend, "submit", count_dispatch)
+    _, original = prepare_and_run(ws_ctx, "nvt")
+    if incident != "uncollected":
+        assert wait_for(ws_ctx, original.job_id).state == JobState.FAILED
+
+    protocol = ws.root / PROTOCOL_FILE
+    approved_protocol = protocol.read_bytes()
+    store = open_jobstore(ws)
+
+    def state():
+        return list(ws.ledger.events()), store.list(), len(dispatches)
+
+    def lead_tools():
+        offered = []
+
+        def finish(model, messages, tools, **kwargs):
+            offered.extend(tools)
+            return FakeResponse(FakeMessage(content="Done."))
+
+        lead = build_loop(ws_ctx, "fake", opening=None, completion_fn=finish,
+                          transcript_dir=tmp_path / "lead")
+        lead.run("Review the study.")
+        return offered
+
+    lead_before = lead_tools()
+    lead_names = {schema["function"]["name"] for schema in lead_before}
+    assert {"protocol_write", "file_write", "job_cancel", "stage_run"} <= lead_names
+    before = state()
+    forbidden = [
+        ("protocol_write", {"system_description": "forged revision"}),
+        ("file_write", {"path": "forged.txt", "content": "forged"}),
+        ("job_cancel", {"job_id": original.job_id}),
+        ("stage_run", {"stage": "nvt", "through": "nvt"}),
+        ("stage_run", {"stage": "nvt", "wait_seconds": 1}),
+        ("stage_run", {"stage": "another"}),
+        ("stage_run", {"stage": "nvt", "inputs": {"tpr": "replacement.tpr"}}),
+        ("stage_run", {"stage": "nvt", "continue_run": True}),
+        ("stage_run", {"stage": "nvt", "extend_ps": 1.0}),
+        ("stage_run", {"stage": "nvt", "steps": 5000}),
+        ("stage_run", {"stage": "nvt", "cores": 2}),
+    ]
+    denied_ids = [f"forged-{i}" for i in range(len(forbidden))]
+    turns = 0
+    before_recovery = None
+
+    def operator_model(model, messages, tools, **kwargs):
+        nonlocal before_recovery, turns
+        offered = {schema["function"]["name"]: schema["function"] for schema in tools}
+        assert {"stage_run", "decision_record", "stage_inspect", "file_read"} <= offered.keys()
+        assert {"protocol_write", "file_write", "job_cancel"}.isdisjoint(offered)
+        args = offered["stage_run"]["parameters"]["properties"]
+        assert {"stage", "walltime_min"} <= args.keys()
+        assert args.keys() <= {"stage", "walltime_min", "continue_run"}
+        turns += 1
+        if turns == 1:
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall(tool, args, call_id=call_id)
+                for (tool, args), call_id in zip(forbidden, denied_ids, strict=True)]))
+        if turns == 2:
+            assert state() == before
+            assert protocol.read_bytes() == approved_protocol
+            if incident.startswith("replaced"):
+                newer = submit_stage(ws_ctx, StageRunRequest(stage="nvt", walltime_min=15))
+                assert newer.ok and newer.job_id != original.job_id
+                if incident == "replaced-stopped":
+                    assert wait_for(ws_ctx, newer.job_id).state == JobState.FAILED
+            before_recovery = state()
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("stage_run", {"stage": "nvt", "walltime_min": 7}, "recovery")]))
+        return FakeResponse(FakeMessage(content="Recovery request processed."))
+
+    operator = build_loop(ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
+                          allow_continuation=False, opening=None, completion_fn=operator_model,
+                          transcript_dir=tmp_path / "operator")
+    operator.start(messages=[{"role": "system", "content": "Recovery resumed."}])
+    operator.ask("Recover the assigned stage.")
+
+    results = {m["tool_call_id"]: json.loads(m["content"])
+               for m in operator.messages if m["role"] == "tool"}
+    assert all(results[call_id]["ok"] is False for call_id in denied_ids)
+    assert protocol.read_bytes() == approved_protocol
+    assert not (ws.root / "forged.txt").exists()
+    if incident == "stopped":
+        assert turns == 2
+        assert results["recovery"]["ok"] is True
+        job_id = results["recovery"]["data"]["job_id"]
+        later = list(ws.ledger.events())[len(before_recovery[0]):]
+        (recovery,) = [event for event in later if event.tool == "stage_run"]
+        assert recovery.kind == "call"
+        assert recovery.params["stage"] == "nvt"
+        assert recovery.params["walltime_min"] == 7
+        assert not recovery.params.get("continue_run", False)
+        assert store.get(job_id).label == "stage:nvt"
+        assert len(store.list()) == len(dispatches) == 2
+    else:
+        assert results["recovery"]["ok"] is False
+        assert state() == before_recovery
+    assert lead_tools() == lead_before
+
+
 LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
 SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
 # (the reply to a turn that offers tools; the reply to one that offers none; how the

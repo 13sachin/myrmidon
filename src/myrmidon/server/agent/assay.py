@@ -20,7 +20,6 @@ passes its review, for the researcher to approve the mandate, and carries on whe
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from collections.abc import Callable
 from pathlib import Path
@@ -34,8 +33,8 @@ from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration.report import review_snapshot
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.pydantic_adapter import read_attachment
-from myrmidon.server.agent.session import build_loop
-from myrmidon.server.agent.transcript import Transcript, image_part, trace_history
+from myrmidon.server.agent.session import RoleModel, build_loop
+from myrmidon.server.agent.transcript import Transcript, image_part, restored_history
 
 Checkpoint = Literal["pre_spend", "post_analysis"]
 
@@ -234,10 +233,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     figure of the snapshot the session may attach; ``visual_inspection`` is ``inspected``
     only where that is every one of them."""
     snapshot = snapshot or review_snapshot(ctx, checkpoint)
-    own = dataclasses.replace(
-        ctx, config=ctx.config.model_copy(update={"tool_profile": CRITIC_PROFILE}),
-        unattended=True)
-    loop = build_loop(own, model, endpoint=endpoint,
+    loop = build_loop(ctx, model, endpoint=endpoint, tool_profile=CRITIC_PROFILE,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir,
                       **({} if images is None else {"images": images}))
@@ -245,7 +241,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     for figure in snapshot["figures"] if loop.images else ():
         part = image_part(figure["path"], figure["type"], figure["sha256"])
         try:
-            read_attachment(own, part)
+            read_attachment(loop.ctx, part)
         except Refused:  # a figure this session cannot show is one the critic has not seen
             continue
         shown.append(part)
@@ -263,13 +259,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
 def _saved_history(transcript: Transcript) -> list[dict]:
     """The lead's messages as its transcript holds them: every request's history, and the
     answer the last one got (an answer joins the trace only with the request after it)."""
-    events = transcript.events()
-    history = trace_history(events, check=False)
-    last = next((e for e in reversed(events) if e.get("kind") == "model_call"), None)
-    reply = (last or {}).get("response")
-    if reply and not reply["tool_calls"]:
-        history.append({"role": "assistant", "content": reply["content"]})
-    return history
+    return restored_history(transcript.events())
 
 
 class AssayRunner:
@@ -286,9 +276,12 @@ class AssayRunner:
 
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
                  lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
-                 endpoint=None, images: bool | None = None):
-        self.model = model
-        self.endpoint = endpoint
+                 endpoint=None, images: bool | None = None, critic_model=None, critic_endpoint=None,
+                 operator_model=None, operator_endpoint=None, operator_completion_fn=None):
+        self.lead = RoleModel(model, endpoint)
+        self.critic = self.lead.override(critic_model, critic_endpoint)
+        self.operator = self.lead.override(operator_model, operator_endpoint)
+        self.operator_completion_fn = operator_completion_fn
         self.ctx = ctx
         self.transcript_dir = Path(transcript_dir)
         self.lead_completion_fn = lead_completion_fn
@@ -303,7 +296,7 @@ class AssayRunner:
         not the one its review passed, and that has not begun to carry it out, has it
         reviewed again first; one whose protocol states no design is the researcher's."""
         result = AssayResult(status="stopped")
-        lead = build_loop(self.ctx, self.model, endpoint=self.endpoint,
+        lead = build_loop(self.ctx, self.lead.model, endpoint=self.lead.endpoint,
                           completion_fn=self.lead_completion_fn,
                           max_turns=self.max_turns, transcript_dir=self.transcript_dir)
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
@@ -382,9 +375,9 @@ class AssayRunner:
                 issues = [_NO_DESIGN]
             else:
                 verdict = run_critic(
-                    self.model, self.ctx, checkpoint=checkpoint,
+                    self.critic.model, self.ctx, checkpoint=checkpoint,
                     prompt=f"The question the study is to answer:\n{question}",
-                    completion_fn=self.critic_completion_fn, endpoint=self.endpoint,
+                    completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
                     images=self.images)
                 result.critic_verdicts.append(verdict)
