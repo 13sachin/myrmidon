@@ -1,7 +1,8 @@
-"""The study tools: create and open a study and say where it stands, record a scientific
-decision, write the study's report, and report on the harness itself. Each tool is its
-schema and one call into the step that does the work (orchestration/study.py,
-orchestration/report.py, core/studies.py)."""
+"""The study tools: create and open a study and say where it stands, list the lab's
+studies and what waits on a person, record a scientific decision, write the study's report,
+and report on the harness itself. Each tool is its schema and one call into the step that
+does the work (orchestration/study.py, orchestration/lab.py, orchestration/report.py,
+core/studies.py)."""
 
 from __future__ import annotations
 
@@ -13,6 +14,13 @@ from myrmidon.core.evidence import DecisionRequest
 from myrmidon.core.observation import Observation
 from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.orchestration.lab import (
+    LabRequest,
+    StudyStatusRequest,
+    list_attention,
+    list_studies,
+    show_study,
+)
 from myrmidon.orchestration.report import ClaimVerdict, StudyReportRequest, write_study_report
 from myrmidon.orchestration.study import (
     DoctorRequest,
@@ -59,6 +67,51 @@ class WorkspaceOpenParams(StudyOpenRequest):
 )
 def study_open(ctx: ToolContext, params: WorkspaceOpenParams) -> Observation:
     return open_study(ctx, params)
+
+
+# --- the lab: every study, what waits on a person, one study's board --------------------
+
+
+class StudyListParams(LabRequest):
+    pass
+
+
+@tool(
+    list_studies,
+    description="Every study of this project under the studies root, those waiting on the "
+    "researcher first: its path, question, state, live jobs, stages collected, deliverables "
+    "measured and owed, and what it waits on. Read from the records, jobs as last recorded; "
+    "no study need be open, and none is opened.",
+    tags={"workspace"},
+)
+def study_list(ctx: ToolContext, params: StudyListParams) -> Observation:
+    return list_studies(ctx, params)
+
+
+@tool(
+    list_attention,
+    description="What waits on the researcher across this project's studies: a mandate to "
+    "approve, an inbox question, a finding holding a claim; each with its record and the "
+    "command the person answers it with. An empty list is an answer.",
+    tags={"workspace"},
+)
+def study_attention(ctx: ToolContext, params: StudyListParams) -> Observation:
+    return list_attention(ctx, params)
+
+
+class StudyStatusParams(StudyStatusRequest):
+    pass
+
+
+@tool(
+    show_study,
+    description="One study's board: what ran, what was measured with its unit, window and "
+    "source, what remains open, who acts next; the stages, deliverables, report standing "
+    "and spend. A path reads that study without making it active.",
+    tags={"workspace"},
+)
+def study_status(ctx: ToolContext, params: StudyStatusParams) -> Observation:
+    return show_study(ctx, params)
 
 
 # --- a decision: why, on the ledger where a wake, a mandate and the report read it -----

@@ -20,7 +20,9 @@ from typing import Literal, get_args
 from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core.artifacts import KEEP_HASHES
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.studies import SCRATCH_DIRNAME, iter_workspaces
+from myrmidon.core.tool import recorded
 from myrmidon.core.workspace import Workspace, of_project
 from myrmidon.errors import WorkspaceError
 from myrmidon.orchestration.position import LedgerView, deliverable_measurement, run_positions
@@ -678,3 +680,68 @@ def render_board(board: StudyBoard) -> str:
               "Ctrl-C never stops a cluster job; deeper: `myrmidon watch`, `myrmidon report`, "
               "`myrmidon plan show`"]
     return "\n".join(lines)
+
+
+# --- the same reads as recorded steps, for the tools -----------------------------------
+
+
+class LabRequest(BaseModel):
+    all: bool = Field(default=False, description="every study under the studies root, "
+                      "other projects' and those recording none too; default: this "
+                      "project's")
+    scratch: bool = Field(default=True, description="with the studies under _scratch/")
+
+
+class StudyStatusRequest(BaseModel):
+    path: str = Field(default="", description="the study's path, or its name under the "
+                      "studies root; empty: the active study. Naming one does not make it "
+                      "active.")
+
+
+def _scope(ctx, request: LabRequest) -> dict:
+    """The filters ``myrmidon studies`` applies from where it runs, from where the server
+    runs: this project unless ``all``, and the study the active pointer names for it."""
+    from myrmidon.core.studies import active_workspace_path, project_dir, studies_dir
+
+    root = studies_dir(ctx)
+    return {"studies_root": root, "origin": None if request.all else str(project_dir()),
+            "scratch": request.scratch, "active": active_workspace_path(root, Path.cwd())}
+
+
+@recorded("study_list", navigation=True, needs_workspace=False)
+def list_studies(ctx, request: LabRequest) -> Observation:
+    """Every study as a card (``study_cards``), as ``myrmidon studies --json`` lists them;
+    a read, kept off the ledger."""
+    cards = study_cards(**_scope(ctx, request))
+    return Observation(ok=True, record=False, summary=render_cards(cards),
+                       console=[c.model_dump(mode="json") for c in cards])
+
+
+@recorded("study_attention", navigation=True, needs_workspace=False)
+def list_attention(ctx, request: LabRequest) -> Observation:
+    """What waits on a person across the studies (``attention_items``), as ``myrmidon
+    attention --json`` lists it; a read, kept off the ledger."""
+    items = attention_items(**_scope(ctx, request))
+    return Observation(ok=True, record=False, summary=render_attention(items),
+                       console=[i.model_dump(mode="json") for i in items])
+
+
+@recorded("study_status", navigation=True, needs_workspace=False)
+def show_study(ctx, request: StudyStatusRequest) -> Observation:
+    """One study's board (``study_board``), as ``myrmidon status --json`` shows it: the
+    study named, opened for this read alone, else the active one; a read, kept off the
+    ledger, that moves no pointer."""
+    from dataclasses import replace
+
+    from myrmidon.core.studies import resolve_study_path, studies_dir
+
+    root = studies_dir(ctx)
+    ws = ctx.workspace
+    if request.path:
+        ws = Workspace.open(resolve_study_path(root, request.path))
+    if ws is None:
+        return failed("NO_STUDY", "no study is active and none was named",
+                      hint="study_list names the studies; give one as path")
+    board = study_board(replace(ctx, workspace=ws), root)
+    return Observation(ok=True, record=False, summary=render_board(board),
+                       console=board.model_dump(mode="json"))

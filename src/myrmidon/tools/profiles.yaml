@@ -9,6 +9,10 @@ study:
   - study_open
   - study_report
   - decision_record
+  # the lab: every study, what waits on the researcher, one study's board
+  - study_list
+  - study_attention
+  - study_status
   # the system: system_build carries the single build steps
   - fetch_pdb
   - structure_select
@@ -54,6 +58,9 @@ qmmm:
   - study_open
   - study_report
   - decision_record
+  - study_list
+  - study_attention
+  - study_status
   - fetch_pdb
   - structure_select
   - ligand_parametrize
@@ -90,6 +97,7 @@ qmmm:
 critic:
   - study_open
   - mandate_show
+  - study_status
   - stage_inspect
   - file_read
   - skill_lookup

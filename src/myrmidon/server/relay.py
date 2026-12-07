@@ -95,6 +95,7 @@ _TURNS = ("chat/completions", "messages")
 #: the tools whose calls read a study and leave it where it was
 _LOOKS = frozenset({
     "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
+    "study_list", "study_attention", "study_status",
     "catalog_lookup", "knowledge_search", "skill_lookup", "lookup", "file_read", "file_check",
     "stage_inspect"})
 
