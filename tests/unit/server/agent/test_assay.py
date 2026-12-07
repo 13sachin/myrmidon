@@ -10,6 +10,7 @@ from tests.conftest import sign, structure_mandate
 from tests.unit.orchestration.test_report import (
     PRIMARY,
     THREE_FIGURES,
+    _calibration_figures,
     _calibration_study,
     _figure_replaced,
     _figures,
@@ -23,10 +24,10 @@ from tests.unit.server.agent.test_transcript import Provider
 from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.report import ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE, review_snapshot
 from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.assay import (
-    ACTIVE_SITE_GUIDE,
-    CALIBRATION_GUIDE,
     LEAD_EPISODE,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
@@ -133,17 +134,17 @@ def test_a_critic_answer_is_read_as_its_verdict_or_as_a_request_to_revise(
 # (each review's decision in order; whether the study's mandate is approved; how the assay ends;
 # the lead's phases worked; the checkpoint of each review). One revision a checkpoint
 BOUNDS = [
-    (["approve", "approve"], True, "completed", 2, ["pre_spend", "post_analysis"]),
-    (["revise", "approve", "approve"], True, "completed", 3,
+    (["approve", "approve"], True, "completed", 1, ["pre_spend", "post_analysis"]),
+    (["revise", "approve", "approve"], True, "completed", 2,
      ["pre_spend", "pre_spend", "post_analysis"]),
     (["revise", "revise"], True, "needs_researcher", 2, ["pre_spend", "pre_spend"]),
     (["needs_researcher"], True, "needs_researcher", 1, ["pre_spend"]),
     (["approve"], False, "needs_researcher", 1, ["pre_spend"]),
-    (["approve", "revise", "approve"], True, "completed", 3,
+    (["approve", "revise", "approve"], True, "completed", 2,
      ["pre_spend", "post_analysis", "post_analysis"]),
-    (["approve", "revise", "revise"], True, "needs_researcher", 3,
+    (["approve", "revise", "revise"], True, "needs_researcher", 2,
      ["pre_spend", "post_analysis", "post_analysis"]),
-    (["approve", "needs_researcher"], True, "needs_researcher", 2,
+    (["approve", "needs_researcher"], True, "needs_researcher", 1,
      ["pre_spend", "post_analysis"]),
 ]
 
@@ -193,7 +194,7 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
     assert ws_ctx.config.tool_profile == "study"
 
 
-def test_a_resumed_assay_restores_the_lead_session_and_carries_on_from_approval(
+def test_resume_routes_by_current_approval_and_evidence(
         ws_ctx, tmp_path, monkeypatch):
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
@@ -202,17 +203,88 @@ def test_a_resumed_assay_restores_the_lead_session_and_carries_on_from_approval(
         lead_completion_fn=scripted(did("The proposal is ready.")),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     asked = model_calls(_events(eps, LEAD_EPISODE))
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the existing workspace evidence makes this model call unnecessary")
+
+    waiting = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, lead_completion_fn=unexpected,
+        critic_completion_fn=unexpected).run(QUESTION, resume=True)
+    assert (waiting.status, waiting.awaits_approval) == ("needs_researcher", True)
+
     _drafted(ws_ctx, monkeypatch, run=run)
     resumed = AssayRunner(
-        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
     assert (first.status, first.awaits_approval, resumed.status) \
         == ("needs_researcher", True, "completed")
     assert [v.checkpoint for v in resumed.critic_verdicts] == ["post_analysis"]
     assert resumed.critic_verdicts[0].digest != first.critic_verdicts[0].digest != ""
-    again = model_calls(_events(eps, LEAD_EPISODE))[len(asked)]["messages"]
-    assert again[:len(asked[-1]["messages"])] == asked[-1]["messages"]
-    assert [m["role"] for m in again[len(asked[-1]["messages"]):]] == ["assistant", "user"]
+    assert model_calls(_events(eps, LEAD_EPISODE)) == asked
+
+    idle = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
+        critic_completion_fn=unexpected)
+    completed = idle.run(QUESTION, resume=True)
+    assert (completed.status, completed.report_status) == ("completed", "current")
+    assert completed.lead_episodes == completed.critic_verdicts == []
+
+    _mandate_revised(ws_ctx)
+    blocked = idle.run(QUESTION, resume=True)
+    assert blocked.status == "needs_researcher"
+    assert blocked.lead_episodes == blocked.critic_verdicts == []
+    assert model_calls(_events(eps, LEAD_EPISODE)) == asked
+
+
+def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
+    ws = ws_ctx.workspace
+    eps = tmp_path / "eps"
+    structure_mandate(ws_ctx)
+    evaluation = _calibration_study(ws_ctx)
+    _calibration_figures(ws, evaluation, ("shifts", "residuals", "retention"))
+    monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", b"")
+    first = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=scripted(did("The calibration design is ready.")),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert (first.status, first.awaits_approval) == ("needs_researcher", True)
+    _approved(ws_ctx)
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+
+    def rescore(*args, **kwargs):
+        pytest.fail("the sealed evaluation is already recorded")
+
+    monkeypatch.setattr(pipeline, "evaluate_frozen", rescore, raising=False)
+
+    def evaluations():
+        return [event.event_id for event in ws.ledger.events()
+                if event.tool == "force_matching_evaluate"]
+
+    def synthesize(model, messages, tools, **kwargs):
+        written = REGISTRY.call("study_report", ws_ctx, {})
+        if not written.ok:
+            pytest.fail(written.summary)
+        if evaluation not in json.dumps(messages):
+            pytest.fail("the synthesis request omitted the recorded evaluation event")
+        return scripted(did("The calibration was reported."))(model, messages, tools, **kwargs)
+
+    resumed = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=synthesize,
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+    assert resumed.status == "completed"
+    assert evaluations() == [evaluation]
+    snapshot = review_snapshot(ws_ctx, "post_analysis")
+    assert snapshot["calibration"]["final_force_evaluation"]["evaluation"] == evaluation
+    assert resumed.critic_verdicts[-1].digest == snapshot["digest"]
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the scored evaluation and approved report already stand")
+
+    again = AssayRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=unexpected,
+        critic_completion_fn=unexpected).run(QUESTION, resume=True)
+    assert again.status == "completed"
+    assert evaluations() == [evaluation]
 
 
 def _restated(ctx):
@@ -228,34 +300,32 @@ def _design_dropped(ctx, paths=None):
     write_protocol(ctx.workspace, spec.model_copy(update={"active_site": None}))
 
 
-# (what becomes of the proposal between its review and the resumed assay; how that assay
-# ends, whether it read a guided design, the checkpoint of each review it ran). The proposal
-# is read again on resume: the one its review passed is carried on, another is reviewed
-# first, and one that states no design is the researcher's, neither reviewed nor carried on
+# The approved, unchanged proposal has a current draft and goes directly to the referee.
+# A changed unsigned proposal needs a fresh review before the researcher can approve it.
 RESUMED = [
-    ([], "completed", True, ["post_analysis"]),
-    ([_restated], "completed", True, ["pre_spend", "post_analysis"]),
-    ([_design_dropped], "needs_researcher", False, []),
+    (None, "completed", True, ["post_analysis"], 0),
+    (_restated, "needs_researcher", True, ["pre_spend"], 0),
+    (_design_dropped, "needs_researcher", False, [], 1),
 ]
 
 
-@pytest.mark.parametrize("then,status,guided,checkpoints", RESUMED)
+@pytest.mark.parametrize("change,status,guided,checkpoints,phases", RESUMED)
 def test_a_resumed_assay_carries_on_the_proposal_its_review_passed(
-        ws_ctx, tmp_path, monkeypatch, then, status, guided, checkpoints):
+        ws_ctx, tmp_path, monkeypatch, change, status, guided, checkpoints, phases):
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
     AssayRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                 critic_completion_fn=scripted(says("approve"))).run(QUESTION)
-    _drafted(ws_ctx, monkeypatch, run=run)
-    for change in then:
+    if change is None:
+        _drafted(ws_ctx, monkeypatch, run=run)
+    else:
         change(ws_ctx)
     resumed = AssayRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"), says("approve"))
     ).run(QUESTION, resume=True)
     assert (resumed.status, resumed.guided, [v.checkpoint for v in resumed.critic_verdicts],
-            len(resumed.lead_episodes)) == (status, guided, checkpoints,
-                                            len(checkpoints[-1:]))
+            len(resumed.lead_episodes)) == (status, guided, checkpoints, phases)
 
 
 def _undesigned(ctx):
@@ -342,35 +412,36 @@ def _mandate_revised(ctx):
         "reason": "the lead's revision"}))
 
 
-# (the lead's phase in which it revises the mandate, each review's decision, the reviews the
-# assay ran): a mandate the lead revised as it carried the study out, or as it revised its
-# draft for the referee, holds no approval, so the assay is the researcher's and no referee's
-# approval completes it; once they approve the revision, the resumed assay carries it on
+# Without a report, the second lead episode is synthesis. With a current report and a
+# request to revise, the second is a referee revision. Either can change the mandate.
 REVISED = [
-    (2, ["approve"], ["pre_spend"]),
-    (3, ["approve", "revise", "approve"], ["pre_spend", "post_analysis", "post_analysis"]),
+    (False, ["approve"], ["pre_spend"]),
+    (True, ["approve", "revise"], ["pre_spend", "post_analysis"]),
 ]
 
 
-@pytest.mark.parametrize("phase,decisions,checkpoints", REVISED)
+@pytest.mark.parametrize("reported,decisions,checkpoints", REVISED)
 def test_a_mandate_the_lead_revised_is_the_researchers_and_carried_on_once_approved(
-        ws_ctx, tmp_path, monkeypatch, phase, decisions, checkpoints):
+        ws_ctx, tmp_path, monkeypatch, reported, decisions, checkpoints):
     from myrmidon.core.mandate import holding
 
     eps = tmp_path / "eps"
-    _drafted(ws_ctx, monkeypatch)
+    _drafted(ws_ctx, monkeypatch, reported=reported)
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
     first = AssayRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
-        lead_completion_fn=_lead(phase, lambda: _mandate_revised(ws_ctx), at=phase),
+        lead_completion_fn=_lead(2, lambda: _mandate_revised(ws_ctx)),
         critic_completion_fn=scripted(*[says(d, "an issue") for d in decisions])).run(QUESTION)
     held = holding(ws_ctx.workspace)
     _approved(ws_ctx)
+    written = REGISTRY.call("study_report", ws_ctx, {"claims": [PRIMARY]})
+    assert written.ok, written.summary
     resumed = AssayRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=scripted(did()),
         critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
     assert (first.status, first.awaits_approval, len(first.lead_episodes),
             [v.checkpoint for v in first.critic_verdicts], held) == (
-        "needs_researcher", True, phase, checkpoints, None)
+        "needs_researcher", True, 2, checkpoints, None)
     assert (resumed.status, [v.checkpoint for v in resumed.critic_verdicts]) == (
         "completed", ["post_analysis"])
 
@@ -410,10 +481,10 @@ BLIND = [("pre_spend", "approve", False, "unavailable"),
          ("post_analysis", "approve", False, "unavailable")]
 STANDS = [
     ("current", _drafted, None, None, True,
-     "completed", True, "current", 2, [PRE, POST], THREE_FIGURES),
+     "completed", True, "current", 1, [PRE, POST], THREE_FIGURES),
     ("no_design", _no_design, None, None, True, "needs_researcher", False, "", 2, [], ()),
     ("design_stated_on_revision", _no_design, _design_stated, None, True,
-     "completed", True, "current", 3, [PRE, POST], THREE_FIGURES),
+     "completed", True, "current", 2, [PRE, POST], THREE_FIGURES),
     ("report_absent", _unreported, None, None, True,
      "needs_researcher", True, "absent", 3, [PRE, POST, POST], THREE_FIGURES),
     ("report_stale", _then(_measured_again), None, None, True,
@@ -423,15 +494,15 @@ STANDS = [
     ("report_changed", _then(_report_edited), None, None, True,
      "needs_researcher", True, "changed", 3, [PRE, POST, POST], THREE_FIGURES),
     ("measured_under_review", _drafted, None, _measured_again, True,
-     "needs_researcher", True, "stale", 2, [PRE, OVERTAKEN, POST], THREE_FIGURES),
+     "needs_researcher", True, "stale", 1, [PRE, OVERTAKEN, POST], THREE_FIGURES),
     ("figure_replaced_under_review", _drafted, None, _figure_replaced, True,
-     "needs_researcher", True, "held", 2, [PRE, OVERTAKEN, POST], ("trace", "gap")),
+     "needs_researcher", True, "held", 1, [PRE, OVERTAKEN, POST], ("trace", "gap")),
     ("design_dropped_under_review", _drafted, None, _design_dropped, True,
-     "needs_researcher", False, "", 2, [PRE, OVERTAKEN], THREE_FIGURES),
+     "needs_researcher", False, "", 1, [PRE, OVERTAKEN], THREE_FIGURES),
     ("text_only_session", _drafted, None, None, False,
-     "needs_researcher", True, "current", 2, BLIND, ()),
+     "needs_researcher", True, "current", 1, BLIND, ()),
     ("figures_not_images", _not_images, None, None, True,
-     "needs_researcher", True, "current", 2, BLIND, ()),
+     "needs_researcher", True, "current", 1, BLIND, ()),
 ]
 
 
@@ -442,6 +513,7 @@ def test_an_assay_completes_on_a_current_report_of_its_design_whose_figures_were
         ws_ctx, tmp_path, monkeypatch, study, revised, during, images, status, guided,
         report, phases, reviews, seen):
     paths = study(ws_ctx, monkeypatch)
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
     root = ws_ctx.workspace.root
     held = [((root / paths[kind]).read_bytes(), "image/png") for kind in seen]
     referee = Referee(during and (lambda: during(ws_ctx, paths)))

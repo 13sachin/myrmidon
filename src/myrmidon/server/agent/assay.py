@@ -27,10 +27,10 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.mandate import holding
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.errors import MyrmidonError
-from myrmidon.orchestration.report import review_snapshot
+from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.report import execution_digest, review_snapshot
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
@@ -73,24 +73,18 @@ RECORDED_QUESTION = ("The question the study is to answer is the one its mandate
 _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
                                    "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 
-#: where the lead reads how an assay is carried, by the guided design its protocol states:
-#: an active-site design's topic, a force-field calibration's skill
-ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
-CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
+_SETUP = """{question}
 
-_SETUP = f"""\
-{{question}}
+Prepare the study up to its mandate proposal and book nothing. Use skill_lookup to discover
+the applicable workflow and read its guidance. An independent critic reviews the proposal
+before the researcher approves it."""
 
-This is the setup phase of an assay. The question selects its guided design, and the design \
-where to read how the assay is carried: {ACTIVE_SITE_GUIDE} for a process at a structure's \
-site, {CALIBRATION_GUIDE} for a force-field calibration against QM/MM reference forces. \
-Prepare the study up to its mandate proposal and book nothing, then say what you \
-prepared: an independent critic reads the study before the researcher is asked to approve."""
-
-_EXECUTE = """\
-The proposal passed its review and the researcher approved the mandate. Carry the study \
-on to a drafted report, as {guide} says: an independent referee reads the study before the \
-report stands."""
+_SYNTHESIZE = """Use the recorded execution digest and the applicable guides below. Complete
+the outstanding scripted measurements and figures, preserve sampling limits and draft the
+report. If a declared follow-up is needed, record its trigger evidence and protocol and end
+this turn so approved work can run.
+{guide}
+{digest}"""
 
 _REVISE = """\
 An independent review of the study has these issues:
@@ -99,9 +93,7 @@ An independent review of the study has these issues:
 Correct them in the study, once, then say what you changed."""
 
 #: what the lead is told where its proposal states no design a critic could review
-_NO_DESIGN = ("the protocol states no guided design (active_site, or force_matching for a "
-              "calibration): state the design the question selects with protocol_write "
-              "before the proposal is reviewed")
+_NO_DESIGN = "the protocol states no guided design: discover its guidance and record the design"
 #: what the lead is told where a referee read a study whose report does not stand
 _NO_REPORT = ("the study holds no current report (its report is {status}{findings}): write "
               "it with study_report once the last measurement is made and the last figure "
@@ -149,6 +141,10 @@ class AssayResult(BaseModel):
     status: Literal["completed", "needs_researcher", "stopped"]
     lead_episodes: list[Episode] = Field(default_factory=list)
     critic_verdicts: list[CriticVerdict] = Field(default_factory=list)
+    operator_episodes: list[Episode] = Field(default_factory=list)
+    blocker: str = ""
+    live_job_ids: list[str] = Field(default_factory=list)
+    execution_digest: dict = Field(default_factory=dict)
     awaits_approval: bool = False
     workspace: str = ""
     #: whether the protocol stated a guided design when the assay last read it
@@ -209,13 +205,8 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
 
 
 def assay_guide(snapshot: dict) -> str:
-    """Where the lead reads how the assay of a study as ``snapshot`` states it
-    (``review_snapshot``) is carried: the active-site topic where its protocol states an
-    active-site design, else the force-matching skill where it states a calibration, else
-    ""."""
-    if snapshot["design"] is not None:
-        return ACTIVE_SITE_GUIDE
-    return CALIBRATION_GUIDE if snapshot["calibration"] is not None else ""
+    """The guides applicable to the recorded study, in orchestration order."""
+    return "\n".join(snapshot["guides"])
 
 
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
@@ -237,6 +228,9 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir,
                       **({} if images is None else {"images": images}))
+    prompt += "\nApplicable guidance:\n" + assay_guide(snapshot)
+    if checkpoint == "post_analysis":
+        prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
     shown = []
     for figure in snapshot["figures"] if loop.images else ():
         part = image_part(figure["path"], figure["type"], figure["sha256"])
@@ -311,46 +305,128 @@ class AssayRunner:
             return (episode.stop_reason is StopReason.COMPLETED
                     and self.ctx.workspace is not None)
 
-        def reviewed(checkpoint: Checkpoint) -> bool:
-            return self._reviewed(checkpoint, question, ask, result, transcript)
+        events = transcript.events() if resume else []
+        lead.start(transcript=transcript, messages=_saved_history(transcript) if resume else None)
 
-        if resume:
-            events = transcript.events()
-            lead.start(transcript=transcript, messages=_saved_history(transcript))
-            if self.ctx.workspace is None:
-                return self._closed(result)
-            passed = next((e for e in reversed(events) if e.get("kind") == REVIEW_EVENT
-                           and e["checkpoint"] == "pre_spend"), {})
-            told = {_EXECUTE.format(guide=g) for g in (ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE)}
-            carried = any(e.get("kind") == "user" and e.get("content") in told
-                          for e in events)
-            proposal = review_snapshot(self.ctx, "pre_spend")
-            result.guided, result.guide = proposal["guided"], assay_guide(proposal)
-            if not proposal["guided"]:
-                result.status = "needs_researcher"
-                return self._closed(result)
-            if (not carried and passed.get("digest") != proposal["digest"]
-                    and not reviewed("pre_spend")):
-                return self._closed(result)
-        else:
-            lead.start(transcript=transcript)
-            if not (ask(_SETUP.format(question=question)) and reviewed("pre_spend")):
+        def phase(name, **details):
+            transcript.emit("phase", phase=name, **details)
+
+        def snapshot(checkpoint):
+            snap = review_snapshot(self.ctx, checkpoint)
+            result.guided, result.guide = snap["guided"], assay_guide(snap)
+            result.live_job_ids = snap["live_job_ids"]
+            return snap
+
+        def passed(checkpoint, snap):
+            return any(e.get("kind") == REVIEW_EVENT and e["checkpoint"] == checkpoint
+                       and e["digest"] == snap["digest"] for e in events)
+
+        def digest():
+            ids = [e["provenance_id"] for path in self.transcript_dir.glob("operator-*.jsonl")
+                   for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
+                   if e.get("provenance_id")]
+            result.execution_digest = execution_digest(self.ctx, ids)
+            return json.dumps(result.execution_digest, default=str)
+
+        def blocked(reason):
+            result.status, result.blocker = "needs_researcher", reason
+            digest()
+            phase("needs_researcher", blocker=reason, live_job_ids=result.live_job_ids)
+            return self._closed(result)
+
+        if not resume:
+            phase("setup")
+            if not ask(_SETUP.format(question=question)):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
-
-        def unapproved() -> bool:
-            """Whether the mandate as it stands, the lead's revision of it included, holds no
-            approval: the study then waits on the researcher's."""
-            if holding(self.ctx.workspace) is not None:
-                return False
+        post = snapshot("post_analysis")
+        proposal = snapshot("pre_spend")
+        if (post["approval"] and post["report"]["status"] == "current"
+                and passed("post_analysis", post)):
+            result.status, result.report_status = "completed", "current"
+            return self._closed(result)
+        began = proposal["execution_begun"] or any(
+            e.get("kind") == "phase" and e.get("phase") in ("execute", "synthesis", "referee")
+            for e in events)
+        if began and not proposal["approval"]:
+            result.awaits_approval = True
+            return blocked(proposal["approval_blocker"])
+        if resume and not proposal["guided"] and began:
+            return blocked(_NO_DESIGN)
+        carried = resume and began and proposal["guided"] and any(
+            e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
+        if (not passed("pre_spend", proposal) and not carried
+                and not self._reviewed("pre_spend", question, ask, result, transcript)):
+            return self._closed(result)
+        proposal = snapshot("pre_spend")
+        if not proposal["approval"]:
             result.status, result.awaits_approval = "needs_researcher", True
+            result.blocker = proposal["approval_blocker"]
+            return self._closed(result)
+
+        def execute():
+            phase("execute", mandate_digest=proposal["approval"])
+            while True:
+                work = pipeline.advance(self.ctx, wait_seconds=1)
+                result.live_job_ids = list(work.job_ids)
+                if work.status == "complete":
+                    return True
+                if work.status == "running" and not work.blocker:
+                    continue
+                incident = (pipeline.reserve_operator(self.ctx, work)
+                            if work.status == "needs_operator" else None)
+                if not incident:
+                    blocked(work.blocker)
+                    return False
+                from uuid import uuid4
+                loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
+                                  completion_fn=self.operator_completion_fn,
+                                  tool_profile="operator",
+                                  assigned_stage=work.stage, allow_continuation=work.continue_run,
+                                  transcript_dir=self.transcript_dir)
+                diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
+                loop.start(transcript=diagnostic)
+                phase("operator", stage=work.stage, episode_id=diagnostic.episode_id)
+                episode = loop.ask(f"Diagnose the stopped stage {work.stage}: {work.blocker}\n"
+                                   + json.dumps(incident))
+                result.operator_episodes.append(episode)
+                if not any(e["kind"] == "operator_action" for e in diagnostic.events()):
+                    blocked(work.blocker)
+                    return False
+
+        def synthesize(prompt):
+            before = snapshot("pre_spend")
+            if before["approval"] != proposal["approval"]:
+                result.awaits_approval = True
+                blocked(before["approval_blocker"] or "the approved mandate changed")
+                return False
+            phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
+            # Only the deterministic runner advances or polls stages during an assay.
+            lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
+                             not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
+            if not ask(prompt + "\n" + _SYNTHESIZE.format(guide=result.guide, digest=digest())):
+                return False
+            after = snapshot("pre_spend")
+            if after["approval"] != proposal["approval"]:
+                result.awaits_approval = True
+                blocked(after["approval_blocker"] or "the approved mandate changed")
+                return False
+            if after["digest"] != before["digest"]:
+                if not execute():
+                    return False
+                return ask(_SYNTHESIZE.format(guide=result.guide, digest=digest()))
             return True
 
-        if unapproved() or not ask(_EXECUTE.format(guide=result.guide)) or unapproved():
+        post = snapshot("post_analysis")
+        if post["report"]["status"] != "current" and not (execute() and synthesize("")):
             return self._closed(result)
-        if reviewed("post_analysis") and not unapproved():
-            result.status = "completed"
+        phase("referee", mandate_digest=proposal["approval"])
+        if self._reviewed("post_analysis", question, synthesize, result, transcript):
+            if snapshot("post_analysis")["approval"] == proposal["approval"]:
+                result.status = "completed"
+            else:
+                return blocked("the reviewed mandate changed")
         return self._closed(result)
 
     def _reviewed(self, checkpoint: Checkpoint, question: str, ask: Callable[[str], bool],
@@ -376,7 +452,9 @@ class AssayRunner:
             else:
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
-                    prompt=f"The question the study is to answer:\n{question}",
+                    prompt=(f"The question the study is to answer:\n{question}" +
+                            ("\n" + json.dumps(execution_digest(self.ctx), default=str)
+                             if checkpoint == "post_analysis" else "")),
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
                     images=self.images)
@@ -404,7 +482,8 @@ class AssayRunner:
                     break
             if revision == MAX_REVISIONS:
                 break
-            if not ask(_REVISE.format(issues="\n".join(f"- {i}" for i in issues))):
+            issue_list = "\n".join(f"- {issue}" for issue in issues)
+            if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
                 return False
         result.status = "needs_researcher"
         return False

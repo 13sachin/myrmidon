@@ -20,6 +20,7 @@ from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding
+from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
 from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
@@ -347,6 +348,129 @@ def _recover_stage(ctx, stage, run, state, held):
     return Advance("running", job_ids=(again.job_id,))
 
 
+def _sealed_evaluation(ctx, spec):
+    """Finish the selected, frozen revision before running its validation arms."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.fitting import FrozenEvaluationSummary, digest
+
+    if spec.force_matching is None:
+        return None
+    ws = ctx.workspace
+    events = [ev for ev in ws.ledger.events() if isinstance(ev.result, FrozenEvaluationSummary)]
+    identities = {(ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256)
+                  for ev in events}
+    if len(identities) != 1:
+        return Advance("needs_researcher", blocker="the approved design needs one frozen candidate")
+    event = events[-1]
+    result = event.result
+    if result.design_digest and result.design_digest != digest(
+            spec.force_matching.model_dump(mode="json")):
+        return Advance("needs_researcher", blocker="the frozen candidate belongs to another design")
+    bundle = ws.resolve(result.bundle)
+    if any(not (bundle / path).is_file() or sha256_file(bundle / path) != checksum
+           for path, checksum in result.bundle_files.items()):
+        return Advance("needs_researcher", blocker="the frozen bundle has changed")
+    if result.final and event.ok:
+        return None
+    if result.final_sha256:
+        store = existing_jobstore(ws)
+        job = next((j for j in store.list() if j.meta.get("event_id") == event.event_id), None
+                   ) if store else None
+        if not job or not event.ok or job.meta.get("collected"):
+            return Advance("needs_researcher", blocker="the sealed evaluation has no scored result")
+        observed = job_status_of(ctx, JobStatusRequest(job_id=job.job_id))
+    else:
+        observed = evaluate_frozen(ctx, EvaluationCall(dataset=result.dataset,
+                                                       selected_fit=result.selected_fit))
+    if not observed.ok:
+        return Advance("needs_researcher", blocker=observed.summary)
+    return None if getattr(observed.result, "final", None) else Advance("running")
+
+
+def _followup(ctx, spec, state, baseline):
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.orchestration.report import execution_digest
+
+    chosen = [(cid, start) for cid, comparison in spec.comparisons.items()
+              for start in comparison.matched_starts if start.followup
+              and start.stages not in baseline.get("matched_starts", [])]
+    if not chosen:
+        return ""
+    if len(chosen) > 1:
+        return "only one additional matched start can run"
+    cid, start = chosen[0]
+    identity = {"comparison": cid, "start": start.model_dump(mode="json")}
+    previous = state.progress.get("assay.followup")
+    if previous:
+        return "" if previous["identity"] == identity else "another follow-up was already reserved"
+    approved = baseline.get("design") or {}
+    comparison = approved.get("comparison") or {}
+    allowed = {f["id"]: f["trigger"] for f in comparison.get("allowed_followups", [])}
+    if cid != (approved.get("design") or {}).get("comparison") or start.followup not in allowed:
+        return "the requested follow-up has no approved trigger"
+    record = execution_digest(ctx)
+    evidence = record.get("claim_evidence", {}).get(cid, {})
+    trigger = allowed[start.followup]
+    arms = [a for a in evidence.get("arms", []) if a["value"] is not None and a["event"]]
+    basis = [a["event"] for a in arms]
+    # Trigger descriptions are scientific judgments. Require the recorded decision
+    # to identify the approved trigger and cite both measured arms of a completed pair.
+    pairs = [{a["event"] for a in arms if a["start"] == row["start"]
+              and a["arm"] in evidence["contrast_arms"]} for row in evidence["per_start"]]
+    confirmed = False
+    for _, decision in study_decisions(ctx.workspace.ledger.events(), forms=False):
+        if decision.subject != start.followup or decision.choice != trigger:
+            continue
+        cited = {r.ref for r in decision.basis.references if r.kind == "event"}
+        if any(pair and pair <= cited for pair in pairs):
+            confirmed = True
+            break
+    if not confirmed:
+        return "the follow-up needs a decision citing both measured arms for its approved trigger"
+    if record["core_h_used"] + record["core_h_in_flight"] >= record["core_h_ceiling"]:
+        return "the approved follow-up has no remaining budget"
+    state.progress["assay.followup"] = {"identity": identity, "trigger": trigger, "events": basis}
+    state.save()
+    return ""
+
+
+def reserve_operator(ctx, outcome):
+    """Charge one wake against the stopped submission under the shared tick lock."""
+    ws = ctx.workspace
+    lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME)
+    if lock is None:
+        return False
+    try:
+        held = mandates.holding(ws)
+        if held is None or continuation._past_deadline(ws, held):
+            return False
+        state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+        inbox = continuation.Inbox(ws.root)
+        continuation._read_answers(inbox, state)
+        parked = any(q.entry_id in state.parked for q in inbox.open_questions())
+        at = next((s for s in position(ws).stages if s.name == outcome.stage), None)
+        if (state.stopped or parked
+                or state.fixes >= held.recovery.model_fixes + state.granted
+                or not at or not at.present or at.present.state != "collected, failed"
+                or at.prior_mandate or at.present.submission in state.handled):
+            return False
+        state.fixes += 1
+        state.handled.append(at.present.submission)
+        state.save()
+        collection = ws.ledger.get(at.present.source_event)
+        from myrmidon.execution.jobs import spent_under_mandates
+        spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
+                                     ctx.config.compute)
+        return {"stage": outcome.stage, "submission": at.present.submission,
+                "collection": at.present.source_event,
+                "log_tail": (collection.log_tail or "")[-4000:] if collection else "",
+                "findings": [f.model_dump(mode="json") for f in collection.findings]
+                if collection else [], "core_h_remaining": held.ceiling_core_h - spent.used
+                - spent.in_flight, "blocker": outcome.blocker}
+    finally:
+        lock.close()
+
+
 def _advance_once(ctx):
     ws = ctx.workspace
     held = mandates.holding(ws)
@@ -382,6 +506,12 @@ def _advance_once(ctx):
         if (record.label or "").startswith("stage:") and not ws.ledger.get(
                 record.meta.get("event_id", "")):
             return Advance("needs_researcher", blocker=f"{record.job_id} has no submission event")
+    outstanding = _sealed_evaluation(ctx, spec)
+    if outstanding:
+        return outstanding
+    followup = _followup(ctx, spec, state, mandates.approved_protocol(ws, held))
+    if followup:
+        return Advance("needs_researcher", blocker=followup)
     for block in blocks:
         blocker = None
         deferred = False

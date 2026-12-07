@@ -959,8 +959,8 @@ OVERSTATED = "CLAIM_OVERSTATES_EVIDENCE"
 
 def _designed_study(ws, starts, arms=("thiolate", "thiol"),
                     kind: str | None = "chemical_state_comparison", matched_on="sample",
-                    classical: tuple[str, ...] = (), **design):
-    """A study with no mandate comparing two chemical states (``arms``, the first minus the
+                    classical: tuple[str, ...] = (), approved=False, **design):
+    """A study comparing two chemical states (``arms``, the first minus the
     second) from each of ``starts``: per start and arm a conditioning stage ``settle_…`` and
     the production stage ``sample_…`` continued from it, each coupled unless its arm is in
     ``classical``; the distance ``reach_<arm>_<start>`` declared over the production stage,
@@ -969,7 +969,8 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
     ``thiol_state`` matches the arms on their ``matched_on`` stages. A guided design of
     ``kind`` binds each arm's deliverable over its production stage (a start's ``bound``
     names another stage for an arm), with ``design``'s expectation; ``kind`` None states
-    the comparison alone."""
+    the comparison alone. With ``approved``, bind the recorded evidence to an approval."""
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import CoverageSpan
     from myrmidon.core.observable import Measurement, MeasurementContext, Quantity
     from myrmidon.core.provenance import ProvenanceEvent
@@ -994,12 +995,26 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
             s["id"]: {arm: {"stage": s.get("bound", {}).get(arm, f"sample_{arm}_{s['id']}"),
                             "deliverable": f"reach_{arm}_{s['id']}"} for arm in arms}
             for s in starts}}} if kind else {})}))
+    mandate = ""
+    if approved:
+        from myrmidon.core import mandate as mandates
+
+        held = mandates.write_mandate(ws, mandates.Mandate(
+            question="Does the thiolate stay closer?", ceiling_core_h=50, status="ready"))
+        mandates.record_approval(ws, held, approver="researcher", via="terminal")
+        mandate = held.digest
     declared = read_protocol(ws).observables
     for s, arm, of in cells:
-        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
-                                                     knowledge_refs=[f"stage:sample_{of}"]))
-        ws.ledger.append(ProvenanceEvent(tool="job_collect",
-                                         knowledge_refs=[f"collects:{submitted}"]))
+        stage = f"sample_{of}"
+        submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run", mandate=mandate,
+                                                     knowledge_refs=[f"stage:{stage}"]))
+        outputs = []
+        if approved:
+            path = ws.stage(stage) / "sample.trr"
+            path.write_text(f"recorded trajectory for {stage}")
+            outputs.append(ArtifactRef.from_path(path, "trajectory", ws.root))
+        ws.ledger.append(ProvenanceEvent(tool="job_collect", mandate=mandate,
+                                         outputs=outputs, knowledge_refs=[f"collects:{submitted}"]))
         if s["values"].get(arm) is None:
             continue
         m = Measurement.of(
@@ -1007,10 +1022,10 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
             quantities=[Quantity(name="reach", unit=s.get("units", {}).get(arm, "Å"),
                                  statistics={"mean": s["values"][arm],
                                              "effective_samples": 40.0})],
-            context=MeasurementContext(coverage=CoverageSpan(
+            context=MeasurementContext(run_id=f"{stage}@{submitted}", coverage=CoverageSpan(
                 observed_start_ps=0.0, observed_end_ps=s.get("windows", {}).get(arm, 2.0))))
-        ws.ledger.append(ProvenanceEvent(tool="observable_measure", measured=m.measured(),
-                                         result=m))
+        ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=mandate,
+                                         measured=m.measured(), result=m))
 
 
 # (how the study differs from two coupled states measured from the starts given, the starts,
@@ -1679,3 +1694,174 @@ def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx,
     after = review_snapshot(ws_ctx, "post_analysis")
     assert (before["calibration"]["recommendation"],
             after["digest"] == before["digest"]) == ("recommend_candidate", stands)
+
+
+@pytest.mark.parametrize("designs", ["active_site", "force_matching", "combined"])
+def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, designs):
+    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
+    from myrmidon.orchestration.report import (
+        StudyReportRequest,
+        review_snapshot,
+        study_report_gate,
+    )
+
+    ws = ws_ctx.workspace
+    active = designs != "force_matching"
+    calibration = designs != "active_site"
+    if active:
+        run = _single_state_study(ws_ctx)
+        active_spec = read_protocol(ws)
+        paths = _figures(ws, run, THREE_FIGURES)
+    if calibration:
+        evaluation = _calibration_study(ws_ctx)
+        fit_spec = read_protocol(ws)
+        _calibration_figures(ws, evaluation, ("shifts", "retention"))
+    if designs == "combined":
+        write_protocol(ws, SimulationSpec.model_validate({
+            **fit_spec.model_dump(mode="json"),
+            "stages": [*active_spec.stages, *fit_spec.stages],
+            "observables": {**active_spec.observables, **fit_spec.observables},
+            "active_site": active_spec.active_site,
+        }))
+
+    guides = (['skill_lookup(topic="active-site-assay")'] if active else []) + (
+        ['skill_lookup(skill="force-matching")'] if calibration else [])
+    claims = StudyReportRequest(claims=[PRIMARY] if active else [])
+
+    def missing():
+        findings, _ = study_report_gate(ws_ctx, claims)
+        return {f.details["source_design"]: f.details["missing"] for f in findings
+                if f.id == "ASSAY_FIGURES_MISSING"}
+
+    # A complete active-site figure set never substitutes for the sealed force residuals.
+    assert missing() == ({"force_matching": ["final_force_residuals"]} if calibration else {})
+    before_spend = review_snapshot(ws_ctx, "pre_spend")
+    before = review_snapshot(ws_ctx, "post_analysis")
+    assert before_spend["guides"] == before["guides"] == guides
+    if calibration:
+        assert before["calibration"]["recommendation"] == "recommend_candidate"
+        _calibration_figures(ws, evaluation, ("residuals",))
+        after = review_snapshot(ws_ctx, "post_analysis")
+        assert after["digest"] != before["digest"]
+        assert review_snapshot(ws_ctx, "pre_spend")["digest"] == before_spend["digest"]
+        assert missing() == {}
+    else:
+        after = before
+
+    if active:
+        by_path = {f["path"]: f for f in after["figures"]}
+        assert [by_path[paths[k]]["roles_by_design"]["active_site"] for k in THREE_FIGURES] == [
+            "primary", "process", "motif"]
+        assert all("force_matching" not in by_path[path]["roles_by_design"]
+                   for path in paths.values())
+        (ws.root / paths["trace"]).write_bytes(b"edited outside the recorded figure call")
+        changed = review_snapshot(ws_ctx, "post_analysis")
+        assert changed["digest"] != after["digest"]
+        if calibration:
+            retained = next(f for f in changed["figures"] if f["path"].endswith("/retention.png"))
+            assert retained["shows"] == ["contact"]
+            assert retained["roles_by_design"] == {
+                "active_site": "motif", "force_matching": "ensemble_retention"}
+        (ws.root / paths["occupancy"]).write_bytes(b"edited outside the recorded figure call")
+        owed = missing()
+        assert owed.keys() == {"active_site"}
+        assert "primary" in owed["active_site"]
+    if calibration:
+        roles = {f["path"].rpartition("/")[2]: f["roles_by_design"].get("force_matching")
+                 for f in after["figures"]}
+        assert {k: v for k, v in roles.items() if v} == {
+            "shifts.png": "parameter_shifts", "residuals.png": "final_force_residuals",
+            "retention.png": "ensemble_retention"}
+
+
+def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.validation import Finding
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration import report
+
+    ws = ws_ctx.workspace
+    starts = [
+        {**TWO[0], "windows": {"thiolate": 0.3}, "independence": "velocity_seed"},
+        {**TWO[1], "values": {"thiolate": 2.4, "thiol": 2.1},
+         "independence": "velocity_seed"},
+        {**THIRD, "values": {"thiolate": 2.2}, "independence": "velocity_seed"},
+    ]
+    _designed_study(ws, starts, approved=True, expected_sign="negative")
+    held = read_mandate(ws)
+    stage = "sample_thiolate_a"
+    submitted = next(e.event_id for e in ws.ledger.events()
+                     if e.tool == "stage_run" and f"stage:{stage}" in e.knowledge_refs)
+    run_dir = ws.stage(stage)
+    log = run_dir / "cpmd.out"
+    log.write_bytes((FIXTURES / "cpmd" / "mimic_nve_test.out").read_bytes())
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, "historical", JobSpec(
+        argv=["cpmd"], cwd=run_dir, stdout=log.name), label=f"stage:{stage}", meta={
+            "event_id": submitted, "mandate": held.digest, "core_h_billed": 0.1})
+    store.update(job, JobState.COMPLETED, 0)
+
+    inspection = run_dir / "inspection.json"
+    inspection.write_text("{}")
+    inspected = ws.ledger.append(ProvenanceEvent(tool="stage_inspect", params={"stage": stage},
+        outputs=[ArtifactRef.from_path(inspection, "inspection", ws.root)],
+        findings=[Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="QM below its target",
+                          holds_claims=True)]))
+    decision = REGISTRY.call("decision_record", ws_ctx, {
+        "category": "protocol", "subject": stage, "choice": "Keep the limited sampling",
+        "basis": {"says": "The inspection describes the sampling limit",
+                  "references": [{"kind": "event", "ref": inspected, "claim": "as inspected"}]},
+    })
+    assert decision.ok, decision.summary
+    figure = _figure(ws, "observed.png", None)
+    event = next(e.event_id for e in ws.ledger.events() if any(a.path == figure for a in e.outputs))
+
+    _, _, record = report.mandate_report(ws_ctx, held)
+    computation = report.comparison_evidence
+    calls = []
+
+    def counted(*args, **kwargs):
+        calls.append(True)
+        return computation(*args, **kwargs)
+
+    monkeypatch.setattr(report, "comparison_evidence", counted)
+    digest = report.execution_digest(ws_ctx, operator_events=(decision.provenance_id,))
+    assert len(calls) == 1
+    assert digest["claim_evidence"] == record["claim_evidence"]
+    assert digest["approval_event"] == record["approval_event"]
+    assert digest["question"] == held.question
+    sample_run = next(r for r in digest["runs"] if r["run_id"] == f"{stage}@{submitted}")
+    assert sample_run["segments"][0]["submission"] == submitted
+    assert ws.ledger.get(sample_run["segments"][0]["collection"]).ok
+    assert digest["operator_events"] == [decision.provenance_id]
+    assert any(d["event"] == decision.provenance_id and d["subject"] == stage
+               for d in digest["decisions"])
+    assert any(f["stage"] == stage and f["id"] == "QM_SUBSYSTEM_UNTHERMALISED"
+               for f in digest["open_findings"])
+    assert any(f["path"] == figure and f["event"] == event for f in digest["figures"])
+
+    comparison = digest["claim_evidence"]["thiol_state"]
+    assert comparison["attempted_starts"] == 3
+    assert comparison["completed_starts"] == 2
+    assert comparison["incomplete_starts"] == ["c"]
+    assert comparison["unequal_window_starts"] == ["a"]
+    assert comparison["independent_starts"] == 0
+    assert comparison["across_start_interval"] is None
+    assert comparison["interval_reason"] == "shared_or_velocity_starts_only"
+    assert not comparison["consistent_direction"]
+    assert [row["contrast"] for row in comparison["per_start"]] == pytest.approx([-0.5, 0.3])
+    assert {row["independence"] for row in comparison["per_start"]} == {"velocity_seed"}
+    assert comparison["unit"] == "Å"
+    first = next(a for a in comparison["arms"] if a["stage"] == stage)
+    measurement = ws.ledger.get(first["event"])
+    assert measurement.result.context.run_id == f"{stage}@{submitted}"
+    assert (first["window"]["sampled_ps"], first["frames"], first["effective_samples"]) == (
+        0.3, 5, 40.0)
+    missing = next(a for a in comparison["arms"] if a["stage"] == "sample_thiol_c")
+    assert missing["value"] is None and missing["reason"]
+    sample = next(row for row in digest["stages"] if row["stage"] == stage)
+    assert (sample["target"], sample["reached"]) == ("10 steps", "1000 steps")

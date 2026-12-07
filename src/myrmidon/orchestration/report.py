@@ -1691,12 +1691,12 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
                 for name, entry in measured_deliverables(ws, spec).items()}
     design = resolved_design(spec) if spec.active_site is not None else None
     primary = {row["deliverable"] for row in design["bindings"]} if design else set()
-    fm = spec.force_matching if design is None else None
+    fm = spec.force_matching
     calibration = measured_calibration(ws) if fm is not None else None
     bounded = {spec.observables[b.observable].digest() for b in fm.non_regression} if fm else ()
     retained = {name for name, d in spec.observables.items() if d.digest() in bounded}
-    open_roles = (list(FIGURE_ROLES) if design else
-                  list(CALIBRATION_FIGURE_ROLES) if fm is not None else [])
+    open_roles = list(FIGURE_ROLES)
+    calibration_roles = list(CALIBRATION_FIGURE_ROLES)
     out = []
     for figure in figure_rows(view.calls)[1]:
         found = figure_evidence(ws.root, figure["path"], measured, calibration)
@@ -1706,18 +1706,22 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
         reason = ("figure_missing" if not found.sha256 else
                   "figure_changed" if found.sha256 != figure["sha256"] else
                   found.findings[0].details["reason"] if found.findings else "")
-        role = ""
+        roles = {}
         if shows and not reason and design:
             role = ("primary" if "primary" in open_roles and primary & set(shows) else
                     next((r for r in open_roles if r != "primary"), ""))
-        elif not reason and fm is not None:
+            if role:
+                roles["active_site"] = role
+                open_roles.remove(role)
+        if not reason and fm:
             role = found.calibration or ("ensemble_retention" if retained & set(shows) else "")
-            role = role if role in open_roles else ""
-        if role:
-            open_roles.remove(role)
+            if role in calibration_roles:
+                roles["force_matching"] = role
+                calibration_roles.remove(role)
         out.append({"path": figure["path"], "type": mimetypes.guess_type(figure["path"])[0]
                     or "", "sha256": found.sha256, "event": figure["event"],
-                    "plot": found.plot, "shows": shows, "role": role, "reason": reason})
+                    "plot": found.plot, "shows": shows, "role": next(iter(roles.values()), ""),
+                    "roles_by_design": roles, "reason": reason})
     return out
 
 
@@ -1736,7 +1740,6 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     if spec is None or (spec.active_site is None and spec.force_matching is None):
         return []
     out = []
-    roles = FIGURE_ROLES if spec.active_site is not None else CALIBRATION_FIGURE_ROLES
     design = resolved_design(spec) if spec.active_site is not None else None
     bound = {(row["stage"], row["deliverable"]) for row in design["bindings"]} if design else ()
     primary = [c for c in claims if c.kind == "primary"]
@@ -1754,12 +1757,19 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             + ("within_state, on the design's state and one of its primary deliverables"
                if design["kind"] == "single_state" else
                f"contrast, on comparison {design['comparison']}"),
-            details={"design": design["kind"],
+            details={"source_design": "active_site", "design": design["kind"],
                      "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
     view = LedgerView.read(ws)
     figures = figure_references(ws, spec, view, *_counted(ws))
-    missing = [role for role in roles if role not in {f["role"] for f in figures}]
-    if missing:
+    obligations = (("active_site", design, FIGURE_ROLES),
+                   ("force_matching", spec.force_matching, CALIBRATION_FIGURE_ROLES))
+    for source, declared, roles in obligations:
+        if declared is None:
+            continue
+        missing = [r for r in roles if not any(f["roles_by_design"].get(source) == r
+                                               for f in figures)]
+        if not missing:
+            continue
         out.append(Precondition(
             id="ASSAY_FIGURES_MISSING", needs=["figures"],
             message="the report of a guided design rests on a figure of each of "
@@ -1771,10 +1781,10 @@ def assay_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             "plot_deliverable for a measured deliverable's trace, save_figure with "
             "evidence for any other; "
             + ("the primary figure shows one of " + ", ".join(sorted({n for _, n in bound}))
-               if design else "plot_calibration for the parameter shifts and the final "
-               "force residuals, and the retention figure shows a non-regression "
+               if source == "active_site" else "plot_calibration for the parameter shifts and the "
+               "final force residuals, and the retention figure shows a non-regression "
                "observable's deliverable"),
-            details={"missing": missing,
+            details={"source_design": source, "missing": missing,
                      "refused": [{"figure": f["path"], "reason": f["reason"]}
                                  for f in figures if f["reason"]]}))
     return out
@@ -1931,6 +1941,36 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     return lines[:-1], values
 
 
+ACTIVE_SITE_GUIDE = 'skill_lookup(topic="active-site-assay")'
+CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
+
+
+def execution_digest(ctx: ToolContext, operator_events=()) -> dict:
+    """The report's measured quantities, plus the outstanding work and its sources."""
+    from myrmidon.core.mandate import read_mandate
+
+    ws = ctx.workspace
+    mandate = read_mandate(ws)
+    if mandate is None:
+        return {}
+    spec = read_protocol(ws) or SimulationSpec()
+    record = mandate_report(ctx, mandate)[2]
+    view = LedgerView.read(ws)
+    record["runs"] = [
+        {"run_id": run.run_id, "stage": run.stage, "status": run.status,
+         "segments": [{"submission": seg.submission, "collection": seg.collection}
+                      for seg in run.segments]} for run in StageRun.all(ws, include_failed=True)]
+    record["scripted_deliverables_owed"] = [
+        name for name, d in spec.observables.items() if not d.property
+        and not record["deliverables"].get(name, {}).get("event")]
+    record["open_findings"] = [
+        {"stage": stage.name, "source_stage": source, **finding.model_dump(mode="json")}
+        for stage in spec.stages for source, finding in open_findings(view, spec, stage.name)]
+    record["operator_events"] = [eid for eid in operator_events if eid in view.by_id]
+    record["figures"] = figure_references(ws, spec, view, *_counted(ws))
+    return record
+
+
 def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_analysis"]
                     ) -> dict:
     """What an independent review of the study at ``checkpoint`` is a review of, read and
@@ -2006,7 +2046,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                 "design": spec.guided_design()}
     scored = calibration_scorecard(ws, spec, view.events, since)
     if checkpoint == "post_analysis":
-        evidence |= {"runs": [run.run_id for run in StageRun.all(ws)],
+        evidence |= {"runs": [run.run_id for run in StageRun.all(ws, include_failed=True)],
+                     "collections": [e.event_id for e in view.collections.values()],
+                     "decisions": [r["event"] for r in decision_rows(view.events)[1]],
                      "measurements": [ev.event_id for ev in measuring],
                      "figures": {f["path"]: f["sha256"] for f in figures},
                      "report": report["files"]}
@@ -2020,10 +2062,28 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "bundle_manifest_sha256": final.get("bundle_manifest_sha256", ""),
             "bundle_changed": final.get("bundle_changed", []),
             "recommendation": scored["recommendation"]}
-    return {"checkpoint": checkpoint,
+    from myrmidon.core.mandate import holding, why_not_holding
+    from myrmidon.execution.jobs import existing_jobstore
+
+    held = holding(ws)
+    store = existing_jobstore(ws)
+    jobs = store.list() if store else []
+    guides = [guide for declared, guide in ((spec.active_site, ACTIVE_SITE_GUIDE),
+                                            (spec.force_matching, CALIBRATION_GUIDE))
+              if declared is not None]
+    begun = bool(digests - {""}) and (any(j.meta.get("mandate") in digests for j in jobs)
+        or any(ev.mandate in digests or (since and ev.timestamp >= since)
+               for ev in view.collections.values()))
+    if checkpoint == "post_analysis" and spec.active_site and spec.force_matching:
+        evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
+    return {"checkpoint": checkpoint, "guides": guides,
+            "approval": held.digest if held else "", "execution_begun": begun,
+            "approval_blocker": "" if held else why_not_holding(ws),
+            "live_job_ids": [j.job_id for j in store.list(pending_only=True)] if store else [],
             "digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
             "guided": evidence["design"] is not None, "design": design, "report": report,
-            "figures": [{k: f[k] for k in ("path", "type", "sha256", "role", "shows")}
+            "figures": [{k: f[k] for k in ("path", "type", "sha256", "role",
+                                           "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],
             "calibration": scored, "evidence": evidence}
 
