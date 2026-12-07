@@ -221,7 +221,8 @@ def _print_doctor(ctx) -> None:
         typer.echo(
             f"  ! {len(obs.workspace_strays)} stray entr"
             f"{'y' if len(obs.workspace_strays) == 1 else 'ies'} under studies_root "
-            f"(move tests/debug runs to _scratch/): {', '.join(obs.workspace_strays)}"
+            f"(move tests/debug runs to _scratch/): {', '.join(obs.workspace_strays)}; "
+            "`myrmidon studies` lists the studies themselves"
         )
 
 

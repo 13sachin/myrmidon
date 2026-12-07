@@ -85,3 +85,24 @@ def test_only_explicit_refresh_polls_selected_study(lab, monkeypatch):
     code, _ = _run("status", "--refresh", "--study", "running")
     running_job = open_jobstore(studies["running"]).list()[0].job_id
     assert (code, asked) == (0, [("running", running_job)])
+
+
+def test_doctor_strays_and_open_error_point_to_studies(lab, ctx):
+    from myrmidon.core.tool import REGISTRY
+
+    root, _, _ = lab
+    (root / "tmp_by_hand").mkdir()
+
+    doctor = REGISTRY.call("doctor", ctx, {})
+    opened = REGISTRY.call("study_open", ctx, {"path": str(root / "absent")})
+    ((tool, params),) = opened.next_call[0].items()
+    listed = REGISTRY.call(tool, ctx, params)
+    strays = next(line for line in _run("doctor")[1].splitlines()
+                  if line.lstrip().startswith("!") and "tmp_by_hand" in line)
+    code, missing = _run("status", "--study", str(root / "absent"))
+
+    assert doctor.workspace_strays == ["tmp_by_hand"]
+    assert (opened.error.code, opened.next_call) == ("STUDY_NOT_OPENED", [{"study_list": {}}])
+    assert [c["path"] for c in listed.console] == ["approval", "running", "_scratch/idle"]
+    assert "myrmidon studies" in strays
+    assert code == 2 and "myrmidon studies" in missing

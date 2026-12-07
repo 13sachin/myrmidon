@@ -628,7 +628,11 @@ def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
             return _positioned(_with_studies(ctx, _opened(
                 ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}")))
         return _positioned(_with_studies(ctx, _opened(ctx, "Study status")))
-    ws = Workspace.open(resolve_study_path(studies_dir(ctx), params.path))
+    try:
+        ws = Workspace.open(resolve_study_path(studies_dir(ctx), params.path))
+    except WorkspaceError as exc:
+        return failed("STUDY_NOT_OPENED", str(exc), hint="study_list names every study of "
+                      "this project by its path", next_call=[{"study_list": {}}])
     ctx.workspace = ws
     mark_active(ctx, ws)
     return _positioned(_opened(ctx, f"Study active: {ws.root}{_whose(ws)}"))
@@ -757,8 +761,8 @@ def check_doctor(ctx: ToolContext, params: DoctorRequest) -> Observation:
         f"backend: {backend}{env_note}{client_note}"
         + (
             f"; {len(strays)} stray entr{'y' if len(strays) == 1 else 'ies'} under "
-            f"studies_root (not workspaces, not {SCRATCH_DIRNAME}/): {strays}"
-            if strays else ""
+            f"studies_root (not workspaces, not {SCRATCH_DIRNAME}/): {strays}; study_list "
+            "lists the studies themselves" if strays else ""
         ),
         engines=engines,
         engine_environment=environment.value,

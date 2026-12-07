@@ -203,6 +203,7 @@ def resolve_workspace(workspace: str, config=None):
         return Workspace.open(resolve_study_path(root, workspace))
     except WorkspaceError as exc:
         typer.echo(str(exc))
+        typer.echo("  myrmidon studies                                — this project's studies")
         typer.echo("  myrmidon study create NAME --description '…'   — make one")
         typer.echo("  myrmidon study open NAME|PATH                   — point at an existing one")
         raise typer.Exit(2) from None
