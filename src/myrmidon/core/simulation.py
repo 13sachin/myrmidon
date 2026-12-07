@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Annotated, Any, Literal
 
 import yaml
@@ -740,6 +740,11 @@ class PoseCandidate(_Strict):
     release: list[str] = Field(min_length=1)
 
 
+def posix_path(path: Any) -> Any:
+    """A workspace path spelled one way (``./maps/half_2.mrc`` as ``maps/half_2.mrc``)."""
+    return str(PurePosixPath(path)) if isinstance(path, str) and path else path
+
+
 class CryoEMPoseDesign(_Strict):
     """The design a screen of ligand poses against a cryo-EM map is held to, stated before
     any candidate is refined: the ligand and the pocket atoms its released displacement is
@@ -755,8 +760,8 @@ class CryoEMPoseDesign(_Strict):
     pocket: str = Field(min_length=1)
     candidates: dict[str, PoseCandidate] = Field(min_length=2)
     maps: Literal["half_maps", "full_map"]
-    work_map: str = Field(min_length=1)
-    reserved_map: str = ""
+    work_map: Annotated[str, BeforeValidator(posix_path)] = Field(min_length=1)
+    reserved_map: Annotated[str, BeforeValidator(posix_path)] = ""
     resolution_a: float = Field(gt=0)
     mask_radius_a: float = Field(gt=0)
     score_tolerance: float = Field(gt=0)

@@ -14,7 +14,7 @@ from myrmidon.core.lineage import named_stage
 from myrmidon.core.observable import measurement_records
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.simulation import SimulationSpec, read_protocol
+from myrmidon.core.simulation import SimulationSpec, file_hash, posix_path, read_protocol
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
@@ -630,7 +630,10 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
     collection of each one's latest run; the design itself stands from the first
     submission), None while a stage has no run. ``reserved_opened_at``: where the reserved
     half-map was first cited: a measurement's source, kept or refused, or an input of a
-    call other than the protocol write that names it and a script it was handed to."""
+    call that names it or holds its bytes, other than the protocol write's and the
+    ``density_map`` the study context hands a script once every stage stands; a script's
+    own declared input cites it. Paths compare as POSIX paths (``./maps/half_2.mrc`` is
+    ``maps/half_2.mrc``)."""
     from myrmidon.analysis.inspection import run_input_record
     from myrmidon.execution.scripts import run_script
 
@@ -658,7 +661,8 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
                     or (m.get("context") or {}).get("run_id") != latest.get(stage)):
                 continue
             if m["name"] == "pose_map_score" and kind == "refine":
-                for role in {maps[s] for s in m.get("sources") or [] if s in maps}:
+                for role in {maps[s] for s in map(posix_path, m.get("sources") or [])
+                             if s in maps}:
                     found[name]["scores"][role] = float(value)
             elif m["name"] == "pose_displacement" and kind == "release":
                 displaced[stage] = float(value)
@@ -678,13 +682,18 @@ def pose_evidence(ws, spec, events, digests=frozenset(), since=None) -> dict | N
         found[name]["releases"][stage] = {"status": status,
                                           "displacement_a": displaced.get(stage)}
     reserved = design.reserved_map
-    handing = {write_study_protocol.step.name, run_script.step.name}
+    reserved_sha = file_hash(ws, reserved) if reserved else None
+
+    def handed(ev, a) -> bool:
+        return (ev.tool == write_study_protocol.step.name
+                or ev.tool == run_script.step.name and a.role == "density_map")
 
     def cites(ev) -> bool:
         cited = [*(m.get("sources") or [] for m in measured_of(ev).get("measurements", [])),
                  *((f.details or {}).get("sources") or [] for f in ev.findings)]
-        return (any(reserved in sources for sources in cited)
-                or ev.tool not in handing and any(a.path == reserved for a in ev.inputs))
+        return (any(posix_path(s) == reserved for sources in cited for s in sources)
+                or any(posix_path(a.path) == reserved or a.sha256 == reserved_sha
+                       for a in ev.inputs if not handed(ev, a)))
 
     opened = next((order[ev.event_id] for ev in events if reserved and cites(ev)), None)
     return {"candidates": found, "reserved_opened_at": opened,

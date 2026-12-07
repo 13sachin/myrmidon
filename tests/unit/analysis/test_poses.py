@@ -176,3 +176,21 @@ def test_phosphodiester_and_sulfinate_oxygens_are_equivalent_while_chiral_phosph
         assert (found, mapping) == (pytest.approx(0.0, abs=1e-9), swapped)
     with pytest.raises(ValueError):
         poses.ligand_rmsd(mol, pocket, ligand, pocket, ligand[:-1])
+
+
+@pytest.mark.parametrize(("limit", "mappings"), [(12, None), (13, 12)])
+def test_a_ligand_with_as_many_symmetry_mappings_as_are_enumerated_is_refused(
+        monkeypatch, limit, mappings):
+    """Benzene's ring maps onto itself 12 ways: an enumeration limit at that count refuses
+    the molecule, as a minimum over a truncated set would overstate its RMSD."""
+    from contextlib import nullcontext
+
+    from rdkit import Chem
+
+    monkeypatch.setattr(poses, "MAX_AUTOMORPHISMS", limit)
+    poses._automorphisms.cache_clear()
+    try:
+        with nullcontext() if mappings else pytest.raises(ValueError):
+            assert len(poses.automorphisms(Chem.MolFromSmiles("c1ccccc1"))) == mappings
+    finally:
+        poses._automorphisms.cache_clear()

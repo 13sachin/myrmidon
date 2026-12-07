@@ -423,6 +423,7 @@ _HELD_BY_RESTRAINT[1] = {**_HELD_BY_RESTRAINT[1], "restraints": [{"target": "pro
         "B": {"refine": "B_on", "release": ["B_gone"]}}), False),
     (_pose_stages(), _pose_screen(maps="full_map"), False),
     (_pose_stages(), _pose_screen(reserved_map="maps/half1.mrc"), False),
+    (_pose_stages(), _pose_screen(reserved_map="./maps/half1.mrc"), False),
     (_pose_stages(), _pose_screen(candidates={
         "A": {"refine": "A_on", "release": ["A_off"]},
         "B": {"refine": "A_on", "release": ["A_off"]}}), False),
@@ -437,6 +438,14 @@ def test_a_pose_screen_releases_each_candidate_from_its_own_refinement(stages, s
     with nullcontext() if valid else pytest.raises(ValidationError):
         spec = SimulationSpec.model_validate({"stages": stages, "cryoem_pose": screen})
         assert sorted(spec.guided_design()) == ["cryoem_pose"]
+
+
+def test_a_pose_screen_names_each_map_by_one_workspace_path():
+    from myrmidon.core.simulation import CryoEMPoseDesign
+
+    design = CryoEMPoseDesign.model_validate(_pose_screen(
+        work_map="./maps/half_1.mrc", reserved_map="./maps/half_2.mrc"))
+    assert (design.work_map, design.reserved_map) == ("maps/half_1.mrc", "maps/half_2.mrc")
 
 
 # (the active-site design, the calibration design a protocol states; the parts of the guided

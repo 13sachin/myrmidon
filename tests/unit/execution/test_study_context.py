@@ -148,6 +148,32 @@ def test_a_coupled_stage_whose_topology_is_refused_says_so_to_the_script(ws_ctx)
         False, True)
 
 
+HALF_1, HALF_2 = ("maps/half_1.mrc", "density_map"), ("maps/half_2.mrc", "density_map")
+
+
+# (the candidate stages with a collected run, of A's refinement and release and B's; the
+# reserved half-map the screen names, whether it is sealed, the maps handed): the work map
+# is handed throughout, the reserved half-map only once every candidate's stages ran
+@pytest.mark.parametrize(("ran", "named", "sealed", "maps"), [
+    (3, "", True, [HALF_1]),
+    (4, "maps/half_2.mrc", False, [HALF_1, HALF_2])])
+def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_ran(
+        ws_ctx, ran, named, sealed, maps):
+    from tests.unit.orchestration.test_report import _pose_spec, _ran, _screen
+
+    from myrmidon.execution.study_context import _pose_screen
+
+    design, ws = _screen(releases=1), ws_ctx.workspace
+    (ws.root / "maps").mkdir()
+    for path in (design.work_map, design.reserved_map):
+        (ws.root / path).write_bytes(path.encode())
+    for stage in design.stages()[:ran]:
+        _ran(ws, stage)
+    stated, handed = _pose_screen(ws, _pose_spec(design))
+    assert (stated["reserved_map"], stated["reserved_sealed"],
+            sorted((a.path, a.role) for a in handed)) == (named, sealed, maps)
+
+
 def test_a_runs_series_are_read_once_and_copied_to_each_script(nvt_ran, monkeypatch):
     """A second script on the same collected run reads no engine output again: it is handed a
     copy of what the first read, a file of its own, not a link into the study's state."""

@@ -1939,6 +1939,16 @@ def test_pose_classification_is_permutation_invariant_keeps_missing_candidates_a
         n: r["score"] for n, r in verdict["candidates"].items()}
 
 
+def _pose_spec(design):
+    """A protocol of ``design``'s stages alone, each release continuing its refinement."""
+    from myrmidon.core.simulation import SimulationSpec
+
+    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
+    return SimulationSpec.model_validate({"cryoem_pose": design.model_dump(), "stages": [
+        {"name": stage, **md, **({"starts_from": stage[0] + "_on"} if "off" in stage else {})}
+        for stage in design.stages()]})
+
+
 def _ran(ws, stage) -> str:
     """A run of ``stage`` submitted and collected, its trajectory written; its run id."""
     from myrmidon.core.artifacts import ArtifactRef
@@ -1955,18 +1965,31 @@ def _ran(ws, stage) -> str:
 
 def _cited(ws, runs, step):
     """One step of a pose screen's ledger: a run, a protocol write, the reserved map's
-    score of a refinement's latest run (or of a run superseded since), or a script's
-    measurement citing it refused."""
+    score of a refinement's latest run (or of a run superseded since), a script's
+    measurement citing it refused, or a script it is an input of: declared by the script
+    (``input``, spelled ``./maps/half_2.mrc``), its bytes under another path (``copy``), or
+    handed by the study context (``handed``)."""
+    import hashlib
+
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.validation import Finding
 
     act, _, stage = step.partition(":")
-    reserved = ["maps/half_2.mrc"]
+    reserved = ["./maps/half_2.mrc"]
     if act == "run":
         runs[stage] = _ran(ws, stage)
         return
+    if act == "copy":
+        (ws.root / "maps").mkdir(exist_ok=True)
+        (ws.root / "maps/half_2.mrc").write_bytes(b"half-map")
+    declared = {"input": ("./maps/half_2.mrc", "input", "0" * 64),
+                "copy": ("scratch/half.mrc", "input", hashlib.sha256(b"half-map").hexdigest()),
+                "handed": ("maps/half_2.mrc", "density_map", "0" * 64)}.get(act)
     ws.ledger.append(ProvenanceEvent(
         tool="protocol_write" if act == "write" else "script_run",
+        inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
+                            size_bytes=1)] if declared else [],
         measured={"measurements": [{
             "name": "pose_map_score", "stage": stage, "statistics": {"correlation": 0.8},
             "sources": reserved, "context": {"run_id": runs.get(stage, f"{stage}@old")}}]}
@@ -1976,37 +1999,40 @@ def _cited(ws, runs, step):
 
 
 EVERY_RUN = ["run:A_on", "run:A_off1", "run:B_on", "run:B_off1"]
+BEFORE_B = ["run:A_on", "run:A_off1"]
+HELD_OUT, IN_SAMPLE = ("held_out", "preferred"), ("in_sample", "insufficient_evidence")
 # (the ledger's steps; whether the stages stand, whether the reserved map was first cited
-# after they did, A's reserved score): a score after every run is held out, whatever
-# protocol is written after; a stage run again after a score, or a refused citation before
-# the last run, unseals it; a score of a run since superseded is none; a stage not run
-# leaves nothing settled
+# after they did, A's reserved score, the score kind and outcome of a screen otherwise
+# preferring A): a score after every run is held out, whatever protocol is written after;
+# a stage run again after a score, or a refused citation, a script's own input naming the
+# map or holding its bytes before the last run, unseals it, the map the study context
+# hands a script not; a score of a run since superseded is none; a stage not run leaves
+# nothing settled
 POSE_LEDGERS = [
-    ([*EVERY_RUN, "score:A_on"], True, True, 0.8),
-    ([*EVERY_RUN, "score:A_on", "write"], True, True, 0.8),
-    ([*EVERY_RUN, "score:A_on", "run:B_off1"], True, False, 0.8),
-    (["run:A_on", "run:A_off1", "refused", "run:B_on", "run:B_off1", "score:A_on"],
-     True, False, 0.8),
-    ([*EVERY_RUN, "score:A_on", "run:A_on"], True, False, None),
-    (EVERY_RUN[:3], False, False, None),
+    ([*EVERY_RUN, "score:A_on"], True, True, 0.8, HELD_OUT),
+    ([*EVERY_RUN, "score:A_on", "write"], True, True, 0.8, HELD_OUT),
+    ([*EVERY_RUN, "score:A_on", "run:B_off1"], True, False, 0.8, IN_SAMPLE),
+    ([*BEFORE_B, "refused", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
+    ([*BEFORE_B, "input", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
+    ([*BEFORE_B, "copy", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
+    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_on"], True, True, 0.8, HELD_OUT),
+    ([*EVERY_RUN, "score:A_on", "run:A_on"], True, False, None, IN_SAMPLE),
+    (EVERY_RUN[:3], False, False, None, IN_SAMPLE),
 ]
 
 
-@pytest.mark.parametrize(("steps", "settled", "sealed", "score"), POSE_LEDGERS)
+@pytest.mark.parametrize(("steps", "settled", "sealed", "score", "verdict"), POSE_LEDGERS)
 def test_a_pose_screen_reads_the_reserved_map_as_cited_after_every_candidate_settled(
-        ws_ctx, steps, settled, sealed, score):
-    from myrmidon.core.simulation import SimulationSpec
-    from myrmidon.orchestration.report import pose_evidence
+        ws_ctx, steps, settled, sealed, score, verdict):
+    from myrmidon.orchestration.report import pose_classification, pose_evidence
 
-    design = _screen(releases=1)
-    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
-    spec = SimulationSpec.model_validate({"cryoem_pose": design.model_dump(), "stages": [
-        {"name": stage, **md, **({"starts_from": stage[0] + "_on"} if "off" in stage else {})}
-        for stage in design.stages()]})
     ws, runs = ws_ctx.workspace, {}
     for step in steps:
         _cited(ws, runs, step)
-    held = pose_evidence(ws, spec, ws.ledger.events())
+    held = pose_evidence(ws, _pose_spec(_screen(releases=1)), ws.ledger.events())
     frozen, opened = held["frozen_at"], held["reserved_opened_at"]
     assert (frozen is not None, frozen is not None and opened is not None and opened > frozen,
             held["candidates"]["A"]["scores"].get("reserved")) == (settled, sealed, score)
+    read = pose_classification(_screen(), _screened(
+        {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)}, opened, frozen))
+    assert (read["candidates"]["A"]["score_kind"], read["outcome"]) == verdict
