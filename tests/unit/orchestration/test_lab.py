@@ -6,10 +6,10 @@ import shutil
 import sqlite3
 
 import pytest
-from tests.conftest import planted_run, planted_study
+from tests.conftest import planted_measurement, planted_run, planted_study
 
 from myrmidon.execution.backend import JobState
-from myrmidon.orchestration.lab import study_card, study_cards
+from myrmidon.orchestration.lab import attention_items, study_card, study_cards
 
 RMSD = {"property": "rmsd", "target": "solute", "over": "production"}
 
@@ -104,6 +104,131 @@ def test_default_reads_preserve_missing_current_and_legacy_jobstores(
     before = _snapshot(root)
 
     cards = study_cards(root, origin=str(project))
+    attention_items(root, origin=None)
 
     assert _snapshot(root) == before
     assert [(c.path, c.scratch, c.jobs_live) for c in cards] == [("_scratch/motion", True, live)]
+
+
+def _ask(ws):
+    from myrmidon.orchestration.continuation import CONTINUE, STOP, Inbox
+
+    return Inbox(ws.root).ask("study", "carry on past the token limit?", [], [CONTINUE, STOP])
+
+
+def _stopped(ws):
+    from myrmidon.orchestration.continuation import Inbox
+
+    Inbox(ws.root).answer(_ask(ws).entry_id, "stop", by="researcher")
+
+
+def _reported(ws):
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws.ledger.append(ProvenanceEvent(tool="study_report", kind="call", ok=True))
+
+
+def _measured(ws):
+    planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0, end_ps=200.0)
+
+
+def _pin_changed(ws):
+    (ws.root / "conf.gro").write_text("edited after the approval\n")
+
+
+def _unreadable(ws):
+    (ws.root / "myrmidon.workspace.json").write_text(json.dumps({"format": 1}))
+
+
+EXTRAS = {"question": _ask, "stop": _stopped, "report": _reported, "measured": _measured,
+          "pin_changed": _pin_changed, "unreadable": _unreadable}
+RUNNING, ENDED = JobState.RUNNING, JobState.COMPLETED
+
+
+# (mandate, runs of production as (job state, collected, collection ok), extras, state)
+@pytest.mark.parametrize("mandate,runs,extras,state", [
+    ("ready", [], (), "needs_you"),
+    ("approved", [(RUNNING, False, True)], ("question",), "needs_you"),
+    ("approved", [(RUNNING, False, True)], (), "running"),
+    ("approved", [(ENDED, False, True)], (), "running"),
+    ("approved", [(RUNNING, False, True)], ("report",), "running"),
+    ("approved", [], ("pin_changed",), "blocked"),
+    ("approved", [(ENDED, True, False)], ("report",), "blocked"),
+    ("approved", [(ENDED, True, True)], ("stop",), "blocked"),
+    ("approved", [(ENDED, True, True)], ("measured", "report"), "reported"),
+    ("approved", [(ENDED, True, True)], ("measured",), "ready"),
+    ("approved", [(ENDED, True, True)], (), "idle"),
+    ("approved", [], (), "idle"),
+    ("none", [], (), "draft"),
+    ("approved", [], ("unreadable",), "unknown"),
+])
+def test_every_state_and_precedence(tmp_path, project, mandate, runs, extras, state,
+                                    no_backend_or_digest):
+    root = tmp_path / "studies"
+    ws = planted_study(root, "motion", origin=project, stages=["production"],
+                       observables={"rmsd": RMSD}, mandate=mandate)
+    for job, collected, ok in runs:
+        planted_run(ws, "production", job=job, collected=collected, ok=ok)
+    for extra in extras:
+        EXTRAS[extra](ws)
+
+    card = study_card(ws.root, root)
+
+    assert card.state == state
+    assert bool(card.wait) == (state in ("needs_you", "blocked", "unknown"))
+
+
+def test_attention_lists_only_human_blocking_items(tmp_path, project, no_backend_or_digest):
+    from myrmidon.core.validation import Finding
+
+    root = tmp_path / "studies"
+    study = {name: planted_study(root, name, origin=origin, stages=["production"],
+                                 mandate=mandate)
+             for name, origin, mandate in [
+                 ("a-approval", project, "ready"), ("_scratch/approval", project, "ready"),
+                 ("b-question", project, "approved"), ("c-finding", project, "approved"),
+                 ("d-running", project, "approved"), ("e-pinned", project, "approved"),
+                 ("f-draft", project, "none"), ("foreign", tmp_path / "elsewhere", "ready")]}
+    planted_run(study["b-question"], "production", job=RUNNING, collected=False)
+    question = _ask(study["b-question"]).entry_id
+    holds = Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)
+    warns = Finding(id="SHORT_RUN", message="short")
+    finding = planted_run(study["c-finding"], "production", findings=[holds, warns])
+    planted_run(study["d-running"], "production", job=RUNNING, collected=False)
+    _pin_changed(study["e-pinned"])
+
+    items = attention_items(root, origin=str(project))
+    cards = study_cards(root, origin=str(project))
+
+    collection = list(study["c-finding"].ledger.events())[-1].event_id
+    assert [(i.study, i.kind, i.source) for i in items] == [
+        ("_scratch/approval", "approval", "mandate.yaml"),
+        ("a-approval", "approval", "mandate.yaml"),
+        ("b-question", "inbox", question),
+        ("c-finding", "finding", collection)]
+    assert finding != collection and all(i.owner == "researcher" and i.hint for i in items)
+    assert [(c.path, c.state) for c in cards] == [
+        ("_scratch/approval", "needs_you"), ("a-approval", "needs_you"),
+        ("b-question", "needs_you"), ("c-finding", "needs_you"), ("d-running", "running"),
+        ("e-pinned", "blocked"), ("f-draft", "draft")]
+    assert [i.study for i in attention_items(root, origin=str(project), scratch=False)] == [
+        "a-approval", "b-question", "c-finding"]
+    assert "foreign" in [i.study for i in attention_items(root, origin=None)]
+
+
+def test_answer_removes_question_while_sibling_job_continues(tmp_path, project,
+                                                             no_backend_or_digest):
+    from myrmidon.orchestration.continuation import Inbox
+
+    root = tmp_path / "studies"
+    ws = planted_study(root, "motion", origin=project, stages=["equilibrate", "production"])
+    planted_run(ws, "equilibrate", job=RUNNING, collected=False)
+    question = _ask(ws).entry_id
+    before = study_card(ws.root, root)
+
+    Inbox(ws.root).answer(question, "continue", by="researcher")
+    after = study_card(ws.root, root)
+
+    assert (before.state, [i.source for i in before.attention]) == ("needs_you", [question])
+    assert (after.state, after.attention) == ("running", [])
+    assert after.execution.jobs == before.execution.jobs and after.jobs_live == 1

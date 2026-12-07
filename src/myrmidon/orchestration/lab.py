@@ -13,8 +13,9 @@ from __future__ import annotations
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationError
 
@@ -27,10 +28,32 @@ from myrmidon.orchestration.position import LedgerView, deliverable_measurement,
 #: the states of a study, in the order the lab lists them
 State = Literal["needs_you", "running", "blocked", "idle", "ready", "draft", "unknown",
                 "reported"]
+STATES = get_args(State)
 #: the guided designs a protocol states, by the field that states each
 PIPELINES = ("active_site", "force_matching", "cryoem_pose")
 #: what a run's latest state reads once its collection succeeded (``run_positions``)
 COLLECTED = "collected, unmeasured"
+#: what waits on a person, in the order a study's items are listed. A stop on a token or
+#: compute limit, or a recovery, reaches a person as the question the continuation parks in
+#: the inbox (``orchestration/continuation.py``), and is listed as that ``inbox`` entry: no
+#: other record of the study names both a current stop and the person it waits on, so a
+#: workflow's result, a transcript or a chat cannot put one here.
+AttentionKind = Literal["approval", "inbox", "finding"]
+KINDS = get_args(AttentionKind)
+
+
+class AttentionItem(BaseModel):
+    """One thing a study waits on a person for: who, by which record, and the one command
+    that answers it (named, never run)."""
+
+    study: str
+    name: str
+    kind: AttentionKind
+    subject: str
+    owner: str
+    source: str
+    since: str | None = None
+    hint: str
 
 
 class JobLook(BaseModel):
@@ -94,6 +117,7 @@ class StudyCard(BaseModel):
     last_event_at: str | None = None
     execution: Execution = Field(default_factory=Execution)
     evidence: Evidence = Field(default_factory=Evidence)
+    attention: list[AttentionItem] = Field(default_factory=list)
 
 
 @contextmanager
@@ -135,9 +159,9 @@ def study_card(root: Path, studies_root: Path, *, active: Path | None = None) ->
 
 
 def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
-    from myrmidon.core.mandate import approvals, read_mandate
+    from myrmidon.core.mandate import approvals, holding, read_mandate
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.execution.jobs import spent_under_mandates
+    from myrmidon.execution.jobs import collection_recorded, spent_under_mandates
     from myrmidon.orchestration.report import write_study_report
 
     rel = _relative(root, studies_root)
@@ -195,7 +219,123 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
                                  owed=[n for n in spec.observables if n not in measured])
         card.deliverables_measured = len(measured)
         card.deliverables_owed = len(card.evidence.owed)
+    try:
+        card.attention = _attention(ws, card, view, spec, latest)
+        blocker = _blocker(ws, view, spec, latest, approval_owed=any(
+            i.kind == "approval" for i in card.attention))
+    except (OSError, ValueError, ValidationError) as exc:
+        card.wait = f"the study's records cannot be read: {exc}"
+        return card
+    pending = None if jobs is None else [
+        j for j in jobs if not j.meta.get("rejected") and (
+            not j.state.terminal or j.meta.get("event_id") not in view.collections
+            and not collection_recorded(ws, j))]
+    card.state, card.wait = classify_state(
+        card, pending=pending, blocker=blocker,
+        mandate="none" if mandate is None else "holding" if holding(ws) else "not holding")
     return card
+
+
+def _attention(ws: Workspace, card: StudyCard, view: LedgerView, spec, latest: dict
+               ) -> list[AttentionItem]:
+    """What the study waits on a person for now, each once, by kind then source: the
+    researcher's signature on a ready mandate whose pinned files and digest stand; each open
+    inbox question; each open finding of a run that holds a claim until a person accepts or
+    resolves it."""
+    from myrmidon.core.mandate import (
+        approved_digests,
+        compute_digest,
+        pinned_changes,
+        read_mandate,
+    )
+    from myrmidon.orchestration.continuation import Inbox
+    from myrmidon.orchestration.report import open_findings
+
+    where = str(ws.root)
+    items = []
+
+    def item(kind, subject, source, since, hint):
+        items.append(AttentionItem(study=card.path, name=card.name, kind=kind,
+                                   subject=subject, owner="researcher", source=source,
+                                   since=since, hint=hint))
+
+    mandate = read_mandate(ws)
+    if (mandate is not None and mandate.status == "ready" and mandate.digest
+            and mandate.digest not in approved_digests(ws) and not pinned_changes(ws, mandate)
+            and compute_digest(ws, mandate) == mandate.digest):
+        item("approval", f"approve mandate revision {mandate.revision} "
+             f"({mandate.digest[:12]}), at most {mandate.ceiling_core_h:g} core-h",
+             "mandate.yaml", None, f"myrmidon approve --study {where}")
+    for q in Inbox(ws.root).open_questions():
+        item("inbox", f"{q.subject}: {q.question}", q.entry_id, q.ts,
+             f"myrmidon answer {q.entry_id} {'|'.join(o.id for o in q.options) or 'OPTION'}"
+             f" --study {where}")
+    seen = set()
+    for stage in spec.stages if spec is not None else []:
+        for source, finding in open_findings(view, spec, stage.name):
+            if not finding.holds_claims or (source, finding.id) in seen:
+                continue
+            seen.add((source, finding.id))
+            run = latest.get(source)
+            item("finding", f"{source}: {finding.id}: {finding.message}",
+                 run.source_event if run is not None else source, None,
+                 f"myrmidon status --study {where}")
+    return sorted(items, key=lambda i: (KINDS.index(i.kind), i.source))
+
+
+def _blocker(ws: Workspace, view: LedgerView, spec, latest: dict, *,
+             approval_owed: bool) -> str:
+    """Why the study cannot go on without a repair, "" where nothing recorded says so: a
+    mandate that does not hold for a reason other than an owed signature (a draft, a pinned
+    file changed, a hand edit), a stage whose latest run's collection failed, or the
+    researcher's answer to stop, given under the mandate that holds now."""
+    from myrmidon.core.mandate import MANDATE_FILE, approvals, holding, why_not_holding
+    from myrmidon.orchestration.continuation import STOP, Inbox
+
+    held = holding(ws)
+    if held is None and (ws.root / MANDATE_FILE).is_file() and not approval_owed:
+        return why_not_holding(ws)
+    for stage in spec.stages if spec is not None else []:
+        run = latest.get(stage.name)
+        if run is not None and run.state == "collected, failed":
+            code = f" ({run.error.code})" if run.error is not None else ""
+            return f"the latest run of {stage.name} failed{code}: {run.source_event}"
+    if held is not None:
+        signed = max((a.timestamp for a in approvals(ws) if a.digest == held.digest),
+                     default=None)
+        stopped = [a for a in Inbox(ws.root).all()
+                   if a.answers and a.option == STOP.id and signed is not None
+                   and datetime.fromisoformat(a.ts) >= signed.replace(microsecond=0)]
+        if stopped:
+            return f"the researcher answered {stopped[-1].answers} with stop"
+    return ""
+
+
+def classify_state(card: StudyCard, *, pending: list | None, blocker: str,
+                   mandate: Literal["none", "holding", "not holding"]) -> tuple[State, str]:
+    """The study's state and, for one that waits, why: the first that holds of a request
+    of a person (``needs_you``), a job not yet collected (``running``), a recorded blocker,
+    a report written (``reported``), every stage collected and every deliverable measured
+    under a holding mandate (``ready``), no mandate (``draft``), and under a holding mandate
+    with work outstanding and nothing in flight, ``idle``. Records that say none of these,
+    or a job store that cannot be read, give ``unknown``. Whether a report is current and
+    reviewed is the board's to say, not the card's."""
+    if card.attention:
+        first = card.attention[0]
+        return "needs_you", f"{first.kind}: {first.subject}"
+    if pending:
+        return "running", ""
+    if blocker:
+        return "blocked", blocker
+    if card.report == "present":
+        return "reported", ""
+    if mandate == "none":
+        return "draft", ""
+    if pending is None or mandate != "holding":
+        return "unknown", ""
+    if not card.execution.outstanding and not card.deliverables_owed:
+        return "ready", ""
+    return "idle", ""
 
 
 def _milestone(view: LedgerView, report_step: str) -> Milestone | None:
@@ -233,4 +373,12 @@ def study_cards(studies_root: Path, *, origin: str | None, scratch: bool = True,
         if not scratch and Path(_relative(root, studies_root)).parts[:1] == (SCRATCH_DIRNAME,):
             continue
         cards.append(study_card(root, studies_root, active=active))
-    return cards
+    return sorted(cards, key=lambda c: (STATES.index(c.state), c.path))
+
+
+def attention_items(studies_root: Path, *, origin: str | None, scratch: bool = True,
+                    active: Path | None = None) -> list[AttentionItem]:
+    """What waits on a person across the studies ``study_cards`` lists, with the same
+    filters: each card's items, in the lab's order. An empty list is an answer."""
+    return [item for card in study_cards(studies_root, origin=origin, scratch=scratch,
+                                          active=active) for item in card.attention]

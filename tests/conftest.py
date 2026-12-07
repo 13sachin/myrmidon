@@ -847,10 +847,12 @@ def planted_study(studies_root: Path, name: str, *, origin: Path, stages=(),
     return ws
 
 
-def planted_run(ws, stage: str, *, job=None, collected: bool = True, ok: bool = True) -> str:
+def planted_run(ws, stage: str, *, job=None, collected: bool = True, ok: bool = True,
+                findings=()) -> str:
     """One submission of ``stage`` on the ledger under the mandate on disk: collected
-    (successfully unless ``ok`` is False) where ``collected``, and booked in the job store
-    in ``job`` state (a JobState) where one is given. Returns the submission event id."""
+    (successfully unless ``ok`` is False, with these ``findings``) where ``collected``, and
+    booked in the job store in ``job`` state (a JobState) where one is given. Returns the
+    submission event id."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.execution.backend import JobSpec
@@ -871,8 +873,8 @@ def planted_run(ws, stage: str, *, job=None, collected: bool = True, ok: bool = 
     if collected:
         ws.ledger.append(ProvenanceEvent(
             tool="job_status", kind="call", ok=ok, knowledge_refs=[f"collects:{submission}"],
-            outputs=[ArtifactRef(path=f"{stage}/traj.xtc", sha256="a" * 64, role="trajectory",
-                                 size_bytes=10)]))
+            findings=list(findings), outputs=[ArtifactRef(
+                path=f"{stage}/traj.xtc", sha256="a" * 64, role="trajectory", size_bytes=10)]))
     return submission
 
 
