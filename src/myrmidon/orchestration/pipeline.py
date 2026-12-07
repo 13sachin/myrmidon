@@ -38,6 +38,11 @@ from myrmidon.orchestration.position import position
 
 #: the states of a stage's latest run that a job still owes its collection
 LIVE = ("queued", "running", "unknown", "ended, not collected")
+#: seconds between passes over live work that has not moved, per backend: a batch scheduler
+#: is asked at most every 30 s, a local or simulated run each second
+POLL_SECONDS = {"slurm": 30.0}
+#: the fractions of the poll interval waited after the first, second and later idle passes
+BACKOFF = (1 / 6, 1 / 2, 1)
 
 
 def _stopping(obs: Observation) -> bool:
@@ -615,10 +620,20 @@ def _advance_once(ctx, mandate_digest):
     return Advance("running" if _live(ws) else "complete")
 
 
-def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = "") -> Advance:
-    """Advance approved work without a model, dropping the shared lock between polls."""
+def poll_seconds_of(ctx: ToolContext) -> float:
+    """The longest wait between passes over live work on this context's backend."""
+    return POLL_SECONDS.get(ctx.backend.name if ctx.backend else ctx.config.backend, 1.0)
+
+
+def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = "",
+            poll_seconds: float | None = None) -> Advance:
+    """Advance approved work without a model, dropping the shared lock between polls. A pass
+    that submitted or collected a job is followed at once; while live jobs stand still the
+    wait backs off to ``poll_seconds`` (the backend's own when unset)."""
     deadline = time.monotonic() + wait_seconds
     ctx = replace(ctx, person=None, unattended=True)
+    poll = poll_seconds_of(ctx) if poll_seconds is None else poll_seconds
+    idle, seen = 0, None
     while True:
         lock = continuation._lock(ctx.workspace.state_dir / continuation.LOCK_FILENAME)
         if lock is None:
@@ -630,4 +645,7 @@ def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = 
             lock.close()
         if result.status != "running" or time.monotonic() >= deadline:
             return result
-        time.sleep(min(1, max(0, deadline - time.monotonic())))
+        idle, seen = (idle + 1 if result.job_ids == seen else 0), result.job_ids
+        if idle:
+            time.sleep(min(poll * BACKOFF[min(idle, len(BACKOFF)) - 1],
+                           max(0, deadline - time.monotonic())))

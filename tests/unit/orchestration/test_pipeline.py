@@ -554,3 +554,20 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
         assert set(next_step.job_ids) == _job_ids(ws_ctx, "right")
         assert events == [*expected, ("submit", "right")]
         assert balance() == Spend(in_flight=1.0)
+
+
+@pytest.mark.parametrize(("backend", "poll_seconds", "waits"), [
+    ("slurm", None, [5, 15, 5, 15, 30, 30]),
+    ("simulated", None, [1 / 6, 1 / 2, 1 / 6, 1 / 2, 1, 1]),
+    ("slurm", 60, [10, 30, 10, 30, 60, 60])])
+def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
+        ws_ctx, monkeypatch, backend, poll_seconds, waits):
+    live = iter([("a",)] * 3 + [("a", "b")] * 5 + [()])
+    passes = iter([pipeline.Advance("running")] * 8 + [pipeline.Advance("complete")])
+    slept = []
+    monkeypatch.setattr(ws_ctx.backend, "name", backend)
+    monkeypatch.setattr(pipeline, "_live", lambda ws: next(live))
+    monkeypatch.setattr(pipeline, "_advance_once", lambda ctx, digest: next(passes))
+    monkeypatch.setattr(pipeline.time, "sleep", slept.append)
+    result = pipeline.advance(ws_ctx, wait_seconds=float("inf"), poll_seconds=poll_seconds)
+    assert (result.status, slept) == ("complete", pytest.approx(waits))

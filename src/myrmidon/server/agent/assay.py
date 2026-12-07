@@ -21,6 +21,8 @@ passes its review, for the researcher to approve the mandate, and carries on whe
 from __future__ import annotations
 
 import json
+import math
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -378,15 +380,13 @@ class AssayRunner:
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
-                work = pipeline.advance(self.ctx, wait_seconds=1,
+                work = pipeline.advance(self.ctx, wait_seconds=math.inf,
                                         mandate_digest=proposal["approval"])
                 result.live_job_ids = list(work.job_ids)
                 if work.status == "complete":
                     return True
                 if work.status == "running":
-                    if work.blocker:
-                        import time
-                        time.sleep(1)
+                    time.sleep(pipeline.poll_seconds_of(self.ctx))  # another tick holds it
                     continue
                 incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
                             if work.status == "needs_operator" else None)
