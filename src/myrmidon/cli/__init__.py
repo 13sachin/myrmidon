@@ -55,6 +55,6 @@ def workshop() -> None:
 
 
 # the commands register on import, in the order --help lists them
-from myrmidon.cli import loop, readback, setup, agent, study  # noqa: E402, F401, I001
+from myrmidon.cli import loop, readback, setup, agent, study, spec  # noqa: E402, F401, I001
 
 __all__ = ["app"]
