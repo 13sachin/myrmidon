@@ -457,6 +457,16 @@ study.record(measured=sorted(name for name, entry in held.items() if entry["avai
 def site_ctx(ws_ctx):
     """A study holding the zinc site (``FILES``) with its manifest, and a script run as the
     program it is, unconfined; no engine is called."""
+    return _site(ws_ctx)
+
+
+@pytest.fixture
+def deposited_site_ctx(ws_ctx):
+    """The zinc site, each residue labelled as chain A of a deposit numbers it."""
+    return _site(ws_ctx, deposited=True)
+
+
+def _site(ws_ctx, deposited=False):
     from tests.conftest import planted_system
 
     from myrmidon.core.manifest import (
@@ -481,18 +491,22 @@ def site_ctx(ws_ctx):
         components=[
             Component(id="Site#1", molecule="Site", kind="protein", index=1, start=1,
                       atoms_per_copy=6, charge=0.0, residues=[
-                          ResidueLabel(offset=2 * n, resname=name, number=n + 1)
+                          ResidueLabel(offset=2 * n, resname=name, number=n + 1,
+                                       label=f"A:{name}{n + 1}" if deposited else None)
                           for n, name in enumerate(("ASP", "HIS", "GLU"))]),
             Component(id="ZN#1", molecule="ZN", kind="ion", index=1, start=7,
                       atoms_per_copy=1, charge=2.0,
-                      residues=[ResidueLabel(offset=0, resname="ZN", number=4)]),
+                      residues=[ResidueLabel(offset=0, resname="ZN", number=4,
+                                             label="A:ZN4" if deposited else None)]),
             Component(id="SOL#1", molecule="SOL", kind="water", index=1, start=8,
                       atoms_per_copy=1, charge=0.0,
-                      residues=[ResidueLabel(offset=0, resname="SOL", number=5)])],
+                      residues=[ResidueLabel(offset=0, resname="SOL", number=5,
+                                             label="A:HOH5" if deposited else None)])],
         groups={"protein": ["Site#1"], "ion": ["ZN#1"], "water": ["SOL#1"],
                 "pocket": ["Site#1", "SOL#1"]},
         correspondence={"structure": Correspondence(status="verified"),
-                        "deposit": Correspondence(status="absent")},
+                        "deposit": Correspondence(status="verified" if deposited
+                                                  else "absent")},
         capabilities={"gromacs:forcefield": Capability(context={}, value="amber03")}),
         SITE_TOP, SITE_GRO) == FILES
     engines = ws_ctx.process
@@ -548,6 +562,87 @@ def held_back(obs) -> list[tuple]:
     """What holds a refused report: (the finding, its reason or the figure roles it lacks)."""
     return [(f.id, f.details.get("reason", f.details.get("missing")))
             for f in obs.findings if f.severity == "block"]
+
+
+#: a researcher's spec of the zinc site, its labels as the deposit numbers its residues
+SITE_SPEC = {
+    "schema": 1, "aim": "How many protein donors hold the zinc?",
+    "system": {"source": {"files": FILES}, "model": {"force_field": "amber03"},
+               "states": {"A:ZN4": {"charge": 2}}, "conditions": {"temperature_k": 300}},
+    "design": {"kind": "site", "state": "zinc_bound", "primary": "shell",
+               "site": {"metal": "A:ZN4", "residues": ["A:ASP1", "A:HIS2", "A:GLU3"]}},
+    "method": {"preset": "blyp_mt", "region": {"hetero": ["A:ZN4"]}},
+    "sampling": {"classical": {"equilibration_ps": 1, "timestep_fs": 1},
+                 "coupled": {"production_ps": 0.0024}},
+    "measure": {"shell": {"quantity": "coordination_number", "of": "A:ZN4",
+                          "candidates": {"groups": ["pocket"]}, "over": "coupled_production",
+                          "distance": {"cutoff_angstrom": SHELL_CUTOFF}}},
+    "overrides": {"minimise": {"emtol": 500}},
+    "budget": {"ceiling_core_h": 100},
+    "locks": [{"field": "sampling.coupled.production_ps", "said": "this window, as I chose it"}]}
+
+
+def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
+        deposited_site_ctx, tmp_path):
+    """A hand-written spec carried to its approval with no model writing the mandate: the
+    workflow builds the study the spec states, a fresh critic reviews it, and it stops for
+    the researcher. The mandate asks the spec's aim; its locks are the spec's (the
+    production length in the researcher's words, the step on each template of the
+    classical dynamics, the override on its stage, which the stage's engine input takes);
+    the spec revision is archived and pinned, so an edit to it lifts the approval. Changing
+    the aim and a lock's words alone changes nothing that is built, run or measured."""
+    import yaml
+    from tests.conftest import sign
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.study_spec import StudySpec
+    from myrmidon.execution.stage import compile_stage
+    from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for, templates_for
+    from myrmidon.orchestration.spec import compile_spec, pinned_spec
+
+    ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
+    path.write_text(yaml.safe_dump(SITE_SPEC))
+    result = WorkflowRunner("lead", ctx, transcript_dir=tmp_path / "sessions",
+                            lead_completion_fn=scripted(),
+                            critic_completion_fn=scripted(says("approve")),
+                            spec=path).run(SITE_SPEC["aim"])
+    ws = ctx.workspace
+    mandate, spec = mandates.read_mandate(ws), StudySpec.model_validate(SITE_SPEC)
+    archived, pinned = pinned_spec(ws)
+    held = {(rule.target, json.dumps(rule.locks), json.dumps(rule.keys)): rule.said
+            for rule in mandate.locks}
+    protocol = read_protocol(ws)
+    minimise = protocol.stage("minimise").model_dump(mode="json")
+    (template,) = templates_for(minimise, TemplateStore.builtin(), "gromacs")
+    compiled = compile_stage(protocol, "minimise", template, templates=TemplateStore.builtin(),
+                             methods=methods_for(protocol, MethodStore.builtin()),
+                             rules=mandate.locks)
+    built = {k: v for k, v in yaml.safe_load(path.read_text()).items()}
+    files = {f.kind: f.path for f in protocol.system.files}
+    reworded = StudySpec.model_validate({**built, "aim": "another question", "locks": [
+        {**SITE_SPEC["locks"][0], "said": "other words"}]})
+
+    def decided(spec):
+        out = compile_spec(ctx, spec, files, archived)
+        return out.protocol, [{k: v for k, v in lock.items() if k != "said"}
+                              for lock in out.mandate["locks"]], out.mandate["ceiling_core_h"]
+
+    sign(ctx)
+    (ws.root / archived).write_text(path.read_text() + "\n# edited\n")
+    assert (result.status, result.awaits_approval, result.lead_episodes,
+            [v.decision for v in result.critic_verdicts]) == (
+        "needs_researcher", True, [], ["approve"])
+    assert (mandate.question, mandate.ceiling_core_h, pinned, archived in [
+        p.path for p in mandate.system_pins]) == (SITE_SPEC["aim"], 100, spec, True)
+    assert {("*", '{"production.duration_ps": 0.0024}', "{}"): "this window, as I chose it",
+            ("gromacs.molecular_dynamics", "{}", '{"dt": 0.001}'):
+                "sampling.classical.timestep_fs = 1",
+            ("minimise", "{}", '{"emtol": 500}'): "overrides.minimise"}.items() <= held.items()
+    assert (float(compiled.values["emtol"]), compiled.origin["emtol"]) == (
+        500.0, "mandate:overrides.minimise")
+    assert decided(reworded) == decided(spec)
+    assert mandates.pinned_changes(ws, mandate) == [archived]
 
 
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):

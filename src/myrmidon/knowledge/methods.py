@@ -528,14 +528,27 @@ def settled_steps(rules: list, stage: str | None, template: Template,
     found = timestep_key(template, templates)
     if found is None:
         return []
-    try:
-        catalog = load(template.engine)
-    except Exception:  # noqa: BLE001 - an engine with no catalog reads a key as spelled
-        catalog = None
-    key = _identity(catalog, found[0])
-    return [(held.said, value) for held in rules
+    key = _identity(_catalog(template.engine), found[0])
+    return [(said, value) for said, given, value in settled_keys(rules, stage, template)
+            if given == key]
+
+
+def settled_keys(rules: list, stage: str | None, template: Template
+                 ) -> list[tuple[str, str, Any]]:
+    """(whose words, the key as its engine's catalog reads it, the value as written) of
+    every engine key one of ``rules`` holds on every parameter file, on the stage or on the
+    template that tells it."""
+    catalog = _catalog(template.engine)
+    return [(held.said, _identity(catalog, given), value) for held in rules
             if canonical_template(held.target.split("@")[0]) in ("*", stage, template.id)
-            for given, value in held.keys.items() if _identity(catalog, given) == key]
+            for given, value in held.keys.items()]
+
+
+def _catalog(engine: str):
+    try:
+        return load(engine)
+    except Exception:  # noqa: BLE001 - an engine with no catalog reads a key as spelled
+        return None
 
 
 def step_problems(spec: SimulationSpec, rules: list, templates: TemplateStore) -> list[str]:

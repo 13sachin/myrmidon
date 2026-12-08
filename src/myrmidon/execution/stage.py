@@ -53,6 +53,7 @@ from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import (
     Resolution,
+    _identity,
     _per_coupling_group,
     engine_key,
     engine_number,
@@ -72,6 +73,7 @@ from myrmidon.knowledge.methods import (
     effective_step_ps,
     extends_chain,
     flattened,
+    settled_keys,
     templates_for,
     timestep_key,
 )
@@ -307,8 +309,24 @@ def compile_stage(spec: SimulationSpec, stage: Stage | dict | str, template: Tem
         key, unit = timestep_key(template, templates)
         place(key, step / PS_PER[unit], settled)
     # Match the complete written key: modifiers can select independent engine settings.
-    key_form = adapter(template.engine).key_form or str
+    engine = adapter(template.engine)
+    key_form = engine.key_form or str
     spelled = {key_form(k): k for k in [*params, *res.values]}
+    # an engine key the researcher settled on one value is that value, as the gate holds the
+    # file to it; a list or a range only bounds what the file may hold
+    catalog_of = load(template.engine) if catalog is not None else None
+    identity = {_identity(catalog_of, k): k for k in [*params, *res.values]}
+    stepped = _identity(catalog_of, timestep_key(template, templates)[0]) \
+        if settled is not None else None
+    for said, given, value in settled_keys(list(rules), view.get("name"), template):
+        if (isinstance(value, (dict, list)) or given == stepped
+                or (engine.reads_key and not engine.reads_key(given))):
+            continue
+        key = identity.get(given, given)
+        if key not in res.values:
+            res.additions.append(key)
+        res.missing.pop(key, None)
+        place(key, engine_value(value), f"mandate:{said}")
     for given, value in (overrides or {}).items():
         value = engine_value(value)
         key = spelled.setdefault(key_form(given), given)

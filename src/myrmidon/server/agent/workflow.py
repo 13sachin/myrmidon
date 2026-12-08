@@ -273,7 +273,8 @@ class WorkflowRunner:
     def __init__(self, model: str, ctx: ToolContext, *, transcript_dir: Path,
                  lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
                  endpoint=None, images: bool | None = None, critic_model=None, critic_endpoint=None,
-                 operator_model=None, operator_endpoint=None, operator_completion_fn=None):
+                 operator_model=None, operator_endpoint=None, operator_completion_fn=None,
+                 spec: Path | None = None):
         self.lead = RoleModel(model, endpoint)
         self.critic = self.lead.override(critic_model, critic_endpoint)
         self.operator = self.lead.override(operator_model, operator_endpoint)
@@ -285,6 +286,9 @@ class WorkflowRunner:
         self.max_turns = max_turns
         # whether a critic's model reads images; unset, what the endpoint states
         self.images = images
+        # the study spec the study is built from, in the lead's place; its review's issues
+        # are the researcher's to answer in the spec
+        self.spec = Path(spec) if spec else None
 
     def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
@@ -333,7 +337,15 @@ class WorkflowRunner:
             phase("needs_researcher", blocker=reason, live_job_ids=result.live_job_ids)
             return self._closed(result)
 
-        if not resume:
+        if not resume and self.spec is not None:
+            from myrmidon.core.study_spec import read_spec
+            from myrmidon.orchestration.spec import build_spec
+
+            phase("setup", spec=str(self.spec))
+            built = build_spec(self.ctx, read_spec(self.spec), self.spec.read_text())
+            if not built.ok:
+                return blocked("; ".join(built.problems))
+        elif not resume:
             phase("setup")
             if not ask(_SETUP.format(question=question)):
                 return self._closed(result)
@@ -519,7 +531,7 @@ class WorkflowRunner:
                     return True
                 if verdict.decision == "needs_researcher":
                     break
-            if revision == MAX_REVISIONS:
+            if revision == MAX_REVISIONS or self.spec is not None:
                 break
             transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"])
             issue_list = "\n".join(f"- {issue}" for issue in issues)

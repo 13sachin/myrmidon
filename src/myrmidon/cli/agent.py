@@ -4,6 +4,8 @@ and the model endpoints."""
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import typer
 
 import myrmidon
@@ -233,7 +235,10 @@ def _workflow_counts(ws):
 
 @app.command("workflow", hidden=True)
 def agent_workflow(
-    question: str,
+    question: str = typer.Argument("", help="the study's question; with --spec, its aim"),
+    spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
+                             "it states in the lead's place, review it, and stop for the "
+                             "approval; a study is made when none is open"),
     resume: bool = typer.Option(False, "--resume", help="carry on the study's workflow from "
                                 "the researcher's approval of its mandate"),
     model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
@@ -272,14 +277,20 @@ def agent_workflow(
 
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
-    ctx = loop_context(study, config, mock)
     try:
+        ctx = _spec_context(spec, study, config, mock) if spec and not resume \
+            else loop_context(study, config, mock)
+        if spec and not question:
+            from myrmidon.core.study_spec import read_spec
+
+            question = read_spec(Path(spec)).aim
         directory = run_transcripts(ctx)
         runner = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
             critic_model=critic_model, operator_model=operator_model,
             critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
-            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None)
+            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
+            spec=Path(spec) if spec and not resume else None)
         result = runner.run(question, resume=resume)
     except MyrmidonError as exc:
         typer.echo(f"error: {exc}")
@@ -301,6 +312,25 @@ def agent_workflow(
         "roles": _workflow_usage(directory, runner, result), **_workflow_counts(ctx.workspace)}))
     raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
                      else WORKFLOW_EXIT_CODES[result.status])
+
+
+def _spec_context(spec: str, study: str, config: str, mock: bool):
+    """The context a spec is built in: the study named or open, else one made for the spec
+    (named by its source and design), its booked runs simulated when asked."""
+    from myrmidon.core.study_spec import read_spec
+    from myrmidon.execution.simulated import simulated_runs
+    from myrmidon.orchestration.study import StudyCreateRequest, create_study
+
+    stated = read_spec(Path(spec))
+    ctx = agent_context(study, config=config_file(config))
+    if ctx.workspace is None:
+        name = "-".join(filter(None, [(stated.system.source.pdb or "").lower(),
+                                      stated.design.kind, stated.design.state]))
+        made = create_study(ctx, StudyCreateRequest(name=name, description=stated.aim))
+        if not made.ok:
+            typer.echo(f"error: {made.summary}")
+            raise typer.Exit(2)
+    return simulated_runs(ctx) if mock else ctx
 
 
 def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:
