@@ -19,6 +19,7 @@ from myrmidon.core.simulation import QMBoundary, QMRegion, Stage
 from myrmidon.core.study_spec import (
     Measure,
     StudySpec,
+    resname,
     undecided,
     value_at,
 )
@@ -29,8 +30,15 @@ from myrmidon.core.tool import ToolContext
 SITE_PROTOCOL = "qmmm_covalent_region"
 #: the spec's names for the stages of the published sequence it sets
 ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "production"}
-#: the measurement quantities a spec binds to a typed observable
-QUANTITIES = {"coordination_number": "coordination_number"}
+#: the classical arm of a classical baseline: a production from the classical equilibration
+CLASSICAL_PRODUCTION = "mm_production"
+#: the reference calculation over the coupled production's frames, for a calibration
+REFERENCE_FORCES = "reference_forces"
+#: the measurement quantities a spec binds, each to the observable property measuring it
+QUANTITIES = {"pair_distance": "pair_distance", "coordination_number": "coordination_number",
+              "donor_occupancy": "donor_occupancy", "hydrogen_bonds": "hydrogen_bonds",
+              "rmsd": "rmsd", "dipole_moment": "dipole_moment",
+              "interaction_energy": "interaction_energy"}
 #: the fields whose lock the harness holds: a stage's length at the gate, an engine key the
 #: spec passes through, and everything the pinned revision itself holds
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.coupled.production_ps",
@@ -41,30 +49,55 @@ def _stage_of(name: str) -> str:
     return ROLES.get(name, name)
 
 
+def stage_words(spec: StudySpec) -> set[str]:
+    """The names a spec's ``over`` and ``overrides`` may give a stage: each stage of the
+    published sequence, the role words for them, and the stages and roles the design adds
+    (a comparison's ``each_arm``, a classical baseline's classical production, the reference
+    calculation)."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    words = {s.name for s in ProtocolStore.default().get(SITE_PROTOCOL).stages} | set(ROLES)
+    if spec.design.kind == "comparison":
+        words.add("each_arm")
+    if spec.design.mode == "classical_baseline":
+        words |= {CLASSICAL_PRODUCTION, "classical_production"}
+    if spec.sampling is not None and spec.sampling.coupled is not None \
+            and spec.sampling.coupled.reference_frames:
+        words.add(REFERENCE_FORCES)
+    return words
+
+
 def spec_problems(spec: StudySpec) -> list[str]:
     """What keeps the spec from compiling, each as ``field: cause``: a value nobody decided,
     a design or measurement this harness cannot bind yet, a name that is no stage of the
     sequence, a lock nothing can hold."""
-    from myrmidon.knowledge.methods import MethodStore, ProtocolStore
+    from myrmidon.knowledge.methods import MethodStore
 
     out = [f"{name}: undecided" for name in undecided(spec)]
-    if spec.design.kind != "site":
-        out.append(f"design.kind: a {spec.design.kind} design does not compile from a spec yet")
+    if spec.design.kind not in ("site", "comparison"):
+        out.append(f"design.kind: a {spec.design.kind} design is not yet available from a spec")
         return out
-    stages = {s.name for s in ProtocolStore.default().get(SITE_PROTOCOL).stages}
+    stages = stage_words(spec)
     methods = {m.id: m for m in MethodStore.default().all()}
     if spec.method is not None and getattr(methods.get(spec.method.preset), "kind", "") != "qm":
         out.append(f"method.preset: {spec.method.preset!r} is no published QM method")
     for name, measure in spec.measure.items():
         out += [f"measure.{name}.{why}" for why in _unbound(measure, stages)]
+    primary = spec.measure.get(spec.design.primary)
+    if spec.design.kind == "comparison" and primary is not None \
+            and primary.over not in ("each_arm", "coupled_production"):
+        out.append(f"measure.{spec.design.primary}.over: a comparison's primary measurement "
+                   "is taken over each arm (each_arm)")
     for name in spec.overrides:
-        if _stage_of(name) not in stages:
+        if name not in stages:
             out.append(f"overrides.{name}: no stage of {SITE_PROTOCOL} is named so")
-    kept = set(spec.system.keep.hetero + spec.system.keep.waters) if spec.system.keep else None
+    keep = spec.system.keep
+    kept = set(keep.ligands + keep.hetero + keep.waters) if keep else None
     region = spec.method.region if spec.method else None
     if region is not None and kept is not None:
         out += [f"method.region: {label} is not kept (system.keep)"
-                for label in region.hetero + region.waters if label not in kept]
+                for label in region.ligands + region.hetero + region.waters
+                if label not in kept]
         chains = set(spec.system.keep.chains)
         out += [f"method.region.residues: {label} is in no kept chain"
                 for label in region.residues if label.split(":")[0] not in chains]
@@ -75,19 +108,23 @@ def spec_problems(spec: StudySpec) -> list[str]:
 
 
 def _unbound(measure: Measure, stages: set[str]) -> list[str]:
-    if measure.quantity not in QUANTITIES:
-        return [f"quantity: {measure.quantity!r} binds no measurement this harness has; "
-                f"bound are {', '.join(QUANTITIES)}"]
     out = []
-    if measure.identity == "atom":
-        out.append("identity: a count per atom is not measured yet; per residue is")
-    if len(measure.candidates.groups) > 1:
-        out.append("candidates.groups: a coordination count is of one group; measure each "
+    counted = measure.quantity in ("coordination_number", "donor_occupancy")
+    if counted and len(measure.candidates.groups) > 1:
+        out.append(f"candidates.groups: a {measure.quantity} is of one group; measure each "
                    "group on its own")
-    if measure.candidates.element is not None:
-        out.append("candidates.element: a coordination count takes whole molecules of "
-                   "its groups")
-    if _stage_of(measure.over) not in stages:
+    if measure.quantity == "coordination_number":
+        if measure.identity == "atom":
+            out.append("identity: a coordination number counts molecules; the occupancy of "
+                       "each atom is a donor_occupancy")
+        if measure.candidates.element is not None:
+            out.append("candidates.element: a coordination count takes whole molecules of "
+                       "its groups")
+        if ":" not in measure.of or measure.of.count(":") > 1:
+            out.append(f"of: {measure.of!r} is no residue label (A:MG130)")
+    if measure.quantity == "donor_occupancy" and ":" not in measure.of:
+        out.append(f"of: {measure.of!r} is no atom (A:MG130:MG, BEN:N2)")
+    if measure.over not in stages:
         out.append(f"over: no stage of {SITE_PROTOCOL} is named {measure.over!r}")
     return out
 
@@ -124,25 +161,19 @@ def _kept_copies(spec: StudySpec, manifest) -> dict[str, SelectionDefinition | N
     if keep is None:
         return {}
     labels = keep.hetero + keep.waters
-    names = list(dict.fromkeys(_resname(label) for label in labels))
+    names = list(dict.fromkeys(resname(label) for label in labels))
     ordered = [label for name in names for label in sorted(
-        (lab for lab in labels if _resname(lab) == name), key=_resnumber)]
+        (lab for lab in labels if resname(lab) == name), key=_resnumber)]
     copies = [(f"{c.molecule}#{c.index + n}", {a.resname for a in manifest.templates[c.molecule]})
               for c in manifest.components if c.kind not in ("protein", "nucleic")
               for n in range(c.copies)]
     waters = _waters()
     out = {}
     for label, (cid, held) in zip(ordered, copies, strict=False):
-        name = _resname(label)
+        name = resname(label)
         same = held == {name} or (name in waters and held <= waters)
         out[label] = SelectionDefinition(of=cid) if same else None
     return out
-
-
-def _resname(label: str) -> str:
-    import re
-
-    return re.sub(r"-?\d+[A-Za-z]?$", "", label.split(":", 1)[1])
 
 
 def _resnumber(label: str) -> int:
@@ -416,7 +447,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
             return result
         keep = spec.system.keep
         forms = [f"{label}->{state.form}" for label, state in spec.system.states.items()
-                 if state.form and state.form != _resname(label)]
+                 if state.form and state.form != resname(label)]
         selected = step(select_structure, StructureSelectRequest(
             structure=fetched[0].path, chains=keep.chains, keep=keep.hetero + keep.waters,
             mutations=forms), "system.keep")

@@ -3,13 +3,15 @@ values a biochemist states. It sits above the protocol: compiling it writes the 
 the mandate (orchestration/spec.py), and the revision the researcher approves is pinned
 among the mandate's files.
 
-Prose is allowed in two places, the aim and a lock's words; nothing reads either to decide
-what is built, run or measured (``scientific_digest``)."""
+Prose is allowed in the aim, a lock's words, and a comparison's hypothesis and competing
+explanation; nothing reads any of them to decide what is built, run or measured
+(``scientific_digest``)."""
 
 from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
@@ -24,6 +26,14 @@ SPEC_FILE = "spec.yaml"
 #: a residue as the deposit labels it: its chain, its name and number, an insertion code
 #: kept (``A:ASP57``, ``A:MG130``, ``B:HIS184A``)
 Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?$")]
+#: one atom: of a residue by its label (``A:ASP189:OD1``), or of a component by its residue
+#: name (``BEN:N2``)
+Atom = Annotated[str, Field(pattern=r"^([A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?"
+                                    r"|[A-Za-z0-9]{1,4}):[A-Za-z0-9'*]{1,4}$")]
+#: what a chemical state is stated for: a residue by its label, or a ligand by its residue
+#: name (``BTN``)
+Stated = Annotated[str, Field(pattern=r"^([A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?"
+                                      r"|[A-Z0-9]{1,4})$")]
 
 
 class _Spec(BaseModel):
@@ -31,37 +41,78 @@ class _Spec(BaseModel):
 
 
 class Source(_Spec):
-    """Where the system comes from: a deposit's id, or files the researcher supplies by
-    their kind (``structure``, ``topology``)."""
+    """Where the system comes from: a deposit's id, a coordinate file of the researcher's
+    (PDB or mmCIF) built like a deposit, or a prepared system's files by their kind
+    (``structure``, ``topology``)."""
 
     pdb: str | None = Field(default=None, pattern=r"^[0-9][A-Za-z0-9]{3}$")
+    structure: str | None = Field(default=None, min_length=1)
     files: dict[str, str] = Field(default_factory=dict)
 
     @model_validator(mode="after")
     def _one(self) -> Source:
-        if (self.pdb is None) == (not self.files):
-            raise ValueError("give exactly one of pdb or files")
+        if [self.pdb is not None, self.structure is not None, bool(self.files)].count(True) != 1:
+            raise ValueError("give exactly one of pdb, structure or files")
         if self.files and not {"structure", "topology"} <= set(self.files):
             raise ValueError("supplied files are a structure and a topology")
         return self
 
 
 class Keep(_Spec):
-    """What of the deposit the system keeps: the chains' polymer, and these hetero groups and
-    crystal waters by their labels; everything else is discarded."""
+    """What of the deposit the system keeps: the chains' polymer, the organic ligands (each
+    split out and parametrised on its own), and these hetero groups and crystal waters by
+    their labels, which stay with the polymer; everything else is discarded."""
 
     chains: list[str] = Field(min_length=1)
+    ligands: list[Label] = Field(default_factory=list)
     hetero: list[Label] = Field(default_factory=list)
     waters: list[Label] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _once(self) -> Keep:
+        labels = self.ligands + self.hetero + self.waters
+        twice = sorted({label for label in labels if labels.count(label) > 1})
+        if twice:
+            raise ValueError(f"{', '.join(twice)} kept more than once")
+        return self
+
 
 class State(_Spec):
-    """A residue's chemical state: its protonation form by the force field's residue name
-    (``ASP``, ``ASH``, ``HIE``), or a hetero group's charge and spin multiplicity."""
+    """A chemical state, of one of three kinds: a residue's protonation form by the force
+    field's residue name (``ASP``, ``ASH``, ``HIE``); a monatomic ion's charge and spin
+    multiplicity; or an organic ligand's, either as the molecule to parametrise (``smiles``,
+    ``net_charge``, its spin, atom types and charge method) or as the researcher's own
+    parameters (``itp``, with its ``gro`` where the deposit's coordinates are not used)."""
 
     form: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,4}$")
     charge: int | None = None
     multiplicity: int | None = Field(default=None, ge=1)
+    smiles: str | None = Field(default=None, min_length=1)
+    net_charge: int | None = None
+    atom_types: Literal["gaff2", "gaff"] | None = None
+    charge_method: Literal["bcc", "gas"] | None = None
+    itp: str | None = Field(default=None, min_length=1)
+    gro: str | None = Field(default=None, min_length=1)
+
+    @model_validator(mode="after")
+    def _kind(self) -> State:
+        organic = {"smiles", "net_charge", "atom_types", "charge_method"} & self.model_fields_set
+        supplied = {"itp", "gro"} & self.model_fields_set
+        ion = {"charge"} & self.model_fields_set
+        if sum(map(bool, (self.form is not None, organic, supplied, ion))) > 1:
+            raise ValueError("a state is one of a residue's form, an ion's charge, a ligand "
+                             "to parametrise (smiles) or a ligand's own parameters (itp)")
+        if organic and None in (self.smiles, self.net_charge, self.atom_types,
+                                self.charge_method):
+            raise ValueError("a ligand to parametrise states its smiles, net_charge, "
+                             "atom_types and charge_method")
+        if supplied and self.itp is None:
+            raise ValueError("a ligand's own parameters are an itp")
+        return self
+
+    @property
+    def ligand(self) -> bool:
+        return self.smiles is not None or self.itp is not None
 
 
 class Box(_Spec):
@@ -94,40 +145,129 @@ class Conditions(_Spec):
 class SystemPart(_Spec):
     source: Source
     keep: Keep | None = None
-    states: dict[Label, State] = Field(default_factory=dict)
+    states: dict[Stated, State] = Field(default_factory=dict)
     model: Model | None = None
     conditions: Conditions
 
 
 class Site(_Spec):
     metal: Label | None = None
+    ligand: Label | None = None
     residues: list[Label] = Field(min_length=1)
 
 
+class Roles(_Spec):
+    """The atoms a reaction at the site moves between: its donor and acceptor, and for a
+    proton or hydride transfer the atom transferred."""
+
+    kind: Literal["hydride_transfer", "proton_transfer", "nucleophilic_attack"]
+    donor: Atom
+    acceptor: Atom
+    proton: Atom | None = None
+
+
+class Arm(_Spec):
+    """One chemical state of a comparison: the states it sets over the system's."""
+
+    states: dict[Stated, State] = Field(min_length=1)
+
+
+#: an arm's name, as it names the arm's stages
+ArmName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*$")]
+#: the arms a classical baseline compares: the coupled Hamiltonian and the classical one
+BASELINE_ARMS = ("qmmm", "mm")
+
+
 class Design(_Spec):
-    """What the study is designed to answer: for a ``site``, one chemical state of a site
-    and the measurement (``primary``, a name under ``measure``) its answer is read from."""
+    """What the study is designed to answer, read from the measurement ``primary`` (a name
+    under ``measure``): for a ``site``, one chemical state of a site; for a ``comparison``,
+    the contrast between two arms (``mode``): the coupled Hamiltonian against the classical
+    one on the same system (``classical_baseline``), or two chemical states of the system
+    (``chemical_state``), each sampled from ``starts`` independent starts, a further start
+    left to the agent to add when the first leaves the contrast unclear
+    (``allow_followup_start``)."""
 
     kind: Literal["site", "comparison", "calibration", "pose_screen"]
-    state: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    site: Site | None = None
     primary: str
+    state: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    site: Site | None = None
+    roles: Roles | None = None
+    mode: Literal["classical_baseline", "chemical_state"] | None = None
+    arms: list[ArmName] | dict[ArmName, Arm] | None = None
+    contrast: str = ""
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+    starts: int = Field(default=1, ge=1)
+    allow_followup_start: bool = True
+    hypothesis: str = ""
+    competing_explanation: str = ""
+
+    @model_validator(mode="after")
+    def _of_kind(self) -> Design:
+        compared = {"mode", "arms", "contrast", "expected_sign", "meaningful_effect", "starts",
+                    "allow_followup_start", "hypothesis",
+                    "competing_explanation"} & self.model_fields_set
+        if self.kind == "site":
+            if self.state is None or self.site is None:
+                raise ValueError("a site design names its state and its site")
+            if compared:
+                raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
+        if self.kind != "comparison":
+            return self
+        if self.mode is None or self.arms is None:
+            raise ValueError("a comparison states its mode and its arms")
+        if not (self.hypothesis.strip() and self.competing_explanation.strip()):
+            raise ValueError("a comparison states its hypothesis and the competing explanation")
+        names = list(self.arms)
+        if self.mode == "classical_baseline" and (
+                not isinstance(self.arms, list) or sorted(names) != sorted(BASELINE_ARMS)
+                or len(names) != 2):
+            raise ValueError("a classical baseline's arms are qmmm and mm")
+        if self.mode == "chemical_state" and (not isinstance(self.arms, dict) or len(names) < 2):
+            raise ValueError("a chemical-state comparison states two or more arms, each by "
+                             "its states")
+        if self.mode == "chemical_state" and len({json.dumps(arm.model_dump(
+                mode="json", exclude_unset=True), sort_keys=True)
+                for arm in self.arms.values()}) < len(names):
+            raise ValueError("two arms state the same chemical state")
+        if self.contrast and self.contrast_arms() is None:
+            raise ValueError(f"contrast {self.contrast!r} is no '<arm>_minus_<arm>' of two "
+                             f"arms of {', '.join(names)}")
+        return self
+
+    def contrast_arms(self) -> tuple[str, str] | None:
+        """The two arms the contrast takes, minuend first: the first arm minus the second
+        where none is stated."""
+        names = list(self.arms or [])
+        if not self.contrast:
+            return (names[0], names[1]) if len(names) >= 2 else None
+        for first in names:
+            second = self.contrast.removeprefix(f"{first}_minus_")
+            if second != self.contrast and second in names and second != first:
+                return first, second
+        return None
 
 
 class Region(_Spec):
-    """The QM region, always as an explicit list: residues, crystal waters and hetero groups
-    by their deposited labels, and where a residue is cut (``sidechain``: at its C-alpha to
-    C-beta bond, the C-alpha the capped boundary atom)."""
+    """The QM region, always as an explicit list: residues, ligands, crystal waters and
+    hetero groups by their deposited labels, its charge and spin multiplicity, and where a
+    residue is cut (``sidechain``: at its C-alpha to C-beta bond, the C-alpha the capped
+    boundary atom)."""
 
     residues: list[Label] = Field(default_factory=list)
+    ligands: list[Label] = Field(default_factory=list)
     waters: list[Label] = Field(default_factory=list)
     hetero: list[Label] = Field(default_factory=list)
     cuts: Literal["sidechain"] | None = None
+    #: the region's total charge; unset, derived from the topology and the states stated
+    charge: int | None = None
+    multiplicity: int = Field(default=1, ge=1)
 
     @model_validator(mode="after")
     def _some(self) -> Region:
-        if not (self.residues or self.waters or self.hetero):
-            raise ValueError("a QM region names at least one residue, water or hetero group")
+        if not (self.residues or self.ligands or self.waters or self.hetero):
+            raise ValueError("a QM region names at least one residue, ligand, water or hetero "
+                             "group")
         if self.residues and self.cuts is None:
             raise ValueError("a region holding residues states where they are cut (cuts)")
         return self
@@ -153,12 +293,17 @@ class Method(_Spec):
 
 class Classical(_Spec):
     equilibration_ps: float = Field(gt=0)
+    #: the classical arm's production, for a classical baseline
+    production_ps: float | None = Field(default=None, gt=0)
     timestep_fs: float | None = Field(default=None, gt=0)
 
 
 class Coupled(_Spec):
     production_ps: float = Field(gt=0)
     timestep_fs: float | None = Field(default=None, gt=0)
+    #: frames of the coupled production whose QM/MM forces a reference calculation writes,
+    #: spread evenly over it, for a later force-matching calibration
+    reference_frames: int | None = Field(default=None, ge=1)
 
 
 class Sampling(_Spec):
@@ -203,23 +348,62 @@ class Distance(_Spec):
     boundary: Literal["minimum_image"] = "minimum_image"
 
 
-class Measure(_Spec):
-    """One measurement, defined before the run: a quantity of ``of`` against ``candidates``
-    within a cutoff, over a stage (``over``, a stage the design names), counted per atom or
-    per residue (``identity``)."""
+class AlignTo(_Spec):
+    subsystem: str = Field(min_length=1)
+    atoms: Literal["backbone", "heavy", "ca"] = "backbone"
 
-    quantity: str = Field(min_length=1)
-    of: Label
-    candidates: Candidates
-    identity: Literal["atom", "residue"] = "residue"
+
+#: the quantities a spec measures, and the fields each one needs
+QUANTITY_FIELDS: dict[str, tuple[str, ...]] = {
+    "pair_distance": ("pairs",),
+    "coordination_number": ("of", "candidates", "distance"),
+    "donor_occupancy": ("of", "candidates", "distance"),
+    "hydrogen_bonds": ("of",),
+    "rmsd": ("of", "align_to"),
+    "dipole_moment": (),
+    "interaction_energy": (),
+}
+
+
+class Measure(_Spec):
+    """One measurement, defined before the run, over a stage (``over``: a stage, or a role
+    the design gives stages, ``coupled_production``, ``each_arm``): the distance of named atom
+    pairs; the molecules (``coordination_number``) or donor atoms or residues
+    (``donor_occupancy``) of ``candidates`` within a cutoff of ``of``; the hydrogen bonds of
+    ``of`` (with ``reference``); the RMSD of ``of`` superposed on ``align_to``; or a quantity
+    the engine states."""
+
+    quantity: Literal["pair_distance", "coordination_number", "donor_occupancy",
+                      "hydrogen_bonds", "rmsd", "dipole_moment", "interaction_energy"]
     over: str = Field(min_length=1)
+    of: str | None = Field(default=None, min_length=1)
+    pairs: dict[str, tuple[Atom, Atom]] = Field(default_factory=dict)
+    candidates: Candidates | None = None
+    identity: Literal["atom", "residue"] = "residue"
+    reference: str | None = Field(default=None, min_length=1)
+    angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180)
+    align_to: AlignTo | None = None
     frames: Frames = Field(default_factory=Frames)
-    distance: Distance
+    distance: Distance | None = None
     unit: str | None = None
+
+    @model_validator(mode="after")
+    def _needs(self) -> Measure:
+        lacking = [name for name in QUANTITY_FIELDS[self.quantity] if not getattr(self, name)]
+        if lacking:
+            raise ValueError(f"a {self.quantity} measurement states {', '.join(lacking)}")
+        if self.pairs and self.quantity != "pair_distance":
+            raise ValueError("pairs are measured as pair_distance")
+        return self
 
 
 class Budget(_Spec):
+    """The compute the researcher allows, and the recovery left to the agent within it: the
+    identical reruns of a failed stage, and the changes to the model it may make."""
+
     ceiling_core_h: float = Field(gt=0)
+    reruns: int = Field(default=1, ge=0)
+    model_fixes: int = Field(default=2, ge=0)
 
 
 class SpecLock(_Spec):
@@ -252,12 +436,26 @@ class StudySpec(_Spec):
         if self.design.primary not in self.measure:
             raise ValueError(f"design.primary: {self.design.primary!r} is no measure the "
                              "spec defines")
-        if self.design.kind == "site" and self.design.site is None:
-            raise ValueError("design.site: a site design names its site")
+        keep, states = self.system.keep, self.system.states
+        ligands = [label for label, state in states.items() if state.ligand]
+        if keep is not None:
+            unkept = [label for label in ligands if ":" in label and label not in keep.ligands]
+            if unkept:
+                raise ValueError(f"system.states: {', '.join(unkept)} is a ligand not kept "
+                                 "(system.keep.ligands)")
+        for label in keep.ligands if keep is not None else []:
+            if not any(key in (label, resname(label)) for key in ligands):
+                raise ValueError(f"system.keep.ligands: {label} has no state to build it "
+                                 "from (system.states: smiles or itp)")
         unread = [lock.field for lock in self.locks if value_at(self, lock.field) is None]
         if unread:
             raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
         return self
+
+
+def resname(label: str) -> str:
+    """The residue name of a label (``A:BEN246`` -> ``BEN``)."""
+    return re.sub(r"-?\d+[A-Za-z]?$", "", label.split(":", 1)[1])
 
 
 def value_at(spec: StudySpec, path: str) -> Any:
@@ -276,19 +474,24 @@ def undecided(spec: StudySpec) -> list[str]:
     out = []
     if spec.budget is None:
         out.append("budget.ceiling_core_h")
-    if spec.system.source.pdb and spec.system.keep is None:
+    deposited = spec.system.source.files == {}
+    if deposited and spec.system.keep is None:
         out.append("system.keep")
-    if spec.system.source.pdb:
+    if deposited:
         model = spec.system.model
         out += [f"system.model.{name}" for name in ("force_field", "water", "box")
                 if model is None or getattr(model, name) is None]
     if spec.sampling is None or spec.sampling.classical is None:
         out.append("sampling.classical")
-    if spec.design.kind == "site":
+    if spec.design.kind in ("site", "comparison"):
         if spec.method is None:
             out.append("method")
         if spec.sampling is None or spec.sampling.coupled is None:
             out.append("sampling.coupled")
+    if spec.design.mode == "classical_baseline" and (
+            spec.sampling is None or spec.sampling.classical is None
+            or spec.sampling.classical.production_ps is None):
+        out.append("sampling.classical.production_ps")
     return out
 
 
@@ -316,9 +519,14 @@ def read_spec(path: Path) -> StudySpec:
     return StudySpec.model_validate(data)
 
 
+#: the spec's prose: what it asks and argues, which nothing built, run or measured reads
+PROSE = {"aim": True, "design": {"hypothesis", "competing_explanation"}}
+
+
 def scientific_digest(spec: StudySpec) -> str:
-    """The digest of what the spec decides, its prose aside: the aim and the words of each
-    lock change no built atom, engine input, measurement or budget."""
-    body = spec.model_dump(mode="json", by_alias=True, exclude={"aim"})
+    """The digest of what the spec decides, its prose aside: the aim, a comparison's
+    hypothesis and competing explanation, and the words of each lock change no built atom,
+    engine input, measurement or budget."""
+    body = spec.model_dump(mode="json", by_alias=True, exclude=PROSE)
     body["locks"] = sorted(lock["field"] for lock in body["locks"])
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
