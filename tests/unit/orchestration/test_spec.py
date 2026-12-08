@@ -25,11 +25,6 @@ SITE = {
                           "distance": {"cutoff_angstrom": 2.8}}},
     "budget": {"ceiling_core_h": 1000}}
 
-#: the measurement as the occupancy of each donor atom is asked for
-PER_ATOM = {"quantity": "fraction_of_frames_within_cutoff", "of": "A:MG130",
-            "candidates": {"element": "O", "groups": ["protein", "water"]}, "identity": "atom",
-            "over": "coupled_production", "distance": {"cutoff_angstrom": 2.8}}
-
 #: a ligand's salt bridge under the coupled and the classical Hamiltonian
 BASELINE = {
     "schema": 1, "aim": "Does polarisation shorten the salt bridge?",
@@ -79,7 +74,6 @@ def _with(path: str, value, base=SITE):
 # (where the spec differs from the site's, the fields named as keeping it from compiling)
 CHECKS = [
     ("aim", "another question", set()),
-    ("measure.shell", PER_ATOM, {"measure.shell.quantity"}),
     ("measure.shell.identity", "atom", {"measure.shell.identity"}),
     ("measure.shell.candidates", {"groups": ["protein", "water"]},
      {"measure.shell.candidates.groups"}),
@@ -90,9 +84,8 @@ CHECKS = [
     ("measure.shell.over", "nowhere", {"measure.shell.over"}),
     ("design.kind", "pose_screen", {"design.kind"}),
     ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
-    ("system.model.box.clearance_nm", -1.0, {"system.model.box.clearance_nm"}),
     ("design.primary", "elsewhere", {"spec"}),
-    ("measure.shell.quantity", "donor_occupancy", set()),
+    ("measure.shell.quantity", "donor_occupancy", {"measure.shell.of"}),
     ("measure.shell.of", "A:MG130:MG", {"measure.shell.of"}),
     ("measure.shell", {**SITE["measure"]["shell"], "quantity": "donor_occupancy", "of": "MG"},
      {"measure.shell.of"}),

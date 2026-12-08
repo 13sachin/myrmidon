@@ -242,6 +242,26 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
     assert (res.values["dt"], res.values["nsteps"]) == (0.002, 50000)
 
 
+# (the keys a decision of the researcher's settles on the stage; the key written as the
+# file holds it, or None where the file is only bounded). A key settled on one value is
+# written as that value, in its engine's spelling, whose words it holds; a list of values or
+# a range only bounds what the file may hold
+SETTLED = [
+    ({"nstcalcenergy": 50}, ("nstcalcenergy", 50)),
+    ({"NSTCALCENERGY": "50"}, ("nstcalcenergy", 50)),
+    ({"nstcalcenergy": [50, 100]}, None),
+    ({"nstcalcenergy": {"min": 10}}, None),
+]
+
+
+@pytest.mark.parametrize("keys,written", SETTLED)
+def test_an_engine_key_settled_on_one_value_is_written_as_the_researcher_said(keys, written):
+    res = _stepped("nvt", keys, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
+    held = [(k, int(v)) for k, v in res.values.items() if k.lower() == "nstcalcenergy"
+            and res.origin.get(k) == "mandate:their step"]
+    assert held == ([written] if written else [])
+
+
 def _locked(system, stage, locks, engine, kinds, counts=()):
     spec, rules = _protocol({"system": system, "method": {"stages": [stage]},
                              "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})

@@ -1,0 +1,41 @@
+schema: 1
+aim: Which oxygens hold the magnesium of the resting active site?   # prose: compiles to nothing
+system:
+  source: {pdb: 2CHE}               # or {structure: x.pdb}, or {files: {structure, topology}}
+  keep:                             # what of the deposit is built; the rest is discarded
+    chains: [A]
+    hetero: ["A:MG130"]             # ions and cofactors, kept with the polymer
+    waters: ["A:HOH131"]
+  states:                           # protonation forms, ion charges, ligand molecules
+    "A:ASP57": {form: ASP}
+    "A:MG130": {charge: 2, multiplicity: 1}
+  model:
+    force_field: amber99sb-ildn
+    water: tip3p
+    box: {shape: cubic, clearance_nm: 1.2}
+    ions: {neutralise: true, salt_molar: 0.15}
+  conditions: {temperature_k: 300, pressure_bar: 1}
+design:
+  kind: site
+  state: resting
+  primary: shell                    # the measurement the answer is read from
+  site: {metal: "A:MG130", residues: ["A:ASP57"]}
+method:
+  preset: blyp_mt                   # a published QM method
+  region:
+    residues: ["A:ASP57"]
+    hetero: ["A:MG130"]
+    waters: ["A:HOH131"]
+    cuts: sidechain                 # residues cut at C-alpha to C-beta
+sampling:
+  classical: {equilibration_ps: 200}
+  coupled: {production_ps: 1.0}
+measure:
+  shell:
+    quantity: donor_occupancy       # the fraction of frames each donor atom is within the cutoff
+    of: "A:MG130:MG"
+    candidates: {element: O, groups: [protein]}
+    distance: {cutoff_angstrom: 2.8}
+    identity: atom
+    over: coupled_production
+budget: {ceiling_core_h: 500, reruns: 1, model_fixes: 2}

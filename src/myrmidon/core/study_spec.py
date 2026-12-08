@@ -139,7 +139,6 @@ class Model(_Spec):
 class Conditions(_Spec):
     temperature_k: float = Field(gt=0)
     pressure_bar: float | None = Field(default=None, gt=0)
-    ph: float | None = Field(default=None, ge=0, le=14)
 
 
 class SystemPart(_Spec):
@@ -313,34 +312,9 @@ class Sampling(_Spec):
     coupled: Coupled | None = None
 
 
-class ClassicalCriteria(_Spec):
-    temperature_within_k: float | None = Field(default=None, gt=0)
-    density_drift_percent: float | None = Field(default=None, gt=0)
-    backbone_rmsd_max_angstrom: float | None = Field(default=None, gt=0)
-    on_fail: Literal["report", "hold"] = "report"
-
-
-class CoupledCriteria(_Spec):
-    nve_drift_ha_per_ps: float | None = Field(default=None, gt=0)
-    qm_temperature: float | Literal["default"] = "default"
-    on_fail: Literal["report", "hold"] = "report"
-
-
-class Criteria(_Spec):
-    """The researcher's own limits on a run, stated before it."""
-
-    classical: ClassicalCriteria | None = None
-    coupled: CoupledCriteria | None = None
-
-
 class Candidates(_Spec):
     element: str | None = Field(default=None, pattern=r"^[A-Z][a-z]?$")
     groups: list[str] = Field(min_length=1)
-
-
-class Frames(_Spec):
-    window: Literal["entire_stage"] = "entire_stage"
-    stride: int = Field(default=1, ge=1)
 
 
 class Distance(_Spec):
@@ -383,9 +357,7 @@ class Measure(_Spec):
     reference: str | None = Field(default=None, min_length=1)
     angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180)
     align_to: AlignTo | None = None
-    frames: Frames = Field(default_factory=Frames)
     distance: Distance | None = None
-    unit: str | None = None
 
     @model_validator(mode="after")
     def _needs(self) -> Measure:
@@ -423,13 +395,11 @@ class StudySpec(_Spec):
     design: Design
     method: Method | None = None
     sampling: Sampling | None = None
-    criteria: Criteria | None = None
     measure: dict[str, Measure] = Field(default_factory=dict)
     #: engine keys on a named stage, passed through as written
     overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     budget: Budget | None = None
     locks: list[SpecLock] = Field(default_factory=list)
-    amendments: list[dict] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def _bound(self) -> StudySpec:

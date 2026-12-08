@@ -645,6 +645,118 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert mandates.pinned_changes(ws, mandate) == [archived]
 
 
+#: the zinc site as a deposit gives it: its residues on chain A, the zinc and a crystal water
+#: after them, and one benzamidine copy to split out
+DEPOSIT = "01_input/deposit.pdb"
+DEPOSIT_ATOMS = [*SITE_ATOMS[:6], ("ZN", 4, "ZN", (10.0, 10.0, 10.0)),
+                 ("HOH", 5, "O", (10.0, 10.0, 12.1)), ("BEN", 6, "C1", (16.0, 10.0, 10.0)),
+                 ("BEN", 6, "N1", (17.0, 10.7, 10.0)), ("BEN", 6, "N2", (17.0, 9.3, 10.0))]
+DEPOSIT_PDB = "".join(
+    ("ATOM  " if residue in ("ASP", "HIS", "GLU") else "HETATM")
+    + f"{n:5d} {name:<4} {residue:>3} A{number:4d}    " + "".join(f"{x:8.3f}" for x in at)
+    + f"  1.00  0.00          {name if name == 'ZN' else name[0]:>2}\n"
+    for n, (residue, number, name, at) in enumerate(DEPOSIT_ATOMS, 1)) + "END\n"
+#: the zinc site's spec built from the deposit: the histidine in its epsilon form, the
+#: benzamidine kept as the molecule to parametrise
+DEPOSIT_SPEC = {**SITE_SPEC, "system": {
+    "source": {"structure": DEPOSIT},
+    "keep": {"chains": ["A"], "hetero": ["A:ZN4"], "waters": ["A:HOH5"], "ligands": ["A:BEN6"]},
+    "states": {"A:ZN4": {"charge": 2}, "A:HIS2": {"form": "HIE"},
+               "A:BEN6": {"smiles": "NC(=[NH2+])c1ccccc1", "net_charge": 1,
+                          "atom_types": "gaff2", "charge_method": "bcc"}},
+    "model": {"force_field": "amber03", "water": "tip3p", "box": {"clearance_nm": 1.0}},
+    "conditions": {"temperature_k": 300}}}
+BUILD_STEPS = ("structure_select", "ligand_parametrize", "system_build")
+
+
+# (whether the ligand's charges fit the session or were submitted as a job; per build of
+# the spec, then again, then revised to leave the histidine as deposited: whether it is
+# ready or the step it stopped at, the steps reused, the steps run, the fields it names)
+LIGAND_STATE = {"system.states.A:BEN6"}
+
+
+@pytest.mark.parametrize("submitted, builds", [
+    (False, [("ready", [], list(BUILD_STEPS), set()), ("ready", list(BUILD_STEPS), [], set()),
+             ("ready", ["ligand_parametrize"], ["structure_select", "system_build"], set())]),
+    (True, [("ligand_parametrize", [], list(BUILD_STEPS[:2]), LIGAND_STATE),
+            ("ligand_parametrize", ["structure_select"], ["ligand_parametrize"], LIGAND_STATE),
+            ("ligand_parametrize", [], list(BUILD_STEPS[:2]), LIGAND_STATE)]),
+], ids=["in_session", "submitted"])
+def test_a_deposit_spec_is_built_through_its_recorded_steps_and_rebuilt_only_where_it_changed(
+        deposited_site_ctx, monkeypatch, submitted, builds):
+    """A spec of a deposit is selected, its ligand split out and parametrised, and built to
+    the mandate. Built again, each recorded step whose values and files are unchanged is
+    reused and none is run; a revision that empties the residue forms selects and builds
+    again rather than taking the system built in the histidine's other form. A ligand whose
+    charges were submitted as a job stops the build at its parameters, named by its state,
+    each time it is built until they are stated: the job wrote nothing to reuse."""
+    import copy
+
+    import httpx
+    import yaml
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.manifest import manifest_location, read_manifest, write_atomically
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.study_spec import StudySpec
+    from myrmidon.engines.facts import data_dir_of
+    from myrmidon.engines.gromacs.manifest import stamped
+    from myrmidon.engines.structure.prepare import residue_map_file
+    from myrmidon.execution import jobs
+    from myrmidon.orchestration.spec import build_spec
+
+    ctx = deposited_site_ctx
+    ws = ctx.workspace
+    (ws.root / DEPOSIT).write_text(DEPOSIT_PDB)
+
+    def written(path, role, text=None):
+        if text is not None:
+            path.write_text(text)
+        return ArtifactRef.from_path(path, role, root=ws.root)
+
+    def parametrise(ctx, params):
+        if submitted:
+            return Observation(ok=True, summary="submitted", job_id="ligand-charges")
+        where = ws.stage("ligand")
+        return Observation(ok=True, summary="parametrised", artifacts=[
+            written(where / f"BEN{suffix}", role, f"{role} of the ligand\n")
+            for role, suffix in (("structure", ".gro"), ("itp", ".itp"),
+                                 ("topology", ".top"), ("position_restraints", "_posre.itp"))])
+
+    def build(ctx, params):
+        """The site's system with an index, its manifest sealed over the files it is read
+        from now (the selection's residue map among them) as the build's reading seals it."""
+        files = {kind: ws.root / path for kind, path in FILES.items()}
+        files["index"] = ws.stage("input") / "index.ndx"
+        files["index"].write_text("[ System ]\n1 2 3 4 5 6 7 8\n")
+        out = manifest_location(ws, files["topology"])
+        held = residue_map_file(ws.root, files["topology"])
+        write_atomically(out, stamped(ctx, read_manifest(out), files, data_dir_of(ctx.engines),
+                                      residue_map=(held, None) if held else None))
+        return Observation(ok=True, summary="built",
+                           artifacts=[written(path, role) for role, path in files.items()])
+
+    def offline(url, *args, **kwargs):
+        raise httpx.ConnectError(f"no network: {url}")
+
+    engine = type("Engine", (), {"parametrize_ligand": staticmethod(parametrise),
+                                 "charge_walltime": staticmethod(lambda ctx, params: (5, "")),
+                                 "build_system": staticmethod(build)})
+    monkeypatch.setattr(jobs, "adapter_with", lambda capability: engine if capability in (
+        "parametrize_ligand", "charge_walltime", "build_system") else None)
+    monkeypatch.setattr(httpx, "get", offline)
+    revised = copy.deepcopy(DEPOSIT_SPEC)
+    del revised["system"]["states"]["A:HIS2"]
+
+    def built(data):
+        before = len(list(ws.ledger.events()))
+        result = build_spec(ctx, StudySpec.model_validate(data), yaml.safe_dump(data))
+        ran = [e.tool for e in list(ws.ledger.events())[before:] if e.tool in BUILD_STEPS]
+        return (result.step, result.reused, ran, {p.split(": ")[0] for p in result.problems})
+
+    assert [built(DEPOSIT_SPEC), built(DEPOSIT_SPEC), built(revised)] == builds
+
+
 #: the zinc site's donor held under the coupled and the classical Hamiltonian, the coupled
 #: production writing the frames a reference calculation reads for a later calibration
 BASELINE_SPEC = {

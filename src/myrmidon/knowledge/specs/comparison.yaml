@@ -1,0 +1,49 @@
+schema: 1
+aim: Does QM/MM polarisation shorten the Asp189-benzamidine salt bridge, against classical MM?
+system:
+  source: {pdb: 3PTB}
+  keep:
+    chains: [A]
+    ligands: ["A:BEN1"]             # organic ligands, each parametrised on its own
+    hetero: ["A:CA480"]
+  states:
+    "A:ASP189": {form: ASP}
+    "A:CA480": {charge: 2, multiplicity: 1}
+    "A:BEN1": {smiles: "NC(=[NH2+])c1ccccc1", net_charge: 1, atom_types: gaff2, charge_method: bcc}
+  model:
+    force_field: amber99sb-ildn
+    water: tip3p
+    box: {shape: cubic, clearance_nm: 1.2}
+    ions: {neutralise: true, salt_molar: 0.15}
+  conditions: {temperature_k: 300, pressure_bar: 1}
+design:
+  kind: comparison
+  mode: classical_baseline          # or chemical_state, arms {<arm>: {states: {...}}, ...}
+  arms: [qmmm, mm]
+  contrast: qmmm_minus_mm
+  primary: salt_bridge
+  expected_sign: negative
+  meaningful_effect: 0.05
+  starts: 1
+  allow_followup_start: true        # the agent may add a second start when the contrast is unclear
+  hypothesis: Polarisation in the pocket shortens the amidinium-carboxylate hydrogen bonds.
+  competing_explanation: Thermal fluctuation of one pocket conformer spans the difference.
+method:
+  preset: blyp_mt
+  region:
+    residues: ["A:ASP189"]
+    ligands: ["A:BEN1"]
+    cuts: sidechain
+    charge: 0
+    multiplicity: 1
+sampling:
+  classical: {equilibration_ps: 100, production_ps: 100}
+  coupled: {production_ps: 0.25, reference_frames: 30}   # forces of 30 frames, to calibrate
+measure:
+  salt_bridge:
+    quantity: pair_distance
+    pairs:
+      n1_od1: ["BEN:N1", "A:ASP189:OD1"]
+      n2_od2: ["BEN:N2", "A:ASP189:OD2"]
+    over: each_arm
+budget: {ceiling_core_h: 300, reruns: 1, model_fixes: 2}

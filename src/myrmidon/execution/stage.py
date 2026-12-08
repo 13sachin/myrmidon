@@ -53,7 +53,6 @@ from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import (
     Resolution,
-    _identity,
     _per_coupling_group,
     engine_key,
     engine_number,
@@ -314,10 +313,9 @@ def compile_stage(spec: SimulationSpec, stage: Stage | dict | str, template: Tem
     spelled = {key_form(k): k for k in [*params, *res.values]}
     # an engine key the researcher settled on one value is that value, as the gate holds the
     # file to it; a list or a range only bounds what the file may hold
-    catalog_of = load(template.engine) if catalog is not None else None
-    identity = {_identity(catalog_of, k): k for k in [*params, *res.values]}
-    stepped = _identity(catalog_of, timestep_key(template, templates)[0]) \
-        if settled is not None else None
+    named = catalog.identity if catalog is not None else str
+    identity = {named(k): k for k in [*params, *res.values]}
+    stepped = named(timestep_key(template, templates)[0]) if settled is not None else None
     for said, given, value in settled_keys(list(rules), view.get("name"), template):
         if (isinstance(value, (dict, list)) or given == stepped
                 or (engine.reads_key and not engine.reads_key(given))):

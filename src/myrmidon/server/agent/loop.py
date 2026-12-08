@@ -418,6 +418,11 @@ class AgentLoop:
             self.transcript.emit("tool_schemas", sha256=sha, schemas=tools)
         return sha
 
+    def _redacted(self, text: str) -> str:
+        """A provider's words with the key they echo taken out, so no record holds it."""
+        key = self.connection.get("api_key")
+        return text.replace(key, "[api_key]") if key else text
+
     def _record_call(self, request: dict, turn: int, model_s: float, response=None,
                      error: str | None = None) -> None:
         """One request to the model, verbatim: what was added to the history since the
@@ -504,10 +509,7 @@ class AgentLoop:
                     )
                     error = None
                 except Exception as exc:
-                    error, text = exc, str(exc)
-                    key = self.connection.get("api_key")
-                    if key:  # a provider error that echoes the key must not record it
-                        text = text.replace(key, "[api_key]")
+                    error, text = exc, self._redacted(str(exc))
                     self._record_call(request, episode.n_turns + 1,
                                       time.monotonic() - called, error=text)
                     # the history was sent with the failed request: a retry adds nothing
@@ -521,9 +523,7 @@ class AgentLoop:
                 break
             if error is not None:
                 status, body = provider_error(error)
-                key = self.connection.get("api_key")
-                if key:
-                    body = body.replace(key, "[api_key]")
+                body = self._redacted(body)
                 episode.stop_reason = StopReason.MODEL_ERROR
                 episode.error_status, episode.error_body = status, body or None
                 episode.error = (f"model call failed after {episode.model_retries} "

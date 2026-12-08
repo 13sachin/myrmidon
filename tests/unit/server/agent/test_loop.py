@@ -262,7 +262,9 @@ def _events(episode):
     ).events()
 
 
-class _Status(Exception):
+class HTTPError(Exception):
+    """An endpoint's refusal as a provider raises it: its HTTP status and the body sent."""
+
     def __init__(self, status_code, body=None):
         super().__init__(f"HTTP {status_code}")
         self.status_code, self.body = status_code, body
@@ -273,10 +275,10 @@ class _Status(Exception):
 # refusal the request earned is not; the retries are bounded
 RETRIES = [
     ([TimeoutError("no reply from the model within 180.0 s")], StopReason.COMPLETED, 2, None),
-    ([_Status(503), ConnectionError("reset")], StopReason.COMPLETED, 3, None),
-    ([_Status(400, {"error": "credit balance is too low"})], StopReason.MODEL_ERROR, 1, 400),
+    ([HTTPError(503), ConnectionError("reset")], StopReason.COMPLETED, 3, None),
+    ([HTTPError(400, {"error": "credit balance is too low"})], StopReason.MODEL_ERROR, 1, 400),
     ([TimeoutError("t")] * 3, StopReason.MODEL_ERROR, 3, None),
-    ([_Status(429), _Status(502), _Status(504, "upstream timed out")], StopReason.MODEL_ERROR,
+    ([HTTPError(429), HTTPError(502), HTTPError(504, "upstream timed out")], StopReason.MODEL_ERROR,
      3, 504),
 ]
 

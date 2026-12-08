@@ -18,7 +18,7 @@ from tests.unit.orchestration.test_report import (
     _report_edited,
     _single_state_study,
 )
-from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
+from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, HTTPError, scripted
 from tests.unit.server.agent.test_transcript import Provider
 
 from myrmidon.core.simulation import read_protocol, write_protocol
@@ -253,13 +253,11 @@ def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs
 def test_a_critic_endpoint_that_fails_stops_the_workflow_until_it_runs_again(ws_ctx, tmp_path):
     """A critic whose endpoint fails on every retry makes no review: the workflow stops with
     the endpoint's status and records no refusal, so the next run asks the critic again."""
-    from tests.unit.server.agent.test_loop import _Status
-
     _proposed(ws_ctx)
     eps = tmp_path / "eps"
 
     def down(model, messages, tools, **kwargs):
-        raise _Status(503, "service unavailable")
+        raise HTTPError(503, "service unavailable")
 
     failed = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                             critic_completion_fn=down).run(QUESTION)

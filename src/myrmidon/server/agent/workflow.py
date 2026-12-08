@@ -29,7 +29,9 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import execution_digest, review_snapshot
@@ -346,9 +348,12 @@ class WorkflowRunner:
             return self._closed(result)
 
         if not resume and self.spec is not None:
-            from myrmidon.core.study_spec import read_spec
             from myrmidon.orchestration.spec import build_spec
 
+            ws = self.ctx.workspace
+            if ws is not None and (ws.root / PROTOCOL_FILE).is_file() and pinned_spec(ws) is None:
+                raise MyrmidonError(f"{ws.root.name} holds a protocol no spec wrote; build the "
+                                    "spec in a study of its own (--study)")
             phase("setup", spec=str(self.spec))
             built = build_spec(self.ctx, read_spec(self.spec), self.spec.read_text())
             if not built.ok:
@@ -575,10 +580,11 @@ class WorkflowRunner:
         return False
 
     def _spec_built(self) -> bool:
-        """Whether the study's mandate pins this spec revision, its bytes as they are."""
+        """Whether the study's mandate pins a revision of this spec that decides what it
+        decides: one that differs in its prose alone is not built again."""
         held = pinned_spec(self.ctx.workspace) if self.ctx.workspace is not None else None
         return held is not None and (
-            self.ctx.workspace.resolve(held[0]).read_text() == self.spec.read_text())
+            scientific_digest(held[1]) == scientific_digest(read_spec(self.spec)))
 
     def _digest(self):
         ids = [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))

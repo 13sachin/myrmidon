@@ -275,6 +275,9 @@ def agent_workflow(
     from myrmidon.server.agent.session import run_transcripts
     from myrmidon.server.agent.workflow import WorkflowRunner
 
+    if not (question or spec or resume):
+        typer.echo("error: give the study's question, or its spec (--spec)")
+        raise typer.Exit(2)
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
     try:

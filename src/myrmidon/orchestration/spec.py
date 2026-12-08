@@ -5,18 +5,19 @@ of its fields with who decided each.
 The spec writes the mandate: its question is the spec's aim, its locks compile from the
 spec's (each to the stage field or engine key that can hold it), and the spec revision is
 archived in the study and pinned by its bytes among the mandate's files, so the approval
-covers the design, the measurements and the criteria the protocol does not hold."""
+covers the design and the measurements the protocol does not hold."""
 
 from __future__ import annotations
 
 import hashlib
+import re
 from dataclasses import dataclass, field
 from pathlib import PurePath
 
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import QMBoundary, QMRegion, Stage
+from myrmidon.core.simulation import QMBoundary, QMRegion, Scan, Stage
 from myrmidon.core.study_spec import (
     Measure,
     StudySpec,
@@ -35,16 +36,12 @@ ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "produc
 CLASSICAL_PRODUCTION = "mm_production"
 #: the reference calculation over the coupled production's frames, for a calibration
 REFERENCE_FORCES = "reference_forces"
-#: the measurement quantities a spec binds, each to the observable property measuring it
-QUANTITIES = {"pair_distance": "pair_distance", "coordination_number": "coordination_number",
-              "donor_occupancy": "donor_occupancy", "hydrogen_bonds": "hydrogen_bonds",
-              "rmsd": "rmsd", "dipole_moment": "dipole_moment",
-              "interaction_energy": "interaction_energy"}
 #: the fields whose lock the harness holds: a stage's length at the gate, an engine key the
 #: spec passes through, and everything the pinned revision itself holds
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
-            "sampling.coupled.production_ps", "overrides.", "system.", "design.", "measure.",
-            "criteria.", "budget.")
+            "sampling.coupled.production_ps", "sampling.classical.timestep_fs",
+            "sampling.coupled.timestep_fs", "overrides.", "system.", "design.", "measure.",
+            "budget.")
 #: each stage length a spec states, by the stage word it sets
 LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
            "sampling.classical.production_ps": "classical_production",
@@ -84,7 +81,8 @@ def spec_problems(spec: StudySpec) -> list[str]:
     if spec.method is not None and getattr(methods.get(spec.method.preset), "kind", "") != "qm":
         out.append(f"method.preset: {spec.method.preset!r} is no published QM method")
     for name, measure in spec.measure.items():
-        out += [f"measure.{name}.{why}" for why in _unbound(measure, stages)]
+        out += [f"measure.{name}.{why}" for why in _unbound(
+            measure, stages, set(spec.system.keep.chains) if spec.system.keep else set())]
     if spec.design.mode == "chemical_state" and spec.system.source.files:
         out.append("system.source: a chemical-state comparison builds each arm's system from a "
                    "deposit or a structure, not from prepared files")
@@ -112,7 +110,7 @@ def spec_problems(spec: StudySpec) -> list[str]:
     return out
 
 
-def _unbound(measure: Measure, stages: set[str]) -> list[str]:
+def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:
     out = []
     counted = measure.quantity in ("coordination_number", "donor_occupancy")
     if counted and len(measure.candidates.groups) > 1:
@@ -127,15 +125,18 @@ def _unbound(measure: Measure, stages: set[str]) -> list[str]:
                        "its groups")
         if ":" not in measure.of or measure.of.count(":") > 1:
             out.append(f"of: {measure.of!r} is no residue label (A:MG130)")
-    if measure.quantity == "donor_occupancy" and ":" not in measure.of:
-        out.append(f"of: {measure.of!r} is no atom (A:MG130:MG, BEN:N2)")
+    if measure.quantity == "donor_occupancy" and (
+            ":" not in measure.of or measure.of.count(":") == 1
+            and measure.of.split(":")[0] in chains):
+        out.append(f"of: {measure.of!r} is no atom: a residue's (A:MG130:MG) or a ligand's "
+                   "by its residue name (BEN:N2)")
     if measure.over not in stages:
         out.append(f"over: no stage of {SITE_PROTOCOL} is named {measure.over!r}")
     return out
 
 
 @dataclass
-class Compiled:
+class CompiledSpec:
     """What a spec compiles to over its built system: the protocol call, the mandate call,
     and what kept it from compiling."""
 
@@ -183,8 +184,6 @@ def _kept_copies(spec: StudySpec, manifest) -> dict[str, SelectionDefinition | N
 
 
 def _resnumber(label: str) -> int:
-    import re
-
     return int(re.search(r"(-?\d+)[A-Za-z]?$", label).group(1))
 
 
@@ -337,11 +336,10 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
             "temperature_k": conditions.temperature_k,
             "duration_ps": sampling.classical.production_ps}))
     if coupled.reference_frames:
-        base.append(Stage.model_validate({
-            "name": REFERENCE_FORCES, "kind": "single_point_calculation", "regime": "qmmm",
-            "starts_from": production, "qm_region": {"components": ["quantum_region"]},
-            "scan": {"parameter": "frames",
-                     "values": list(range(1, coupled.reference_frames + 1))}}))
+        base.append(Stage(
+            name=REFERENCE_FORCES, kind="single_point_calculation", regime="qmmm",
+            starts_from=production, qm_region=QMRegion(components=["quantum_region"]),
+            scan=Scan(parameter="frames", values=list(range(1, coupled.reference_frames + 1)))))
     names = [s.name for s in base]
     shared = set(names[:names.index(ROLES["classical_equilibration"])])
     read = {"qmmm": production, "mm": CLASSICAL_PRODUCTION}
@@ -376,7 +374,7 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
 
 
 def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str, str]],
-                 archived: str) -> Compiled:
+                 archived: str) -> CompiledSpec:
     """The protocol and mandate calls a spec states over its built systems (``systems``: per
     arm of a chemical-state comparison, else one under "", each its structure, topology and
     index): the published site sequence with the spec's lengths, conditions and region; a
@@ -391,7 +389,7 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         timestep_key,
     )
 
-    out = Compiled()
+    out = CompiledSpec()
     published = ProtocolStore.default().get(SITE_PROTOCOL)
     bound: dict[str, _System] = {}
     for system, files in systems.items():
@@ -419,6 +417,12 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         else:
             observables.update({f"{name}_{stage}": {**defined, "over": stage}
                                 for stage in over})
+    site = design.site  # each part of the site the design names, a selection the study reads
+    for part, label in ([("metal", site.metal), ("ligand", site.ligand)] + [
+            (f"residue_{n}", label) for n, label in enumerate(site.residues, 1)]
+            if site is not None else []):
+        if label is not None and _subsystem(label, first, selections, f"site_{part}") is None:
+            out.problems.append(f"design.site: {label!r} names nothing of the built system")
     if out.problems:
         return out
 
@@ -547,7 +551,7 @@ def _subsystem(word: str, system: _System, selections: dict, as_name: str) -> st
 def _observable(name: str, measure: Measure, system: _System, selections: dict,
                 problems: list[str]) -> dict | None:
     """The protocol observable a spec's measurement defines, over the stage set later."""
-    out: dict = {"property": QUANTITIES[measure.quantity]}
+    out: dict = {"property": measure.quantity}
     lost = len(problems)
     if measure.quantity == "pair_distance":
         out["pairs"] = {}
@@ -555,15 +559,15 @@ def _observable(name: str, measure: Measure, system: _System, selections: dict,
             atoms = [_atom(atom, system) for atom in ends]
             if None not in atoms:
                 out["pairs"][pair] = atoms
+    if measure.quantity == "coordination_number":
+        target = _subsystem(measure.of, system, selections, f"{name}_of")
+    if measure.quantity == "donor_occupancy":  # one atom, held as a named selection
+        atom = _atom(measure.of, system)
+        target = None if atom is None else f"{name}_of"
+        if atom is not None:
+            selections[target] = NamedAtom.model_validate(atom).selection().model_dump(
+                mode="json")
     if measure.quantity in ("coordination_number", "donor_occupancy"):
-        of = measure.of.rsplit(":", 1)[0] if measure.quantity == "donor_occupancy" \
-            and measure.of.count(":") == 2 else measure.of
-        target = (_subsystem(of, system, selections, f"{name}_of") if ":" in of else None)
-        if measure.quantity == "donor_occupancy" and target is not None:
-            atom = _atom(measure.of, system)
-            selections[f"{name}_of"] = {"of": atom["of"], "names": [atom["name"]],
-                                        **({"residues": [atom["residue"]],
-                                            "numbering": "deposit"} if atom["residue"] else {})}
         groups = [_group(system.manifest, g) for g in measure.candidates.groups]
         problems += [f"measure.{name}.candidates.groups: {g!r} is no group of the built system"
                      for g, held in zip(measure.candidates.groups, groups, strict=True)
@@ -619,19 +623,25 @@ def archive_spec(ws, text: str) -> str:
 
 
 def _reused(ws, tool: str, params: dict) -> list | None:
-    """The outputs of the latest recorded call of ``tool`` with these exact params whose
-    files still hold the bytes it wrote; None when there is none to reuse."""
+    """The outputs of the latest recorded call of ``tool`` with exactly these params (an
+    unset value and an empty one alike), whose files, those it read and those it wrote,
+    still hold the bytes it recorded; None when there is none to reuse. A call that wrote
+    nothing, a job submitted in its place, is never reused, nor one whose input a later
+    step wrote anew (a system built from the selection before a revision)."""
     from myrmidon.core.artifacts import sha256_cached
 
-    stated = {k: v for k, v in params.items() if v not in (None, [], {})}
+    def stated(values: dict) -> dict:
+        return {k: v for k, v in values.items() if v not in (None, [], {})}
+
+    def held(ref) -> bool:
+        path = ws.resolve(ref.path)
+        return path.is_file() and sha256_cached(path) == ref.sha256
+
     for event in reversed(list(ws.ledger.events())):
-        if event.tool != tool or not event.ok:
+        if event.tool != tool or not event.ok or not event.outputs \
+                or stated(event.params) != stated(params):
             continue
-        held = {k: v for k, v in event.params.items() if v not in (None, [], {})}
-        if any(held.get(k) != v for k, v in stated.items()):
-            continue
-        if all(ws.resolve(o.path).is_file() and sha256_cached(ws.resolve(o.path)) == o.sha256
-               for o in event.outputs):
+        if all(held(ref) for ref in [*event.inputs, *event.outputs]):
             return event.outputs
     return None
 
@@ -652,7 +662,8 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     """The study a spec states, carried to its mandate through the recorded steps: the
     deposit fetched, selected and built (each step reused where a recorded call with the
     same values left its files as they were), the spec revision archived, the protocol and
-    the mandate written. Nothing is booked."""
+    the mandate written. Nothing is booked; a ligand whose parameters are too large to
+    compute in the session stops the build, its job named, for the researcher to state."""
     from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
@@ -668,7 +679,12 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         its files unchanged, else the step run now; None where it failed or left a job to
         collect first (a ligand's charges too large to compute in the session)."""
         name = run.step.name
-        held = _reused(ws, name, request.model_dump(mode="json"))
+        # matched as its event records it: sized as the runner sizes a call, None left out
+        try:
+            recorded = request.sized(ctx) if hasattr(request, "sized") else request
+        except Exception:  # noqa: BLE001 — the runner runs an unsized call as given, too
+            recorded = request
+        held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True))
         if held is not None:
             result.reused.append(name)
             return held
@@ -676,8 +692,9 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         if not obs.ok or obs.job_id:
             result.step = name
             result.problems.append(f"{field}: {obs.summary}" if not obs.ok else
-                                   f"{field}: computed as job {obs.job_id}; build the spec "
-                                   "again once it is collected")
+                                   f"{field}: its calculation is too large for the session "
+                                   f"and was submitted as job {obs.job_id}; state the files it "
+                                   "writes as the ligand's own parameters (itp, gro)")
             return None
         return obs.artifacts
 
@@ -753,7 +770,7 @@ def _build_system(ctx: ToolContext, spec: StudySpec, deposit: str, system: str, 
         copy = next((a.path for a in selected[1:] if PurePath(a.path).stem.split("_")[:2] == [
             resname(label), chain + residue.removeprefix(resname(label))]), None)
         if copy is None:
-            result.step = "structure_select"
+            result.step = select_structure.step.name
             result.problems.append(f"system.keep.ligands: {label} was not split out of "
                                    "the deposit")
             return None
@@ -822,7 +839,7 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
             row(path, value, "researcher")
 
     data = spec.model_dump(mode="json", by_alias=True, exclude_none=True,
-                           exclude={"aim", "locks", "amendments", "schema_"})
+                           exclude={"aim", "locks", "schema_"})
     for key, value in data.items():
         walk(key, value)
     if spec.method is not None and spec.method.cutoff_ry is None:
@@ -833,7 +850,7 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
 
 
 def render_rows(rows: list[dict]) -> str:
-    """The table §-style: field, value, origin, basis, lock."""
+    """The table of the spec's rows: field, value, origin, basis, lock."""
     import json
 
     def cell(value) -> str:
@@ -847,7 +864,6 @@ def render_rows(rows: list[dict]) -> str:
     widths = [min(max(len(line[i]) for line in lines), 48) for i in range(3)]
     return "\n".join(f"{a:<{widths[0]}}  {b[:48]:<{widths[1]}}  {c:<{widths[2]}}  {d}".rstrip()
                      for a, b, c, d in lines)
-
 
 
 def pinned_spec(ws) -> tuple[str, StudySpec] | None:
