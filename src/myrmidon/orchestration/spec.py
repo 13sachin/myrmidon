@@ -41,10 +41,10 @@ REFERENCE_FORCES = "reference_forces"
 #: holds, and a comparison's design as its signed baseline freezes it
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
             "sampling.coupled.production_ps", "sampling.classical.timestep_fs",
-            "sampling.coupled.timestep_fs", "overrides.", "system.source", "system.keep",
-            "system.states", "system.model", "budget.")
-FROZEN_DESIGN = ("design.hypothesis", "design.competing_explanation", "design.primary",
-                 "design.roles", "design.arms", "design.contrast", "design.meaningful_effect")
+            "sampling.coupled.timestep_fs", "overrides", "system.source", "system.keep",
+            "system.states", "system.model", "budget")
+FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contrast",
+                 "design.meaningful_effect")
 #: each stage length a spec states, by the stage word it sets
 LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
            "sampling.classical.production_ps": "classical_production",
@@ -95,10 +95,12 @@ def spec_problems(spec: StudySpec) -> list[str]:
                 for label, state in spec.system.states.items() if state.form is not None]
     region = spec.method.region if spec.method else None
     if region is not None and region.charge is not None and spec.design.mode == "chemical_state":
-        out += [f"method.region.charge: arm {arm} sets the form of {label}, a region residue, "
+        members = region.residues + region.ligands + region.hetero
+        members += [resname(label) for label in members]
+        out += [f"method.region.charge: arm {arm} sets the state of {label}, in the QM region, "
                 "so the region's charge differs between the arms; leave it to be derived"
-                for arm, held in spec.design.arms.items() for label, state in held.states.items()
-                if state.form is not None and label in region.residues]
+                for arm, held in spec.design.arms.items() for label in held.states
+                if label in members]
     primary = spec.measure.get(spec.design.primary)
     if spec.design.kind == "comparison" and primary is not None \
             and primary.over not in ("each_arm", "coupled_production"):
@@ -119,9 +121,7 @@ def spec_problems(spec: StudySpec) -> list[str]:
                 for label in region.residues if label.split(":")[0] not in chains]
     lockable = LOCKABLE + (FROZEN_DESIGN if spec.design.kind == "comparison" else ())
     out += [f"locks: {lock.field} cannot be held by a lock yet" for lock in spec.locks
-            if not any(lock.field == f or lock.field.startswith(f + ("" if f.endswith(".")
-                                                                    else "."))
-                       for f in lockable)]
+            if not any(lock.field == f or lock.field.startswith(f + ".") for f in lockable)]
     return out
 
 

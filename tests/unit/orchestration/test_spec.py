@@ -56,6 +56,10 @@ STATES = {**copy.deepcopy(SITE), "design": {
     "hypothesis": "a neutral aspartate releases the metal",
     "competing_explanation": "the shell exchanges water either way"}}
 STATES["measure"]["shell"]["over"] = "each_arm"
+#: the comparison whose arms set the ion's charge, not a residue's form
+IONS = {**copy.deepcopy(STATES), "design": {**STATES["design"], "arms": {
+    "dication": {"states": {"A:MG130": {"charge": 2}}},
+    "cation": {"states": {"A:MG130": {"charge": 1}}}}}}
 
 
 def _with(path: str, value, base=SITE):
@@ -123,6 +127,9 @@ COMPARISONS = [
     (STATES, "locks", [{"field": "design.arms", "said": "these arms"}], set()),
     (STATES, "method.region.charge", 2, {"method.region.charge"}),
     (BASELINE, "method.region.charge", 2, set()),
+    (IONS, "method.region.charge", 2, {"method.region.charge"}),
+    (IONS, "aim", "another question", set()),
+    (STATES, "locks", [{"field": "budget", "said": "this budget"}], set()),
     (STATES, "overrides", {"mm_production": {"emtol": 500}}, {"overrides.mm_production"}),
 ]
 
