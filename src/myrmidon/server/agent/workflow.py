@@ -309,8 +309,11 @@ class WorkflowRunner:
         recorded = transcript.path.exists()
         if resume and not recorded:
             raise MyrmidonError(f"{transcript.path}: no lead session to resume")
-        if recorded and not resume:
-            resume = self.spec is None or self._spec_built()
+        if recorded and not resume:  # a setup the endpoint stalled is asked again
+            done = StopReason.COMPLETED.value
+            resume = self._spec_built() if self.spec is not None else any(
+                e.get("kind") == "episode_end" and e.get("stop_reason") == done
+                for e in transcript.events())
 
         def ask(prompt: str) -> bool:
             episode = lead.ask(prompt)
@@ -559,7 +562,7 @@ class WorkflowRunner:
                     return True
                 if verdict.decision == "needs_researcher":
                     break
-            if revision == MAX_REVISIONS or self.spec is not None:
+            if revision == MAX_REVISIONS or checkpoint == "pre_spend" and self.spec is not None:
                 break
             transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"],
                             issues=issues)

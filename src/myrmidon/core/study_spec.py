@@ -79,10 +79,11 @@ class Keep(_Spec):
 
 class State(_Spec):
     """A chemical state, of one of three kinds: a residue's protonation form by the force
-    field's residue name (``ASP``, ``ASH``, ``HIE``); a monatomic ion's charge and spin
-    multiplicity; or an organic ligand's, either as the molecule to parametrise (``smiles``,
-    ``net_charge``, its spin, atom types and charge method) or as the researcher's own
-    parameters (``itp``, with its ``gro`` where the deposit's coordinates are not used)."""
+    field's residue name (``ASP``, ``ASH``, ``HIE``); a monatomic ion's charge; or an organic
+    ligand's, either as the molecule to parametrise (``smiles``, ``net_charge``, its spin,
+    atom types and charge method) or as the researcher's own parameters (``itp``, with its
+    ``gro`` where the deposit's coordinates are not used). The spin of what the QM region
+    holds is the region's (``method.region.multiplicity``)."""
 
     form: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,4}$")
     charge: int | None = None
@@ -106,6 +107,9 @@ class State(_Spec):
                                 self.charge_method):
             raise ValueError("a ligand to parametrise states its smiles, net_charge, "
                              "atom_types and charge_method")
+        if self.multiplicity is not None and self.smiles is None:
+            raise ValueError("a spin multiplicity is a ligand's to parametrise; the spin of "
+                             "what the QM region holds is method.region.multiplicity")
         if supplied and self.itp is None:
             raise ValueError("a ligand's own parameters are an itp")
         return self
@@ -319,7 +323,6 @@ class Candidates(_Spec):
 
 class Distance(_Spec):
     cutoff_angstrom: float = Field(gt=0)
-    boundary: Literal["minimum_image"] = "minimum_image"
 
 
 class AlignTo(_Spec):
@@ -353,7 +356,7 @@ class Measure(_Spec):
     of: str | None = Field(default=None, min_length=1)
     pairs: dict[str, tuple[Atom, Atom]] = Field(default_factory=dict)
     candidates: Candidates | None = None
-    identity: Literal["atom", "residue"] = "residue"
+    identity: Literal["atom", "residue"] | None = None
     reference: str | None = Field(default=None, min_length=1)
     angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180)
     align_to: AlignTo | None = None

@@ -36,12 +36,15 @@ ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "produc
 CLASSICAL_PRODUCTION = "mm_production"
 #: the reference calculation over the coupled production's frames, for a calibration
 REFERENCE_FORCES = "reference_forces"
-#: the fields whose lock the harness holds: a stage's length at the gate, an engine key the
-#: spec passes through, and everything the pinned revision itself holds
+#: the fields whose lock the harness holds: a stage's length and step at the gate, an engine
+#: key the spec passes through, the built system the mandate pins, the budget its digest
+#: holds, and a comparison's design as its signed baseline freezes it
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
             "sampling.coupled.production_ps", "sampling.classical.timestep_fs",
-            "sampling.coupled.timestep_fs", "overrides.", "system.", "design.", "measure.",
-            "budget.")
+            "sampling.coupled.timestep_fs", "overrides.", "system.source", "system.keep",
+            "system.states", "system.model", "budget.")
+FROZEN_DESIGN = ("design.hypothesis", "design.competing_explanation", "design.primary",
+                 "design.roles", "design.arms", "design.contrast", "design.meaningful_effect")
 #: each stage length a spec states, by the stage word it sets
 LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
            "sampling.classical.production_ps": "classical_production",
@@ -83,9 +86,19 @@ def spec_problems(spec: StudySpec) -> list[str]:
     for name, measure in spec.measure.items():
         out += [f"measure.{name}.{why}" for why in _unbound(
             measure, stages, set(spec.system.keep.chains) if spec.system.keep else set())]
-    if spec.design.mode == "chemical_state" and spec.system.source.files:
-        out.append("system.source: a chemical-state comparison builds each arm's system from a "
-                   "deposit or a structure, not from prepared files")
+    if spec.system.source.files:
+        if spec.design.mode == "chemical_state":
+            out.append("system.source: a chemical-state comparison builds each arm's system "
+                       "from a deposit or a structure, not from prepared files")
+        out += [f"system.states.{label}.form: prepared files are built in their own forms; "
+                "a residue's form is set where a deposit or a structure is built"
+                for label, state in spec.system.states.items() if state.form is not None]
+    region = spec.method.region if spec.method else None
+    if region is not None and region.charge is not None and spec.design.mode == "chemical_state":
+        out += [f"method.region.charge: arm {arm} sets the form of {label}, a region residue, "
+                "so the region's charge differs between the arms; leave it to be derived"
+                for arm, held in spec.design.arms.items() for label, state in held.states.items()
+                if state.form is not None and label in region.residues]
     primary = spec.measure.get(spec.design.primary)
     if spec.design.kind == "comparison" and primary is not None \
             and primary.over not in ("each_arm", "coupled_production"):
@@ -104,9 +117,11 @@ def spec_problems(spec: StudySpec) -> list[str]:
         chains = set(spec.system.keep.chains)
         out += [f"method.region.residues: {label} is in no kept chain"
                 for label in region.residues if label.split(":")[0] not in chains]
+    lockable = LOCKABLE + (FROZEN_DESIGN if spec.design.kind == "comparison" else ())
     out += [f"locks: {lock.field} cannot be held by a lock yet" for lock in spec.locks
-            if not any(lock.field == f or (f.endswith(".") and lock.field.startswith(f))
-                       for f in LOCKABLE)]
+            if not any(lock.field == f or lock.field.startswith(f + ("" if f.endswith(".")
+                                                                    else "."))
+                       for f in lockable)]
     return out
 
 
@@ -127,7 +142,7 @@ def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:
             out.append(f"of: {measure.of!r} is no residue label (A:MG130)")
     if measure.quantity == "donor_occupancy" and (
             ":" not in measure.of or measure.of.count(":") == 1
-            and measure.of.split(":")[0] in chains):
+            and (measure.of.split(":")[0] in chains or len(measure.of.split(":")[0]) == 1)):
         out.append(f"of: {measure.of!r} is no atom: a residue's (A:MG130:MG) or a ligand's "
                    "by its residue name (BEN:N2)")
     if measure.over not in stages:
@@ -578,7 +593,7 @@ def _observable(name: str, measure: Measure, system: _System, selections: dict,
         out.update({"target": target, "reference": groups[0],
                     "cutoff_angstrom": measure.distance.cutoff_angstrom})
         if measure.quantity == "donor_occupancy":
-            out.update({"identity": measure.identity,
+            out.update({"identity": measure.identity or "atom",
                         **({"element": measure.candidates.element}
                            if measure.candidates.element else {})})
     if measure.quantity in ("hydrogen_bonds", "rmsd"):
@@ -679,10 +694,11 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         its files unchanged, else the step run now; None where it failed or left a job to
         collect first (a ligand's charges too large to compute in the session)."""
         name = run.step.name
-        # matched as its event records it: sized as the runner sizes a call, None left out
+        # matched as its event records it: sized as run_step sizes a call (as given where
+        # sizing fails), None left out
         try:
             recorded = request.sized(ctx) if hasattr(request, "sized") else request
-        except Exception:  # noqa: BLE001 — the runner runs an unsized call as given, too
+        except Exception:  # noqa: BLE001 — run_step runs such a call as given
             recorded = request
         held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True))
         if held is not None:

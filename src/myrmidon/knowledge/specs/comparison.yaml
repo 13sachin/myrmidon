@@ -8,7 +8,7 @@ system:
     hetero: ["A:CA480"]
   states:
     "A:ASP189": {form: ASP}
-    "A:CA480": {charge: 2, multiplicity: 1}
+    "A:CA480": {charge: 2}
     "A:BEN1": {smiles: "NC(=[NH2+])c1ccccc1", net_charge: 1, atom_types: gaff2, charge_method: bcc}
   model:
     force_field: amber99sb-ildn

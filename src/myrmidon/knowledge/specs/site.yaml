@@ -8,7 +8,7 @@ system:
     waters: ["A:HOH131"]
   states:                           # protonation forms, ion charges, ligand molecules
     "A:ASP57": {form: ASP}
-    "A:MG130": {charge: 2, multiplicity: 1}
+    "A:MG130": {charge: 2}
   model:
     force_field: amber99sb-ildn
     water: tip3p

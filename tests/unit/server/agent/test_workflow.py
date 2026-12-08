@@ -250,6 +250,29 @@ def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs
         "needs_researcher", True, [], [])
 
 
+def test_a_setup_the_lead_endpoint_stalled_is_asked_again_when_the_workflow_runs_again(
+        ws_ctx, tmp_path):
+    """A lead whose endpoint fails on every retry leaves the setup undone: the workflow stops
+    with the endpoint's status as its blocker, and the next run asks the setup again before
+    any review."""
+    _proposed(ws_ctx)
+    eps = tmp_path / "eps"
+
+    def down(model, messages, tools, **kwargs):
+        raise HTTPError(529, "overloaded")
+
+    stalled = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=down,
+                             critic_completion_fn=scripted()).run(QUESTION)
+    again = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+                           critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert (stalled.status, [e.error_status for e in stalled.lead_episodes],
+            stalled.blocker == stalled.lead_episodes[0].error, stalled.critic_verdicts) == (
+        "stopped", [529], True, [])
+    assert (again.status, again.awaits_approval, len(again.lead_episodes),
+            [v.decision for v in again.critic_verdicts]) == (
+        "needs_researcher", True, 1, ["approve"])
+
+
 def test_a_critic_endpoint_that_fails_stops_the_workflow_until_it_runs_again(ws_ctx, tmp_path):
     """A critic whose endpoint fails on every retry makes no review: the workflow stops with
     the endpoint's status and records no refusal, so the next run asks the critic again."""

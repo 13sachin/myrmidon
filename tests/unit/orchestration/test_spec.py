@@ -11,7 +11,7 @@ SITE = {
     "system": {
         "source": {"pdb": "2CHE"},
         "keep": {"chains": ["A"], "hetero": ["A:MG130"], "waters": ["A:HOH131"]},
-        "states": {"A:ASP57": {"form": "ASP"}, "A:MG130": {"charge": 2, "multiplicity": 1}},
+        "states": {"A:ASP57": {"form": "ASP"}, "A:MG130": {"charge": 2}},
         "model": {"force_field": "amber99sb-ildn", "water": "tip3p",
                   "box": {"shape": "cubic", "clearance_nm": 1.2}},
         "conditions": {"temperature_k": 300, "pressure_bar": 1}},
@@ -84,6 +84,13 @@ CHECKS = [
     ("measure.shell.over", "nowhere", {"measure.shell.over"}),
     ("design.kind", "pose_screen", {"design.kind"}),
     ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
+    ("locks", [{"field": "measure.shell.distance", "said": "this cutoff"}], {"locks"}),
+    ("locks", [{"field": "system.conditions.temperature_k", "said": "body heat"}], {"locks"}),
+    ("locks", [{"field": "design.site", "said": "this site"}], {"locks"}),
+    ("locks", [{"field": "system.states.A:MG130", "said": "this ion"}], set()),
+    ("system.states.A:MG130", {"charge": 2, "multiplicity": 3}, {"system.states.A:MG130"}),
+    ("system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
+     {"system.states.A:ASP57.form"}),
     ("design.primary", "elsewhere", {"spec"}),
     ("measure.shell.quantity", "donor_occupancy", {"measure.shell.of"}),
     ("measure.shell.of", "A:MG130:MG", {"measure.shell.of"}),
@@ -112,7 +119,10 @@ COMPARISONS = [
     (STATES, "design.arms", ["asp", "ash"], {"design"}),
     (STATES, "overrides", {"each_arm": {"emtol": 500}}, set()),
     (STATES, "system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
-     {"system.source"}),
+     {"system.source", "system.states.A:ASP57.form"}),
+    (STATES, "locks", [{"field": "design.arms", "said": "these arms"}], set()),
+    (STATES, "method.region.charge", 2, {"method.region.charge"}),
+    (BASELINE, "method.region.charge", 2, set()),
     (STATES, "overrides", {"mm_production": {"emtol": 500}}, {"overrides.mm_production"}),
 ]
 
@@ -134,3 +144,27 @@ def _held_by(data, fields):
 
     problems = spec_errors(data) or spec_problems(StudySpec.model_validate(data))
     assert {p.split(": ")[0] for p in problems} == fields, problems
+
+
+# (where a revision of the comparison differs; whether it decides anything else). The aim,
+# the hypothesis, the competing explanation and a lock's words are prose: a revision that
+# changes them alone is not built again. A length, where it is measured, a lock's field
+# is decided
+REWORDED = [
+    ("aim", "the same question, put another way", False),
+    ("design.hypothesis", "stated otherwise", False),
+    ("design.competing_explanation", "stated otherwise", False),
+    ("locks", [{"field": "budget", "said": "other words"}], False),
+    ("sampling.coupled.production_ps", 4.0, True),
+    ("measure.salt_bridge.over", "coupled_production", True),
+    ("locks", [], True),
+]
+
+
+@pytest.mark.parametrize("path,value,decided", REWORDED)
+def test_a_revision_is_built_again_only_where_it_decides_something_else(path, value, decided):
+    from myrmidon.core.study_spec import StudySpec, scientific_digest
+
+    base = {**copy.deepcopy(BASELINE), "locks": [{"field": "budget", "said": "my words"}]}
+    first, revised = (StudySpec.model_validate(d) for d in (base, _with(path, value, base)))
+    assert (scientific_digest(first) != scientific_digest(revised)) == decided
