@@ -271,6 +271,24 @@ def _caller_keywords(ctx, method_input: Path) -> dict:
     return {"user_keywords": sorted(user), "lsd": lsd}
 
 
+def _length_locked(ctx: ToolContext, stage, inputs: dict[str, Path], rules: Sequence
+                   ) -> list[tuple[str, str]]:
+    """The researcher's locks among ``rules`` on the stage's length (core/lineage.py), over
+    the parameter files a run on ``inputs`` reads, as the submission gate finds them."""
+    from myrmidon.core.lineage import length_locks, lineage
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.mimic.cpmd_deck import LENGTH_KEYS
+    from myrmidon.knowledge.catalog import load
+
+    ws = ctx.workspace
+    lin = lineage(ws)
+    read = [ArtifactRef.from_path(path, f"inputs.{kind}", root=ws.root)
+            for kind, path in inputs.items() if path.is_file()]
+    return length_locks(lin, read_protocol(ws), list(rules), stage.name,
+                        lin.parameter_files("stage_run", read), LENGTH_KEYS,
+                        load("cpmd").identity)
+
+
 # Preconditions for submitting coupled stages.
 def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min: int,
                  extend_ps: float | None = None, continuing: bool = False,
@@ -306,10 +324,14 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         found = [f for f in found if f.id != "CPMD_RESTART_FILE_UNUSED"]
         if not extend_ps and not _steps_left(ctx, stage, parse_cpmd(
                 inputs["cpmd_input"].read_text()), _last_log_facts(ctx, stage)):
+            from myrmidon.core.lineage import REVISION
+
+            locked = _length_locked(ctx, stage, inputs, rules)
             found.append(Precondition(
                 id="STAGE_NOTHING_TO_CONTINUE",
                 message=f"stage {stage.name}'s last run reached every step it was asked",
-                suggestion="stage_run continue_run with extend_ps"))
+                suggestion=(f"its length is locked (\"{locked[0][1]}\"): to extend it, "
+                            + REVISION if locked else "stage_run continue_run with extend_ps")))
     sections = parse_cpmd(inputs["cpmd_input"].read_text())
     restarts = any(line.strip().upper().startswith("RESTART")
                    for line in sections.get("CPMD", []))

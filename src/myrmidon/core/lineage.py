@@ -210,6 +210,18 @@ class Lineage:
             out |= self.stages_of(ev)
         return out
 
+    def names(self, target: str, path: str, sha: str) -> bool:
+        """Whether a decision on ``target`` reads a parameter file: ``*``, the stage it was
+        compiled for, or the template or input set it was rendered from (a template an older
+        study names by the id it had then is the one it is now)."""
+        from myrmidon.core.simulation import canonical_template
+
+        if target == "*":
+            return True
+        rendered = self.rendered_from(path, sha)
+        return canonical_template(target) in (
+            rendered, canonical_template(rendered.split("@")[0]), self.stage_of(path, sha))
+
     def rendered_from(self, path: str, sha: str, depth: int = 3) -> str:
         """The input set a parameter file comes from, as ``<id>@v<N>``: by the render that
         wrote these bytes, else the latest render at this path (a file edited since), else
@@ -803,6 +815,27 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect) -> list
     return findings
 
 
+def length_locks(lin: Lineage, spec, rules, stage: str, files: list[tuple[str, str, str]],
+                 keys: tuple[str, ...], identity=str) -> list[tuple[str, str]]:
+    """(what it locks, the researcher's words) of each of ``rules`` on ``stage``'s length, in
+    any constraint form: its ``duration_ps`` or ``steps`` where the lock binds it as the file
+    check does (``simulation.bound_locks``); and a run-length key among ``keys`` (the
+    engine's, compared by the ``identity`` its catalog reads a spelling as) decided on the
+    stage, on ``*``, or on a target that names one of ``files``, the parameter files its run
+    reads (``Lineage.names``)."""
+    from myrmidon.core.simulation import bound_locks
+
+    out = [(f"{stage}.{field}", said) for field, _, said in bound_locks(spec, rules, stage)
+           if field in ("duration_ps", "steps")]
+    lengths = {identity(key) for key in keys}
+    for rule in rules:
+        named = rule.target in ("*", stage) or any(lin.names(rule.target, path, sha)
+                                                   for path, sha, _ in files)
+        out += [(f"{key} on {rule.target}", rule.said) for key in rule.keys
+                if named and identity(key) in lengths]
+    return out
+
+
 def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
              resources: dict, backend: str, files: list[tuple[str, str, str]]):
     """(where, the value written there, what keeps it from being read) for each place a
@@ -811,7 +844,6 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
     stage a file was written for, or ``*`` for all of them)."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.simulation import canonical_template
 
     # a key the call or its booking cannot hold is no reading of it (mandate_write says so)
     if key in params and target in (tool, "*"):
@@ -821,11 +853,7 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
     if target in (tool, backend):
         return
     for path, sha, kind in files:
-        rendered = lin.rendered_from(path, sha)
-        # a template an older study names by the id it had then is the one it is now
-        named = target == "*" or canonical_template(target) in (
-            rendered, canonical_template(rendered.split("@")[0]), lin.stage_of(path, sha))
-        if not named:
+        if not lin.names(target, path, sha):
             continue  # another set's; a file no set is known for is _unattributed's
         file = ws.resolve(path)
         try:

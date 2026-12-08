@@ -278,6 +278,7 @@ ADAPTER = EngineAdapter(
     snapshot_files=("qm_trajectory",),
     snapshot_inputs=("cpmd_input", "tpr"),
     run_input_kinds=("cpmd_input",),
+    length_keys=cpmd_deck.LENGTH_KEYS,
     analysis_topology=reader.analysis_topology,
     join_trajectories=reader.join_trajectories,
     energy_series=reader.energy_series,

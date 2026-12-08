@@ -105,6 +105,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
         key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
         _REQUEST.set((CALL_EVENT.get(), key))
         return [*_within(ctx, held, est, findings), *protocol_findings(ws, spec, held),
+                *extension_findings(ctx, spec, held, params, tool, inputs),
                 *submission_findings(
                     ws, spec, held, tool, params.model_dump(mode="json", exclude_none=True),
                     resources.model_dump(mode="json", exclude_none=True), ctx.config.backend,
@@ -156,6 +157,33 @@ def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -
                            "mandate pins", suggestion="protocol_write over the pinned system; "
                            "for another, mandate_write with revise=true and the reason")
               for path in mandates.unpinned(ws, spec, held))]
+
+
+def extension_findings(ctx: ToolContext, spec: SimulationSpec | None,
+                       held: mandates.Mandate, params, tool: str, inputs) -> list[Finding]:
+    """An extension (``extend_ps``) of a stage whose length the researcher locked, in any
+    form (core/lineage.py::length_locks, with the run-length keys of the engine that runs
+    it): refused (``MANDATE_DECISION``), as the stage's stated length already meets the lock
+    and an extension goes past it. Finishing the stated length after an interruption
+    (``continue_run`` alone) is no extension."""
+    if not getattr(params, "extend_ps", None):
+        return []
+    from myrmidon.core.lineage import length_locks, lineage
+    from myrmidon.knowledge.catalog import load
+    from myrmidon.knowledge.methods import running_adapter
+
+    stage = spec.stage(params.stage) if spec is not None else None
+    engine = running_adapter(stage) if stage is not None else None
+    lin = lineage(ctx.workspace)
+    locked = length_locks(lin, spec, held.locks, params.stage,
+                          lin.parameter_files(tool, inputs),
+                          engine.length_keys if engine else (),
+                          load(engine.name).identity if engine else str)
+    return [Precondition(
+        id="MANDATE_DECISION", message=f"stage {params.stage}: \"{said}\" locks {what}, and "
+        "an extension runs the stage past the length the researcher approved",
+        suggestion="to change the lock, mandate_write with revise=true and the reason")
+        for what, said in locked]
 
 
 def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: mandates.Mandate):

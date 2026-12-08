@@ -315,6 +315,9 @@ class EngineAdapter:
     snapshot_files: tuple[str, ...] = ()
     #: executable input artifact kinds that identify this engine in a recorded submission
     run_input_kinds: tuple[str, ...] = ()
+    #: the keys of its run input that state how long a run goes, as its catalog spells them:
+    #: a lock on one locks the stage's length
+    length_keys: tuple[str, ...] = ()
     #: trajectory formats that store physical timestamps without an external clock
     stored_time_suffixes: tuple[str, ...] = ()
     #: (a stage's inputs by kind, the stage) -> the facts its layout is resolved from

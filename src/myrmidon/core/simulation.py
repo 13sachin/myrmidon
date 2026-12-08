@@ -1012,6 +1012,17 @@ def locks_on(spec: SimulationSpec | None, rules: list, stage: str | None
     return out
 
 
+def bound_locks(spec: SimulationSpec | None, rules: list, stage: str | None
+                ) -> list[tuple[str, Any, str]]:
+    """``locks_on`` those that bind ``stage``: on a stage the protocol names, the locks on a
+    field it states (every stage's lock binds the stages that have the field; a lock naming
+    a stage on a field it lacks is lock_findings'); on one it does not name, every stage's."""
+    named = spec.stage(stage) if spec is not None else None
+    view = named.model_dump(mode="json") if named is not None else None
+    return [(field, constraint, said) for field, constraint, said in locks_on(spec, rules, stage)
+            if view is None or field_value(view, field) is not None]
+
+
 def charge_lock(rules: list, stage: str):
     """The QM region charge the researcher's lock ``rules`` hold for ``stage``: a lock on its
     ``qm_region.charge`` or every stage's (``*.qm_region.charge``, ``qm_region.charge``), or

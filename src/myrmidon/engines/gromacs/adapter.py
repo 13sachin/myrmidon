@@ -183,6 +183,7 @@ ADAPTER = EngineAdapter(
     compiled_atom_identity=run.compiled_atom_identity,
     stored_time_suffixes=(".trr", ".xtc"),
     run_input_kinds=("tpr", "mdp"),
+    length_keys=("nsteps",),
     pace_readers={"gromacs": pace.job_pace},
     observable_reader=(OBSERVABLE_READERS | OPTIONAL_READERS).get,
     simulate=simulated.simulate,

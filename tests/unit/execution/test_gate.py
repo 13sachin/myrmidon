@@ -5,7 +5,7 @@ import re
 import shutil
 
 import pytest
-from tests.conftest import RENDERS, _approved, _prepared
+from tests.conftest import NVT_STAGE, RENDERS, _approved, _prepared
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.tool import CALL_MANDATE, REGISTRY
@@ -13,6 +13,7 @@ from myrmidon.execution.fitting import EvaluationCall
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import StageRunRequest
 from myrmidon.execution.scripts import ScriptRequest
+from myrmidon.execution.simulated import Completed, TimedOut
 
 
 def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran_once):
@@ -25,6 +26,95 @@ def test_a_real_booking_on_what_a_simulated_run_wrote_is_refused(ws_ctx, nvt_ran
     obs = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "continue_run": True,
                                               "extend_ps": 1.0, "preview": True})
     assert "BOOKING_ON_SYNTHETIC_INPUT" in {f.id for f in blocking(obs)}
+
+
+#: each engine's stage as the study states it: (its name, duration_ps, the run-length key and
+#: the value its input compiles to, another spelling of that key the engine reads, the
+#: template that renders the stage, the timestep key and its compiled value)
+ENGINES = {"gromacs": ("nvt", 1.0, "nsteps", 500, " NSTEPS", "gromacs.molecular_dynamics",
+                       "dt", 0.002),
+           "mimic": ("a", 0.0024, "&CPMD/MAXSTEP", 10, "&cpmd/ maxstep", "cpmd.molecular_dynamics",
+                     "&CPMD/TIMESTEP", 10)}
+
+
+def _lengths(engine: str) -> list[tuple]:
+    """(the engine, the length its stage states, the researcher's lock, how the stage's first
+    run ends, what the call beside ``continue_run`` states, what stops it: None for a
+    submission) for one engine's stage. A stage whose length carries a lock in any form (its
+    duration_ps, every stage's steps where it states steps, a range a longer run still meets,
+    the engine's run-length key in any spelling it reads on the stage, the template rendering
+    it or every file) is not extended, directly or through a walk of the stage; every stage's
+    steps on a stage that states its duration, a lock on anything else, or none, leaves an
+    extension as it is; finishing an interrupted run is no extension, and a finished one has
+    nothing to continue."""
+    stage, ps, key, steps, spelled, template, step_key, step = ENGINES[engine]
+    duration = {"locks": {f"{stage}.duration_ps": ps}}
+    extend = {"extend_ps": ps}
+    locked = "MANDATE_DECISION"
+    lasts, counts = {"duration_ps": ps}, {"steps": steps}
+    return [(engine, lasts, lock, first, call, stops) for lock, first, call, stops in [
+        (duration, Completed(), extend, locked),
+        ({"locks": {"steps": steps}}, Completed(), extend, None),
+        ({"locks": {f"{stage}.duration_ps": {"min": ps, "max": 3 * ps}}}, Completed(), extend,
+         locked),
+        ({"target": stage, "keys": {key: steps}}, Completed(), extend, locked),
+        ({"target": "*", "keys": {key: steps}}, Completed(), extend, locked),
+        ({"target": template, "keys": {key: steps}}, Completed(), extend, locked),
+        ({"target": stage, "keys": {spelled: steps}}, Completed(), extend, locked),
+        (duration, Completed(), {**extend, "wait_seconds": 1}, locked),
+        ({"locks": {"*.sampling_ps": 0.05}}, Completed(), extend, None),
+        ({"target": stage, "keys": {step_key: step}}, Completed(), extend, None),
+        (None, Completed(), extend, None),
+        (duration, TimedOut(0.5), {}, None)]] + [
+        (engine, counts, {"locks": {"steps": steps}}, Completed(), extend, locked)]
+
+
+def _length_study(ctx, engine: str, states: dict, lock: dict | None) -> str:
+    """The engine's stage, of the length it ``states``, under the researcher's approved
+    mandate and ``lock``: its name."""
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        REGION,
+        approved_study,
+        compiles,
+        coupled_study,
+        planted_complex,
+    )
+
+    stage = ENGINES[engine][0]
+    locks = [{"said": "this length, as I chose it", **lock}] if lock else []
+    if engine == "mimic":
+        coupled_study(ctx, [{"name": stage, "kind": "molecular_dynamics", "regime": "qmmm",
+                             "ensemble": "NVE", **states, "qm_region": REGION}],
+                      locks=locks)
+        return stage
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ctx, files["structure"], files["topology"],
+                   [{**{k: v for k, v in NVT_STAGE.items() if k != "steps"}, **states}],
+                   locks=locks)
+    return stage
+
+
+@pytest.mark.parametrize("program,states,lock,first,call,stops", [
+    *_lengths("gromacs"), *_lengths("mimic"),
+    ("mimic", {"duration_ps": ENGINES["mimic"][1]},
+     {"locks": {"a.duration_ps": ENGINES["mimic"][1]}}, Completed(), {},
+     "STAGE_NOTHING_TO_CONTINUE")])
+def test_a_stage_whose_length_is_locked_is_not_extended(ws_ctx, monkeypatch, program, states,
+                                                         lock, first, call, stops):
+    from tests.conftest import prepare_and_run, wait_for
+    from tests.unit.findings_catalog import blocking
+
+    stage = _length_study(ws_ctx, program, states, lock)
+    with monkeypatch.context() as held:
+        held.setattr(ws_ctx.backend, "outcomes", lambda spec: first)
+        _, run = prepare_and_run(ws_ctx, stage)
+        wait_for(ws_ctx, run.job_id)
+    ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "extended\n"})
+    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage, "continue_run": True, **call})
+    assert (obs.ok, {f.id for f in blocking(obs)}) == (stops is None, {stops} - {None}), \
+        obs.summary
 
 
 @pytest.fixture

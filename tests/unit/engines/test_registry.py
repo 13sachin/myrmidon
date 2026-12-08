@@ -36,3 +36,16 @@ def test_every_engine_check_carries_a_source():
             [c.id for c in checks if c.sha256 and hashlib.sha256(
                 (root / c.sources[0]).read_bytes()).hexdigest() != c.sha256]) == (
         True, True, [], [])
+
+
+def test_every_engine_that_runs_molecular_dynamics_declares_its_run_length_key():
+    """A lock on a run-length key locks a stage's length (core/lineage.py::length_locks), so
+    an engine that runs molecular dynamics and declares none would let an extension past
+    such a lock."""
+    from myrmidon.engines.registry import adapters
+    from myrmidon.knowledge.methods import TemplateStore
+
+    runs_md = {t.engine for t in TemplateStore.default().all()
+               if "molecular_dynamics" in t.kinds}
+    assert runs_md and {a.name for a in adapters() if a.name in runs_md
+                        and not a.length_keys} == set()

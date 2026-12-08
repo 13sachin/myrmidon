@@ -27,6 +27,10 @@ from myrmidon.knowledge.catalog import Catalog
 KEYWORD_LINE = re.compile(r"^\s*[A-Z][A-Z_-]")
 
 
+#: the keyword that states how many steps a run goes
+LENGTH_KEYS = ("&CPMD/MAXSTEP",)
+
+
 def key_form(key: str) -> str:
     """A keyword as CPMD reads it: case-insensitive and whitespace-separated."""
     return " ".join(key.upper().split())

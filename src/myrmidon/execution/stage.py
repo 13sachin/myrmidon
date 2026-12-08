@@ -41,9 +41,9 @@ from myrmidon.core.simulation import (
     Ramp,
     SimulationSpec,
     Stage,
+    bound_locks,
     field_value,
     lock_path,
-    locks_on,
     restraint_key,
 )
 from myrmidon.core.validation import Finding
@@ -455,11 +455,9 @@ def expected_keys(spec: SimulationSpec, rules: list, stage_name: str | None, eng
     stage = spec.stage(stage_name)
     out: dict[str, tuple[Any, str]] = {}
     unresolved: list[str] = []
-    for field, constraint, said in locks_on(spec, rules, stage_name):
+    for field, constraint, said in bound_locks(spec, rules, stage_name):
         if stage is not None:
             view = stage.model_dump(mode="json")
-            if field_value(view, field) is None:
-                continue  # every stage's lock binds the stages that have the field
             bases = [(view, t) for t in templates_for(view, templates, engine)]
         else:
             bases = [({"name": "*", "kind": kind, "regime": regime, "ensemble": ens}, t)
