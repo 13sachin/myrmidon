@@ -6,7 +6,7 @@ bounds on it for their approval, show them, and preview a published protocol's s
 from __future__ import annotations
 
 import json
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from pydantic import (
     AliasChoices,
@@ -132,6 +132,11 @@ class ObservableIn(BaseModel):
     cutoff_angstrom: float | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180,
                                            exclude_if=lambda v: v is None)
+    #: donor_occupancy: the candidate donors' element (polar atoms, unset), and whether each
+    #: atom or each residue copy is one donor (atom, unset)
+    element: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    identity: Literal["atom", "residue"] | None = Field(default=None,
+                                                        exclude_if=lambda v: v is None)
     #: the part of the stage's run its statistics reduce; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
 

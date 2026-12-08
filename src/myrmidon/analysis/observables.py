@@ -126,6 +126,10 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
                "ion or residue a copy of its own) have an atom within the cutoff of the "
                "target", "coordination_number", "", aliases=("hydration_number",),
                takes=_TWO),
+    _extractor("donor_occupancy", "fraction of frames each candidate donor of the reference "
+               "(each atom of the element stated, else each polar atom; or each residue copy) "
+               "has an atom within the cutoff of the target", "donor_occupancy", "fraction",
+               takes=_TWO),
     # its atoms are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
                named_atoms="pairs"),
@@ -146,7 +150,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf",
-                                         "hydrogen_bonds", "coordination_number"),
+                                         "hydrogen_bonds", "coordination_number",
+                                         "donor_occupancy"),
     "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
 }
 

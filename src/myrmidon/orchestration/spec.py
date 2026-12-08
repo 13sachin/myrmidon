@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 from dataclasses import dataclass, field
+from pathlib import PurePath
 
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition
@@ -41,12 +42,13 @@ QUANTITIES = {"pair_distance": "pair_distance", "coordination_number": "coordina
               "interaction_energy": "interaction_energy"}
 #: the fields whose lock the harness holds: a stage's length at the gate, an engine key the
 #: spec passes through, and everything the pinned revision itself holds
-LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.coupled.production_ps",
-            "overrides.", "system.", "design.", "measure.", "criteria.", "budget.")
-
-
-def _stage_of(name: str) -> str:
-    return ROLES.get(name, name)
+LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
+            "sampling.coupled.production_ps", "overrides.", "system.", "design.", "measure.",
+            "criteria.", "budget.")
+#: each stage length a spec states, by the stage word it sets
+LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
+           "sampling.classical.production_ps": "classical_production",
+           "sampling.coupled.production_ps": "coupled_production"}
 
 
 def stage_words(spec: StudySpec) -> set[str]:
@@ -83,6 +85,9 @@ def spec_problems(spec: StudySpec) -> list[str]:
         out.append(f"method.preset: {spec.method.preset!r} is no published QM method")
     for name, measure in spec.measure.items():
         out += [f"measure.{name}.{why}" for why in _unbound(measure, stages)]
+    if spec.design.mode == "chemical_state" and spec.system.source.files:
+        out.append("system.source: a chemical-state comparison builds each arm's system from a "
+                   "deposit or a structure, not from prepared files")
     primary = spec.measure.get(spec.design.primary)
     if spec.design.kind == "comparison" and primary is not None \
             and primary.over not in ("each_arm", "coupled_production"):
@@ -152,18 +157,19 @@ def _group(manifest, word: str) -> str | None:
 
 
 def _kept_copies(spec: StudySpec, manifest) -> dict[str, SelectionDefinition | None]:
-    """Each kept hetero group and crystal water, by its deposited label, as the copy of the
-    built system that holds it; None where that copy is not the residue the label names.
-    The selection writes the kept residues after the polymer, each residue name a chain of
-    its own in the order the spec keeps them and a name's copies in deposit order, and the
-    build keeps that order before it adds solvent and ions."""
+    """Each kept hetero group, crystal water and ligand, by its deposited label, as the copy
+    of the built system that holds it; None where that copy is not the residue the label
+    names. The selection writes the kept residues after the polymer, each residue name a
+    chain of its own in the order the spec keeps them and a name's copies in deposit order;
+    the build places each ligand after them, in the order the spec keeps them, before it
+    adds solvent and ions."""
     keep = spec.system.keep
     if keep is None:
         return {}
     labels = keep.hetero + keep.waters
     names = list(dict.fromkeys(resname(label) for label in labels))
     ordered = [label for name in names for label in sorted(
-        (lab for lab in labels if resname(lab) == name), key=_resnumber)]
+        (lab for lab in labels if resname(lab) == name), key=_resnumber)] + keep.ligands
     copies = [(f"{c.molecule}#{c.index + n}", {a.resname for a in manifest.templates[c.molecule]})
               for c in manifest.components if c.kind not in ("protein", "nucleic")
               for n in range(c.copies)]
@@ -188,38 +194,25 @@ def _waters() -> set[str]:
     return set(water_names())
 
 
-def compile_spec(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
-                 archived: str) -> Compiled:
-    """The protocol and mandate calls a spec states over its built ``files`` (structure,
-    topology, index): the published site sequence with the spec's lengths, conditions and
-    region; the measurements; the design; the locks; and the archived revision pinned."""
+def _bound_system(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
+                  states: dict, problems: list[str]):
+    """One built system read for the spec: its manifest, a way to name a deposited label's
+    residue in it, and the QM region it holds with its charge (the states stated, crystal
+    waters neutral, the rest from the topology's whole residues, so a residue cut at C-alpha
+    to C-beta keeps its side chain's formal charge). None where it cannot be read."""
     from myrmidon.analysis.selection import protocol_manifest, protocol_selection, union
     from myrmidon.core.manifest import ResolvedSelection
     from myrmidon.core.simulation import SimulationSpec
-    from myrmidon.knowledge.methods import (
-        PS_PER,
-        ProtocolStore,
-        TemplateStore,
-        templates_for,
-        timestep_key,
-    )
 
-    out = Compiled()
     system_files = [{"path": path, "kind": kind} for kind, path in files.items()]
     bound = SimulationSpec.model_validate({"system": {"files": system_files}, "stages": []})
     manifest = protocol_manifest(ctx, bound)
     if manifest is None:
-        out.problems.append("system: the built system has no manifest to bind labels to")
-        return out
-    published = ProtocolStore.default().get(SITE_PROTOCOL)
+        problems.append("system: the built system has no manifest to bind labels to")
+        return None
     copies = _kept_copies(spec, manifest)
-    out.problems += [f"system.keep: {label} is not the copy of the built system it was kept as"
-                     for label, held in copies.items() if held is None]
-    region, method = spec.method.region, spec.method
-
-    def protein(labels: list[str], atoms: str | None = None) -> SelectionDefinition:
-        return SelectionDefinition(of="protein", residues=labels, numbering="deposit",
-                                   **({"atoms": atoms} if atoms else {}))
+    problems += [f"system.keep: {label} is not the copy of the built system it was kept as"
+                 for label, held in copies.items() if held is None]
 
     def labelled(label: str) -> SelectionDefinition | None:
         """A residue by its deposited label: the copy it was kept as, else the group that
@@ -231,47 +224,97 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
             if isinstance(protocol_selection(ctx, bound, definition, manifest),
                           ResolvedSelection):
                 return definition
-        out.problems.append(f"{label}: no residue of the built system carries this label")
+        problems.append(f"{label}: no residue of the built system carries this label")
         return None
 
-    kept = {label: labelled(label) for label in region.hetero + region.waters}
+    def protein(labels: list[str], atoms: str | None = None) -> SelectionDefinition:
+        return SelectionDefinition(of="protein", residues=labels, numbering="deposit",
+                                   **({"atoms": atoms} if atoms else {}))
+
+    region = spec.method.region
+    kept = {label: labelled(label) for label in region.ligands + region.hetero + region.waters}
     components = ([protein(region.residues, "sidechain")] if region.residues else []) + [
         d for d in kept.values() if d is not None]
-    # the region's charge: each kept group's as the spec states it, crystal waters neutral,
-    # and the rest from the topology (whole residues, so a residue cut at C-alpha to C-beta
-    # keeps its side chain's formal charge); unread, a region that cuts no bond leaves it to
-    # the protocol to derive, one that cuts bonds cannot be compiled
-    stated = {label: spec.system.states[label].charge for label in kept
-              if label in spec.system.states and spec.system.states[label].charge is not None}
+
+    def stated_charge(label: str) -> int | None:
+        state = states.get(label) or states.get(resname(label))
+        if state is None:
+            return None
+        return state.net_charge if state.ligand else state.charge
+
+    stated = {label: stated_charge(label) for label in kept
+              if stated_charge(label) is not None}
     rest = [d for label, d in kept.items()
             if d is not None and label not in stated and label not in region.waters]
     parts = ([protein(region.residues)] if region.residues else []) + rest
     found = [protocol_selection(ctx, bound, d, manifest) for d in parts]
     total = (None if any(not isinstance(f, ResolvedSelection) for f in found)
              else union(manifest, found, "spec-region").charge if found else 0.0)
-    charge = None
-    if total is not None and abs(total - round(total)) <= 1e-3:
+    charge = region.charge
+    if charge is None and total is not None and abs(total - round(total)) <= 1e-3:
         charge = round(total) + sum(stated.values())
-    elif region.residues:
-        out.problems.append(f"method.region: its atoms' charges sum to {total}, no integer; "
-                            "state each kept group's charge (system.states)")
-        return out
-    spins = [s.multiplicity for s in spec.system.states.values() if s.multiplicity]
-    if any(m != 1 for m in spins):
-        out.problems.append("system.states: an open-shell region is not compiled yet")
-        return out
-    region_held = {"components": [c.model_dump(mode="json") for c in components],
-                 **({"charge": charge} if charge is not None else {}), "multiplicity": 1,
-                 "boundaries": [QMBoundary(core=NamedAtom(of="protein", residue=label, name="CB"),
-                                           cap=NamedAtom(of="protein", residue=label, name="CA")
-                                           ).model_dump(mode="json")
-                                for label in region.residues]}
+    elif charge is None and region.residues:
+        problems.append(f"method.region: its atoms' charges sum to {total}, no integer; "
+                        "state each kept group's charge (system.states) or the region's")
+        return None
+    held = {"components": [c.model_dump(mode="json") for c in components],
+            **({"charge": charge} if charge is not None else {}),
+            "multiplicity": region.multiplicity,
+            "boundaries": [QMBoundary(core=NamedAtom(of="protein", residue=label, name="CB"),
+                                      cap=NamedAtom(of="protein", residue=label, name="CA")
+                                      ).model_dump(mode="json")
+                           for label in region.residues]}
+    return _System(files=files, manifest=manifest, kept=list(copies), labelled=labelled,
+                   region=held)
 
-    conditions = spec.system.conditions
-    sampling = spec.sampling
-    stages = []
-    for stage in published.stages:
+
+@dataclass
+class _System:
+    """A built system as the compile reads it: its files and manifest, the labels it keeps,
+    how a label names its residue, and the QM region it holds."""
+
+    files: dict[str, str]
+    manifest: object
+    kept: list[str]
+    labelled: object
+    region: dict
+
+
+def _arms(spec: StudySpec) -> list[str]:
+    """The arms the design samples; one unnamed arm for a single state."""
+    return list(spec.design.arms) if spec.design.kind == "comparison" else [""]
+
+
+def _systems_of(spec: StudySpec) -> list[str]:
+    """The systems the design builds: one per arm of a chemical-state comparison, else one."""
+    return list(spec.design.arms) if spec.design.mode == "chemical_state" else [""]
+
+
+def _arm_states(spec: StudySpec, system: str) -> dict:
+    """The chemical states a system is built in: the system's, each arm's over them."""
+    states = dict(spec.system.states)
+    if system:
+        states.update(spec.design.arms[system].states)
+    return states
+
+
+def _sequence(spec: StudySpec, published, systems: dict[str, _System]
+              ) -> tuple[list[Stage], dict[str, list[str]], dict[tuple[str, str], str]]:
+    """The stages the design runs, the stages each spec word stands for, and the stage each
+    arm of each start is read on: the published sequence with the spec's lengths and
+    conditions and its system's region; a classical baseline's classical production
+    branching from the classical equilibration; for a chemical-state comparison, the
+    sequence once per arm (``<arm>_<stage>``), each on its own built system; each further
+    start a copy of the sequence from its classical equilibration on (``<stage>_s<n>``);
+    and, for reference frames, the reference calculation over the coupled production's
+    frames, the production writing one frame per reference."""
+    conditions, sampling = spec.system.conditions, spec.sampling
+    coupled, production = sampling.coupled, ROLES["coupled_production"]
+    base: list[Stage] = []
+    for at, stage in enumerate(published.stages):
         data = stage.model_dump(mode="json", exclude_defaults=True)
+        if at and not data.get("starts_from"):  # written out, so a copy keeps its chain
+            data["starts_from"] = published.stages[at - 1].name
         if isinstance(data.get("temperature_k"), (int, float)):
             data["temperature_k"] = conditions.temperature_k
         elif isinstance(data.get("temperature_k"), dict):
@@ -281,30 +324,105 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
         if stage.name == ROLES["classical_equilibration"]:
             data.pop("steps", None)
             data["duration_ps"] = sampling.classical.equilibration_ps
-        if stage.name == ROLES["coupled_production"]:
+        if stage.name == production:
             data.pop("steps", None)
-            data["duration_ps"] = sampling.coupled.production_ps
-        compiled = Stage.model_validate(data)
-        if compiled.qm_region is not None:  # the spec's region on every coupled stage
-            compiled.qm_region = QMRegion.model_validate(region_held)
-        stages.append(compiled)
+            data["duration_ps"] = coupled.production_ps
+            if coupled.reference_frames:
+                data["sampling_ps"] = round(coupled.production_ps / coupled.reference_frames, 9)
+        base.append(Stage.model_validate(data))
+    if spec.design.mode == "classical_baseline":
+        base.append(Stage.model_validate({
+            "name": CLASSICAL_PRODUCTION, "kind": "molecular_dynamics",
+            "starts_from": ROLES["classical_equilibration"], "ensemble": "NVT",
+            "temperature_k": conditions.temperature_k,
+            "duration_ps": sampling.classical.production_ps}))
+    if coupled.reference_frames:
+        base.append(Stage.model_validate({
+            "name": REFERENCE_FORCES, "kind": "single_point_calculation", "regime": "qmmm",
+            "starts_from": production, "qm_region": {"components": ["quantum_region"]},
+            "scan": {"parameter": "frames",
+                     "values": list(range(1, coupled.reference_frames + 1))}}))
+    names = [s.name for s in base]
+    shared = set(names[:names.index(ROLES["classical_equilibration"])])
+    read = {"qmmm": production, "mm": CLASSICAL_PRODUCTION}
+    first = next(iter(systems))
+    stages: list[Stage] = []
+    named: dict[str, list[str]] = {}
+    read_on: dict[tuple[str, str], str] = {}
+    for system, held in systems.items():
+        for start in range(1, spec.design.starts + 1):
+            def renamed(name: str, start: int = start, system: str = system) -> str:
+                again = f"s{start}" if start > 1 and name not in shared else ""
+                return "_".join(filter(None, [system, name, again])) if name else ""
 
-    observables = {}
+            for stage in base:
+                if start > 1 and stage.name in shared:
+                    continue
+                copy = stage.model_copy(deep=True, update={
+                    "name": renamed(stage.name), "starts_from": renamed(stage.starts_from)})
+                if system != first:
+                    copy.parameters_from = held.files["topology"]
+                if copy.qm_region is not None:
+                    copy.qm_region = QMRegion.model_validate(held.region)
+                stages.append(copy)
+                named.setdefault(stage.name, []).append(copy.name)
+            for arm in [system] if system else _arms(spec):
+                read_on[(arm, f"start_{start}")] = renamed(read.get(arm, production))
+    for word, stage in (*ROLES.items(), ("classical_production", CLASSICAL_PRODUCTION)):
+        named[word] = named.get(stage, [])
+    order = [s.name for s in stages]
+    named["each_arm"] = sorted(set(read_on.values()), key=order.index)
+    return stages, named, read_on
+
+
+def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str, str]],
+                 archived: str) -> Compiled:
+    """The protocol and mandate calls a spec states over its built systems (``systems``: per
+    arm of a chemical-state comparison, else one under "", each its structure, topology and
+    index): the published site sequence with the spec's lengths, conditions and region; a
+    comparison's arms and starts; the measurements; the design; the locks and the recovery
+    allowed; and the archived revision pinned."""
+    from myrmidon.core.simulation import ComparisonSpec
+    from myrmidon.knowledge.methods import (
+        PS_PER,
+        ProtocolStore,
+        TemplateStore,
+        templates_for,
+        timestep_key,
+    )
+
+    out = Compiled()
+    published = ProtocolStore.default().get(SITE_PROTOCOL)
+    bound: dict[str, _System] = {}
+    for system, files in systems.items():
+        held = _bound_system(ctx, spec, files, _arm_states(spec, system), out.problems)
+        if held is None:
+            return out
+        bound[system] = held
+    if out.problems:
+        return out
+    first = next(iter(bound.values()))
+    stages, named, read_on = _sequence(spec, published, bound)
+    design = spec.design
+
+    observables, selections = {}, {}
     for name, measure in spec.measure.items():
-        target = labelled(measure.of)
-        groups = [_group(manifest, g) for g in measure.candidates.groups]
-        if None in groups or target is None:
-            out.problems += [f"measure.{name}.candidates.groups: {g!r} is no group of the "
-                             "built system" for g, held in zip(measure.candidates.groups, groups,
-                                                               strict=True) if held is None]
+        defined = _observable(name, measure, first, selections, out.problems)
+        if defined is None:
             continue
-        out.protocol.setdefault("selections", {})[f"{name}_of"] = target.model_dump(
-            mode="json")
-        observables[name] = {"property": QUANTITIES[measure.quantity], "target": f"{name}_of",
-                             "reference": groups[0],
-                             "cutoff_angstrom": measure.distance.cutoff_angstrom,
-                             "over": _stage_of(measure.over)}
+        over = named.get(measure.over) or [measure.over]
+        if design.kind == "comparison" and measure.over in ("each_arm", "coupled_production"):
+            for (arm, start), stage in read_on.items():
+                observables[f"{name}_{arm}_{start}"] = {**defined, "over": stage}
+        elif len(over) == 1:
+            observables[name] = {**defined, "over": over[0]}
+        else:
+            observables.update({f"{name}_{stage}": {**defined, "over": stage}
+                                for stage in over})
+    if out.problems:
+        return out
 
+    method = spec.method
     hamiltonian = published.hamiltonian.model_dump(mode="json", exclude_defaults=True)
     if spec.system.model is not None:  # the MM method is the one covering the force field
         hamiltonian["mm"] = spec.system.model.force_field
@@ -315,29 +433,60 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
                              "pseudopotential_lmax": {
                              el: pp.lmax for el, pp in method.pseudopotentials.items()}}
                             if method.pseudopotentials else {})}
-    production = _stage_of(spec.measure[spec.design.primary].over)
+    system_files = [{"path": path, "kind": kind} for kind, path in first.files.items()] + [
+        {"path": held.files["topology"], "kind": "topology"}
+        for held in list(bound.values())[1:]]
     out.protocol.update({
         "system_description": f"{spec.system.source.pdb or 'supplied system'}: "
-                              f"{spec.design.kind} {spec.design.state}",
+                              f"{design.kind} {design.state or design.mode}",
         "system_files": system_files, "hamiltonian": hamiltonian, "protocol": published.ref,
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
-        "observables": observables,
-        "active_site": {"kind": "single_state", "state": spec.design.state,
-                        "production": [production],
-                        "primary": [{"stage": production, "deliverable": spec.design.primary}]}})
+        "observables": observables, **({"selections": selections} if selections else {})})
+    roles = (_roles(design.roles, first) if design.roles is not None else None)
+    if design.kind == "comparison":
+        starts = sorted({start for _, start in read_on})
+        followup = ([{"id": "further_start", "trigger": "the first starts leave the sign or "
+                      "the size of the contrast unresolved"}]
+                    if design.allow_followup_start else [])
+        comparison = ComparisonSpec.model_validate({
+            "hypothesis": design.hypothesis, "competing_explanation": design.competing_explanation,
+            "observable": design.primary, "arms": list(design.arms),
+            "contrast": "_minus_".join(design.contrast_arms()),
+            "matched_starts": [{"id": start, "independence": "velocity_seed",
+                                "stages": {arm: read_on[(arm, start)] for arm in design.arms}}
+                               for start in starts],
+            **({"meaningful_effect": design.meaningful_effect}
+               if design.meaningful_effect else {}),
+            **({"roles": roles} if roles else {}), "allowed_followups": followup})
+        out.protocol["comparisons"] = {design.primary: comparison.model_dump(
+            mode="json", exclude_defaults=True)}
+        out.protocol["active_site"] = {
+            "kind": f"{design.mode}_comparison", "comparison": design.primary,
+            "bindings": {start: {arm: {"stage": read_on[(arm, start)],
+                                       "deliverable": f"{design.primary}_{arm}_{start}"}
+                                 for arm in design.arms} for start in starts},
+            **({"expected_sign": design.expected_sign} if design.expected_sign else {}),
+            **({"meaningful_effect": design.meaningful_effect}
+               if design.meaningful_effect else {})}
+    else:
+        production = observables[design.primary]["over"]
+        out.protocol["active_site"] = {
+            "kind": "single_state", "state": design.state, "production": [production],
+            "primary": [{"stage": production, "deliverable": design.primary}],
+            **({"roles": roles} if roles else {})}
 
     locks: list[LockRule] = []
     said = {lock.field: lock.said for lock in spec.locks}
-    for path, stage in (("sampling.classical.equilibration_ps", "equilibrate"),
-                        ("sampling.coupled.production_ps", "production")):
+    for path, word in LENGTHS.items():
         if path in said:
-            locks.append(LockRule(said=said[path],
-                                  locks={f"{stage}.duration_ps": value_at(spec, path)}))
+            locks += [LockRule(said=said[path],
+                               locks={f"{stage}.duration_ps": value_at(spec, path)})
+                      for stage in named.get(word, [])]
     # a step the spec states is settled on the key the templates of its dynamics write it
     # under, once per template
     templates = TemplateStore.default()
     for regime, word in (("mm", "classical"), ("qmmm", "coupled")):
-        part = getattr(sampling, word)
+        part = getattr(spec.sampling, word)
         if part is None or part.timestep_fs is None:
             continue
         stepped = {t.id: t for stage in stages
@@ -353,14 +502,109 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
                     target=template.id,
                     keys={key: round(part.timestep_fs * PS_PER["fs"] / PS_PER[unit], 6)}))
     for name, keys in spec.overrides.items():
-        locks.append(LockRule(said=said.get(f"overrides.{name}", f"overrides.{name}"),
-                              target=_stage_of(name), keys=keys))
-    out.mandate = {"question": spec.aim or f"{spec.design.kind} {spec.design.state}",
-                   "ceiling_core_h": spec.budget.ceiling_core_h,
+        locks += [LockRule(said=said.get(f"overrides.{name}", f"overrides.{name}"),
+                           target=stage, keys=keys) for stage in named.get(name, [name])]
+    budget = spec.budget
+    out.mandate = {"question": spec.aim or f"{design.kind} {design.state or design.mode}",
+                   "ceiling_core_h": budget.ceiling_core_h, "reruns": budget.reruns,
+                   "model_fixes": budget.model_fixes,
                    "locks": [lock.model_dump(mode="json", exclude_defaults=True)
                              for lock in locks],
                    "system_files": [archived]}
     return out
+
+
+def _atom(atom: str, system: _System) -> dict | None:
+    """A spec's atom as the protocol names it: ``A:ASP189:OD1`` within the residue its label
+    names; ``BEN:N2`` within the one kept copy of that residue name, else the component or
+    group of that name."""
+    *where, name = atom.split(":")
+    label = ":".join(where)
+    if len(where) == 1:
+        kept = [lab for lab in system.kept if resname(lab) == label]
+        if len(kept) != 1:
+            return NamedAtom(of=label, name=name).model_dump(mode="json")
+        label = kept[0]
+    held = system.labelled(label)
+    if held is None:
+        return None
+    return NamedAtom(of=held.of, residue=label if held.residues else "",
+                     name=name).model_dump(mode="json")
+
+
+def _subsystem(word: str, system: _System, selections: dict, as_name: str) -> str | None:
+    """A spec's subsystem word as the protocol names it: a residue's label, held as a named
+    selection; a group of the built system; None where it is neither."""
+    if ":" in word:
+        held = system.labelled(word)
+        if held is None:
+            return None
+        selections[as_name] = held.model_dump(mode="json")
+        return as_name
+    return _group(system.manifest, word)
+
+
+def _observable(name: str, measure: Measure, system: _System, selections: dict,
+                problems: list[str]) -> dict | None:
+    """The protocol observable a spec's measurement defines, over the stage set later."""
+    out: dict = {"property": QUANTITIES[measure.quantity]}
+    lost = len(problems)
+    if measure.quantity == "pair_distance":
+        out["pairs"] = {}
+        for pair, ends in measure.pairs.items():
+            atoms = [_atom(atom, system) for atom in ends]
+            if None not in atoms:
+                out["pairs"][pair] = atoms
+    if measure.quantity in ("coordination_number", "donor_occupancy"):
+        of = measure.of.rsplit(":", 1)[0] if measure.quantity == "donor_occupancy" \
+            and measure.of.count(":") == 2 else measure.of
+        target = (_subsystem(of, system, selections, f"{name}_of") if ":" in of else None)
+        if measure.quantity == "donor_occupancy" and target is not None:
+            atom = _atom(measure.of, system)
+            selections[f"{name}_of"] = {"of": atom["of"], "names": [atom["name"]],
+                                        **({"residues": [atom["residue"]],
+                                            "numbering": "deposit"} if atom["residue"] else {})}
+        groups = [_group(system.manifest, g) for g in measure.candidates.groups]
+        problems += [f"measure.{name}.candidates.groups: {g!r} is no group of the built system"
+                     for g, held in zip(measure.candidates.groups, groups, strict=True)
+                     if held is None]
+        if target is None and not problems[lost:]:
+            problems.append(f"measure.{name}.of: {measure.of!r} names nothing of the built "
+                            "system")
+        out.update({"target": target, "reference": groups[0],
+                    "cutoff_angstrom": measure.distance.cutoff_angstrom})
+        if measure.quantity == "donor_occupancy":
+            out.update({"identity": measure.identity,
+                        **({"element": measure.candidates.element}
+                           if measure.candidates.element else {})})
+    if measure.quantity in ("hydrogen_bonds", "rmsd"):
+        out["target"] = _subsystem(measure.of, system, selections, f"{name}_of")
+        if measure.reference:
+            out["reference"] = _subsystem(measure.reference, system, selections,
+                                          f"{name}_reference")
+        if measure.distance is not None:
+            out["cutoff_angstrom"] = measure.distance.cutoff_angstrom
+        if measure.angle_cutoff_deg is not None:
+            out["angle_cutoff_deg"] = measure.angle_cutoff_deg
+        if measure.align_to is not None:
+            out["align_to"] = {"subsystem": _subsystem(
+                measure.align_to.subsystem, system, selections, f"{name}_align"),
+                "atoms": measure.align_to.atoms}
+        unnamed = [word for word, held in ((measure.of, out["target"]), (
+            measure.reference, out.get("reference")), (
+            measure.align_to and measure.align_to.subsystem,
+            (out.get("align_to") or {}).get("subsystem"))) if word and held is None]
+        problems += [f"measure.{name}: {word!r} is no label or group of the built system"
+                     for word in unnamed]
+    if measure.quantity in ("dipole_moment", "interaction_energy") and measure.of:
+        out["target"] = _subsystem(measure.of, system, selections, f"{name}_of")
+    return None if problems[lost:] else out
+
+
+def _roles(roles, system: _System) -> dict | None:
+    atoms = {k: _atom(getattr(roles, k), system) for k in ("donor", "acceptor", "proton")
+             if getattr(roles, k)}
+    return None if None in atoms.values() else {"kind": roles.kind, **atoms}
 
 
 def archive_spec(ws, text: str) -> str:
@@ -409,13 +653,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     deposit fetched, selected and built (each step reused where a recorded call with the
     same values left its files as they were), the spec revision archived, the protocol and
     the mandate written. Nothing is booked."""
-    from myrmidon.engines.structure.prepare import (
-        FetchPdbRequest,
-        StructureSelectRequest,
-        fetch_pdb,
-        select_structure,
-    )
-    from myrmidon.execution.jobs import BuildRequest, build_system
+    from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
@@ -427,44 +665,39 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
 
     def step(run, request, field: str) -> list | None:
         """The files one recorded step wrote: a recorded call of it with the same values,
-        its files unchanged, else the step run now; None where it failed."""
+        its files unchanged, else the step run now; None where it failed or left a job to
+        collect first (a ligand's charges too large to compute in the session)."""
         name = run.step.name
         held = _reused(ws, name, request.model_dump(mode="json"))
         if held is not None:
             result.reused.append(name)
             return held
         obs = run(ctx, request)
-        if not obs.ok:
+        if not obs.ok or obs.job_id:
             result.step = name
-            result.problems.append(f"{field}: {obs.summary}")
+            result.problems.append(f"{field}: {obs.summary}" if not obs.ok else
+                                   f"{field}: computed as job {obs.job_id}; build the spec "
+                                   "again once it is collected")
             return None
         return obs.artifacts
 
-    source, files = spec.system.source, dict(spec.system.source.files)
+    source = spec.system.source
+    systems: dict[str, dict[str, str]] = {}
+    if source.files:
+        systems[""] = dict(source.files)
+    deposit = source.structure
     if source.pdb:
         fetched = step(fetch_pdb, FetchPdbRequest(pdb_id=source.pdb), "system.source")
         if fetched is None:
             return result
-        keep = spec.system.keep
-        forms = [f"{label}->{state.form}" for label, state in spec.system.states.items()
-                 if state.form and state.form != resname(label)]
-        selected = step(select_structure, StructureSelectRequest(
-            structure=fetched[0].path, chains=keep.chains, keep=keep.hetero + keep.waters,
-            mutations=forms), "system.keep")
-        if selected is None:
-            return result
-        model = spec.system.model
-        built = step(build_system, BuildRequest(
-            structure=next(a.path for a in selected if a.role == "structure"),
-            forcefield=model.force_field, water=model.water, box_type=model.box.shape,
-            distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
-            concentration_mol_l=model.ions.salt_molar), "system.model")
+        deposit = fetched[0].path
+    for system in _systems_of(spec) if deposit else []:
+        built = _build_system(ctx, spec, deposit, system, step, result)
         if built is None:
             return result
-        for role in ("structure", "topology", "index"):
-            files[role] = next(a.path for a in built if a.role == role)
+        systems[system] = built
     archived = archive_spec(ws, text)
-    compiled = compile_spec(ctx, spec, files, archived)
+    compiled = compile_spec(ctx, spec, systems, archived)
     if compiled.problems:
         result.step, result.problems = "compile", compiled.problems
         return result
@@ -481,6 +714,73 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         return result
     result.ok, result.step = True, "ready"
     return result
+
+
+def _build_system(ctx: ToolContext, spec: StudySpec, deposit: str, system: str, step,
+                  result: SpecBuild) -> dict[str, str] | None:
+    """One system of the spec built from its deposit, in the states of its arm (``system``;
+    "" for the one system of a design that compares no chemical states): the chains, hetero
+    groups and waters kept with the residue forms renamed, each kept ligand split out and
+    parametrised from its molecule (or taken as the researcher's parameters), and the system
+    built in a run directory of its own. Its structure, topology and index; None where a
+    step stopped."""
+    from myrmidon.engines.structure.prepare import (
+        ComponentFiles,
+        StructureSelectRequest,
+        select_structure,
+    )
+    from myrmidon.execution.jobs import (
+        BuildRequest,
+        LigandRequest,
+        build_system,
+        parametrize_ligand,
+    )
+
+    keep, states = spec.system.keep, _arm_states(spec, system)
+    forms = [f"{label}->{state.form}" for label, state in states.items()
+             if ":" in label and state.form and state.form != resname(label)]
+    selected = step(select_structure, StructureSelectRequest(
+        structure=deposit, chains=keep.chains, keep=keep.hetero + keep.waters, mutations=forms,
+        ligands=list(dict.fromkeys(resname(label) for label in keep.ligands)),
+        protein_output=f"{system or 'protein'}.pdb"), "system.keep")
+    if selected is None:
+        return None
+    components = []
+    for label in keep.ligands:
+        stated = next(key for key in (label, resname(label)) if key in states)
+        state, where = states[stated], f"system.states.{stated}"
+        chain, residue = label.split(":")
+        copy = next((a.path for a in selected[1:] if PurePath(a.path).stem.split("_")[:2] == [
+            resname(label), chain + residue.removeprefix(resname(label))]), None)
+        if copy is None:
+            result.step = "structure_select"
+            result.problems.append(f"system.keep.ligands: {label} was not split out of "
+                                   "the deposit")
+            return None
+        if state.itp is not None:
+            components.append(ComponentFiles(structure=state.gro or copy, itp=state.itp))
+            continue
+        made = step(parametrize_ligand, LigandRequest(
+            structure=copy, smiles=state.smiles, net_charge=state.net_charge,
+            multiplicity=state.multiplicity or 1, atom_types=state.atom_types,
+            charge_method=state.charge_method, name=resname(label), by="researcher",
+            said=f"{where} in the study spec"), where)
+        if made is None:
+            return None
+        role = {a.role: a.path for a in made}
+        components.append(ComponentFiles(structure=role["structure"], itp=role["itp"],
+                                         restraints=role.get("position_restraints")))
+    model = spec.system.model
+    built = step(build_system, BuildRequest(
+        structure=next(a.path for a in selected if a.role == "structure"), ligands=components,
+        forcefield=model.force_field, water=model.water, box_type=model.box.shape,
+        distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
+        concentration_mol_l=model.ions.salt_molar, output_prefix=system or "system"),
+        "system.model")
+    if built is None:
+        return None
+    return {role: next(a.path for a in built if a.role == role)
+            for role in ("structure", "topology", "index")}
 
 
 def _approved_before(ctx: ToolContext) -> bool:

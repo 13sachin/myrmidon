@@ -211,6 +211,11 @@ class Observable(_Strict):
     cutoff_angstrom: float | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
     angle_cutoff_deg: float | None = Field(default=None, gt=0, le=180,
                                            exclude_if=lambda v: v is None)
+    #: a donor occupancy's candidate donors: the reference's atoms of this element (its
+    #: polar atoms, unset), each atom one donor or each residue copy one (atom, unset)
+    element: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    identity: Literal["atom", "residue"] | None = Field(default=None,
+                                                        exclude_if=lambda v: v is None)
     #: the part of the stage's run summarised; the whole run when unset
     window: Window | None = Field(default=None, exclude_if=lambda v: v is None)
     tool: str = Field(default="", exclude_if=lambda v: not v)
@@ -244,6 +249,10 @@ class Observable(_Strict):
             parts.append(f"within {self.cutoff_angstrom:g} Å")
         if self.angle_cutoff_deg is not None:
             parts.append(f"at an angle of {self.angle_cutoff_deg:g}° or more")
+        if self.element is not None or self.identity is not None:
+            kind = self.element or "polar"
+            parts.append(f"each residue's {kind} atoms one donor" if self.identity == "residue"
+                         else f"each {kind} atom a donor")
         if self.align_to is not None:
             parts.append(f"superposed on {self.align_to.subsystem} "
                          f"({ATOM_WORDS[self.align_to.atoms]})")

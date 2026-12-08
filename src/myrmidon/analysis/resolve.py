@@ -206,7 +206,7 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
-    out.params |= {k: v for k in ("cutoff_angstrom", "angle_cutoff_deg")
+    out.params |= {k: v for k in ("cutoff_angstrom", "angle_cutoff_deg", "element", "identity")
                    if (v := getattr(o, k)) is not None}
     if found.kind == "profile" and o.window is not None and o.window.from_ps is not None:
         out.params["start_ps"] = o.window.from_ps  # the frames the profile is computed from

@@ -624,7 +624,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
         {**SITE_SPEC["locks"][0], "said": "other words"}]})
 
     def decided(spec):
-        out = compile_spec(ctx, spec, files, archived)
+        out = compile_spec(ctx, spec, {"": files}, archived)
         return out.protocol, [{k: v for k, v in lock.items() if k != "said"}
                               for lock in out.mandate["locks"]], out.mandate["ceiling_core_h"]
 
@@ -643,6 +643,152 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
         500.0, "mandate:overrides.minimise")
     assert decided(reworded) == decided(spec)
     assert mandates.pinned_changes(ws, mandate) == [archived]
+
+
+#: the zinc site's donor held under the coupled and the classical Hamiltonian, the coupled
+#: production writing the frames a reference calculation reads for a later calibration
+BASELINE_SPEC = {
+    **SITE_SPEC, "aim": "Does polarisation shorten the aspartate's hold on the zinc?",
+    "design": {"kind": "comparison", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
+               "primary": "hold", "hypothesis": "polarisation shortens the bond",
+               "competing_explanation": "one conformer's fluctuation spans the difference"},
+    "sampling": {"classical": {"equilibration_ps": 1, "production_ps": 2},
+                 "coupled": {"production_ps": 0.0024, "reference_frames": 3}},
+    "measure": {"hold": {"quantity": "pair_distance", "over": "each_arm",
+                         "pairs": {"od1": ["A:ASP1:OD1", "A:ZN4:ZN"]}},
+                "donors": {"quantity": "donor_occupancy", "of": "A:ZN4:ZN", "over": "each_arm",
+                           "candidates": {"element": "O", "groups": ["pocket"]},
+                           "identity": "atom", "distance": {"cutoff_angstrom": SHELL_CUTOFF}}},
+    "budget": {"ceiling_core_h": 100, "reruns": 2, "model_fixes": 1}}
+
+#: the lead's figures: each arm's primary measurement and one donor's occupancy, drawn from
+#: the measured data
+BASELINE_FIGURES = """\
+import myrmidon_study
+
+study = myrmidon_study.open()
+study.plot_deliverable("hold_qmmm_start_1", filename="hold_qmmm.png")
+study.plot_deliverable("hold_mm_start_1", filename="hold_mm.png")
+study.plot_deliverable("donors_qmmm_start_1", "ASP1:OD1", filename="donors.png")
+"""
+
+
+def ran(ctx) -> None:
+    """Every stage of the protocol run and collected as a run leaves it: a stage measured
+    over wrote a trajectory of the site with the water ``WATER_AT`` from the ion along z
+    (and, coupled, the CPMD output that times it), prepared on the site's structure; every
+    other stage, its log."""
+    import MDAnalysis as mda
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.gromacs.run import write_sidecar
+
+    ws = ctx.workspace
+    protocol = read_protocol(ws)
+    measured = {o.over for o in protocol.observables.values()}
+    for stage in protocol.stages:
+        if stage.name not in measured:
+            planted_segments(ctx, stage.name, [{"log": (f"{stage.name}/md.log", "ran\n")}])
+            continue
+        where = ws.root / stage.name
+        where.mkdir()
+        (where / "run.tpr").write_bytes(f"run input of {stage.name}".encode())
+        write_sidecar(where / "run.tpr", written_by="stage_prepare",
+                      preprocessed=FILES["topology"], layout="verified",
+                      manifest=protocol.system.manifest.digest)
+        site = mda.Universe(str(ws.root / FILES["structure"]))
+        with mda.Writer(str(where / "traj.trr"), n_atoms=len(site.atoms)) as written:
+            for n, distance in enumerate(WATER_AT):
+                site.atoms[-1].position = (10.0, 10.0, 10.0 + distance)
+                site.trajectory.ts.data["step"] = n * SAVED_EVERY
+                site.trajectory.ts.time = float(n)
+                written.write(site.atoms)
+        if stage.regime == "qmmm":
+            (where / "cpmd.out").write_text(f" TIME STEP FOR IONS: {ION_STEP_AU:12.6f}\n")
+        structure = ArtifactRef.from_path(ws.root / FILES["structure"], "structure",
+                                          root=ws.root)
+        ws.ledger.append(ProvenanceEvent(tool="stage_prepare", params={"stage": stage.name},
+                                         inputs=[structure],
+                                         knowledge_refs=[f"stage:{stage.name}"]))
+        submitted = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", params={"stage": stage.name},
+            knowledge_refs=[f"stage:{stage.name}"],
+            inputs=[ArtifactRef.from_path(where / "run.tpr", "tpr", root=ws.root)]))
+        ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=[ArtifactRef.from_path(
+            where / "traj.trr", "trajectory", root=ws.root)],
+            knowledge_refs=[f"collects:{submitted}"]))
+
+
+def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
+        ws_ctx, tmp_path, monkeypatch):
+    """A spec comparing the coupled and the classical Hamiltonian, carried from its file to
+    a refereed report with no model writing the setup. The build compiles the published
+    coupled sequence beside a classical production from the classical equilibration, the
+    reference calculation over as many frames of the coupled production as the spec asks
+    (the production writing exactly those), the two arms as one matched start of the
+    comparison with a further start left to the agent, the design binding each arm's
+    primary measurement, and the recovery the budget allows. Approved and resumed, the walk
+    measures every arm's deliverables itself, the donor occupancy as the measurement
+    defines it; the lead draws the figures and writes the report, and the referee approves."""
+    import yaml
+    from tests.conftest import FIXTURES, sign
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration import pipeline
+
+    ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
+        FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
+    ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
+    path.write_text(yaml.safe_dump(BASELINE_SPEC))
+    aim = BASELINE_SPEC["aim"]
+    proposed = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                              critic_completion_fn=scripted(says("approve")), spec=path
+                              ).run(aim)
+    sign(ctx)
+    ran(ctx)
+    monkeypatch.setattr(pipeline, "inspect_run",
+                        lambda ctx, request: Observation(ok=True, summary="inspected"))
+    result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(
+        calls("script_run", code=BASELINE_FIGURES, walltime_min=2),
+        calls("study_report", claims=[{
+            "claim": "the coupled Hamiltonian holds the aspartate as the classical one does",
+            "status": "inconclusive", "comparison": "hold", "scope": "one matched start",
+            "next_test": "both arms from a further independent start",
+            "evidence": {"kind": "contrast", "comparison": "hold"}}]),
+        FakeMessage(content="Done.")), critic_completion_fn=scripted(says("approve"))
+    ).run(aim, resume=True)
+
+    ws = ctx.workspace
+    protocol, mandate = read_protocol(ws), mandates.read_mandate(ws)
+    stages = {s.name: s for s in protocol.stages}
+    mm, reference = stages["mm_production"], stages["reference_forces"]
+    (comparison,) = protocol.comparisons.values()
+    measured = sorted(e.params.get("deliverable") for e in ws.ledger.events()
+                      if e.tool == "observable_measure" and e.ok)
+    assert (mm.regime, mm.starts_from, mm.duration_ps) == ("mm", "equilibrate", 2)
+    assert (reference.kind, reference.starts_from, reference.scan.values,
+            stages["production"].sampling_ps) == (
+        "single_point_calculation", "production", [1, 2, 3], 0.0008)
+    assert (comparison.arms, [s.stages for s in comparison.matched_starts],
+            len(comparison.allowed_followups)) == (
+        ["qmmm", "mm"], [{"qmmm": "production", "mm": "mm_production"}], 1)
+    assert (protocol.active_site.kind, {arm: b.deliverable for arm, b in
+                                        protocol.active_site.bindings["start_1"].items()}) == (
+        "classical_baseline_comparison", {"qmmm": "hold_qmmm_start_1", "mm": "hold_mm_start_1"})
+    assert ((protocol.observables["donors_mm_start_1"].element,
+             protocol.observables["donors_mm_start_1"].identity),
+            (mandate.recovery.reruns, mandate.recovery.model_fixes)) == (("O", "atom"), (2, 1))
+    assert (proposed.awaits_approval, result.status, measured,
+            [(v.checkpoint, v.decision)
+             for v in proposed.critic_verdicts + result.critic_verdicts]) == (
+        True, "completed", ["donors_mm_start_1", "donors_qmmm_start_1", "hold_mm_start_1",
+                            "hold_qmmm_start_1"],
+        [("pre_spend", "approve"), ("post_analysis", "approve")])
 
 
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):

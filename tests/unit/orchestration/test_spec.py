@@ -118,6 +118,8 @@ COMPARISONS = [
     (STATES, "design.arms.ash.states.A:ASP57.form", "ASP", {"design"}),
     (STATES, "design.arms", ["asp", "ash"], {"design"}),
     (STATES, "overrides", {"each_arm": {"emtol": 500}}, set()),
+    (STATES, "system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
+     {"system.source"}),
     (STATES, "overrides", {"mm_production": {"emtol": 500}}, {"overrides.mm_production"}),
 ]
 

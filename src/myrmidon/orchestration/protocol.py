@@ -732,7 +732,8 @@ DESIGN_UNRESOLVED = "ACTIVE_SITE_DESIGN_UNRESOLVED"
 #: what two arms' deliverables agree on to be one observable: the property, the atoms and
 #: the cutoffs that define the number; the stage is what the comparison varies
 _MATCHED_FIELDS = frozenset({"property", "target", "reference", "atoms", "pairs", "angles",
-                             "dihedrals", "cutoff_angstrom", "angle_cutoff_deg"})
+                             "dihedrals", "cutoff_angstrom", "angle_cutoff_deg", "element",
+                             "identity"})
 #: what marks a deliverable's name as several things listed in words
 _LISTED = (",", ";", "\n")
 

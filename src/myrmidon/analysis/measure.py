@@ -10,6 +10,7 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
 
@@ -104,10 +105,17 @@ class MeasurementSpec(BaseModel):
         "torsion about the middle two, each atom as a pair's")
     cutoff_angstrom: float | None = Field(
         default=None, gt=0.0, description="contacts: the atom-pair distance cutoff in Å (4 "
-        "unset); hydrogen_bonds: the donor–acceptor distance cutoff in Å (3.5 unset)")
+        "unset); hydrogen_bonds: the donor–acceptor distance cutoff in Å (3.5 unset); "
+        "coordination_number, donor_occupancy: the shell's radius in Å (required)")
     angle_cutoff_deg: float | None = Field(
         default=None, gt=0.0, le=180.0, description="hydrogen_bonds: the smallest D–H···A "
         "angle in degrees (150 unset)")
+    element: str | None = Field(
+        default=None, min_length=1, description="donor_occupancy: the element of the "
+        "reference's candidate donor atoms (e.g. 'O'); unset, its polar atoms (N, O, S, F)")
+    identity: Literal["atom", "residue"] | None = Field(
+        default=None, description="donor_occupancy: each candidate atom one donor (atom, "
+        "unset), or each residue copy one donor of all its candidate atoms (residue)")
     statistics: list[Statistic] = Field(default_factory=list, description="how its series "
                                         "is summarised, as a deliverable's are; unset: "
                                         + ", ".join(DEFAULT_STATISTICS))
@@ -175,9 +183,11 @@ _STATED_TWICE = {"target": ("selection",), "reference_state": ("reference_struct
 _NAMED_ATOMS = ("pairs", "angles", "dihedrals")
 #: the cutoffs that define a number
 _CUTOFFS = ("cutoff_angstrom", "angle_cutoff_deg")
+#: what a donor occupancy's donors are
+_DONORS = ("element", "identity")
 #: what a deliverable's Observable alone decides of the call
 _GOVERNED = (*(own for owns in _STATED_TWICE.values() for own in owns), *_NAMED_ATOMS,
-             *_CUTOFFS)
+             *_CUTOFFS, *_DONORS)
 
 
 def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
@@ -237,7 +247,8 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
             align_to=params.align_to, reference_state=state, over=params.stage,
             statistics=list(params.statistics), window=params.window, pairs=params.pairs,
             angles=params.angles, dihedrals=params.dihedrals,
-            cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg)
+            cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg,
+            element=params.element, identity=params.identity)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
     manifest = _manifest(ctx, spec, params, observable.over) if stated else None
@@ -816,7 +827,7 @@ def _trajectory_request(params: MeasurementSpec, definition) -> TrajectoryReques
     return TrajectoryRequest(**{
         "metric": definition.extractor,
         **params.model_dump(include={"structure", "trajectory", "reference_structure",
-                                     "reference", *_NAMED_ATOMS, *_CUTOFFS},
+                                     "reference", *_NAMED_ATOMS, *_CUTOFFS, *_DONORS},
                             exclude_none=True),
         **({"selection": params.selection} if params.selection else {}),
         **params._request})

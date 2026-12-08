@@ -27,12 +27,14 @@ from myrmidon.engines.inputs import resolve_in_ws
 _AXIS = {"rmsd": "time_ps", "rmsf": "atom_index", "rg": "time_ps", "rdf": "r_angstrom",
          "mindist": "time_ps", "pair_distance": "time_ps", "contacts": "resid",
          "bond_angle": "time_ps", "dihedral": "time_ps", "hydrogen_bonds": "time_ps",
-         "coordination_number": "time_ps"}
+         "coordination_number": "time_ps", "donor_occupancy": "time_ps"}
 #: the distance cutoffs unset: a contact's atom pair, a hydrogen bond's donor and acceptor
 CONTACT_ANGSTROM = 4.0
 HBOND_ANGSTROM = 3.5
 #: the elements a hydrogen bond's donor and acceptor are
 POLAR = frozenset({"N", "O", "S", "F"})
+#: the metrics of the selection against a second one, selection2
+_PAIRED = ("rdf", "mindist", "contacts", "coordination_number", "donor_occupancy")
 #: each metric of named atoms: the request field naming them, MDAnalysis's function of
 #: their positions under a periodic box, and whether it returns an angle (radians)
 _NAMED = {"pair_distance": ("pairs", "calc_bonds", False),
@@ -87,6 +89,16 @@ class CoordinationNumber(TrajectoryMetric):
     coordinators: list[dict] = Field(default_factory=list)
 
 
+class DonorOccupancy(TrajectoryMetric):
+    """The fraction of frames each candidate donor of the reference — each atom, or each
+    residue copy — sits within the cutoff of the target, most occupied first: a ligand's
+    donor held throughout, or donors that take turns."""
+
+    identity: Literal["atom", "residue"] = "atom"
+    element: str | None = None
+    donors: list[dict] = Field(default_factory=list)
+
+
 class PairDistances(TrajectoryMetric):
     """Named atom pairs' distances: each pair's statistics, against a reference ensemble's
     where one was given."""
@@ -105,16 +117,20 @@ class TrajectoryRequest(BaseModel):
     structure: str | None = None
     trajectory: str | None = None
     metric: Literal["rmsd", "rmsf", "rg", "rdf", "mindist", "pair_distance", "contacts",
-                    "bond_angle", "dihedral", "hydrogen_bonds", "coordination_number"
-                    ] | None = None
+                    "bond_angle", "dihedral", "hydrogen_bonds", "coordination_number",
+                    "donor_occupancy"] | None = None
     selection: str = "protein"
     selection2: str = ""
     #: contacts: the atom-pair distance cutoff in Å; hydrogen_bonds: the donor–acceptor
     #: one; unset, the metric's own (``CONTACT_ANGSTROM``, ``HBOND_ANGSTROM``);
-    #: coordination_number: the coordination shell's, which has none of its own
+    #: coordination_number, donor_occupancy: the shell's, which has none of its own
     cutoff_angstrom: float | None = Field(default=None, gt=0.0)
     #: hydrogen_bonds: the smallest D–H···A angle in degrees
     angle_cutoff_deg: float = Field(default=150.0, gt=0.0, le=180.0)
+    #: donor_occupancy: the element of the candidate donors (their polar atoms, unset), and
+    #: whether each atom or each residue copy is one donor
+    element: str | None = None
+    identity: Literal["atom", "residue"] = "atom"
     #: rmsd, rmsf: the atoms every frame is superposed on (the selection itself, unset)
     fit_selection: str = ""
     #: rmsd, rmsf: the frame the others are superposed to, or a structure of the same atoms
@@ -265,8 +281,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         return TrajectoryMetric(ok=False, summary=why, metric=metric, axis=_AXIS[metric],
                                 selection=params.selection)
 
-    if metric in ("rdf", "mindist", "contacts", "coordination_number") \
-            and not params.selection2:
+    if metric in _PAIRED and not params.selection2:
         return refuse(f"{metric} needs selection2")
     if metric in _NAMED:
         return _named_atoms(ctx, params, u, structure, trajectory)
@@ -281,8 +296,7 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
     if len(atoms) == 0:
         return refuse(f"selection matched no atoms ({params.selection!r})")
     g2 = None
-    if metric in ("rdf", "mindist", "contacts", "coordination_number") or (
-            metric == "hydrogen_bonds" and params.selection2):
+    if metric in _PAIRED or (metric == "hydrogen_bonds" and params.selection2):
         try:
             g2 = u.select_atoms(params.selection2)
         except Exception as exc:  # noqa: BLE001
@@ -311,6 +325,8 @@ def _analyze(ctx: ToolContext, params: TrajectoryRequest) -> TrajectoryMetric:
         return _hydrogen_bonds(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
     if metric == "coordination_number":
         return _coordination_number(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
+    if metric == "donor_occupancy":
+        return _donor_occupancy(ctx, params, u, atoms, g2, start, stop, stage, trajectory)
 
     # every frame is read through the same preprocessing, recorded as it is applied
     workflow, transformations = [], []
@@ -695,14 +711,28 @@ def _hydrogen_bonds(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2, s
         hbonds=table)
 
 
+def _within(u, atoms, group, keys: np.ndarray, cutoff: float, start: int, stop: int
+            ) -> tuple[list[float], list[np.ndarray]]:
+    """The time of each frame of [start, stop), and in each the distinct ``keys`` (one per
+    atom of ``group``: its residue copy, or itself) of the atoms of ``group`` within
+    ``cutoff`` Å of an atom of ``atoms`` under the frame's periodic box (minimum image)."""
+    from MDAnalysis.lib.distances import capped_distance
+
+    times, within = [], []
+    for ts in u.trajectory[start:stop]:
+        pairs = capped_distance(atoms.positions, group.positions, max_cutoff=cutoff,
+                                box=ts.dimensions, return_distances=False)
+        within.append(np.unique(keys[pairs[:, 1]]) if len(pairs) else np.array([], dtype=int))
+        times.append(float(ts.time))
+    return times, within
+
+
 def _coordination_number(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2,
                          start: int, stop: int, stage, trajectory) -> CoordinationNumber:
     """In each frame of [start, stop), how many molecules of ``g2`` — each residue copy by
     its own ``resindex``, so waters or ions sharing a residue number count apart — have an
     atom within ``cutoff_angstrom`` of an atom of ``atoms`` under the frame's periodic box;
     and the fraction of frames each was."""
-    from MDAnalysis.lib.distances import capped_distance
-
     from myrmidon.core.artifacts import fresh_path
     from myrmidon.engines.structure.prepare import load_residue_map
 
@@ -712,17 +742,12 @@ def _coordination_number(ctx: ToolContext, params: TrajectoryRequest, u, atoms, 
             ok=False, metric="coordination_number", axis="time_ps", selection=params.selection,
             summary="coordination_number needs cutoff_angstrom: the coordination shell's "
             "radius, the first minimum of the rdf of the reference about the target")
-    copies = g2.resindices
     held: dict[int, int] = {}
-    times, counts = [], []
-    for ts in u.trajectory[start:stop]:
-        pairs = capped_distance(atoms.positions, g2.positions, max_cutoff=cutoff,
-                                box=ts.dimensions, return_distances=False)
-        near = np.unique(copies[pairs[:, 1]]) if len(pairs) else np.array([], dtype=int)
+    times, within = _within(u, atoms, g2, g2.resindices, cutoff, start, stop)
+    for near in within:
         for r in near.tolist():
             held[r] = held.get(r, 0) + 1
-        times.append(float(ts.time))
-        counts.append(float(len(near)))
+    counts = [float(len(near)) for near in within]
     n_frames = stop - start
     res_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
     rows = []
@@ -751,6 +776,79 @@ def _coordination_number(ctx: ToolContext, params: TrajectoryRequest, u, atoms, 
         transformations=[f"minimum image: atoms within {cutoff:g} Å under the frame's periodic "
                          "box"],
         unique_coordinators=len(rows), coordinators=rows[:20])
+
+
+def _donor_occupancy(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2,
+                     start: int, stop: int, stage, trajectory) -> DonorOccupancy:
+    """The fraction of the frames of [start, stop) each candidate donor of ``g2`` — its atoms
+    of ``element``, else its polar atoms (``POLAR``) — is within ``cutoff_angstrom`` of an
+    atom of ``atoms`` under the frame's periodic box: each atom a donor of its own, or each
+    residue copy (by ``resindex``, so waters sharing a residue number count apart) one donor
+    of all its candidates. Each donor ever within the cutoff has a series of 1 in the frames
+    it is and 0 in the others, so the series' mean is its occupancy."""
+    from myrmidon.core.artifacts import fresh_path
+    from myrmidon.engines.structure.prepare import load_residue_map
+
+    element = params.element.strip().upper() if params.element else None
+    identity = params.identity
+
+    def refuse(why: str) -> DonorOccupancy:
+        return DonorOccupancy(ok=False, summary=why, metric="donor_occupancy", axis="time_ps",
+                              selection=params.selection, identity=identity, element=element)
+
+    cutoff = params.cutoff_angstrom
+    if cutoff is None:
+        return refuse("donor_occupancy needs cutoff_angstrom: the distance a bound donor sits "
+                      "within, the first minimum of the rdf of the donors about the target")
+    donors = g2[[e == element for e in _elements(g2)]] if element else _polar(g2)
+    if not len(donors):
+        return refuse(f"no {element or 'polar'} atom in {params.selection2!r}")
+    keys = donors.indices if identity == "atom" else donors.resindices
+    times, within = _within(u, atoms, donors, keys, cutoff, start, stop)
+    seen = np.unique(np.concatenate([np.array([], dtype=int), *within])).astype(int)
+    held = np.array([np.isin(seen, near) for near in within], dtype=float).reshape(
+        len(within), len(seen))
+    occupancy = held.mean(axis=0) if len(within) else np.zeros(len(seen))
+    order = sorted(range(len(seen)), key=lambda k: (-occupancy[k], int(seen[k])))
+    res_read = load_residue_map(ctx.workspace.root if ctx.workspace else None)
+    rows, labels = [], []
+    for k in order:
+        key = int(seen[k])
+        res = u.atoms[key].residue if identity == "atom" else u.residues[key]
+        residue = res_read.value.get(int(res.resid), f"{res.resname}{res.resid}")
+        row = {"residue": residue, "resid": int(res.resid),
+               **({"name": str(u.atoms[key].name), "serial": key + 1} if identity == "atom"
+                  else {"serial": int(res.atoms.indices[0]) + 1}),
+               "occupancy": round(float(occupancy[k]), 4)}
+        rows.append(row)
+        labels.append(f"{residue}:{row['name']}" if identity == "atom" else residue)
+    # residue copies sharing a label (waters of one residue number) are told apart by serial
+    labels = [f"{label}@{row['serial']}" if labels.count(label) > 1 else label
+              for label, row in zip(labels, rows, strict=True)]
+    n_frames = stop - start
+    out = fresh_path(stage / f"{trajectory.stem}_donor_occupancy.npz")
+    # a column per donor, under the label its series is read by
+    np.savez(out, time_ps=np.array(times), donor_occupancy=held[:, order],
+             donor=np.array(labels, dtype=str),
+             serial=np.array([r["serial"] for r in rows], dtype=int),
+             occupancy=np.array([r["occupancy"] for r in rows], dtype=float))
+    window = [times[0], times[-1]]
+    listed = ", ".join(f"{label}: {r['occupancy'] * 100:.0f}%"
+                       for label, r in zip(labels[:8], rows, strict=False)) or "none"
+    return DonorOccupancy(
+        summary=f"donor_occupancy of {params.selection!r} by the {element or 'polar'} atoms of "
+        f"{params.selection2!r}, each {identity} a donor, within {cutoff:g} Å over {n_frames} "
+        f"frames ({window[0]:g}–{window[1]:g} ps): {len(rows)} donor(s) — {listed}",
+        artifacts=[ArtifactRef.from_path(out, "data", root=ctx.workspace.root)],
+        series_file=ctx.workspace.relpath(out), frames=n_frames,
+        series={label: Series(time_ps=times, values=[float(v) for v in held[:, k]])
+                for label, k in zip(labels, order, strict=True)},
+        notes=res_read.findings("residue map"), metric="donor_occupancy", axis="time_ps",
+        n_points=n_frames, n_frames=n_frames, time_window_ps=window,
+        selection=params.selection, selection2=params.selection2,
+        transformations=[f"minimum image: atoms within {cutoff:g} Å under the frame's periodic "
+                         "box"],
+        identity=identity, element=element, donors=rows)
 
 
 def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,

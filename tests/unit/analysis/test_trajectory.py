@@ -395,6 +395,49 @@ def test_coordination_number_distinguishes_locked_shell_from_solvent_exchange(
             [c["occupancy"] for c in obs.coordinators]) == (counts, unique, occupancy)
 
 
+#: a magnesium ion, an aspartate's backbone nitrogen and two carboxylate oxygens, a water
+DONOR_PDB = ("CRYST1   20.000   20.000   20.000  90.00  90.00  90.00 P 1           1\n"
+             + "".join(f"HETATM{i:5d} {name:<4s} {res:3s} A{resid:4d}    {0.0:8.3f}{0.0:8.3f}"
+                       f"{0.0:8.3f}  1.00  0.00          {element:>2s}\n"
+                       for i, (name, res, resid, element) in enumerate(
+                           [("MG", "MG", 1, "MG"), (" N", "ASP", 57, "N"),
+                            (" OD1", "ASP", 57, "O"), (" OD2", "ASP", 57, "O"),
+                            (" OW", "SOL", 2, "O")], 1)) + "END\n")
+#: each atom 2.1-2.5 Å from the ion (the water across the box's boundary) or 6-9 Å out
+NEAR = {1: (1.0, 12.5, 10.0), 2: (3.1, 10.0, 10.0), 3: (1.0, 7.9, 10.0), 4: (18.9, 10.0, 10.0)}
+AWAY = {1: (1.0, 16.0, 10.0), 2: (7.0, 10.0, 10.0), 3: (1.0, 4.0, 10.0), 4: (10.0, 10.0, 10.0)}
+#: the atoms near the ion in each frame: N and the water in three of four, each oxygen in two
+DONOR_FRAMES = [np.array([(1.0, 10.0, 10.0)] + [NEAR[k] if k in near else AWAY[k]
+                                                 for k in (1, 2, 3, 4)])
+                for near in ({1, 2, 4}, {1, 3}, {1, 2, 3, 4}, {4})]
+
+
+# (the candidates' element, a donor's identity, each donor with its occupancy, most first):
+# the oxygens alone; every polar atom, the nitrogen with them; each residue copy of oxygens,
+# the aspartate's two held in three frames between them
+@pytest.mark.parametrize("element,identity,occupancy", [
+    ("O", "atom", [("SOL2:OW", 0.75), ("A:ASP57:OD1", 0.5), ("A:ASP57:OD2", 0.5)]),
+    (None, "atom", [("A:ASP57:N", 0.75), ("SOL2:OW", 0.75), ("A:ASP57:OD1", 0.5),
+                    ("A:ASP57:OD2", 0.5)]),
+    ("O", "residue", [("A:ASP57", 0.75), ("SOL2", 0.75)]),
+])
+def test_donor_occupancy_is_the_fraction_of_frames_each_donor_binds_under_the_box(
+        ws_ctx, element, identity, occupancy):
+    from myrmidon.engines.structure.prepare import save_residue_map
+
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "donors.pdb").write_text(DONOR_PDB)
+    save_residue_map(ws_ctx.workspace.root, {57: "A:ASP57"})
+    _write_frames(stage / "donors.trr", stage / "donors.pdb", DONOR_FRAMES)
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/donors.pdb", trajectory="01_input/donors.trr",
+        metric="donor_occupancy", selection="resname MG", selection2="not resname MG",
+        cutoff_angstrom=3.0, element=element, identity=identity))
+    assert obs.ok, obs.summary
+    assert ([(label, float(np.mean(s.values))) for label, s in obs.series.items()],
+            [d["occupancy"] for d in obs.donors]) == (occupancy, [o for _, o in occupancy])
+
+
 def test_frames_written_as_one_trajectory_keep_the_order_asked(rigid):
     """The k-th frame of the written trajectory is the k-th index asked for."""
     obs = REGISTRY.call("snapshot_select", rigid, {
