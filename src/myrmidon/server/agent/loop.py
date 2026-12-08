@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import time
 from collections.abc import Sequence
 from dataclasses import replace
@@ -58,11 +59,15 @@ def stubbed(messages: list[dict], briefs: dict[int, tuple[int, str]], call: int
         n += 1
     return out, n
 #: a model request that timed out, or that the server failed (5xx, 429, a dropped
-#: connection), is asked again after each of these waits: a slow endpoint answers most
-#: calls in a few minutes, and one timeout must not cost the episode. A refusal the request
+#: connection), is asked again after each of these waits, growing so an endpoint that stalls
+#: for minutes is outlasted, each drawn at random from its upper half so the sessions an
+#: outage stopped together do not return together: a slow endpoint answers most calls in a
+#: few minutes, and one timeout must not cost an unattended episode. A refusal the request
 #: itself earned (400 credit, 401/403 key, a bad parameter) is not retried: it would fail
 #: the same way
-MODEL_RETRY_WAITS_S = (10.0, 30.0)
+MODEL_RETRY_WAITS_S = (10.0, 30.0, 90.0, 240.0)
+#: how much of a provider's error body the episode keeps
+PROVIDER_BODY_CHARS = 600
 
 
 def transient(exc: BaseException) -> bool:
@@ -81,6 +86,24 @@ def transient(exc: BaseException) -> bool:
             return True
         seen = seen.__cause__ or seen.__context__
     return False
+
+
+def provider_error(exc: BaseException) -> tuple[int | None, str]:
+    """The HTTP status a failed model request was answered with, and the body the provider
+    sent with it, as the client or the adapter kept them; (None, "") for a failure no server
+    answered (a timeout, a lost connection)."""
+    seen = exc
+    while seen is not None:
+        response = getattr(seen, "response", None)
+        status = getattr(seen, "status_code", None) or getattr(response, "status_code", None)
+        if isinstance(status, int):
+            body = getattr(seen, "body", None)
+            if body is None:
+                body = getattr(response, "text", "")
+            body = body if isinstance(body, str) else json.dumps(body, default=str)
+            return status, body[:PROVIDER_BODY_CHARS]
+        seen = seen.__cause__ or seen.__context__
+    return None, ""
 
 
 #: what the model is told on the last turn an episode allows, where it is offered no tool
@@ -117,6 +140,11 @@ class Episode(BaseModel):
     stop_reason: StopReason
     final_answer: str | None = None
     error: str | None = None  # model/transport failure text (never graded as an answer)
+    #: a failed model request's HTTP status and the body the provider sent with it (None: no
+    #: server answered it), and how many times the request was asked again before it failed
+    error_status: int | None = None
+    error_body: str | None = None
+    model_retries: int = 0
     # the sampling parameters every model call carried (empty: provider defaults)
     sampling: dict = Field(default_factory=dict)
     # the named endpoint that served it (server/endpoints.py); None: the provider's own server
@@ -486,13 +514,24 @@ class AgentLoop:
                     request = dict(request, append=[])
                     if waits and transient(exc) and \
                             time.monotonic() - started + waits[0] < self.wall_clock_s:
-                        time.sleep(waits.pop(0))
+                        time.sleep(waits[0] * random.uniform(0.5, 1.0))
+                        waits.pop(0)
+                        episode.model_retries += 1
                         continue
                 break
             if error is not None:
+                status, body = provider_error(error)
+                key = self.connection.get("api_key")
+                if key:
+                    body = body.replace(key, "[api_key]")
                 episode.stop_reason = StopReason.MODEL_ERROR
-                episode.error = f"model call failed: {text}"
-                transcript.emit("error", error=text)
+                episode.error_status, episode.error_body = status, body or None
+                episode.error = (f"model call failed after {episode.model_retries} "
+                                 f"retr{'y' if episode.model_retries == 1 else 'ies'}"
+                                 + (f" (HTTP {status})" if status else "") + f": {text}"
+                                 + (f"; the provider said: {body}" if body else ""))
+                transcript.emit("error", error=text, status=status,
+                                retries=episode.model_retries)
                 break
 
             model_s = time.monotonic() - called

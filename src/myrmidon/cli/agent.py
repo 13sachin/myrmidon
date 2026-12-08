@@ -301,10 +301,11 @@ def agent_workflow(
         "guided": result.guided, "report_status": result.report_status,
         "verdicts": [v.model_dump(mode="json", include={
             "checkpoint", "decision", "issues", "digest", "visual_inspection", "unread",
-            "superseded", "prompt_tokens", "completion_tokens"})
+            "superseded", "prompt_tokens", "completion_tokens", "error"}, exclude_none=True)
             for v in result.critic_verdicts],
         "lead_episodes": [e.model_dump(mode="json", include={
-            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens"})
+            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "error",
+            "error_status", "error_body", "model_retries"}, exclude_none=True)
             for e in result.lead_episodes],
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,

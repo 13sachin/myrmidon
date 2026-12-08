@@ -212,10 +212,15 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
     assert review_snapshot(ws_ctx, checkpoint)["digest"] == original
 
 
-def test_interrupted_revision_that_changed_the_proposal_needs_the_researcher(ws_ctx, tmp_path):
+def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs_again(
+        ws_ctx, tmp_path):
+    """The lead's revision is interrupted after it changed the proposal. Run again, with no
+    flag, the workflow carries the lead's session on: the lead finishes the revision the
+    critic asked for, its history kept, and the critic reviews the proposal as it now
+    stands, within the one revision allowed; nothing is reviewed twice."""
     _proposed(ws_ctx)
     eps = tmp_path / "eps"
-    opening = scripted(did())
+    opening, finished, histories = scripted(did()), scripted(did()), []
 
     def edit(model, messages, tools, **kwargs):
         if not any(e["kind"] == "review_revision" for e in Transcript(
@@ -224,15 +229,47 @@ def test_interrupted_revision_that_changed_the_proposal_needs_the_researcher(ws_
         _restated(ws_ctx)
         raise KeyboardInterrupt
 
+    def finish(model, messages, tools, **kwargs):
+        histories.append(sum(m["role"] == "user" for m in messages))
+        return finished(model, messages, tools, **kwargs)
+
     interrupted = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=edit,
-                              critic_completion_fn=scripted(says("revise", "sampling"))).run(
-                                  QUESTION)
-    assert interrupted.status == "stopped"
-    for _ in range(2):
-        resumed = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
-                              critic_completion_fn=scripted()).run(QUESTION, resume=True)
-        assert resumed.status == "needs_researcher"
-        assert not resumed.lead_episodes and not resumed.critic_verdicts
+                                 critic_completion_fn=scripted(says("revise", "sampling"))
+                                 ).run(QUESTION)
+    asked = [e.get("issues") for e in Transcript(eps, episode_id="lead").events()
+             if e["kind"] == "review_revision"]
+    carried = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=finish,
+                             critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    again = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                           critic_completion_fn=scripted()).run(QUESTION)
+    assert (interrupted.status, asked, histories) == ("stopped", [["sampling"]], [2])
+    assert (carried.status, carried.awaits_approval, len(carried.lead_episodes),
+            [(v.decision, v.digest) for v in carried.critic_verdicts]) == (
+        "needs_researcher", True, 1, [("approve", review_snapshot(ws_ctx, "pre_spend")["digest"])])
+    assert (again.status, again.awaits_approval, again.lead_episodes, again.critic_verdicts) == (
+        "needs_researcher", True, [], [])
+
+
+def test_a_critic_endpoint_that_fails_stops_the_workflow_until_it_runs_again(ws_ctx, tmp_path):
+    """A critic whose endpoint fails on every retry makes no review: the workflow stops with
+    the endpoint's status and records no refusal, so the next run asks the critic again."""
+    from tests.unit.server.agent.test_loop import _Status
+
+    _proposed(ws_ctx)
+    eps = tmp_path / "eps"
+
+    def down(model, messages, tools, **kwargs):
+        raise _Status(503, "service unavailable")
+
+    failed = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+                            critic_completion_fn=down).run(QUESTION)
+    stops = [e for e in Transcript(eps, episode_id="lead").events() if e["kind"] == "review_stop"]
+    later = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                           critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert (failed.status, [v.unread for v in failed.critic_verdicts], stops) == (
+        "stopped", ["no_verdict", "no_verdict"], [])
+    assert (later.status, later.awaits_approval, [v.decision for v in later.critic_verdicts]) == (
+        "needs_researcher", True, ["approve"])
 
 
 def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_changes_a_study(
@@ -787,3 +824,28 @@ def test_workflow_carries_an_unfamiliar_workflow_through_review_and_resume(
     finished = resume(synthesize, referee)
     assert finished.status == "completed" and finished.report_status == "current"
     assert resume(unexpected, unexpected).status == "completed" and calls == [receipt()]
+
+
+def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
+        ws_ctx, tmp_path, monkeypatch):
+    """Resumed onto a study whose stages are collected and whose report is not yet drafted,
+    the lead's synthesis is asked with its instructions and the recorded digest alone: the
+    setup's conversation is not carried into it, and the transcript records the history it
+    starts again from."""
+    eps = tmp_path / "eps"
+    run = _proposed(ws_ctx)
+    WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+                   critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    _drafted(ws_ctx, monkeypatch, run=run, reported=False)
+    sent, answer = [], scripted(*[did() for _ in range(3)])
+
+    def lead(model, messages, tools, **kwargs):
+        sent.append([m["role"] for m in messages])
+        return answer(model, messages, tools, **kwargs)
+
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
+    WorkflowRunner("fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=lead,
+                   critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
+    restarted = [e for e in Transcript(eps, episode_id="lead").events()
+                 if e["kind"] == "resumed" and "replace" in e]
+    assert (sent[0], [len(e["replace"]) for e in restarted]) == (["system", "user"], [1])

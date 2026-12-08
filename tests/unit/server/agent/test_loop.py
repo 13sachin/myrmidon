@@ -263,25 +263,35 @@ def _events(episode):
 
 
 class _Status(Exception):
-    def __init__(self, status_code):
+    def __init__(self, status_code, body=None):
         super().__init__(f"HTTP {status_code}")
-        self.status_code = status_code
+        self.status_code, self.body = status_code, body
 
 
-# (what the endpoint raises before it answers; how the question ends; requests made). A
-# timeout or a server error is asked again; a refusal the request earned is not; the
-# retries are bounded
+# (what the endpoint raises before it answers; how the question ends; requests made; the
+# status the episode keeps). A timeout, a rate limit or a server error is asked again; a
+# refusal the request earned is not; the retries are bounded
 RETRIES = [
-    ([TimeoutError("no reply from the model within 180.0 s")], StopReason.COMPLETED, 2),
-    ([_Status(503), ConnectionError("reset")], StopReason.COMPLETED, 3),
-    ([_Status(400)], StopReason.MODEL_ERROR, 1),  # "credit balance is too low"
-    ([TimeoutError("t")] * 3, StopReason.MODEL_ERROR, 3),
+    ([TimeoutError("no reply from the model within 180.0 s")], StopReason.COMPLETED, 2, None),
+    ([_Status(503), ConnectionError("reset")], StopReason.COMPLETED, 3, None),
+    ([_Status(400, {"error": "credit balance is too low"})], StopReason.MODEL_ERROR, 1, 400),
+    ([TimeoutError("t")] * 3, StopReason.MODEL_ERROR, 3, None),
+    ([_Status(429), _Status(502), _Status(504, "upstream timed out")], StopReason.MODEL_ERROR,
+     3, 504),
 ]
 
 
-@pytest.mark.parametrize("failures,stop,requests", RETRIES)
+@pytest.mark.parametrize("failures,stop,requests,status", RETRIES)
 def test_a_transient_model_failure_is_retried_and_recorded(ctx, tmp_path, failures, stop,
-                                                           requests):
+                                                           requests, status, monkeypatch):
+    """Each wait before a request is asked again is drawn from the upper half of its
+    step; an episode the endpoint stops keeps the status it answered with, what it said,
+    and how many times it was asked again."""
+    from myrmidon.server.agent import loop as loops
+
+    slept = []
+    monkeypatch.setattr(loops, "MODEL_RETRY_WAITS_S", (10.0, 30.0))
+    monkeypatch.setattr(loops.time, "sleep", slept.append)
     queue = [*failures, FakeMessage(content="One engine is available.")]
     made = []
 
@@ -299,6 +309,12 @@ def test_a_transient_model_failure_is_retried_and_recorded(ctx, tmp_path, failur
     assert ["error" in c for c in calls] == [True] * min(requests, len(failures)) \
         + [False] * (requests - len(failures))
     assert all(c["append"] == [] for c in calls[1:]), "a retry re-sends, it adds nothing"
+    assert all(low <= s <= high for s, (low, high) in zip(slept, [(5, 10), (15, 30)],
+                                                            strict=False))
+    said = getattr(failures[-1], "body", None)
+    assert (episode.error_status, episode.error_body, episode.model_retries, len(slept)) == (
+        status, said if isinstance(said, str) or said is None else json.dumps(said),
+        requests - 1, requests - 1)
 
 
 @pytest.mark.parametrize("call,stubbed_now", [(19, False), (20, True)])

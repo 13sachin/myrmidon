@@ -31,9 +31,9 @@ from myrmidon.core.validation import Precondition
 #: holds a session for the OpenAI client's own default (ten minutes, then retries).
 #: Long enough for a reasoning model to write a full 8192-token reply.
 CALL_TIMEOUT_S = 180.0
-#: the OpenAI client's own retries after a failed request (its default is 2): one rides out
-#: a dropped connection; more only multiply a hang
-CALL_RETRIES = 1
+#: the OpenAI client's own retries after a failed request (its default is 2): none, for the
+#: agent loop asks again with growing waits and counts each (loop.py, MODEL_RETRY_WAITS_S)
+CALL_RETRIES = 0
 
 #: PydanticAI's normalized finish reasons, in the OpenAI words the transcript records
 _FINISH = {"tool_call": "tool_calls"}

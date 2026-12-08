@@ -33,6 +33,7 @@ from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import execution_digest, review_snapshot
+from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
@@ -292,27 +293,34 @@ class WorkflowRunner:
 
     def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
-        the lead's session restored from its transcript. A resumed workflow whose proposal is
-        not the one its review passed, and that has not begun to carry it out, has it
-        reviewed again first; one whose protocol states no design is the researcher's."""
+        the lead's session restored from its transcript. A workflow run again on a study
+        whose lead session is recorded carries that session on, each phase done left done: a
+        spec it was built from is built again only where its revision changed. A resumed
+        workflow whose proposal is not the one its review passed, and that has not begun to
+        carry it out, has it reviewed again first; one whose protocol states no design is the
+        researcher's."""
         result = WorkflowResult(status="stopped")
         lead = build_loop(self.ctx, self.lead.model, endpoint=self.lead.endpoint,
                           completion_fn=self.lead_completion_fn,
                           max_turns=self.max_turns, transcript_dir=self.transcript_dir)
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
-        if resume != transcript.path.exists():
-            raise MyrmidonError(
-                f"{transcript.path}: " + ("no lead session to resume" if resume else
-                                          "a lead session is recorded here; resume it"))
+        recorded = transcript.path.exists()
+        if resume and not recorded:
+            raise MyrmidonError(f"{transcript.path}: no lead session to resume")
+        if recorded and not resume:
+            resume = self.spec is None or self._spec_built()
 
         def ask(prompt: str) -> bool:
             episode = lead.ask(prompt)
             result.lead_episodes.append(episode)
+            if episode.stop_reason is StopReason.MODEL_ERROR:
+                result.blocker = episode.error or ""
             return (episode.stop_reason is StopReason.COMPLETED
                     and self.ctx.workspace is not None)
 
-        events = transcript.events() if resume else []
-        lead.start(transcript=transcript, messages=_saved_history(transcript) if resume else None)
+        events = transcript.events() if recorded else []
+        lead.start(transcript=transcript,
+                   messages=_saved_history(transcript) if recorded else None)
 
         def phase(name, **details):
             transcript.emit("phase", phase=name, **details)
@@ -360,16 +368,14 @@ class WorkflowRunner:
         if began and (not proposal["approval"] or original and original != proposal["approval"]):
             result.awaits_approval = not bool(proposal["approval"])
             return blocked(proposal["approval_blocker"] or "execution began under another mandate")
+        revising = set()  # the checkpoints whose revision was interrupted, carried on below
         for current in (proposal, post):
             marker = next((e for e in reversed(events)
                            if e.get("checkpoint") == current["checkpoint"]
                            and e["kind"] in ("review_revision", "revision_complete",
                                              "review_stop", REVIEW_EVENT)), {})
             if marker.get("kind") == "review_revision":
-                reason = "the checkpoint revision was interrupted before completion"
-                transcript.emit("review_stop", checkpoint=current["checkpoint"],
-                                digest=current["digest"], reason=reason)
-                return blocked(reason)
+                revising.add(current["checkpoint"])
             if marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]:
                 return blocked(marker["reason"])
         if (post["approval"] and post["report"]["status"] == "current"
@@ -378,7 +384,7 @@ class WorkflowRunner:
             return self._closed(result)
         if resume and not proposal["guided"] and began:
             return blocked(_NO_DESIGN)
-        carried = resume and began and proposal["guided"] and any(
+        carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried
                 and not self._reviewed("pre_spend", question, ask, result, transcript)):
@@ -423,6 +429,8 @@ class WorkflowRunner:
                     blocked(work.blocker)
                     return False
 
+        fresh = {"due": resume or self.spec is not None}
+
         def synthesize(prompt):
             before = snapshot("pre_spend")
             if before["approval"] != proposal["approval"]:
@@ -430,10 +438,16 @@ class WorkflowRunner:
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
+            if fresh.pop("due", False):
+                # a spec's study, or one resumed onto collected stages, is synthesised from
+                # what the ledger states (the digest, the guides, the spec), not the setup's
+                # transcript: the history starts again from the lead's instructions
+                lead.start(transcript=transcript, messages=lead.messages[:1])
             # Only the deterministic runner advances or polls stages during a workflow.
             lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
                              not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
-            if not ask(prompt + "\n" + _SYNTHESIZE.format(guide=result.guide, digest=digest())):
+            if not ask(prompt + "\n" + spec_view(self.ctx)
+                       + _SYNTHESIZE.format(guide=result.guide, digest=digest())):
                 return False
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
@@ -456,7 +470,9 @@ class WorkflowRunner:
         post = snapshot("post_analysis")
         if (post["work_outstanding"] or post["report"]["status"] != "current") and not execute():
             return self._closed(result)
-        if snapshot("post_analysis")["report"]["status"] != "current" and not synthesize(""):
+        if ("post_analysis" not in revising
+                and snapshot("post_analysis")["report"]["status"] != "current"
+                and not synthesize("")):
             return self._closed(result)
         phase("referee", mandate_digest=proposal["approval"])
         if self._reviewed("post_analysis", question, synthesize, result, transcript):
@@ -490,6 +506,13 @@ class WorkflowRunner:
         same = previous.get("digest") == snapshot["digest"]
         start = int(same and previous.get("kind") in ("revision_complete", "review_retry"))
         issues = []
+        if previous.get("kind") == "review_revision":  # the lead's revision, interrupted
+            issue_list = "\n".join(f"- {issue}" for issue in previous.get("issues", []))
+            if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
+                return False
+            transcript.emit("revision_complete", checkpoint=checkpoint,
+                            digest=review_snapshot(self.ctx, checkpoint)["digest"])
+            start = MAX_REVISIONS
         for revision in range(start, MAX_REVISIONS + 1):
             snapshot = review_snapshot(self.ctx, checkpoint)
             result.guided, result.guide = snapshot["guided"], workflow_guide(snapshot)
@@ -533,17 +556,29 @@ class WorkflowRunner:
                     break
             if revision == MAX_REVISIONS or self.spec is not None:
                 break
-            transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"])
+            transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"],
+                            issues=issues)
             issue_list = "\n".join(f"- {issue}" for issue in issues)
             if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])
+        failed = result.critic_verdicts[-1] if result.critic_verdicts else None
+        if failed is not None and failed.stop_reason is StopReason.MODEL_ERROR:
+            # the critic's endpoint failed: no review was made, and a run again asks it
+            result.status, result.blocker = "stopped", failed.error or ""
+            return False
         result.status = "needs_researcher"
         result.blocker = "; ".join(issues) or "the review needs researcher action"
         transcript.emit("review_stop", checkpoint=checkpoint, digest=snapshot["digest"],
                         reason=result.blocker)
         return False
+
+    def _spec_built(self) -> bool:
+        """Whether the study's mandate pins this spec revision, its bytes as they are."""
+        held = pinned_spec(self.ctx.workspace) if self.ctx.workspace is not None else None
+        return held is not None and (
+            self.ctx.workspace.resolve(held[0]).read_text() == self.spec.read_text())
 
     def _digest(self):
         ids = [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
