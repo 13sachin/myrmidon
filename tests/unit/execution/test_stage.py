@@ -262,7 +262,8 @@ def _locked(system, stage, locks, engine, kinds, counts=()):
 # engine, what it compiles to, what a file must hold there, a value a file may hold, a value
 # it may not). A lock binds the keys whose value follows the locked field — a length binds
 # the step too —, on a CPMD line its first number only, the thermostat's frequency after it
-# the template's.
+# the template's. A range with one end bounds a key on that side only, and a key the field
+# does not move (the step under a length) holds as compiled.
 COMPILES = [
     ({"hamiltonian": {"mm": "amber"}}, "protein solvent", STAGES[3],
      {"production.duration_ps": 1000}, "gromacs",
@@ -278,6 +279,18 @@ COMPILES = [
      {"production.pressure_bar": 1}, "gromacs",
      {"pcoupltype": "semiisotropic", "ref-p": "1 1", "compressibility": "4.5e-05 4.5e-05",
       "rcoulomb": 1.2, "vdw-modifier": "force-switch"}, ("ref-p", 1), "1 1", "1 2"),
+    *[({"hamiltonian": {"mm": "amber"}}, "protein solvent", STAGES[3],
+       {"production.duration_ps": {"min": 100}}, "gromacs", {"nsteps": 500000, "dt": 0.002},
+       expects, meets, breaks)
+      for expects, meets, breaks in [(("nsteps", {"min": 50000}), "75000", "25000"),
+                                     (("dt", {"min": 0.002, "max": 0.002}), "0.002", "0.004")]],
+    (QMMM, "", _qmmm_stage(), {"prod.temperature_k": {"max": 310}}, "cpmd",
+     {"&CPMD/NOSE IONS": "300 4000"}, ("&CPMD/NOSE IONS", {"max": [310, None]}), "290 2500",
+     "320 4000"),
+    *[(QMMM, "", _qmmm_stage(qm_region={"components": ["solute"], "charge": -1}),
+       {"prod.qm_region.charge": bound}, "cpmd", {"&SYSTEM/CHARGE": -1},
+       ("&SYSTEM/CHARGE", bound), meets, breaks)
+      for bound, meets, breaks in [({"max": -1}, "-2", "2"), ({"min": -3}, "-1", "-5")]],
 ]
 
 
@@ -297,6 +310,28 @@ def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage
     key, constraint = expects
     assert (expected[key], satisfies(meets, constraint), satisfies(breaks, constraint)) == (
         constraint, True, False)
+
+
+def test_a_range_with_one_end_holds_a_run_of_no_named_stage_as_each_template_compiles_it():
+    """Each template read on its own: one following the length bounds it on the lock's side,
+    one that does not hold as it compiles."""
+    spec, rules = _protocol({
+        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [NVT_100PS]},
+        "decisions": {"yours": [{"said": "theirs", "locks": {"duration_ps": {"max": 100}}}]}})
+    expected, _ = expected_keys(spec, rules, None, "gromacs", templates=TemplateStore.builtin(),
+                                methods=methods_for(spec, MethodStore.builtin()))
+    assert [satisfies(n, expected["nsteps"][0]) for n in ("30000", "60000", "100000")] == [
+        True, False, True]
+
+
+def test_a_range_with_one_end_bounds_each_row_of_a_thermostat_on_that_side():
+    """Rows one per region: each temperature bounded above, the rest as compiled."""
+    _, expected = _locked(QMMM, _qmmm_stage(), {"prod.temperature_k": {"max": 310}}, "cpmd",
+                          "", (("atoms", 400), ("qm_atoms", 20)))
+    rows = "2\n{} 4000\n{} 4000\n2\n1 1 20\n2 21 400"
+    assert [satisfies(rows.format(*t), expected["&CPMD/NOSE IONS LOCAL"])
+            for t in [(290, 300), (310, 250), (320, 300), (300, 311)]] == [
+                True, True, False, False]
 
 
 # (the stage, the system's atom facts; whether it thermostats the QM atoms apart, the block it

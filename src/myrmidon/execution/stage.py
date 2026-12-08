@@ -357,7 +357,9 @@ def _list_field(field: str) -> bool:
 
 def _options(stage: dict, field: str, constraint) -> tuple[str, list[dict]]:
     """(how the options combine, the stage as each option of a lock has it): ``one`` for
-    an equal lock, ``any`` for one of a list, ``range`` for ``{min, max}``."""
+    an equal lock, ``any`` for one of a list, ``range`` for ``{min, max}``; ``min`` or
+    ``max`` for a range with that one end: the stage at it, then at a value above it,
+    which shows the way each key moves with the field (``_one_sided``)."""
     current = field_value(stage, field)
 
     def at(value) -> dict:
@@ -371,8 +373,12 @@ def _options(stage: dict, field: str, constraint) -> tuple[str, list[dict]]:
         return out
 
     if isinstance(constraint, dict) and constraint and set(constraint) <= {"min", "max"}:
-        ends = [constraint.get("min"), constraint.get("max")]
-        return "range", [at(v) for v in ends if v is not None]
+        stated = [(end, constraint.get(end)) for end in ("min", "max")
+                  if constraint.get(end) is not None]
+        if len(stated) == 1:
+            (how, end), = stated
+            return how, [at(end), at(end + max(abs(end), 1))]
+        return "range", [at(v) for _, v in stated]
     if isinstance(constraint, dict):  # some items of a mapping field
         return "one", [at({**(current or {}), **constraint})]
     if isinstance(constraint, list) and not (isinstance(current, list) or _list_field(field)):
@@ -401,10 +407,11 @@ def _alternatives(form: Form, option: dict, value, spec: SimulationSpec,
     return words or [value]
 
 
-def _constraint(form: Form, how: str, values: list):
+def _constraint(form: Form, how: str, values: list, probes: list = ()):
     """One constraint over what each option allows: on a line whose later numbers the
     template appends (a thermostat's frequency after its temperature), the first number
-    only; a range of numbers as ``{min, max}``; one value equal; several one of."""
+    only; a range of numbers as ``{min, max}``, and a lock's one end as that end alone; one
+    value equal; several one of."""
     if form.with_:
         firsts = [(_numbers(v) or [None])[0] for v in values]
         if None not in firsts:
@@ -412,20 +419,57 @@ def _constraint(form: Form, how: str, values: list):
             ends = sorted({engine_number(f) for f in firsts})
             if how == "any" and len(ends) > 1:
                 return [{"min": [e, *free], "max": [e, *free]} for e in ends]
+            if how in ("min", "max"):
+                moved = [(_numbers(v) or [None])[0] for v in probes]
+                return _one_sided(how, [[f] for f in firsts],
+                                  [[m] for m in moved if m is not None], free)
             return {"min": [ends[0], *free], "max": [ends[-1], *free]}
-    if how == "range":
+    if how in ("range", "min", "max"):
         numbers = [_numbers(v) for v in values]
         if all(n is not None and len(n) == 1 for n in numbers):
+            if how != "range":
+                return _one_sided(how, numbers, [n for n in map(_numbers, probes)
+                                                 if n is not None and len(n) == 1])
             ends = [n[0] for n in numbers]
             return {"min": engine_number(min(ends)), "max": engine_number(max(ends))}
         if all(n is not None for n in numbers) and len({len(n) for n in numbers}) == 1:
             # several numbers (a thermostat's rows, one per region): each position its own
             # range, so the positions the lock does not move hold as compiled
+            if how != "range":
+                return _one_sided(how, numbers, [n for n in map(_numbers, probes)
+                                                 if n is not None and len(n) == len(numbers[0])],
+                                  listed=True)
             columns = list(zip(*numbers, strict=True))
             return {"min": [engine_number(min(c)) for c in columns],
                     "max": [engine_number(max(c)) for c in columns]}
     kept = list(dict.fromkeys(values))
     return kept[0] if len(kept) == 1 else kept
+
+
+def _one_sided(how: str, ends: list[list[float]], probes: list[list[float]],
+               free: list | None = None, listed: bool = False) -> dict:
+    """The constraint a lock with one end (``how``) puts on a key's numbers, as compiled at
+    that end (``ends``) and above it (``probes``): a position that moves with the field
+    is bounded on the side the lock is, or the other where it moves against it; one that
+    does not move, or was not compiled again, holds as compiled; ``free`` positions (the
+    template's) are unbounded."""
+    low: list = []
+    high: list = []
+    for i in range(len(ends[0])):
+        lo, hi = min(e[i] for e in ends), max(e[i] for e in ends)
+        moved = [p[i] for p in probes]
+        up = any(m > hi for m in moved)  # a key not compiled again holds as compiled
+        down = any(m < lo for m in moved)
+        below = (how == "min") == (up and not down)  # the open side is above the key
+        moves = up or down
+        low.append(engine_number(lo) if not moves or below else None)
+        high.append(engine_number(hi) if not moves or not below else None)
+    if free is not None:
+        low, high, listed = [*low, *free], [*high, *free], True
+    if not listed:
+        return {k: v[0] for k, v in (("min", low), ("max", high)) if v[0] is not None}
+    return {k: v for k, v in (("min", low), ("max", high))
+            if any(x is not None for x in v[:len(ends[0])])}
 
 
 def binds(form: Form, field: str) -> bool:
@@ -465,40 +509,56 @@ def expected_keys(spec: SimulationSpec, rules: list, stage_name: str | None, eng
                      for kind in t.kinds for regime in t.regimes
                      for ens in ((None, "NVE", "NVT", "NPT") if kind == "molecular_dynamics"
                                  else (None,))]
-        per_key: dict[str, tuple[Form, list]] = {}
+        # key -> (its form, per base: per option, the values the file may hold)
+        per_key: dict[str, tuple[Form, list[list[list]]]] = {}
         how = "one"
-        for view, template in bases:
+        for b, (view, template) in enumerate(bases):
             how, options = _options(view, field, constraint)
             bound = _bound(template, templates, field)
-            for option in options:
+            for i, option in enumerate(options):
                 res = compile_stage(spec, option, template, templates=templates,
                                     methods=methods, facts=facts, rules=rules)
                 step, _ = effective_step_ps(rules, option, template, methods, templates)
+                probe = how in ("min", "max") and i == 1  # only which way a key moves
                 for key, form in bound.items():
+                    by_base = per_key.setdefault(key, (form, []))[1]
+                    while len(by_base) <= b:
+                        by_base.append([[] for _ in options])
+                    held = by_base[b][i]
                     if key in res.unbuildable:
-                        unresolved.append(f"{key} for \"{said}\": {res.unbuildable[key]}")
+                        if not probe:
+                            unresolved.append(f"{key} for \"{said}\": {res.unbuildable[key]}")
                     elif key in res.missing:
-                        if form.from_stage not in FROM_RUN:
+                        if form.from_stage not in FROM_RUN and not probe:
                             unresolved.append(f"{key} for \"{said}\": {res.missing[key]}")
                     elif key in res.values:
-                        per_key.setdefault(key, (form, []))[1].extend(
-                            _alternatives(form, option, res.values[key], spec, step,
-                                          facts))
+                        held.extend(_alternatives(form, option, res.values[key], spec, step,
+                                                  facts))
                     elif form.from_method:
-                        unresolved.append(f"{key} for \"{said}\": no method here states "
-                                          f"{form.from_method}")
+                        if not probe:
+                            unresolved.append(f"{key} for \"{said}\": no method here "
+                                              f"states {form.from_method}")
                     else:
-                        per_key.setdefault(key, (form, []))[1].append("")
-        for key, (form, values) in per_key.items():
+                        held.append("")
+        one_sided = how in ("min", "max")
+        for key, (form, by_base) in per_key.items():
+            # with one end, each base's end and probe apart, so each base's key is read
+            # against its own probe; otherwise every option of every base together
+            groups = ([(opts[0], opts[1]) for opts in by_base] if one_sided
+                      else [([v for opts in by_base for vs in opts for v in vs], [])])
             if stage is None and form.for_ != "restraints":
                 # any template's, so a key it leaves unset binds nothing; restraints left
                 # out are no restraints, which the lock may say
-                values = [v for v in values if v != ""]
-                if not values:
-                    continue
+                groups = [([v for v in values if v != ""], probes) for values, probes in groups]
+            found: list = []
+            for values, probes in groups:
+                if values and (c := _constraint(form, how, values, probes)) not in found:
+                    found.append(c)
+            if not found:
+                continue  # never compiled where the lock holds
             # a run of no named stage need not set what it does not use; restraints it
-            # leaves out are restraints it does not have
-            out[key] = (_constraint(form, how, values), said,
+            # leaves out are restraints it does not have; under several templates, any one's
+            out[key] = (found[0] if len(found) == 1 else found, said,
                         stage is not None or form.for_ == "restraints")
     return out, list(dict.fromkeys(unresolved))
 

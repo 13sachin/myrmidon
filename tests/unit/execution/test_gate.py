@@ -117,6 +117,43 @@ def test_a_stage_whose_length_is_locked_is_not_extended(ws_ctx, monkeypatch, pro
         obs.summary
 
 
+# (the engine, the length its stage states, the researcher's range lock with one end, the
+# run-length key its file is edited to before the run, or None, whether the run is
+# submitted): a range open on one side holds only on the side it states
+ONE_SIDED = [
+    (program, states, {"locks": {f"{ENGINES[program][0]}.{field}": bound}}, edit, ok)
+    for program, field, states, bound, edits in [
+        ("gromacs", "steps", {"steps": 500}, {"max": 1200}, [(None, True), (1300, False)]),
+        ("gromacs", "duration_ps", {"duration_ps": 150.0}, {"min": 100},
+         [(None, True), (25000, False)]),
+        ("mimic", "steps", {"steps": 10}, {"max": 12}, [(None, True), (13, False)]),
+        ("mimic", "duration_ps", {"duration_ps": 0.0036}, {"min": 0.0024},
+         [(None, True), (5, False)])]
+    for edit, ok in edits]
+
+
+@pytest.mark.parametrize("program,states,lock,edit,ok", ONE_SIDED)
+def test_a_range_lock_with_one_end_holds_on_that_side_only(ws_ctx, program, states, lock,
+                                                           edit, ok):
+    from tests.unit.findings_catalog import blocking
+
+    from myrmidon.core.lineage import stage_files
+    from myrmidon.execution.files import FileWriteRequest, write_file
+
+    stage = _length_study(ws_ctx, program, states, lock)
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage}).ok
+    if edit is not None:
+        kind, key = ("mdp", "nsteps") if program == "gromacs" else ("cpmd_input", "MAXSTEP")
+        path = stage_files(ws_ctx.workspace, stage)[kind]
+        text = ws_ctx.workspace.resolve(path).read_text()
+        edited = (re.sub(r"(?m)^nsteps\s*=.*$", f"nsteps = {edit}", text) if kind == "mdp"
+                  else re.sub(r"(?m)^(\s*MAXSTEP\s*\n\s*)\d+", rf"\g<1>{edit}", text))
+        assert edited != text
+        assert write_file(ws_ctx, FileWriteRequest(path=path, content=edited)).ok
+    obs = REGISTRY.call("stage_run", ws_ctx, {"stage": stage})
+    assert obs.ok == ok, (obs.summary, [f.id for f in blocking(obs)])
+
+
 @pytest.fixture
 def approved_complex(ws_ctx, complex_system):
     """The complex's rendered stages under the researcher's approved mandate and locks."""
