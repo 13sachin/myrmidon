@@ -419,7 +419,7 @@ def _trend(series: Series, window: Window | None = None) -> tuple[float, float] 
         return None
     t, y, _ = windowed(series, window)
     line = stated["mean"] + stated["drift"] * (t - t.mean())
-    resolution = 8 * float(np.spacing(np.max(np.abs(y))))
+    resolution = 8 * float(np.finfo(float).eps * np.max(np.abs(y)))
     return stated["drift"], max(float(np.std(y - line)), resolution)
 
 
