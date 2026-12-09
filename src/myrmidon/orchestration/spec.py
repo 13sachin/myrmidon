@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PurePath
 
-from myrmidon.core.mandate import LockRule, over_ceiling
+from myrmidon.core.mandate import SPEC_PINS, LockRule, over_ceiling
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import QMBoundary, QMRegion, Scan, Stage
@@ -42,7 +42,8 @@ REFERENCE_FORCES = "reference_forces"
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
             "sampling.coupled.production_ps", "sampling.classical.timestep_fs",
             "sampling.coupled.timestep_fs", "overrides", "system.source", "system.keep",
-            "system.states", "system.model", "budget")
+            "system.states", "system.model", "system.conditions.temperature_k",
+            "system.conditions.pressure_bar", "budget")
 FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contrast",
                  "design.meaningful_effect")
 #: each stage length a spec states, by the stage word it sets
@@ -109,9 +110,13 @@ def spec_problems(spec: StudySpec) -> list[str]:
             and primary.over not in ("each_arm", "coupled_production"):
         out.append(f"measure.{spec.design.primary}.over: a comparison's primary measurement "
                    "is taken over each arm (each_arm)")
-    for name in spec.overrides:
+    lengths = _length_keys()
+    for name, keys in spec.overrides.items():
         if name not in stages:
             out.append(f"overrides.{name}: no stage of {SITE_PROTOCOL} is named so")
+        out += [f"overrides.{name}.{key}: a stage's length is set by the spec's length fields "
+                "(sampling) or the protocol, which price it; an engine key cannot set it"
+                for key in keys if _bare(key) in lengths]
     keep = spec.system.keep
     kept = set(keep.ligands + keep.hetero + keep.waters) if keep else None
     region = spec.method.region if spec.method else None
@@ -126,6 +131,19 @@ def spec_problems(spec: StudySpec) -> list[str]:
     out += [f"locks: {lock.field} cannot be held by a lock yet" for lock in spec.locks
             if not any(lock.field == f or lock.field.startswith(f + ".") for f in lockable)]
     return out
+
+
+def _bare(key: str) -> str:
+    """An engine key as any engine spells it: ``&CPMD/MAXSTEP``, ``MAXSTEP`` and ``maxstep``
+    alike."""
+    return key.strip("&").rstrip("/").split("/")[-1].lower().replace("-", "_")
+
+
+def _length_keys() -> set[str]:
+    """The keys of any engine's run input that state how long a run goes."""
+    from myrmidon.engines.registry import adapters
+
+    return {_bare(key) for engine in adapters() for key in engine.length_keys}
 
 
 def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:
@@ -470,18 +488,27 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         followup = ([{"id": "further_start", "trigger": "the first starts leave the sign or "
                       "the size of the contrast unresolved"}]
                     if design.allow_followup_start else [])
-        comparison = ComparisonSpec.model_validate({
-            "hypothesis": design.hypothesis, "competing_explanation": design.competing_explanation,
-            "observable": design.primary, "arms": list(design.arms),
-            "contrast": "_minus_".join(design.contrast_arms()),
-            "matched_starts": [{"id": start, "independence": "velocity_seed",
-                                "stages": {arm: read_on[(arm, start)] for arm in design.arms}}
-                               for start in starts],
-            **({"meaningful_effect": design.meaningful_effect}
-               if design.meaningful_effect else {}),
-            **({"roles": roles} if roles else {}), "allowed_followups": followup})
-        out.protocol["comparisons"] = {design.primary: comparison.model_dump(
-            mode="json", exclude_defaults=True)}
+        def compared(name: str) -> dict:
+            """The contrast of one measurement between the arms; the primary's is the one
+            the verdict is read from, with the smallest effect and the follow-up."""
+            primary = name == design.primary
+            return ComparisonSpec.model_validate({
+                "hypothesis": design.hypothesis,
+                "competing_explanation": design.competing_explanation,
+                "observable": name, "arms": list(design.arms),
+                "contrast": "_minus_".join(design.contrast_arms()),
+                "matched_starts": [{"id": start, "independence": "velocity_seed",
+                                    "stages": {arm: read_on[(arm, start)]
+                                               for arm in design.arms}} for start in starts],
+                **({"meaningful_effect": design.meaningful_effect}
+                   if primary and design.meaningful_effect else {}),
+                **({"roles": roles} if roles else {}),
+                "allowed_followups": followup if primary else []}).model_dump(
+                    mode="json", exclude_defaults=True)
+
+        # every measurement over each arm is contrasted and reported; the primary decides
+        out.protocol["comparisons"] = {name: compared(name) for name, measure in
+                                       spec.measure.items() if measure.over == "each_arm"}
         out.protocol["active_site"] = {
             "kind": f"{design.mode}_comparison", "comparison": design.primary,
             "bindings": {start: {arm: {"stage": read_on[(arm, start)],
@@ -504,6 +531,14 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
             locks += [LockRule(said=said[path],
                                locks={f"{stage}.duration_ps": value_at(spec, path)})
                       for stage in named.get(word, [])]
+    # a condition held on every stage that states it, as that stage states it (a ramp to it)
+    for condition in ("temperature_k", "pressure_bar"):
+        path = f"system.conditions.{condition}"
+        if path in said:
+            locks += [LockRule(said=said[path], locks={
+                f"{stage.name}.{condition}": stage.model_dump(mode="json",
+                                                              exclude_none=True)[condition]})
+                for stage in stages if getattr(stage, condition) is not None]
     # a step the spec states is settled on the key the templates of its dynamics write it
     # under, once per template
     templates = TemplateStore.default()
@@ -633,7 +668,7 @@ def archive_spec(ws, text: str) -> str:
     """The spec revision's bytes kept in the study, under the digest of those bytes: its
     workspace path. A revision archived before keeps its file."""
     digest = hashlib.sha256(text.encode()).hexdigest()
-    path = ws.root / "spec" / f"{digest[:12]}.yaml"
+    path = ws.root / SPEC_PINS / f"{digest[:12]}.yaml"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(text)
@@ -897,7 +932,7 @@ def pinned_spec(ws) -> tuple[str, StudySpec] | None:
 
     mandate = mandates.read_mandate(ws)
     for pin in mandate.system_pins if mandate is not None else []:
-        if pin.path.startswith("spec/") and ws.resolve(pin.path).is_file():
+        if pin.path.startswith(SPEC_PINS) and ws.resolve(pin.path).is_file():
             return pin.path, read_spec(ws.resolve(pin.path))
     return None
 

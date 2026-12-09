@@ -71,6 +71,12 @@ from myrmidon.text import YAML_LOADER
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
 APPROVE_EVENT = "mandate_approve"
 MANDATE_ROLE = "mandate"
+#: a critic's verdict on the proposal before any spend, and the researcher's acceptance of
+#: the findings of one that did not approve it, each in the ledger
+REVIEW_EVENT = "proposal_review"
+REVIEW_ACCEPTED = "proposal_review_accepted"
+#: where a study keeps the spec revisions its mandate pins
+SPEC_PINS = "spec/"
 #: where every revision written is kept, by revision and digest
 ARCHIVE_DIR = "mandates"
 MAX_QUESTIONS = 3
@@ -826,6 +832,59 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     return "\n".join(lines)
 
 
+def record_review(ws, *, decision: str, issues: list[str], digest: str) -> str:
+    """A critic's verdict on the proposal as the mandate on disk stands (``digest`` the
+    review's own, of the study it read), in the ledger. Returns the event id."""
+    mandate = read_mandate(ws)
+    return ws.ledger.append(ProvenanceEvent(
+        tool=REVIEW_EVENT, params={"decision": decision, "issues": issues, "digest": digest},
+        kind="call", ok=True, timestamp=datetime.now(UTC),
+        mandate=mandate.digest if mandate is not None else ""))
+
+
+def proposal_review(ws, mandate: Mandate) -> dict | None:
+    """The latest review of this mandate before any spend, with the researcher's acceptance
+    of its findings where one is recorded: ``decision``, ``findings``, the review's
+    ``digest`` and ``event``, and ``accepted`` ({reason, approver, event} or None); None where
+    none reviewed it."""
+    events = list(ws.ledger.events())
+    review = next((ev for ev in reversed(events) if ev.tool == REVIEW_EVENT and ev.ok
+                   and ev.mandate == mandate.digest), None)
+    if review is None:
+        return None
+    accepted = next((ev for ev in reversed(events) if ev.tool == REVIEW_ACCEPTED and ev.ok
+                     and ev.params.get("review") == review.event_id), None)
+    return {"decision": review.params["decision"], "findings": review.params["issues"],
+            "digest": review.params["digest"], "event": review.event_id,
+            "accepted": None if accepted is None else {
+                "reason": accepted.params["reason"], "approver": accepted.params["approver"],
+                "event": accepted.event_id}}
+
+
+def accept_review(ws, review: dict, *, reason: str, approver: str) -> str:
+    """The researcher's decision to proceed past a review's findings, for ``reason``, in the
+    ledger with the findings it accepts. Returns the event id."""
+    return ws.ledger.append(ProvenanceEvent(
+        tool=REVIEW_ACCEPTED, params={"review": review["event"], "digest": review["digest"],
+                                      "findings": review["findings"], "reason": reason,
+                                      "approver": approver},
+        kind="call", ok=True, timestamp=datetime.now(UTC),
+        mandate=getattr(read_mandate(ws), "digest", "")))
+
+
+def review_blocker(review: dict | None, required: bool) -> str:
+    """Why a review keeps a mandate from approval: one that did not approve it and whose
+    findings the researcher has not accepted, or none where one is ``required``; "" else."""
+    if review is None:
+        return ("the proposal has not been reviewed: run the workflow to have a critic "
+                "review it" if required else "")
+    if review["decision"] == "approve" or review["accepted"] is not None:
+        return ""
+    return (f"the proposal's review asks for changes ({review['decision']}): "
+            + "; ".join(review["findings"] or ["no finding stated"])
+            + ". Revise the spec, or proceed past them: approve --accept-review REASON")
+
+
 def over_ceiling(estimate_core_h: float, ceiling_core_h: float) -> str:
     """Why a mandate whose estimate is more than its ceiling cannot be approved as it
     stands, naming both; "" when the ceiling holds the estimate (or none is set)."""
@@ -855,12 +914,21 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
     decided = [d for _, d in study_decisions(ws.ledger.events())]
     estimate = comp.estimate_core_h if comp is not None else 0.0
     blocked = blocked or over_ceiling(estimate, mandate.ceiling_core_h)
+    # a study built from a spec is approved on its proposal's review
+    review = proposal_review(ws, mandate)
+    blocked = blocked or review_blocker(review, any(
+        pin.path.startswith(SPEC_PINS) for pin in mandate.system_pins))
+    reviewed = [] if review is None else [
+        "", f"REVIEW        {review['decision']} (event {review['event']})",
+        *(f"  - {finding}" for finding in review["findings"]),
+        *([f"  accepted by {review['accepted']['approver']}: {review['accepted']['reason']}"]
+          if review["accepted"] else [])]
     return {
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, read_protocol(ws), comp=comp, spent=spent, detail=detail,
-                       decided=decided, concise=concise),
+                       decided=decided, concise=concise) + "\n".join(reviewed),
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,
@@ -876,5 +944,6 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
                                                        strict=True)
                                    if d.by != "researcher" and not old], ""),
         "approved": mandate.digest in approved_digests(ws),
+        "review": review,
         "blocked": blocked,
     }

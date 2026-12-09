@@ -886,7 +886,9 @@ def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
 
     - ``kind``: the design's, or ``legacy_comparison``; ``guided`` whether it was stated.
     - ``state``, ``comparison``, ``contrast``, ``expected_sign``, ``meaningful_effect``: of
-      the state or the comparison it answers by ("" or None where it has none).
+      the state or the comparison it answers by ("" or None where it has none);
+      ``meaningful_effect_unit`` the unit its primary measurement is stated in, which the
+      smallest effect is in ("" where nothing declares it).
     - ``bindings``: per primary measurement its ``start`` and ``arm`` (a single state: ""
       and the state's label), ``stage``, ``deliverable``, ``quantity`` and ``unit`` ("" where
       nothing declares them).
@@ -948,6 +950,7 @@ def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
         "expected_sign": getattr(design, "expected_sign", None) if guided else None,
         "meaningful_effect": (getattr(design, "meaningful_effect", None) if guided else None)
         or (compared.meaningful_effect if compared else None),
+        "meaningful_effect_unit": next((row["unit"] for row in rows if row.get("unit")), ""),
         "bindings": rows, "unresolved": unresolved}
 
 

@@ -57,7 +57,7 @@ def _origin() -> str:
 
 
 def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, via: str,
-                     approver: str, detail: bool = False) -> None:
+                     approver: str, detail: bool = False, accept_review: str = "") -> None:
     """The mandate on disk, shown; a person's yes, bound to the digest they read; the
     approval recorded in the ledger in their name."""
     import getpass
@@ -69,6 +69,14 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
 
     ws = ctx.workspace
     mandate = mandates.read_mandate(ws)
+    who = approver or getpass.getuser()
+    review = mandates.proposal_review(ws, mandate) if mandate is not None else None
+    if accept_review and not show:  # the researcher proceeds past the review's findings
+        if review is None or review["decision"] == "approve":
+            typer.echo("✗ no review of this mandate asks for changes: nothing to accept")
+            raise typer.Exit(1)
+        if review["accepted"] is None:
+            mandates.accept_review(ws, review, reason=accept_review, approver=who)
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
     from myrmidon.core.simulation import read_protocol
@@ -94,7 +102,6 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
         typer.echo(f"✗ that digest is not this mandate's: the mandate on disk is "
                    f"{mandate.digest[:12]}. Read it again (`myrmidon approve --show`).")
         raise typer.Exit(1)
-    who = approver or getpass.getuser()
     if not yes:
         typer.echo(view["text"])
         typer.echo("")
@@ -138,6 +145,9 @@ def approve(
     via: str = typer.Option("terminal", "--via", help="how the yes reached myrmidon: "
                             "terminal | hermes-plugin | pi-extension | claude-hook"),
     mock: bool = typer.Option(False, "--mock", help="the study's booked runs are simulated"),
+    accept_review: str = typer.Option("", "--accept-review", help="proceed past the findings "
+                                      "of the proposal's review, for this reason: recorded "
+                                      "with them, and the report lists them as accepted"),
 ) -> None:
     """Approve this study's mandate, as the person responsible for it.
 
@@ -155,7 +165,8 @@ def approve(
                    "terminal")
         raise typer.Exit(2)
     _approve_mandate(loop_context(study, config, mock), digest=digest, show=show,
-                     as_json=as_json, yes=yes, via=via, approver=approver, detail=detail)
+                     as_json=as_json, yes=yes, via=via, approver=approver, detail=detail,
+                     accept_review=accept_review)
 
 
 def _agent_wake(ctx, model: str, endpoint: str):

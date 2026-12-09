@@ -266,6 +266,13 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     s["stages"], stages = stage_rows(spec, staged, segments)
     s["methods"] = ["```", *method_lines(mandate, spec), "```"]
     s["decisions"], decided = decision_rows(events)
+    review = mandates.proposal_review(ws, mandate)
+    if review is not None and review["accepted"] is not None:
+        accepted = review["accepted"]
+        s["decisions"] += [f"- what the proposal's critic asked, accepted by the researcher "
+                           f"{accepted['approver']} (event {accepted['event']}): "
+                           f"{accepted['reason']}",
+                           *(f"  - {finding}" for finding in review["findings"])]
 
     deviations, raw = departures(mandate, spec, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed

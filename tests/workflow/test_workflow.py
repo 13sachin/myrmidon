@@ -579,7 +579,8 @@ SITE_SPEC = {
                           "distance": {"cutoff_angstrom": SHELL_CUTOFF}}},
     "overrides": {"minimise": {"emtol": 500}},
     "budget": {"ceiling_core_h": 100},
-    "locks": [{"field": "sampling.coupled.production_ps", "said": "this window, as I chose it"}]}
+    "locks": [{"field": "sampling.coupled.production_ps", "said": "this window, as I chose it"},
+              {"field": "system.conditions.temperature_k", "said": "body temperature"}]}
 
 
 def test_a_spec_whose_estimate_its_ceiling_cannot_fund_stops_for_the_researcher_unreviewed(
@@ -606,6 +607,75 @@ def test_a_spec_whose_estimate_its_ceiling_cannot_fund_stops_for_the_researcher_
         "needs_researcher", [], True)
     assert [all(f in why for f in figures) for why in (result.blocker, shown["blocked"])] == [
         True, True]
+
+
+def _reviewed_spec(ctx, path, eps, verdict):
+    """A study built from the zinc site's spec, its proposal reviewed by a critic giving
+    ``verdict``; the approval view of its mandate."""
+    import yaml
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.protocol import compiled
+
+    path.write_text(yaml.safe_dump(SITE_SPEC))
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                   critic_completion_fn=scripted(verdict), spec=path).run(SITE_SPEC["aim"])
+    ws = ctx.workspace
+    mandate = mandates.read_mandate(ws)
+    return mandates.view(ws, mandate, compiled(ctx, read_protocol(ws), mandate.locks))
+
+
+# (the critic's verdict on the proposal; the decision and findings the approval shows;
+# whether it holds the approval back). A spec's study is approved on its proposal's review:
+# one that asks for changes blocks it until the researcher answers it
+@pytest.mark.parametrize("verdict,decision,findings,blocked", [
+    (says("approve"), "approve", [], False),
+    (says("revise", "the shell cutoff misses the second sphere"), "revise",
+     ["the shell cutoff misses the second sphere"], True),
+])
+def test_the_approval_shows_the_proposal_s_review_and_holds_until_it_passes(
+        deposited_site_ctx, tmp_path, verdict, decision, findings, blocked):
+    shown = _reviewed_spec(deposited_site_ctx, tmp_path / "spec.yaml", tmp_path / "eps", verdict)
+    assert (shown["review"]["decision"], shown["review"]["findings"],
+            bool(shown["blocked"])) == (decision, findings, blocked)
+
+
+def test_a_researcher_proceeds_past_a_review_s_findings_only_by_accepting_them(
+        deposited_site_ctx, tmp_path, monkeypatch):
+    """Approved over a review that asked for changes, the workflow run on stays stopped on
+    the review, asking no model. Approved accepting its findings for a reason, it carries
+    on to execute the study, and the report lists the findings as the researcher's."""
+    from tests.conftest import sign
+    from tests.unit.server.agent.test_workflow import did
+
+    from myrmidon.cli.loop import _approve_mandate
+    from myrmidon.core import mandate as mandates
+    from myrmidon.orchestration import pipeline
+    from myrmidon.orchestration.report import mandate_report
+
+    ctx, eps = deposited_site_ctx, tmp_path / "eps"
+    _reviewed_spec(ctx, tmp_path / "spec.yaml", eps, says("revise", "one start is too few"))
+    sign(ctx)
+    held = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                          critic_completion_fn=scripted()).run(SITE_SPEC["aim"], resume=True)
+    _approve_mandate(ctx, digest="", show=False, as_json=True, yes=True, via="terminal",
+                     approver="researcher", accept_review="one start is the pilot's design")
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+                   critic_completion_fn=scripted(says("approve"))
+                   ).run(SITE_SPEC["aim"], resume=True)
+    ws = ctx.workspace
+    mandate = mandates.read_mandate(ws)
+    accepted = mandates.proposal_review(ws, mandate)["accepted"]
+    phases = [e["phase"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
+              if e["kind"] == "phase"]
+    decisions = mandate_report(ctx, mandate)[0]["decisions"]
+    assert (held.status, held.lead_episodes, held.critic_verdicts) == (
+        "needs_researcher", [], [])
+    assert (accepted["reason"], "execute" in phases,
+            any(accepted["event"] in line for line in decisions)) == (
+        "one start is the pilot's design", True, True)
 
 
 def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
@@ -647,7 +717,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     built = {k: v for k, v in yaml.safe_load(path.read_text()).items()}
     files = {f.kind: f.path for f in protocol.system.files}
     reworded = StudySpec.model_validate({**built, "aim": "another question", "locks": [
-        {**SITE_SPEC["locks"][0], "said": "other words"}]})
+        {**SITE_SPEC["locks"][0], "said": "other words"}, *SITE_SPEC["locks"][1:]]})
 
     def decided(spec):
         out = compile_spec(ctx, spec, {"": files}, archived)
@@ -668,6 +738,9 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert (float(compiled.values["emtol"]), compiled.origin["emtol"]) == (
         500.0, "mandate:overrides.minimise")
     assert decided(reworded) == decided(spec)
+    assert {key for rule in mandate.locks for key in rule.locks
+            if key.endswith(".temperature_k")} == {f"{s.name}.temperature_k"
+                                                   for s in protocol.stages if s.temperature_k}
     assert mandates.pinned_changes(ws, mandate) == [archived]
 
 
@@ -905,7 +978,7 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     protocol, mandate = read_protocol(ws), mandates.read_mandate(ws)
     stages = {s.name: s for s in protocol.stages}
     mm, reference = stages["mm_production"], stages["reference_forces"]
-    (comparison,) = protocol.comparisons.values()
+    comparison = protocol.comparisons["hold"]
     measured = sorted(e.params.get("deliverable") for e in ws.ledger.events()
                       if e.tool == "observable_measure" and e.ok)
     assert (mm.regime, mm.starts_from, mm.duration_ps) == ("mm", "equilibrate", 2)
@@ -915,6 +988,8 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert (comparison.arms, [s.stages for s in comparison.matched_starts],
             len(comparison.allowed_followups)) == (
         ["qmmm", "mm"], [{"qmmm": "production", "mm": "mm_production"}], 1)
+    assert {name: len(c.allowed_followups) for name, c in protocol.comparisons.items()} == {
+        "hold": 1, "donors": 0}
     assert (protocol.active_site.kind, {arm: b.deliverable for arm, b in
                                         protocol.active_site.bindings["start_1"].items()}) == (
         "classical_baseline_comparison", {"qmmm": "hold_qmmm_start_1", "mm": "hold_mm_start_1"})

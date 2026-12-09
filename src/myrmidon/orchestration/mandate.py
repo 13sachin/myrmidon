@@ -392,6 +392,10 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
                    f"the ceiling's {mandate.ceiling_core_h:g} core-h"
                    + (f" ({', '.join(comp.unpriced)} unpriced)" if comp.unpriced else "")
                    + ": " + APPROVAL_FORMS + ".")
+        over = mandates.over_ceiling(comp.estimate_core_h, mandate.ceiling_core_h)
+        if over:  # the researcher cannot approve it as it stands
+            summary = (f"mandate revision {mandate.revision} cannot be approved: {over}. "
+                       "Shorten the stages or ask the researcher for a higher ceiling.")
     if dropped:
         summary += " Note: " + " ".join(dropped)
     obs = _observe(ctx, mandate, summary)

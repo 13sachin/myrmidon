@@ -312,7 +312,9 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
     assert [(e["tool"], e.get("error")) for e in first if e["kind"] == "tool_call"] == [
         ("protocol_write", "unknown-tool"), ("stage_run", "unknown-tool"),
         ("decision_record", "unknown-tool")]
-    assert len(list(ws_ctx.workspace.ledger.events())) == before
+    # the study holds nothing new beyond the proposal's verdict the workflow records
+    assert len([e for e in ws_ctx.workspace.ledger.events()
+                if e.tool != "proposal_review"]) == before
     lead = model_calls(_events(eps, LEAD_EPISODE))[-1]["messages"]
     for verdict in result.critic_verdicts:
         opened = model_calls(_events(eps, verdict.episode_id))[0]["messages"]

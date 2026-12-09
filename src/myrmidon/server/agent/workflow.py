@@ -29,6 +29,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
+from myrmidon.core import mandate as mandates
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
@@ -384,7 +385,8 @@ class WorkflowRunner:
                                              "review_stop", REVIEW_EVENT)), {})
             if marker.get("kind") == "review_revision":
                 revising.add(current["checkpoint"])
-            if marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]:
+            if (marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]
+                    and not (current is proposal and self._waived(proposal))):
                 return blocked(marker["reason"])
         if (post["approval"] and post["report"]["status"] == "current"
                 and not post["work_outstanding"] and passed("post_analysis", post)):
@@ -394,7 +396,7 @@ class WorkflowRunner:
             return blocked(_NO_DESIGN)
         carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
-        if (not passed("pre_spend", proposal) and not carried
+        if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
                 and not self._reviewed("pre_spend", question, ask, result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
@@ -545,6 +547,9 @@ class WorkflowRunner:
                         transcript.emit("review_retry", checkpoint=checkpoint,
                                         digest=review_snapshot(self.ctx, checkpoint)["digest"])
                     continue
+                if checkpoint == "pre_spend":  # what the approval reads of this proposal
+                    mandates.record_review(self.ctx.workspace, decision=verdict.decision,
+                                           issues=verdict.issues, digest=verdict.digest)
                 issues, report, drafted = verdict.issues, snapshot["report"], True
                 if checkpoint == "post_analysis":
                     result.report_status = report["status"]
@@ -581,6 +586,14 @@ class WorkflowRunner:
         transcript.emit("review_stop", checkpoint=checkpoint, digest=snapshot["digest"],
                         reason=result.blocker)
         return False
+
+    def _waived(self, proposal: dict) -> bool:
+        """Whether the researcher accepted the findings of a review of the proposal as it
+        stands, to proceed past them."""
+        ws = self.ctx.workspace
+        mandate = mandates.read_mandate(ws) if ws is not None else None
+        review = mandates.proposal_review(ws, mandate) if mandate is not None else None
+        return bool(review and review["accepted"] and review["digest"] == proposal["digest"])
 
     def _spec_built(self) -> bool:
         """Whether the study's mandate pins a revision of this spec that decides what it
