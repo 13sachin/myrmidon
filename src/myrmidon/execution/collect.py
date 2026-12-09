@@ -11,6 +11,8 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobs import refresh
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
+from myrmidon.execution.pace import MEASURED_HERE
+from myrmidon.execution.simulated import SimulatedBackend
 
 Collector = Callable[[ToolContext, JobRecord, JobState, "int | None"], Observation]
 Progress = Callable[[JobRecord], "tuple[RunProgress | None, str]"]
@@ -58,8 +60,14 @@ def kind_of(record: JobRecord) -> str:
 def collect_job(ctx: ToolContext, record: JobRecord, state: JobState,
                 exit_code: int | None) -> Observation:
     """The outcome of a job that has ended: artifacts hashed, results parsed, or a
-    diagnosis with the log tail, by the collector its kind registered."""
-    return _collector(_COLLECTORS, kind_of(record))(ctx, record, state, exit_code)
+    diagnosis with the log tail, by the collector its kind registered. A simulated job's
+    pace is kept out of the machine's cache."""
+    collect = _collector(_COLLECTORS, kind_of(record))
+    token = MEASURED_HERE.set(record.backend != SimulatedBackend.name)
+    try:
+        return collect(ctx, record, state, exit_code)
+    finally:
+        MEASURED_HERE.reset(token)
 
 
 def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:

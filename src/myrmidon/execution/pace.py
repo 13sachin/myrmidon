@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import math
 import os
+from contextvars import ContextVar
 from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
@@ -84,8 +85,15 @@ def read_paces(cache) -> list[Pace]:
         return []
 
 
+#: whether the run being collected ran on this machine: a simulated run's pace is invented,
+#: and the cache every studies root reads holds only what was measured
+MEASURED_HERE = ContextVar("measured_here", default=True)
+
+
 def record_pace(cache, pace: Pace) -> None:
     """Add one measurement to the machine's cache, keeping the latest per booking."""
+    if not MEASURED_HERE.get():
+        return
     path = _path(cache)
     try:
         rows = json.loads(path.read_text()) if path.is_file() else []

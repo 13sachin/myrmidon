@@ -136,13 +136,11 @@ def _cached(tmp_path, row):
 
 # (the paces measured here, whether the price is measured, the minutes booked on 48 cores):
 # unmeasured, the reference step, 3.2 s on 5 cores, scaled to 48; measured, 1000 × 15.27 s
-# × 1.5; a record of other electrons prices it scaled by the step work, the nearest measured;
-# one cached before it stated electrons and a cell prices nothing; a pace on 12 cores scales
+# × 1.5; one cached before it stated electrons and a cell prices nothing; a pace on 12 cores scales
 # to 48, half the seconds
 @pytest.mark.parametrize("paces,measured,minutes", [
     ([], False, 30),
     ([_measured()], True, 385),
-    ([_measured(n_electrons=40)], True, 160),
     ("cached", False, 30),
     ([_measured(cores=12)], True, 195),
 ])

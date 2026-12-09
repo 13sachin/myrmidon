@@ -41,6 +41,8 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
 
     coupled_study(ws_ctx, [_qmmm("a")])
     _ran(ws_ctx, "a")
+    # its pace is the simulator's: the machine's cache, read by every studies root, keeps none
+    assert not ws_ctx.config.pace_file.exists()
     finished = REGISTRY.call("stage_run", ws_ctx, {"stage": "a", "continue_run": True})
     assert finished.error.code == "STAGE_NOTHING_TO_CONTINUE"
     submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "a", "continue_run": True,

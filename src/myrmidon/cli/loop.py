@@ -71,11 +71,22 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
     mandate = mandates.read_mandate(ws)
     who = approver or getpass.getuser()
     review = mandates.proposal_review(ws, mandate) if mandate is not None else None
+    if digest and not show and mandate is not None \
+            and not mandate.digest.startswith(digest.lower()):
+        typer.echo(f"✗ that digest is not this mandate's: the mandate on disk is "
+                   f"{mandate.digest[:12]}. Read it again (`myrmidon approve --show`).")
+        raise typer.Exit(1)
     if accept_review and not show:  # the researcher proceeds past the review's findings
         if review is None or review["decision"] == "approve":
             typer.echo("✗ no review of this mandate asks for changes: nothing to accept")
             raise typer.Exit(1)
         if review["accepted"] is None:
+            if not yes and not typer.confirm(
+                    "Proceed past the review's findings: "
+                    + "; ".join(review["findings"] or ["no finding stated"]) + "?",
+                    default=False):
+                typer.echo("not accepted; nothing recorded")
+                raise typer.Exit(1)
             mandates.accept_review(ws, review, reason=accept_review, approver=who)
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
@@ -97,10 +108,6 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
         raise typer.Exit(1 if view["blocked"] else 0)
     if view["blocked"]:
         typer.echo(f"✗ the mandate cannot be approved: {view['blocked']}")
-        raise typer.Exit(1)
-    if digest and not mandate.digest.startswith(digest.lower()):
-        typer.echo(f"✗ that digest is not this mandate's: the mandate on disk is "
-                   f"{mandate.digest[:12]}. Read it again (`myrmidon approve --show`).")
         raise typer.Exit(1)
     if not yes:
         typer.echo(view["text"])
