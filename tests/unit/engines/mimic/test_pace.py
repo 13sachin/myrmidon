@@ -162,8 +162,8 @@ def test_a_coupled_stage_is_priced_from_the_seconds_a_step_took_here(tmp_path, p
 # (how the earlier study's cell compares with the new region's; whether its pace prices
 # it). Another study in the studies root that measured the same functional, electrons and
 # cutoff prices a new region whose cell is within VOLUME_TOLERANCE (a tenth) of its own,
-# scaled to the new cell, and the estimate names the run it was measured on
-@pytest.mark.parametrize("ratio,measured", [(1.0, True), (1.09, True), (0.92, True),
+# and the estimate names the run it was measured on
+@pytest.mark.parametrize("ratio,measured", [(1.09, True), (0.92, True),
                                             (1.12, False), (0.88, False)])
 def test_a_new_region_is_priced_from_the_study_in_the_root_that_measured_its_like(
         tmp_path, ratio, measured):

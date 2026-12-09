@@ -14,7 +14,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import PurePath
 
-from myrmidon.core.mandate import LockRule
+from myrmidon.core.mandate import LockRule, over_ceiling
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import QMBoundary, QMRegion, Scan, Stage
@@ -748,8 +748,6 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     if not mandate.ok:
         result.step, result.problems = "mandate", [f"mandate: {mandate.summary}"]
         return result
-    from myrmidon.core.mandate import over_ceiling
-
     over = over_ceiling(mandate.estimate_core_h or 0.0, mandate.ceiling_core_h or 0.0)
     if over:  # no critic reads a proposal the researcher's ceiling cannot fund
         result.step, result.problems = "budget", [f"budget.ceiling_core_h: {over}"]
