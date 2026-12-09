@@ -104,7 +104,8 @@ def test_acetone_qmmm_chain(ctx, approve_mandate):
 
     approve_mandate(
         ctx, "Run 20 coupled QM/MM steps of acetone in water", 128.0,
-        stages=[{"name": "cool", "kind": "energy_minimization", "regime": "qmmm", "steps": MAXSTEPS,
+        stages=[{"name": "cool", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+                 "regime": "qmmm", "steps": MAXSTEPS,
                  "temperature_k": 300, "qm_region": {"components": ["solute"], "charge": 0}},
                 {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
                  "temperature_k": 300, "steps": 5000, "starts_from": "cool",
@@ -319,7 +320,8 @@ def test_every_engine_takes_the_awkward_system_through_every_tool(ctx, approve_m
     approve_mandate(
         ctx, "Prepare the classical and the coupled stage of the built system", 16.0,
         stages=[{"name": "em", "kind": "energy_minimization", "steps": 10},
-                {"name": "qm", "kind": "energy_minimization", "regime": "qmmm", "steps": 10,
+                {"name": "qm", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+                 "regime": "qmmm", "steps": 10,
                  "temperature_k": 300, "qm_region": {"components": ["BEN#1"], "charge": 1}},
                 {"name": "reference", "kind": "single_point_calculation", "regime": "qmmm",
                  "starts_from": "em",

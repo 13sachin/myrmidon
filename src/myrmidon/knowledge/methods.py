@@ -59,7 +59,7 @@ PS_PER = {"ps": 1.0, "fs": 1e-3, "au": 2.418884326585747e-5}
 DERIVED = {
     "steps": ("steps", "duration_ps"),
     "sampling_steps": ("sampling_ps",),
-    "thermostat": ("kind", "ensemble"),
+    "thermostat": ("kind", "ensemble", "annealing_factor"),
     "barostat": ("ensemble",),
     "geometry": (),
     "pressure_axes": (),
@@ -588,17 +588,21 @@ def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
     temp = stage.get("temperature_k")
     ramp = temp if isinstance(temp, dict) else None
     out: dict[str, Any] = {"kind": stage.get("kind")}
-    # no run to continue: the first stage, or a run before it that left no wavefunction
+    # no run to continue: the first stage, a coupled one after a classical stage, which
+    # leaves no wavefunction, or a run before it that left none
     source = spec.starts_from(stage["name"]) if stage.get("name") else None
     out["fresh_start"] = bool(facts and FRESH_START in facts) or (
-        source is None and bool(spec.stages))
+        source is None and bool(spec.stages)) or (
+        source is not None and source.regime == "mm" and stage.get("regime", "mm") != "mm")
     steps = stage.get("steps")
     if steps is None and stage.get("duration_ps") and step_ps:
         steps = round(stage["duration_ps"] / step_ps)
     out["steps"] = steps
     sampling = stage.get("sampling_ps")
     out["sampling_steps"] = round(sampling / step_ps) if sampling and step_ps else None
-    if stage.get("kind") != "molecular_dynamics" or stage.get("ensemble") in (None, "NVE"):
+    if stage.get("annealing_factor") is not None:
+        out["thermostat"] = "annealing"
+    elif stage.get("kind") != "molecular_dynamics" or stage.get("ensemble") in (None, "NVE"):
         out["thermostat"] = "none"
     else:
         out["thermostat"] = "ramp" if ramp is not None else "constant"

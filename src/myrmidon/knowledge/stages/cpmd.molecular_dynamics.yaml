@@ -1,5 +1,5 @@
 id: cpmd.molecular_dynamics
-aliases: [cpmd.dynamics]
+aliases: [cpmd.dynamics, cpmd.energy_minimization, cpmd.minimize]
 extends: cpmd.mimic
 engine: cpmd
 renders: cpmd_inp
@@ -7,10 +7,11 @@ reads: qm
 kinds: [molecular_dynamics]
 regimes: [qmmm]
 ensembles: [NVE, NVT]
-title: Born-Oppenheimer QM/MM dynamics in the stage's ensemble
-applicability: Any coupled dynamics stage continuing an earlier one — an NVE stability check,
-  a heating ramp, constant-temperature production — its thermostat chosen by the stage's
-  ensemble and temperature.
+title: Born-Oppenheimer QM/MM dynamics in the stage's ensemble, or simulated annealing
+applicability: Any coupled dynamics stage — simulated annealing of a classically equilibrated
+  system (MiMiC with CPMD has no coupled geometry optimizer), an NVE stability check, a
+  heating ramp, constant-temperature production — its thermostat chosen by the stage's
+  ensemble, temperature and annealing factor.
 pricing: {throughput: s_per_step}
 ramp_hold_au: 5000
 ramp_hold_basis:
@@ -26,6 +27,16 @@ parameters:
       wavefunction to read (a classical stage before the first coupled one) starts fresh
     source: 0
   '&CPMD/MOLECULAR DYNAMICS BO': {value: true, source: 0}
+  '&CPMD/ANNEALING IONS':
+    from_stage: annealing_factor
+    rationale: ionic velocities scaled by this factor every step
+    source: 0
+  '&CPMD/TEMPERATURE':
+    from_stage: temperature_k
+    when: {thermostat: annealing}
+    rationale: the temperature an annealing's velocities start at, where it states one; one
+      continuing a run keeps that run's velocities
+    source: 0
   '&CPMD/TIMESTEP': {from_method: timestep_au}
   '&CPMD/CONVERGENCE ORBITALS':
     value: 1.0e-6
@@ -80,10 +91,11 @@ parameters:
   '&CPMD/RESTFILE': {value: 1, source: 0}
 sources:
 - kind: url
-  text: MiMiC documentation — NVE check, heating and Nose-Hoover production of a coupled system.
+  text: MiMiC documentation — annealing, NVE check, heating and Nose-Hoover production of a
+    coupled system.
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
 - kind: url
   text: CPMD 4.3 manual — CONVERGENCE ORBITALS, the wavefunction gradient each step converges to.
   locator: https://gitlab.com/mimic-project/cpmd/-/tree/72922c3/doc/manual/manual.tex#cpmd-convergence
 pitfalls: [FM_PACE_MISMATCH]
-version: 3
+version: 4

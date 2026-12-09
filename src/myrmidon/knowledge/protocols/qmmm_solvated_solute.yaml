@@ -28,8 +28,9 @@ stages:
   pressure_bar: 1
   duration_ps: 200
 - name: anneal
-  kind: energy_minimization
+  kind: molecular_dynamics
   regime: qmmm
+  annealing_factor: 0.95
   steps: 300
   temperature_k: 300
   qm_region:
@@ -88,14 +89,28 @@ stage_basis:
     rationale: The tutorial input specifies 200 ps of classical equilibration.
     source: 0
   anneal:
-    rationale: MiMiC with CPMD has no coupled geometry optimizer, so the coupled coordinates are
-      annealed on the Born-Oppenheimer QM/MM surface, velocities damped each step, for the
-      300 steps of the tutorial.
+    rationale: 'MiMiC with CPMD has no coupled geometry optimizer, so the coupled coordinates are
+      annealed: Born-Oppenheimer QM/MM dynamics, a molecular_dynamics stage and no energy
+      minimisation, whose ionic velocities are scaled by the annealing factor 0.95 every step from
+      300 K (the tutorial''s template.inp), for 300 steps, which the tutorial says "should be
+      enough to reach a low temperature, about 1-2K". An anneal that ends above 2 K (the
+      tutorial''s bound) leaves ANNEALING_NOT_COLD and is continued before the NVE check
+      (continuing it: harness choice; not stated by the tutorial).'
     source: 1
   nve_check:
-    rationale: 1000 steps without a thermostat from the annealed state test whether it reached
-      a relaxed minimum (a low, steady temperature with the conserved energy held) or kept
-      unrelaxed forces that turn potential into kinetic energy, before any heating.
+    rationale: '1000 steps without a thermostat from the annealed state (the tutorial''s test).
+      The tutorial: "if after some steps these two quantities stabilize" (the temperature and the
+      physical energy) the structure is a good minimum; "if energy and/or temperature continuously
+      increase ... another annealing procedure is required". The test here, NVE_CHECK_RISING: over
+      the second half of the run, the trend of the ionic temperature or of the physical energy is
+      upward and its rise over that half exceeds the fluctuation about the trend (harness choice;
+      not stated by the tutorial). The tutorial anneals again "usually starting from a different
+      configuration (for example, after heating the system at 300 K ...), or changing the
+      annealing parameters (for example the annealing factor)"; here the system is reheated to the
+      study''s target temperature as the heat stage heats it, annealed and checked again, each a
+      stage added to the protocol, priced and charged against the ceiling (harness choice; not
+      stated by the tutorial). The cycle repeats once; a second failed check stops for the
+      researcher with both checks'' figures (harness choice; not stated by the tutorial).'
     source: 1
   heat:
     rationale: The tutorial input heats over 1500 steps; a ramp with one thermostat over every
@@ -163,7 +178,9 @@ sources:
 
     '
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
-pitfalls: []
+pitfalls:
+- ANNEALING_NOT_COLD
+- NVE_CHECK_RISING
 validated_by:
 - src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
@@ -179,4 +196,4 @@ notes: 'Distilled from the eight stages of the MiMiC project''s acetone-in-water
   there. Which atoms are quantum is each coupled stage''s qm_region and the researcher''s; every
   value a stage''s files hold is compiled from its physical terms, its template and the methods the
   hamiltonian names.'
-version: 14
+version: 15

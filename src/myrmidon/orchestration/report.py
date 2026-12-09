@@ -914,16 +914,20 @@ def method_lines(mandate, spec) -> list[str]:
 def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list[dict]]:
     """(the Stage Table, its rows as report.json states them): each protocol stage's kind,
     its target against how far its latest run got over the jobs of its ``segments``, the
-    facts its engine states first of such a run, and the core-hours its jobs booked."""
+    facts its engine states first of such a run, and the core-hours its jobs booked; and,
+    where the coupled stages anneal, how many annealing cycles ran: each NVE check of an
+    annealing that completed is one, its row numbering it (``cycle``)."""
     from myrmidon.engines.facts import headline_values, run_reached
 
     lines = ["| Stage | Kind / ensemble | Target → reached | Key check | core-h |",
              "|---|---|---|---|---|"]
     rows: list[dict] = []
+    cycles = 0
     for stage in spec.stages:
         jobs = [rec for name, rec in staged if name == stage.name]
         done = [rec for rec in jobs if rec.state is JobState.COMPLETED]
-        kind = " ".join(x for x in (stage.kind, stage.ensemble or "",
+        how = stage.ensemble or ("annealing" if stage.annealing_factor is not None else "")
+        kind = " ".join(x for x in (stage.kind, how,
                                     f"({stage.regime})" if stage.regime != "mm" else "") if x)
         unit = "ps" if stage.duration_ps is not None else "steps"
         target = (f"{stage.duration_ps:g} ps" if stage.duration_ps is not None
@@ -938,7 +942,7 @@ def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list
             reader_findings += progress_read.findings("run log")
             got = progress_read.value
             reached = f"{got:g} {unit}" if got is not None else "completed"
-            check_read = (headline_values(texts[-1], stage.kind, stage.ensemble or "",
+            check_read = (headline_values(texts[-1], stage.kind, how,
                                           source=str(logs[-1])) if texts else Reading([]))
             checks = check_read.value
             reader_findings += [f for f in check_read.findings("run log")
@@ -956,6 +960,13 @@ def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list
                      "jobs": len(jobs), "core_h_booked": core_h,
                      # read from runs nothing ran: every number of them is invented
                      "synthetic": any(rec.backend == SIMULATED for rec in done)})
+        begins = spec.starts_from(stage)
+        if (done and stage.ensemble == "NVE" and begins is not None
+                and begins.annealing_factor is not None):
+            cycles += 1
+            rows[-1]["cycle"] = cycles
+    if any(stage.annealing_factor is not None for stage in spec.stages):
+        lines += ["", f"Annealing cycles run (an annealing and its NVE check): {cycles}"]
     return lines, rows
 
 

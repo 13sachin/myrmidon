@@ -10,9 +10,21 @@ import re
 import statistics
 from pathlib import Path
 
-from myrmidon.core.observable import Series
+from myrmidon.core.observable import Series, Window
 from myrmidon.engines.reading import Reading
 
+#: what an unthermostatted run's log says of its second half, where it has settled or still
+#: climbs: the span, and the drift and fluctuation about it of the ionic temperature and of
+#: the conserved energy
+NVE_HALF = {
+    "half_span_ps": ("span of the run's second half", "ps"),
+    "half_temperature_drift_k_per_ps": ("ionic-temperature drift over the second half",
+                                        "K/ps"),
+    "half_temperature_fluctuation_k": ("its fluctuation about the fit", "K"),
+    "half_eclassic_drift_ha_per_ps": ("conserved-energy drift over the second half",
+                                      "Ha/ps"),
+    "half_eclassic_fluctuation_ha": ("its fluctuation about the fit", "Ha"),
+}
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
     "ion_temperature_control": ("ionic temperature control", ""),
@@ -33,14 +45,18 @@ RUN_FACTS = {
     "t_mm_last": ("last MM-subsystem temperature", "K"),
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
+    **NVE_HALF,
     "total_spin_density": ("integrated spin density", "e"),
     "total_abs_spin_density": ("integrated absolute spin density", "e"),
     "finished_normally": ("finished normally", ""),
 }
-#: what says a coupled run of each stage kind did what it asks: an NVE run's conserved-energy
-#: drift, any other run's mean ionic temperature
+#: what says a coupled run of each stage kind did what it asks: an annealing's final ionic
+#: temperature; an NVE run's conserved-energy drift and fluctuation, and how its temperature
+#: and energy trend over its second half; any other run's mean ionic temperature
 HEADLINE = {
-    "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps",),
+    "molecular_dynamics annealing": ("final_temperature_k",),
+    "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps", "eclassic_fluctuation_ha",
+                               *NVE_HALF),
     "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a coupled run got: the span its log covers, else its steps
@@ -389,12 +405,28 @@ def log_series(text: str) -> dict[str, Series]:
             if all(s.get(column) is not None for s in steps)}
 
 
+def _trend(series: Series, window: Window | None = None) -> tuple[float, float] | None:
+    """(the drift per ps, ``summarize_series``'s least-squares slope, and the standard
+    deviation about that line) of a series over the window; None where it gives no slope."""
+    import numpy as np
+
+    from myrmidon.analysis.series import summarize_series, windowed
+
+    stated, _ = summarize_series(series, ("drift", "mean"), "ps", window)
+    if "drift" not in stated:
+        return None
+    t, y, _ = windowed(series, window)
+    line = stated["mean"] + stated["drift"] * (t - t.mean())
+    return stated["drift"], float(np.std(y - line))
+
+
 def nve_drift(text: str) -> dict:
     """The energy-conservation facts of a BO-MD log: what controls the ionic temperature,
     read from the header before the MD table (an NVE log names Nose only in its end-of-run
     summary), how long the dynamics ran, and, only when the header says the ionic
-    temperature is not controlled, the drift of ECLASSIC (``summarize_series``) with its fluctuation
-    about that line."""
+    temperature is not controlled, the drift of ECLASSIC with its fluctuation about that
+    line, over the run and over its second half, and those of the ionic temperature over
+    its second half (``NVE_HALF``): whether either still climbs once the run has settled."""
     table = _MD_TABLE_RE.search(text)
     if not table:
         return {}
@@ -404,20 +436,23 @@ def nve_drift(text: str) -> dict:
         line = _ION_DYNAMICS_LINE.search(header)
         control = f"unrecognised: {line.group(1)}" if line else "not stated in the header"
     facts: dict = {"ion_temperature_control": control}
-    energy = log_series(text).get("conserved_energy")
+    series = log_series(text)
+    energy = series.get("conserved_energy")
     if energy is None or len(energy.values) < 3:
         return facts
-    import numpy as np
-
-    from myrmidon.analysis.series import summarize_series
-
-    t, e = np.array(energy.time_ps), np.array(energy.values)
-    facts["md_time_ps"] = float(t[-1] - t[0])
-    stated, _ = summarize_series(energy, ("drift", "mean"), "ps")
-    if control is None and "drift" in stated:
-        facts["eclassic_drift_ha_per_ps"] = stated["drift"]
-        line = stated["mean"] + stated["drift"] * (t - t.mean())
-        facts["eclassic_fluctuation_ha"] = float(np.std(e - line))
+    span = energy.time_ps[-1] - energy.time_ps[0]
+    facts["md_time_ps"] = span
+    whole = _trend(energy)
+    if control is None and whole is not None:
+        facts["eclassic_drift_ha_per_ps"], facts["eclassic_fluctuation_ha"] = whole
+        half = Window(last_ps=span / 2)
+        temperature = series.get("temperature")
+        trends = (_trend(temperature, half) if temperature else None, _trend(energy, half))
+        if None not in trends:
+            facts["half_span_ps"] = span / 2
+            (facts["half_temperature_drift_k_per_ps"], facts["half_temperature_fluctuation_k"],
+             facts["half_eclassic_drift_ha_per_ps"],
+             facts["half_eclassic_fluctuation_ha"]) = (*trends[0], *trends[1])
     return facts
 
 
@@ -611,7 +646,8 @@ def cpmd_facts(text: str) -> dict:
         facts["ion_temperature_control"] = (parsed.get("ion_temperature_control")
                                             or "none (energy conserved)")
     for key in ("md_steps_completed", "md_time_ps", "eclassic_drift_ha_per_ps",
-                "eclassic_fluctuation_ha", "total_spin_density", "total_abs_spin_density",
+                "eclassic_fluctuation_ha", *NVE_HALF, "total_spin_density",
+                "total_abs_spin_density",
                 *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
                                              for stat in ("mean", "sd", "tail_mean", "last"))):
         if parsed.get(key) is not None:

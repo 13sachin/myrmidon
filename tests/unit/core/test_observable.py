@@ -43,14 +43,15 @@ def test_minimised_is_refused_when_no_minimisation_precedes_the_stage():
 
 
 @pytest.mark.parametrize(("text", "expected"), [
-    ("minimised", "minimise"), ("anneal", "anneal")])
+    ("minimised", "minimise"), ("qm_minimise", "qm_minimise")])
 def test_minimised_over_a_coupled_stage_is_the_classical_minimisation(text, expected):
-    """A coupled annealing is a minimisation too, and writes no pose the classical
-    production is measured against."""
+    """A coupled minimisation writes no pose the classical production is measured
+    against."""
     region = QMRegion(components=["ligand"])
     coupled = SimulationSpec(stages=[
         Stage(name="minimise", kind="energy_minimization"), _md("production"),
-        Stage(name="anneal", kind="energy_minimization", regime="qmmm", qm_region=region),
+        Stage(name="qm_minimise", kind="energy_minimization", regime="qmmm",
+              qm_region=region),
         Stage(name="qm_production", kind="molecular_dynamics", regime="qmmm",
               qm_region=region, ensemble="NVE", duration_ps=1)])
     assert StateRef.parse(text, coupled, "qm_production") == StateRef(

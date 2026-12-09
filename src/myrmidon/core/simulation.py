@@ -397,6 +397,10 @@ class Stage(_Strict):
     starts_from: str = ""
     parallel_group: str | None = Field(default=None, min_length=1, exclude_if=_unset)
     ensemble: Ensemble | None = None
+    #: simulated annealing: the factor the ionic velocities are scaled by every step of a
+    #: dynamics stage, which then holds no ensemble; the temperature, where one is stated,
+    #: is the one its velocities start at
+    annealing_factor: float | None = Field(default=None, gt=0, lt=1, exclude_if=_unset)
     temperature_k: float | Ramp | None = None
     pressure_bar: float | None = None
     duration_ps: float | None = Field(default=None, gt=0)
@@ -444,9 +448,14 @@ class Stage(_Strict):
             if stated or self.restraints:
                 said.append("a compiled seed states its operation in its own files: "
                             f"{', '.join(stated or ['restraints'])} cannot be held to it")
+        if self.annealing_factor is not None and (self.kind != "molecular_dynamics"
+                                                  or self.ensemble is not None):
+            said.append("annealing_factor scales the velocities of a molecular_dynamics "
+                        "stage, which then holds no ensemble")
         if self.kind == "molecular_dynamics":
-            if self.ensemble is None:
-                said.append("molecular_dynamics runs in an ensemble: NVE, NVT or NPT")
+            if self.ensemble is None and self.annealing_factor is None:
+                said.append("molecular_dynamics runs in an ensemble (NVE, NVT or NPT) or "
+                            "anneals: annealing_factor")
             if self.duration_ps is None and self.steps is None:
                 said.append("molecular_dynamics has a length: duration_ps or steps")
         if self.duration_ps is not None and self.steps is not None:
@@ -474,13 +483,14 @@ class Stage(_Strict):
 
 
 #: the stage terms a compiled seed's own files state, which no harness reading holds them to
-COMPILED_TERMS = ("ensemble", "temperature_k", "pressure_bar", "duration_ps", "steps",
-                  "sampling_ps", "scan", "converge", "fit_mode")
+COMPILED_TERMS = ("ensemble", "annealing_factor", "temperature_k", "pressure_bar",
+                  "duration_ps", "steps", "sampling_ps", "scan", "converge", "fit_mode")
 
 
 #: the stage fields a researcher's lock may hold
-LOCKABLE = ("kind", "regime", "ensemble", "temperature_k", "pressure_bar", "duration_ps",
-            "steps", "restraints", "sampling_ps", "qm_region", "scan", "converge", "fit_mode")
+LOCKABLE = ("kind", "regime", "ensemble", "annealing_factor", "temperature_k", "pressure_bar",
+            "duration_ps", "steps", "restraints", "sampling_ps", "qm_region", "scan", "converge",
+            "fit_mode")
 
 
 
@@ -1135,6 +1145,8 @@ def stage_words(stage: Stage, *, same_qm: bool = False) -> str:
     """A stage in physical words: ``dynamics NPT, 300 K, 1 bar, 1000 ps, restrained:
     protein, ligand``."""
     bits = [f"{stage.kind}" + (f" {stage.ensemble}" if stage.ensemble else "")
+            + (f" annealed by {stage.annealing_factor:g} a step"
+               if stage.annealing_factor is not None else "")
             + (f" ({stage.regime})" if stage.regime != "mm" else "")
             + (" seeded from " + ", ".join(f"{f.destination} ({f.role})"
                                            for f in stage.seed.files) if stage.seed else "")]

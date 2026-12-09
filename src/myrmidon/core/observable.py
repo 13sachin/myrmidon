@@ -96,9 +96,9 @@ class StateRef(_Strict):
         """The state a ``reference_frame`` names for a measurement over stage
         ``over``: unset or ``stage_start`` is that stage's first frame; a stage's name is
         where that stage ended; ``minimised`` is where the latest classical minimisation
-        before ``over`` ended (a coupled annealing writes no pose of its own), else the latest
-        minimisation of any regime; anything else is a structure file. ValueError when the
-        stage is unknown, comes after ``over``, or no minimisation precedes it."""
+        before ``over`` ended, else the latest minimisation of any regime; anything else is a
+        structure file. ValueError when the stage is unknown, comes after ``over``, or no
+        minimisation precedes it."""
         said = (text or STAGE_START).strip()
         if said == STAGE_START:
             return cls(kind="stage_start", stage=over)

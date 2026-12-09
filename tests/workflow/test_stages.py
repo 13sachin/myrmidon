@@ -26,7 +26,8 @@ def shapes(ws_ctx):
     return coupled_study(ws_ctx, [
         {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "steps": 100, "sampling_ps": 0.05},
-        {"name": "cool", "kind": "energy_minimization", "regime": "qmmm", "steps": 10,
+        {"name": "cool", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+         "regime": "qmmm", "steps": 10,
          "temperature_k": 300,
          "qm_region": REGION},
         {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",

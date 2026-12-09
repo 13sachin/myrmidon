@@ -15,7 +15,7 @@ metadata:
   myrmidon-question: "Study this system with QM/MM — and is the input right before I spend the allocation?"
   myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect snapshot_select observable_measure study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
-  myrmidon-stages: "cpmd.energy_minimization cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.mimic"
+  myrmidon-stages: "cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.mimic"
 ---
 
 ## Scope
@@ -75,17 +75,25 @@ convergence elsewhere.
    Then its findings, and `file_read` of `cpmd.inp`.
 5. Approved: `stage_run stage=<first coupled> through=<the NVE stage>`; `stage_inspect` reads
    completion and wavefunction convergence.
-6. MiMiC+CPMD has no coupled geometry optimizer, so the NVE stage after `anneal` is the
-   test of whether the quenched structure reached a minimum: the temperature is low and
-   steady and the energy is conserved. A global temperature ramp warms the classical bath
-   but leaves the small QM subsystem cold; `equilibrate_qmmm` (`NOSE IONS LOCAL`) couples a
-   dedicated thermostat chain to the QM atoms. Walk `stage_run stage=<heat>
-   through=<equilibrate_qmmm>` so the walk stops before `production`. Read `qm_temperature`
-   and any `QM_SUBSYSTEM_UNTHERMALISED` finding on `equilibrate_qmmm`. If `qm_temperature`
-   has not reached its target, extend `equilibrate_qmmm` before submitting `production`:
-   `stage_run` with `continue_run=true`, or, once the pace per step is measured, update an
-   unlocked length with `protocol_write` under the existing approval. A locked length
-   requires a mandate revision.
+6. MiMiC+CPMD has no coupled geometry optimizer: `anneal` is simulated annealing, dynamics
+   whose ionic velocities are scaled by `annealing_factor` every step, and the NVE stage
+   after it tests whether that reached a minimum. The walk stops at either finding:
+
+   | Finding | Tutorial (the protocol's `stage_basis` quotes it whole, with its values) | Response |
+   |---|---|---|
+   | `ANNEALING_NOT_COLD` on `anneal`: it ended above the tutorial's low temperature | its steps "should be enough to reach a low temperature" | `stage_run stage=anneal continue_run=true`, then the NVE stage |
+   | `NVE_CHECK_RISING` on the NVE stage: over its second half, temperature or energy trends up by more than it fluctuates | "if energy and/or temperature continuously increase ... another annealing procedure is required", "usually starting from a different configuration (for example, after heating the system ...), or changing the annealing parameters (for example the annealing factor)" | `protocol_write` three new stages: a reheat to the study's target temperature with the heat stage's terms, starting from the NVE stage; an anneal from it; an NVE check from that; `heat` then starts from the new check. Each is priced against the ceiling; then walk them |
+
+   One repeat of the cycle. A second `NVE_CHECK_RISING`: stop for the researcher with both
+   checks' drift and fluctuation figures; do not anneal a third time.
+7. A global temperature ramp warms the classical bath but leaves the small QM subsystem
+   cold; `equilibrate_qmmm` (`NOSE IONS LOCAL`) couples a dedicated thermostat chain to the
+   QM atoms. Walk `stage_run stage=<heat> through=<equilibrate_qmmm>` so the walk stops
+   before `production`. Read `qm_temperature` and any `QM_SUBSYSTEM_UNTHERMALISED` finding
+   on `equilibrate_qmmm`. If `qm_temperature` has not reached its target, extend
+   `equilibrate_qmmm` before submitting `production`: `stage_run` with `continue_run=true`,
+   or, once the pace per step is measured, update an unlocked length with `protocol_write`
+   under the existing approval. A locked length requires a mandate revision.
 
 Stop when:
 
@@ -112,5 +120,6 @@ Stop when:
 
 - The selection as given and the atoms parsed; charge and multiplicity and who decided each;
   vacuum; pseudopotentials; sources and validation limits; what was not checked.
-- Numerical completion apart from convergence; the estimate and spend. A
+- Numerical completion apart from convergence; the estimate and spend; the anneal's end
+  temperature, the NVE check's drift and fluctuation, and the annealing cycles run. A
   classical-versus-coupled comparison follows `trajectory-analysis`.

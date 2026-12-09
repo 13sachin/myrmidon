@@ -262,3 +262,53 @@ def test_a_finished_constant_temperature_coupled_stage_whose_qm_subsystem_missed
     obs = Observation(ok=True, summary="", **{"finished_normally": True, **facts})
     found = inspection.subsystem_findings(spec, "md", obs)
     assert [(f.id, f.severity, f.holds_claims) for f in found] == expected
+
+
+def _climbing(text: str, column: int, per_step: float) -> str:
+    """A CPMD log whose MD table has ``per_step`` added to one column at each step:
+    TEMPP (1) or ECLASSIC (3)."""
+    import re
+
+    def row(m):
+        words = m.group(0).split()
+        words[column] = f"{float(words[column]) + per_step * int(words[0]):.5f}"
+        return "  ".join(words)
+
+    return re.sub(r"(?m)^\s*\d+\s+\d+\.\d\s+-\d+\.\d+\s+-\d+\.\d+\s+\S+\s+\S+$", row, text)
+
+
+_COUPLED = {"regime": "qmmm", "qm_region": {"components": ["solute"]}}
+_ANNEAL = {"name": "anneal", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+           "steps": 300, **_COUPLED}
+_HEAT = {"name": "heat", "kind": "molecular_dynamics", "ensemble": "NVT", "steps": 10,
+         "temperature_k": 300.0, **_COUPLED}
+
+
+# (the stage the real NVE-check log is read as and the stage it starts from, a climb added to
+# one column of its table, the findings). The log settles in its second half: its
+# temperature trend there is downward
+@pytest.mark.parametrize(("start", "column", "per_step", "expected"), [
+    (_ANNEAL, 1, 0.0, []),
+    (_ANNEAL, 1, 0.01, [("NVE_CHECK_RISING", "warn")]),  # 5 K over the second half
+    (_ANNEAL, 3, 1e-5, [("NVE_CHECK_RISING", "warn")]),  # 5 mHa over the second half
+    (_ANNEAL, 1, 0.001, []),  # less than its fluctuation and the downward trend
+    (_HEAT, 1, 0.01, []),  # an NVE run from no annealing is no NVE check
+    (None, 1, 0.0, [("ANNEALING_NOT_COLD", "warn")]),  # read as the anneal: it ends at 83 K
+])
+def test_an_nve_check_whose_temperature_or_energy_still_climbs_stops_before_heating(
+        start, column, per_step, expected):
+    """The walk stops at a warn finding of the inspection, so a check that fails here is
+    never followed by the heating it would otherwise submit."""
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.engines.mimic.diagnostics import cpmd_facts, parse_cpmd_output
+
+    text = _climbing((Path(__file__).parents[2] / "fixtures" / "cpmd" / "mimic_nve_test.out")
+                     .read_text(), column, per_step)
+    check = {"name": "nve_check", "kind": "molecular_dynamics", "ensemble": "NVE",
+             "steps": 1000, **_COUPLED, "starts_from": start["name"] if start else ""}
+    spec = SimulationSpec.model_validate({"stages": [_ANNEAL, *([start] if start is _HEAT
+                                                                else []), check]})
+    obs = Observation(ok=True, summary="", **{**parse_cpmd_output(text), **cpmd_facts(text)})
+    found = inspection.annealing_findings(spec, "nve_check" if start else "anneal", obs)
+    assert [(f.id, f.severity) for f in found] == expected

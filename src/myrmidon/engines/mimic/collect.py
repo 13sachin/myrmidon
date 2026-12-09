@@ -13,6 +13,7 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.diagnostics import (
+    NVE_HALF,
     cpmd_facts,
     dipole_facts,
     force_references,
@@ -315,6 +316,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         md_time_ps=facts.get("md_time_ps"),
         eclassic_drift_ha_per_ps=facts.get("eclassic_drift_ha_per_ps"),
         eclassic_fluctuation_ha=facts.get("eclassic_fluctuation_ha"),
+        **{key: facts.get(key) for key in NVE_HALF},
         total_spin_density=facts.get("total_spin_density"),
         total_abs_spin_density=facts.get("total_abs_spin_density"),
         population_analysis=population,

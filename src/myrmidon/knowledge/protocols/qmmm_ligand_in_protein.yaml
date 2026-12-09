@@ -29,8 +29,9 @@ stages:
   pressure_bar: 1
   duration_ps: 200
 - name: anneal
-  kind: energy_minimization
+  kind: molecular_dynamics
   regime: qmmm
+  annealing_factor: 0.95
   steps: 300
   temperature_k: 300
   qm_region:
@@ -91,15 +92,30 @@ stage_basis:
     source: 0
     validated_on: not stated for this system class
   anneal:
-    rationale: 'Adapted starting sequence: MiMiC with CPMD has no coupled geometry optimizer, so the coupled coordinates are
-      annealed on the Born-Oppenheimer QM/MM surface, velocities damped each step, for the
-      300 steps of the tutorial.'
+    rationale: 'Adapted starting sequence: MiMiC with CPMD has no coupled geometry optimizer, so
+      the coupled coordinates are annealed: Born-Oppenheimer QM/MM dynamics, a molecular_dynamics
+      stage and no energy minimisation, whose ionic velocities are scaled by the annealing factor
+      0.95 every step from 300 K (the tutorial''s template.inp), for 300 steps, which the tutorial
+      says "should be enough to reach a low temperature, about 1-2K". An anneal that ends above 2
+      K (the tutorial''s bound) leaves ANNEALING_NOT_COLD and is continued before the NVE check
+      (continuing it: harness choice; not stated by the tutorial).'
     source: 1
     validated_on: not stated for this system class
   nve_check:
-    rationale: 'Adapted starting sequence: 1000 steps without a thermostat from the annealed state test whether it reached
-      a relaxed minimum (a low, steady temperature with the conserved energy held) or kept
-      unrelaxed forces that turn potential into kinetic energy, before any heating.'
+    rationale: 'Adapted starting sequence: 1000 steps without a thermostat from the annealed state
+      (the tutorial''s test). The tutorial: "if after some steps these two quantities stabilize"
+      (the temperature and the physical energy) the structure is a good minimum; "if energy and/or
+      temperature continuously increase ... another annealing procedure is required". The test
+      here, NVE_CHECK_RISING: over the second half of the run, the trend of the ionic temperature
+      or of the physical energy is upward and its rise over that half exceeds the fluctuation
+      about the trend (harness choice; not stated by the tutorial). The tutorial anneals again
+      "usually starting from a different configuration (for example, after heating the system at
+      300 K ...), or changing the annealing parameters (for example the annealing factor)"; here
+      the system is reheated to the study''s target temperature as the heat stage heats it,
+      annealed and checked again, each a stage added to the protocol, priced and charged against
+      the ceiling (harness choice; not stated by the tutorial). The cycle repeats once; a second
+      failed check stops for the researcher with both checks'' figures (harness choice; not stated
+      by the tutorial).'
     source: 1
     validated_on: not stated for this system class
   heat:
@@ -225,7 +241,9 @@ sources:
     a fluctuation is not the uncertainty of a mean, and a short run''s stability is not
     convergence. It does not validate this library''s choice of those deliverables.'
   locator: https://pmc.ncbi.nlm.nih.gov/articles/PMC6286151/
-pitfalls: []
+pitfalls:
+- ANNEALING_NOT_COLD
+- NVE_CHECK_RISING
 validated_by:
 - src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)
@@ -249,4 +267,4 @@ notes: Classical preparation and any solvent replacement precede this sequence. 
   ligand-protein distance tracks no particular interaction; name the atom pairs the question is about,
   since a changing nearest partner can hide behind a steady minimum. Read their statistics with the
   uncertainty source cited last.
-version: 4
+version: 5

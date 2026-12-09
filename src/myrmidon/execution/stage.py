@@ -154,8 +154,10 @@ def unstated_sampling(spec: SimulationSpec, view: dict, methods: Methods, steps:
     deliverable writes as many frames or more. None where the templates' own defaults hold."""
     regime, kind = view.get("regime", "mm"), str(view.get("kind"))
     by_kind = methods.values.get("coupling", {}).get("default_sampling_steps")
-    otherwise = None if regime == "mm" or by_kind is None or by_kind[0].get(kind) is None \
-        else (by_kind[0][kind], f"default:{by_kind[1].removeprefix('method:')}"
+    # an annealing dynamics stage writes at its own stride
+    key = "simulated_annealing" if view.get("annealing_factor") is not None else kind
+    otherwise = None if regime == "mm" or by_kind is None or by_kind[0].get(key) is None \
+        else (by_kind[0][key], f"default:{by_kind[1].removeprefix('method:')}"
               ".default_sampling_steps")
     if kind != "molecular_dynamics" or not steps:
         return otherwise

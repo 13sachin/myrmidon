@@ -457,12 +457,12 @@ def test_a_stage_held_at_one_temperature_is_not_ramped():
 
 
 #: coupled stages that state no sampling, or their own; a deliverable reads the frames of the
-#: one measured, of the minimisation and of the single point
+#: one measured, of the annealing and of the single point
 STRIDED = spec_of_mandate({"question": "q", "system": QMMM, "deliverables": [
     {"name": name, "property": "rmsd", "target": "solute", "over": name}
     for name in ("measured", "cool", "single")],
                                   "method": {"stages": [
-    _qmmm_stage(name="cool", kind="energy_minimization", ensemble=None),
+    _qmmm_stage(name="cool", ensemble=None, annealing_factor=0.95),
     _qmmm_stage(name="stated", sampling_ps=0.0483776865),
     {"name": "single", "kind": "single_point_calculation", "regime": "qmmm",
      "qm_region": {"components": ["solute"], "charge": 0}},
@@ -575,9 +575,8 @@ def test_a_coupled_stages_unstated_interval_is_the_methods_default(stage, origin
     assert res.origin["nstxout"].partition(":")[0] == origin
 
 
-# a minimisation's frames are its optimiser's steps, a single point's its given frames: no
-# time between them to state
-@pytest.mark.parametrize("stage", ["cool", "single"])
+# a single point's frames are its given frames: no time between them to state
+@pytest.mark.parametrize("stage", ["single"])
 def test_a_coupled_stage_that_is_no_dynamics_states_no_frames_over_time(stage):
     view = STRIDED.stage(stage).model_dump(mode="json")
     (gromacs,) = templates_for(view, TemplateStore.builtin(), "gromacs")
@@ -833,11 +832,12 @@ def _including(forcefield):
 
 
 def _ramping(ctx):
-    """A coupled study whose heating ramps from where its minimisation ends, not yet run."""
+    """A coupled study whose heating ramps from where its annealing ends, not yet run."""
     from tests.conftest import REGION, coupled_study
 
     coupled_study(ctx, [
-        {"name": "anneal", "kind": "energy_minimization", "regime": "qmmm", "steps": 300,
+        {"name": "anneal", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+         "regime": "qmmm", "steps": 300,
          "temperature_k": 300, "qm_region": REGION},
         {"name": "heat", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVT",
          "steps": 1500, "starts_from": "anneal", "temperature_k": {"to_k": 300},
@@ -1056,9 +1056,10 @@ def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_syst
         define, "verified", "exact", held, generated)
 
 
-#: a coupled study's stages: a minimisation, a check, a heating ramp and production
+#: a coupled study's stages: an annealing, a check, a heating ramp and production
 COUPLED = [
-    {"name": "anneal", "kind": "energy_minimization", "regime": "qmmm", "steps": 300,
+    {"name": "anneal", "kind": "molecular_dynamics", "annealing_factor": 0.95,
+     "regime": "qmmm", "steps": 300,
      "temperature_k": 300, "qm_region": REGION},
     {"name": "nve_check", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
      "steps": 1000, "starts_from": "anneal", "qm_region": REGION},
@@ -1188,8 +1189,8 @@ def test_a_classical_stage_after_a_coupled_one_compiles_on_what_that_left(ws_ctx
 
 
 def test_a_coupled_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(ws_ctx):
-    """A coupled stage continues a run's restart, unless the run it starts from left none:
-    before that run, which it cannot know, its input restarts."""
+    """A coupled stage continues a run's restart, unless the run it starts from left none: a
+    classical stage, before its run as after it, leaves no wavefunction."""
     from tests.conftest import coupled_study, prepare_and_run, wait_for
 
     from myrmidon.core.lineage import stage_run
@@ -1218,7 +1219,7 @@ def test_a_coupled_stage_after_a_classical_run_starts_with_a_fresh_wavefunction(
     assert partition_region(ws_ctx, PartitionRequest(
         topology="01_input/acetone_equilibrated.top", coords=left,
         selections=["add resname is ACT"], padding_nm=0.4)).ok
-    assert (before, restarts()) == ("True", None)
+    assert (before, restarts()) == (None, None)
 
 
 def test_an_input_set_that_renders_no_file_is_resolved_with_each_values_origin(ws_ctx):

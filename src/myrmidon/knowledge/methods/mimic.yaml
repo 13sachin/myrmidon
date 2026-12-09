@@ -18,9 +18,10 @@ parameters:
     rationale: how often the MM atoms are re-sorted into the short- and long-range sets
     source: 0
   default_sampling_steps:
-    value: {energy_minimization: 10, molecular_dynamics: 100, single_point_calculation: 1}
-    rationale: how often a coupled stage of each kind writes its frames when it states no
-      sampling_ps; both engines read this one stride, so CPMD's and GROMACS's frames fall on the
+    value: {simulated_annealing: 10, molecular_dynamics: 100, single_point_calculation: 1}
+    rationale: how often a coupled stage of each kind (an annealing dynamics stage apart, at
+      the 10 steps of the MiMiC acetone tutorial's template.inp) writes its frames when it
+      states no sampling_ps; both engines read this one stride, so CPMD's and GROMACS's frames fall on the
       same steps and a snapshot can be cut from both at once
     validated_on: Not stated; output sampling is a harness choice.
   default_frames_per_deliverable_stage:
@@ -35,4 +36,4 @@ sources:
   text: Olsen et al., J. Chem. Theory Comput. 15, 3810 (2019) — MiMiC, the multiscale coupling
     framework, and its multipole long-range coupling.
   locator: doi:10.1021/acs.jctc.9b00093
-version: 2
+version: 3

@@ -33,7 +33,7 @@ from myrmidon.core.observation import Observation, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import REGISTRY, FileReader, ToolContext, books, recorded
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Finding, Theirs
 from myrmidon.engines.facts import is_run_log
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import adapter_of_file, adapter_with, adapters
@@ -270,8 +270,9 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
         _stage_files(ctx, stage, chosen, obs, spans=full)
         if chosen is not None:
             _bound(ctx, chosen, obs, full)
-            obs.findings = [*obs.findings, *subsystem_findings(read_protocol(ctx.workspace),
-                                                               chosen.stage, obs)]
+            spec = read_protocol(ctx.workspace)
+            obs.findings = [*obs.findings, *subsystem_findings(spec, chosen.stage, obs),
+                            *annealing_findings(spec, chosen.stage, obs)]
         terms = list(getattr(obs, "available_energy_terms", None) or [])
         view = ctx.workspace.stage(stage) / f"{stage}.inspect.json"
         _write_view(ctx, obs, view, series, terms, streams)
@@ -336,6 +337,68 @@ def subsystem_findings(spec, name: str, obs: Observation) -> list[Finding]:
         "thermostat is local to the QM subsystem until T(QM) holds its target before "
         "production, rather than extending a ramp over every atom",
         details={"target_k": target, "t_qm_tail_mean": tail, "qm_atoms": n})]
+
+
+#: K, the temperature a coupled annealing ends at or below: the MiMiC acetone tutorial's 300
+#: steps "should be enough to reach a low temperature, about 1-2K"
+ANNEALED_K = 2.0
+#: what an NVE check's second half is read for, by quantity: (its drift, its fluctuation
+#: about the fit), as the engine's reader states them
+NVE_CHECK_TRENDS = {
+    "ionic temperature": ("half_temperature_drift_k_per_ps", "half_temperature_fluctuation_k",
+                          "K"),
+    "conserved energy": ("half_eclassic_drift_ha_per_ps", "half_eclassic_fluctuation_ha",
+                         "Ha"),
+}
+
+
+def annealing_findings(spec, name: str, obs: Observation) -> list[Finding]:
+    """What a finished coupled annealing, and an NVE stage that starts from one, say of the
+    minimum it reached; each the researcher's to act on before heating. An annealing that
+    ends above :data:`ANNEALED_K` is not yet cold (``ANNEALING_NOT_COLD``). An NVE check has
+    not settled where, over its second half, the trend of the ionic temperature or of the
+    conserved energy is upward and rises by more than the fluctuation about it
+    (``NVE_CHECK_RISING``): unrelaxed forces are still turning potential into kinetic
+    energy."""
+    stage = spec.stage(name) if spec is not None else None
+    facts = obs.model_extra or {}
+    if stage is None or stage.regime != "qmmm" or not facts.get("finished_normally"):
+        return []
+    if stage.annealing_factor is not None:
+        final = facts.get("final_temperature_k")
+        if final is None or final <= ANNEALED_K:
+            return []
+        return [Theirs(
+            id="ANNEALING_NOT_COLD",
+            message=f"annealing stage {name} ended at {final:.4g} K, above {ANNEALED_K:g} K",
+            means="the coupled coordinates are still moving: the annealing has not reached a "
+            "minimum the NVE check could test",
+            suggestion=f"stage_run stage={name} continue_run=true anneals on from where it "
+            "ended; then the NVE check",
+            details={"final_temperature_k": final, "bound_k": ANNEALED_K})]
+    begins = spec.starts_from(name)
+    span = facts.get("half_span_ps")
+    if (stage.ensemble != "NVE" or begins is None or begins.annealing_factor is None
+            or span is None):
+        return []
+    read = {quantity: (facts[drift], facts[spread], unit)
+            for quantity, (drift, spread, unit) in NVE_CHECK_TRENDS.items()}
+    rising = [quantity for quantity, (drift, spread, _) in read.items()
+              if drift > 0 and drift * span > spread]
+    if not rising:
+        return []
+    return [Theirs(
+        id="NVE_CHECK_RISING",
+        message=f"NVE check {name}: over its last {span:.3g} ps the "
+        + "; the ".join(f"{q} rises {read[q][0] * span:.3g} {read[q][2]} against a "
+                        f"fluctuation of {read[q][1]:.3g} {read[q][2]} about its trend"
+                        for q in rising),
+        means=f"{begins.name} did not reach a minimum: the structure is not ready to heat",
+        suggestion="reheat to the target temperature as the heat stage does, anneal and "
+        "check again, each a stage added with protocol_write (qmmm-simulation)",
+        details={"half_span_ps": span, "rising": rising,
+                 **{key: facts[key] for keys in NVE_CHECK_TRENDS.values()
+                    for key in keys[:2]}})]
 
 
 def _run_of(ctx: ToolContext, stage: str) -> StageRun | None:
