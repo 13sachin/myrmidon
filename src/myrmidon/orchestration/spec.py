@@ -102,6 +102,9 @@ def spec_problems(spec: StudySpec) -> list[str]:
                 for arm, held in spec.design.arms.items() for label in held.states
                 if label in members]
     primary = spec.measure.get(spec.design.primary)
+    if primary is not None and len(primary.pairs) > 1:  # the design binds one quantity
+        out.append(f"measure.{spec.design.primary}.pairs: it states "
+                   f"{', '.join(primary.pairs)}: name one")
     if spec.design.kind == "comparison" and primary is not None \
             and primary.over not in ("each_arm", "coupled_production"):
         out.append(f"measure.{spec.design.primary}.over: a comparison's primary measurement "
@@ -744,6 +747,12 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     result.mandate = mandate
     if not mandate.ok:
         result.step, result.problems = "mandate", [f"mandate: {mandate.summary}"]
+        return result
+    from myrmidon.core.mandate import over_ceiling
+
+    over = over_ceiling(mandate.estimate_core_h or 0.0, mandate.ceiling_core_h or 0.0)
+    if over:  # no critic reads a proposal the researcher's ceiling cannot fund
+        result.step, result.problems = "budget", [f"budget.ceiling_core_h: {over}"]
         return result
     result.ok, result.step = True, "ready"
     return result

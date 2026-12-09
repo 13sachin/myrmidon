@@ -826,6 +826,15 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
     return "\n".join(lines)
 
 
+def over_ceiling(estimate_core_h: float, ceiling_core_h: float) -> str:
+    """Why a mandate whose estimate is more than its ceiling cannot be approved as it
+    stands, naming both; "" when the ceiling holds the estimate (or none is set)."""
+    if not ceiling_core_h or estimate_core_h <= ceiling_core_h:
+        return ""
+    return (f"its estimate of {estimate_core_h:g} core-h is more than the ceiling of "
+            f"{ceiling_core_h:g} core-h: raise the ceiling or shorten the study")
+
+
 def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = False,
          concise: bool = False) -> dict:
     """What an approval surface shows and checks: the rendering (the researcher's, or with
@@ -845,6 +854,7 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         blocked = why_not_holding(ws)
     decided = [d for _, d in study_decisions(ws.ledger.events())]
     estimate = comp.estimate_core_h if comp is not None else 0.0
+    blocked = blocked or over_ceiling(estimate, mandate.ceiling_core_h)
     return {
         "kind": "mandate",
         "study": str(ws.root),

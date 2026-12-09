@@ -125,6 +125,8 @@ COMPARISONS = [
     (STATES, "system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
      {"system.source", "system.states.A:ASP57.form"}),
     (STATES, "locks", [{"field": "design.arms", "said": "these arms"}], set()),
+    (BASELINE, "measure.salt_bridge.pairs.second", ["A:ASP189:OD2", "BEN:N2"],
+     {"measure.salt_bridge.pairs"}),
     (STATES, "method.region.charge", 2, {"method.region.charge"}),
     (BASELINE, "method.region.charge", 2, set()),
     (IONS, "method.region.charge", 2, {"method.region.charge"}),

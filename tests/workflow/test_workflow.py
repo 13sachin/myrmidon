@@ -582,6 +582,32 @@ SITE_SPEC = {
     "locks": [{"field": "sampling.coupled.production_ps", "said": "this window, as I chose it"}]}
 
 
+def test_a_spec_whose_estimate_its_ceiling_cannot_fund_stops_for_the_researcher_unreviewed(
+        deposited_site_ctx, tmp_path):
+    """A spec whose mandate is estimated at more than its budget's ceiling is built to its
+    mandate and stopped there for the researcher, both figures named, before any critic
+    reads it; the approval surface holds it blocked for the same reason."""
+    import yaml
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.protocol import compiled
+
+    ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
+    path.write_text(yaml.safe_dump({**SITE_SPEC, "budget": {"ceiling_core_h": 0.001}}))
+    result = WorkflowRunner("lead", ctx, transcript_dir=tmp_path / "sessions",
+                            lead_completion_fn=scripted(), critic_completion_fn=scripted(),
+                            spec=path).run(SITE_SPEC["aim"])
+    ws = ctx.workspace
+    mandate = mandates.read_mandate(ws)
+    shown = mandates.view(ws, mandate, compiled(ctx, read_protocol(ws), mandate.locks))
+    figures = (f"{shown['estimate_core_h']:g} core-h", f"{shown['ceiling_core_h']:g} core-h")
+    assert (result.status, result.critic_verdicts, shown["estimate_core_h"] > 0.001) == (
+        "needs_researcher", [], True)
+    assert [all(f in why for f in figures) for why in (result.blocker, shown["blocked"])] == [
+        True, True]
+
+
 def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
         deposited_site_ctx, tmp_path):
     """A hand-written spec carried to its approval with no model writing the mandate: the
