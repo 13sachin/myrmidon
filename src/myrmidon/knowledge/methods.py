@@ -26,6 +26,7 @@ definition of an id wins.
 
 from __future__ import annotations
 
+import math
 import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
@@ -599,7 +600,9 @@ def derived(stage: dict, spec: SimulationSpec, step_ps: float | None,
         steps = round(stage["duration_ps"] / step_ps)
     out["steps"] = steps
     sampling = stage.get("sampling_ps")
-    out["sampling_steps"] = round(sampling / step_ps) if sampling and step_ps else None
+    # never coarser than stated: a run of N intervals of the sampling time writes N + 1 frames
+    out["sampling_steps"] = (max(1, math.floor(sampling / step_ps + 1e-6))
+                             if sampling and step_ps else None)
     if stage.get("annealing_factor") is not None:
         out["thermostat"] = "annealing"
     elif stage.get("kind") != "molecular_dynamics" or stage.get("ensemble") in (None, "NVE"):
