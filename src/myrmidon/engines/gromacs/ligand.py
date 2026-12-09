@@ -849,10 +849,11 @@ def posed(pose: Path, itp: Path, out: Path) -> int:
 
 def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path) -> None:
     """How long a charge calculation of so many atoms took here, kept as the machine's pace:
-    the next molecule's is priced from it."""
+    the next molecule's is priced from it. A study whose runs are simulated keeps none."""
     from myrmidon.execution.pace import Pace, record_pace
+    from myrmidon.execution.simulated import SimulatedBackend
 
-    if n_atoms > 0 and seconds > 0:
+    if n_atoms > 0 and seconds > 0 and not isinstance(ctx.backend, SimulatedBackend):
         record_pace(ctx.config.pace_file, Pace(
             engine="acpype", atoms=n_atoms, cores=1, s_per_step=round(seconds, 3),
             where=f"{ctx.workspace.root.name}/{ctx.workspace.relpath(run)}"))

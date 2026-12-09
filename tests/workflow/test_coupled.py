@@ -43,6 +43,10 @@ def test_a_coupled_stage_continues_from_its_restart(ws_ctx):
     _ran(ws_ctx, "a")
     # its pace is the simulator's: the machine's cache, read by every studies root, keeps none
     assert not ws_ctx.config.pace_file.exists()
+    # nor does the study price its later stages from it
+    from myrmidon.execution.pace import study_paces
+
+    assert study_paces(ws_ctx.workspace)[0] == []
     finished = REGISTRY.call("stage_run", ws_ctx, {"stage": "a", "continue_run": True})
     assert finished.error.code == "STAGE_NOTHING_TO_CONTINUE"
     submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "a", "continue_run": True,

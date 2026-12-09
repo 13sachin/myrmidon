@@ -116,17 +116,19 @@ def record_pace(cache, pace: Pace) -> None:
 
 
 def study_paces(ws) -> tuple[list[Pace], list[Finding]]:
-    """The rates this study's jobs measured, read by their owning adapters."""
+    """The rates this study's jobs measured, read by their owning adapters; a simulated
+    job measured none."""
     from myrmidon.engines.registry import adapters
     from myrmidon.execution.collect import kind_of
     from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend
 
     readers = {kind: read for owner in adapters() for kind, read in owner.pace_readers.items()}
     store = existing_jobstore(ws)
     out, findings = [], []
     for rec in reversed(store.list() if store is not None else []):
         read = readers.get(kind_of(rec))
-        if read is None:
+        if read is None or rec.backend == SimulatedBackend.name:
             continue
         pace, read_findings = read(rec, f"{ws.root.name} {rec.label or rec.job_id}")
         findings.extend(read_findings)
