@@ -947,7 +947,8 @@ def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
         "state": getattr(design, "state", "") if guided else "",
         "comparison": (getattr(design, "comparison", "") if guided else comparison),
         "contrast": compared.contrast if compared else "",
-        "expected_sign": getattr(design, "expected_sign", None) if guided else None,
+        "expected_sign": (getattr(design, "expected_sign", None) if guided else None)
+        or (compared.expected_sign if compared else None),
         "meaningful_effect": (getattr(design, "meaningful_effect", None) if guided else None)
         or (compared.meaningful_effect if compared else None),
         "meaningful_effect_unit": next((row["unit"] for row in rows if row.get("unit")), ""),
