@@ -407,7 +407,9 @@ def log_series(text: str) -> dict[str, Series]:
 
 def _trend(series: Series, window: Window | None = None) -> tuple[float, float] | None:
     """(the drift per ps, ``summarize_series``'s least-squares slope, and the standard
-    deviation about that line) of a series over the window; None where it gives no slope."""
+    deviation about that line, not below the resolution the series' own magnitude allows: a
+    constant series' fit leaves a drift and a spread of rounding size, which are no trend)
+    of a series over the window; None where it gives no slope."""
     import numpy as np
 
     from myrmidon.analysis.series import summarize_series, windowed
@@ -417,7 +419,8 @@ def _trend(series: Series, window: Window | None = None) -> tuple[float, float] 
         return None
     t, y, _ = windowed(series, window)
     line = stated["mean"] + stated["drift"] * (t - t.mean())
-    return stated["drift"], float(np.std(y - line))
+    resolution = 8 * float(np.spacing(np.max(np.abs(y))))
+    return stated["drift"], max(float(np.std(y - line)), resolution)
 
 
 def nve_drift(text: str) -> dict:

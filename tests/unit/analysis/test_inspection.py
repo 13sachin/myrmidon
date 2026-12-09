@@ -264,14 +264,16 @@ def test_a_finished_constant_temperature_coupled_stage_whose_qm_subsystem_missed
     assert [(f.id, f.severity, f.holds_claims) for f in found] == expected
 
 
-def _climbing(text: str, column: int, per_step: float) -> str:
+def _climbing(text: str, column: int, per_step: float | None) -> str:
     """A CPMD log whose MD table has ``per_step`` added to one column at each step:
-    TEMPP (1) or ECLASSIC (3)."""
+    TEMPP (1) or ECLASSIC (3); with ``per_step`` None every row holds one value, whose
+    digits leave the fit a drift of rounding size."""
     import re
 
     def row(m):
         words = m.group(0).split()
-        words[column] = f"{float(words[column]) + per_step * int(words[0]):.5f}"
+        words[column] = ("123.45678" if per_step is None else
+                         f"{float(words[column]) + per_step * int(words[0]):.5f}")
         return "  ".join(words)
 
     return re.sub(r"(?m)^\s*\d+\s+\d+\.\d\s+-\d+\.\d+\s+-\d+\.\d+\s+\S+\s+\S+$", row, text)
@@ -291,6 +293,8 @@ _HEAT = {"name": "heat", "kind": "molecular_dynamics", "ensemble": "NVT", "steps
     (_ANNEAL, 1, 0.0, []),
     (_ANNEAL, 1, 0.01, [("NVE_CHECK_RISING", "warn")]),  # 5 K over the second half
     (_ANNEAL, 3, 1e-5, [("NVE_CHECK_RISING", "warn")]),  # 5 mHa over the second half
+    (_ANNEAL, 1, None, []),  # a constant temperature does not rise
+    (_ANNEAL, 3, None, []),  # a constant conserved energy does not rise, to its last digit
     (_ANNEAL, 1, 0.001, []),  # less than its fluctuation and the downward trend
     (_HEAT, 1, 0.01, []),  # an NVE run from no annealing is no NVE check
     (None, 1, 0.0, [("ANNEALING_NOT_COLD", "warn")]),  # read as the anneal: it ends at 83 K
