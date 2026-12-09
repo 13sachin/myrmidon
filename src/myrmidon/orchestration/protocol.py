@@ -112,7 +112,7 @@ def _stages(ctx, trial, protocol, system, overrides) -> list[PreviewStage]:
 
     files = {k: str(ctx.workspace.resolve(v)) for k, v in system.items() if v} if trial else {}
     prices = {name: price.model_dump() for name, price in price_protocol(
-        protocol, ctx.config.compute, read_paces(ctx.config.studies_root)).items()}
+        protocol, ctx.config.compute, read_paces(ctx.config.pace_file)).items()}
     unwritten = _written(trial, protocol, files, prices) if trial else {}
     common = {k: files[k] for k in SYSTEM_KINDS if k in files}
     out: list[PreviewStage] = []
@@ -367,7 +367,7 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
     result = compile_protocol(
         spec, templates=TemplateStore.default(), methods=methods,
         facts=facts, atoms=count_read.value,
-        paces=[*paces, *read_paces(ctx.config.studies_root)],
+        paces=[*paces, *read_paces(ctx.config.pace_file)],
         compute=ctx.config.compute,
         sides=sides, manifest=manifest, ws=ws,
         qm=owner.qm_method.pricer(ctx, spec, manifest, list(locks))

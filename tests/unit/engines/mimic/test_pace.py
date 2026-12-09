@@ -136,12 +136,13 @@ def _cached(tmp_path, row):
 
 # (the paces measured here, whether the price is measured, the minutes booked on 48 cores):
 # unmeasured, the reference step, 3.2 s on 5 cores, scaled to 48; measured, 1000 × 15.27 s
-# × 1.5; a record of other electrons, or one cached before it stated electrons and a cell,
-# prices nothing; a pace on 12 cores scales to 48, half the seconds
+# × 1.5; a record of other electrons prices it scaled by the step work, the nearest measured;
+# one cached before it stated electrons and a cell prices nothing; a pace on 12 cores scales
+# to 48, half the seconds
 @pytest.mark.parametrize("paces,measured,minutes", [
     ([], False, 30),
     ([_measured()], True, 385),
-    ([_measured(n_electrons=40)], False, 30),
+    ([_measured(n_electrons=40)], True, 160),
     ("cached", False, 30),
     ([_measured(cores=12)], True, 195),
 ])
@@ -159,17 +160,19 @@ def test_a_coupled_stage_is_priced_from_the_seconds_a_step_took_here(tmp_path, p
     assert (priced.measured, priced.walltime_min) == (measured, minutes)
 
 
-# (how the earlier study's cell compares with the new region's; whether its pace prices
-# it). Another study in the studies root that measured the same functional, electrons and
-# cutoff prices a new region whose cell is within VOLUME_TOLERANCE (a tenth) of its own,
-# and the estimate names the run it was measured on
-@pytest.mark.parametrize("ratio,measured", [(1.09, True), (0.92, True),
-                                            (1.12, False), (0.88, False)])
-def test_a_new_region_is_priced_from_the_study_in_the_root_that_measured_its_like(
-        tmp_path, ratio, measured):
+# (how the region another study measured on this machine differs from the new one; whether
+# its pace prices it). A region of the same functional and cutoff prices a new one, scaled
+# by the step work, whether its cell is within VOLUME_TOLERANCE or not and whatever its
+# electrons, and the estimate names the run it was measured on; one of another functional
+# leaves the new region at the reference, which no study here measured
+@pytest.mark.parametrize("measured_on,measured", [
+    ({"qm_box_volume_bohr3": 6370.5 * 1.09}, True), ({"qm_box_volume_bohr3": 6370.5 * 2}, True),
+    ({"n_electrons": 40}, True), ({"functional": "GGA_XC_PBE"}, False)])
+def test_a_new_region_is_priced_from_the_nearest_region_measured_here(
+        tmp_path, measured_on, measured):
     where = "earlier-study stage:production"
-    paces = _cached(tmp_path, _measured(qm_box_volume_bohr3=ACETONE.volume_bohr3 * ratio,
-                                        where=where).model_dump(exclude_none=True))
+    paces = _cached(tmp_path, _measured(**measured_on, where=where).model_dump(
+        exclude_none=True))
     seconds, why, matched = seconds_per_step(ACETONE, 48, paces, COMPUTE)
     assert (matched, where in why) == (measured, measured)
 

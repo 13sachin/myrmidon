@@ -206,7 +206,7 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
     pace, findings = gromacs_pace(log_path, request.resources,
                         f"{ctx.workspace.root.name} {request.label or job_id}")
     if pace is not None:
-        record_pace(ctx.config.studies_root, pace)
+        record_pace(ctx.config.pace_file, pace)
     if ran.get("minimisation_converged") is False:
         tolerance = re.search(r"^\s*emtol\s*=\s*(\S+)", engine_log, re.MULTILINE)
         findings = [*findings, Finding(
@@ -249,7 +249,7 @@ def _failed(ctx: ToolContext, request: PartnerCollectionRequest, artifacts: list
         pace, findings = stopped_pace(log_path, request.resources,
                             f"{ctx.workspace.root.name} {request.label or job_id}")
         if pace is not None:
-            record_pace(ctx.config.studies_root, pace)
+            record_pace(ctx.config.pace_file, pace)
     if state is JobState.TIMEOUT or re.search(TIME_LIMIT, log_text):
         diagnosis = walltime_diagnosis(log_path, log_text)
     # the stderr's last lines, then the log's: where the engine's words and its last step are

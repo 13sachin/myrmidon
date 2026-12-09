@@ -2,7 +2,8 @@
 
 A completed GROMACS run's log states its atoms and its ns/day. The study's own runs are
 the first measure (the same system, the same booking); every run collected anywhere on the
-machine is kept in ``studies_root/.pace.json``, the measure for a study that has run
+machine is kept in the machine's pace cache (``config.pace_file``, one shared by every
+studies root on it), the measure for a study that has run
 nothing yet, scaled by atoms. Nothing here is a benchmark typed into the repository.
 
 A pace is a measured simulation rate and the evidence supporting it; a stage's price is its walltime
@@ -18,6 +19,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
+from myrmidon.config import PACE_FILE
 from myrmidon.core.simulation import Hamiltonian, SimulationSpec, Stage
 from myrmidon.core.validation import Finding
 from myrmidon.engines.qm import QMStepPricer
@@ -62,28 +64,29 @@ class Pace(BaseModel):
     def _read_findings(cls, value):
         return [Finding.read(f) for f in value] if isinstance(value, list) else value
 
-PACE_FILE = ".pace.json"
 
 #: the most recent measurements kept per engine and booking
 KEEP = 20
 
 
-def _path(studies_root) -> Path:
-    return Path(studies_root).expanduser() / PACE_FILE
+def _path(cache) -> Path:
+    """The pace cache: a file named as such (``config.pace_file``), or a directory's own."""
+    path = Path(cache).expanduser()
+    return path if path.suffix == ".json" else path / PACE_FILE
 
 
-def read_paces(studies_root) -> list[Pace]:
+def read_paces(cache) -> list[Pace]:
     """The machine's measurements, most recent first; none when the cache is unreadable."""
     try:
-        rows = json.loads(_path(studies_root).read_text())
+        rows = json.loads(_path(cache).read_text())
         return [Pace.model_validate(r) for r in reversed(rows)]
     except (OSError, ValueError):
         return []
 
 
-def record_pace(studies_root, pace: Pace) -> None:
+def record_pace(cache, pace: Pace) -> None:
     """Add one measurement to the machine's cache, keeping the latest per booking."""
-    path = _path(studies_root)
+    path = _path(cache)
     try:
         rows = json.loads(path.read_text()) if path.is_file() else []
     except (OSError, ValueError):

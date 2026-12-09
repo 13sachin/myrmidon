@@ -853,7 +853,7 @@ def record_charge_pace(ctx: ToolContext, n_atoms: int, seconds: float, run: Path
     from myrmidon.execution.pace import Pace, record_pace
 
     if n_atoms > 0 and seconds > 0:
-        record_pace(ctx.config.studies_root, Pace(
+        record_pace(ctx.config.pace_file, Pace(
             engine="acpype", atoms=n_atoms, cores=1, s_per_step=round(seconds, 3),
             where=f"{ctx.workspace.root.name}/{ctx.workspace.relpath(run)}"))
 
@@ -880,7 +880,7 @@ def charge_walltime(ctx: ToolContext, params) -> tuple[int, str]:
             if source.suffix.lower() == ".pdb" and source.is_file() else []
         n = 2 * sum(a.element not in ("H", "D") for a in atoms)
     n = max(n, 1)
-    paces = [p for p in read_paces(ctx.config.studies_root)
+    paces = [p for p in read_paces(ctx.config.pace_file)
              if p.engine == "acpype" and p.s_per_step]
     if paces:
         ref = min(paces, key=lambda p: abs(p.atoms - n))

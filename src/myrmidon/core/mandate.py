@@ -683,7 +683,10 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     prior_qm = None
     for stage in spec.stages:
         core_h = prices[stage.name].core_h if stage.name in prices else None
-        price = "" if detail or core_h is None else f"  [{core_h:g} core-h]"
+        # a price at the machine's reference, no run measured here, is said to be one
+        price = "" if detail or core_h is None else (
+            f"  [{core_h:g} core-h" + ("" if prices[stage.name].measured else ", unmeasured")
+            + "]")
         same_qm = concise and stage.qm_region is not None and stage.qm_region == prior_qm
         if stage.qm_region is not None:
             prior_qm = stage.qm_region
@@ -934,6 +937,9 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "status": mandate.status,
         "questions": mandate.questions,
         "estimate_core_h": estimate,
+        # the stages priced at the machine's reference, no pace of theirs measured here
+        "unmeasured": [name for name, p in (getattr(comp, "prices", {}) or {}).items()
+                       if p.core_h is not None and not p.measured],
         "estimate": estimate_words(estimate, list(comp.unpriced)) if comp is not None else "",
         "ceiling_core_h": mandate.ceiling_core_h,
         "spent_core_h": round(used + in_flight, 3),

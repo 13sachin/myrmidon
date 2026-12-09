@@ -488,6 +488,11 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         followup = ([{"id": "further_start", "trigger": "the first starts leave the sign or "
                       "the size of the contrast unresolved"}]
                     if design.allow_followup_start else [])
+        # a classical baseline's arms both continue from one start, as the design's table
+        # states; a chemical state's arms are seeded apart on the start they share
+        independence = ("shared_start" if design.mode == "classical_baseline"
+                        else "velocity_seed")
+
         def compared(name: str) -> dict:
             """The contrast of one measurement between the arms; the primary's is the one
             the verdict is read from, with the smallest effect and the follow-up."""
@@ -497,7 +502,7 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
                 "competing_explanation": design.competing_explanation,
                 "observable": name, "arms": list(design.arms),
                 "contrast": "_minus_".join(design.contrast_arms()),
-                "matched_starts": [{"id": start, "independence": "velocity_seed",
+                "matched_starts": [{"id": start, "independence": independence,
                                     "stages": {arm: read_on[(arm, start)]
                                                for arm in design.arms}} for start in starts],
                 **({"meaningful_effect": design.meaningful_effect}

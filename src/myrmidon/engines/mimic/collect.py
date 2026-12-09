@@ -144,7 +144,7 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
                              f"{root.name} {record.label or record.job_id}")
             obs.findings.extend(pace_findings)
             if pace is not None:
-                record_pace(ctx.config.studies_root, pace)
+                record_pace(ctx.config.pace_file, pace)
         if obs.ok and not run_completed(facts):
             obs.ok = False
             obs.diagnosis = ("CPMD ended before it did what it was asked: "

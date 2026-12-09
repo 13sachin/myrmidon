@@ -58,6 +58,10 @@ class SlurmDefaults(BaseModel):
     submit_retry_backoff_s: list[int] = Field(default_factory=lambda: [30, 60, 120, 300])
 
 
+#: the file a studies root keeps measured paces in where no machine-wide cache is named
+PACE_FILE = ".pace.json"
+
+
 class PartitionCompute(BaseModel):
     """How one scheduler partition charges, as the scheduler states it.
 
@@ -220,6 +224,9 @@ class MyrmidonConfig(BaseModel):
     # also read under its alias `workspaces_root`, which config files and project files
     # may carry
     studies_root: Path = Path("studies")
+    # the machine's measured paces, shared by every studies root on it: unset, beside the
+    # machine config when one is read, else in the studies root (``pace_file``)
+    pace_cache: Path | None = None
     # shell script that provides the engines (module loads, PATH); sourced by the
     # server/CLI process itself and by every sbatch script
     env_script: Path | None = None
@@ -236,6 +243,11 @@ class MyrmidonConfig(BaseModel):
     # study surface, or "all", every tool whose engines are present. A tool the profile
     # does not show is not reachable by the model; the harness and `myrmidon call` reach it
     tool_profile: str = "study"
+
+    @property
+    def pace_file(self) -> Path:
+        """Where this machine's measured paces are kept and read."""
+        return Path(self.pace_cache or self.studies_root / PACE_FILE).expanduser()
 
     @model_validator(mode="after")
     def _submissions_go_to_the_slurm_partition(self) -> MyrmidonConfig:
@@ -289,6 +301,9 @@ class MyrmidonConfig(BaseModel):
             "env_script": os.environ.get("MYRMIDON_ENV_SCRIPT"),
         }
         data.update({k: v for k, v in env_overrides.items() if v})
+        machine = Path.home() / ".config" / "myrmidon" / "config.toml"
+        if not data.get("pace_cache") and machine in candidates and machine.is_file():
+            data["pace_cache"] = str(machine.parent / "pace.json")  # one per machine
         if data.get("env_script"):
             data["env_script"] = str(Path(str(data["env_script"])).expanduser())
         return cls.model_validate(data)

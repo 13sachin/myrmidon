@@ -1557,6 +1557,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
             "mixed_unit_starts": mixed, "unequal_window_starts": unequal,
+            # where each start's arms part, and what one ran that the other did not
+            "lineage": {start.id: start_lineage(spec, [start.stages[arm] for arm in comp.arms],
+                                                comp.arms) for start in comp.matched_starts},
             "design": design["kind"], "guided": design["guided"],
             "unresolved": design["unresolved"],
             "observable": comp.observable,
@@ -2063,6 +2066,25 @@ def unmeasured_deliverables(ws) -> list[Finding]:
     return out
 
 
+def start_lineage(spec: SimulationSpec, stages: list[str], arms: list[str]) -> dict:
+    """Where the arms of one start part, as the protocol's ``starts_from`` chains state it:
+    ``branches_from``, the latest stage every arm continues from ("" where none is shared),
+    and ``conditioning``, by arm, the stages it alone ran after that one and before the
+    stage it is measured on."""
+    def chain(name: str) -> list[str]:
+        out, at = [], spec.starts_from(name)
+        while at is not None and at.name not in out:
+            out.append(at.name)
+            at = spec.starts_from(at)
+        return out  # nearest first
+
+    chains = [chain(stage) for stage in stages]
+    branch = next((name for name in chains[0] if all(name in c for c in chains[1:])), "")
+    return {"branches_from": branch, "conditioning": {
+        arm: list(reversed(c[:c.index(branch)] if branch else c))
+        for arm, c in zip(arms, chains, strict=True)}}
+
+
 def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     """(the lines, their values) of one comparison as its evidence bears it out
     (``drawn``, of ``comparison_evidence``): its sentence; each completed start's two arm
@@ -2095,8 +2117,12 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     if drawn["mean_contrast"] is not None:
         values.append(ReportValue(step=f"contrast:{cid}", label="mean_contrast", unit=unit,
                                   value=drawn["mean_contrast"], event="", file=""))
+    parted = [f"{start} from {p['branches_from'] or 'no shared stage'}" + "".join(
+        f", {arm} alone after it ran {', '.join(ran)}" for arm, ran in p["conditioning"].items()
+        if ran) for start, p in drawn.get("lineage", {}).items()]
     return [f"- comparison `{cid}`: {drawn['statement']}",
             *(["- per start: " + "; ".join(starts)] if starts else []),
+            *(["- where the arms part: " + "; ".join(parted)] if parted else []),
             f"- starts: {drawn['attempted_starts']} attempted, {drawn['completed_starts']} "
             f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
             f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"

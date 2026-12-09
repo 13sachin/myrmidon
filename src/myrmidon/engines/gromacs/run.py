@@ -470,7 +470,7 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
     paces, pace_findings = study_paces(ctx.workspace)
     minutes, why, measured = walltime(
         ns=ns, atoms=atoms, cores=cores,
-        paces=[*paces, *read_paces(ctx.config.studies_root)],
+        paces=[*paces, *read_paces(ctx.config.pace_file)],
         compute=ctx.config.compute, booking=True)
     if pace_findings:
         why += "; " + "; ".join(f.message for f in pace_findings)

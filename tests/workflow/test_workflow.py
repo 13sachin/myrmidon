@@ -603,8 +603,8 @@ def test_a_spec_whose_estimate_its_ceiling_cannot_fund_stops_for_the_researcher_
     mandate = mandates.read_mandate(ws)
     shown = mandates.view(ws, mandate, compiled(ctx, read_protocol(ws), mandate.locks))
     figures = (f"{shown['estimate_core_h']:g} core-h", f"{shown['ceiling_core_h']:g} core-h")
-    assert (result.status, result.critic_verdicts, shown["estimate_core_h"] > 0.001) == (
-        "needs_researcher", [], True)
+    assert (result.status, result.critic_verdicts, shown["estimate_core_h"] > 0.001,
+            "production" in shown["unmeasured"]) == ("needs_researcher", [], True, True)
     assert [all(f in why for f in figures) for why in (result.blocker, shown["blocked"])] == [
         True, True]
 
@@ -951,6 +951,7 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     from myrmidon.core.observation import Observation
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration import pipeline
+    from myrmidon.orchestration.report import start_lineage
 
     ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
@@ -988,8 +989,12 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert (comparison.arms, [s.stages for s in comparison.matched_starts],
             len(comparison.allowed_followups)) == (
         ["qmmm", "mm"], [{"qmmm": "production", "mm": "mm_production"}], 1)
-    assert {name: len(c.allowed_followups) for name, c in protocol.comparisons.items()} == {
-        "hold": 1, "donors": 0}
+    assert {name: (len(c.allowed_followups), c.matched_starts[0].independence)
+            for name, c in protocol.comparisons.items()} == {
+        "hold": (1, "shared_start"), "donors": (0, "shared_start")}
+    assert start_lineage(protocol, ["production", "mm_production"], ["qmmm", "mm"]) == {
+        "branches_from": "equilibrate",
+        "conditioning": {"qmmm": ["anneal", "nve_check", "heat", "equilibrate_qmmm"], "mm": []}}
     assert (protocol.active_site.kind, {arm: b.deliverable for arm, b in
                                         protocol.active_site.bindings["start_1"].items()}) == (
         "classical_baseline_comparison", {"qmmm": "hold_qmmm_start_1", "mm": "hold_mm_start_1"})

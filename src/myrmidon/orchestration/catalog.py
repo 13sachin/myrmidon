@@ -83,7 +83,7 @@ def _tools(ctx: ToolContext, query: str, shown_tools: set[str] | None) -> Observ
 def _protocol_hit(ctx: ToolContext, w, *, full: bool = False) -> ProtocolHit:
     from myrmidon.execution.pace import price_protocol, read_paces
 
-    prices = price_protocol(w, ctx.config.compute, read_paces(ctx.config.studies_root))
+    prices = price_protocol(w, ctx.config.compute, read_paces(ctx.config.pace_file))
     return ProtocolHit(
         id=w.id,
         title=w.title,

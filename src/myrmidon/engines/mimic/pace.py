@@ -127,7 +127,7 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
                            *region.findings(str(inputs["cpmd_input"]))])
     paces, pace_findings = study_paces(ctx.workspace)
     priced = qm_walltime(length, [region.value] * max(len(chosen), 1), cores,
-                         [*paces, *read_paces(ctx.config.studies_root)], ctx.config.compute,
+                         [*paces, *read_paces(ctx.config.pace_file)], ctx.config.compute,
                          MARGIN)
     minutes, why = priced.minutes, priced.basis
     if frame_findings or pace_findings:
@@ -242,8 +242,10 @@ def _cores(cores: int, measured_on: int) -> float:
 def seconds_per_step(region: Region, cores: int, paces: list[Pace], compute: ComputeDefaults
                      ) -> tuple[float, str, bool]:
     """(seconds, why, measured): a pace of the same functional, electrons and cutoff and a
-    cell within ``VOLUME_TOLERANCE``, scaled to this cell and these cores; else the reference
-    step scaled by the step work, a fact the region lacks taken as the reference's."""
+    cell within ``VOLUME_TOLERANCE``, scaled to this cell and these cores; else the measured
+    region of the same functional and cutoff nearest in step work, scaled by the step work
+    to this one; else, nothing of the kind measured here, the reference step scaled by the
+    step work, a fact the region lacks taken as the reference's."""
     same = [p for p in paces if p.engine == "cpmd" and p.functional == region.functional
             and p.n_electrons is not None and p.n_electrons == region.n_electrons
             and p.cutoff_ry == region.cutoff_ry and p.qm_box_volume_bohr3 and region.volume_bohr3
@@ -257,6 +259,21 @@ def seconds_per_step(region: Region, cores: int, paces: list[Pace], compute: Com
         return seconds, (f"{seconds:.3g} s/step measured on {pace.n_electrons} electrons, "
                          f"{pace.qm_box_volume_bohr3:.4g} bohr³, {pace.cutoff_ry:g} Ry "
                          f"({pace.where})" + "".join(f"; {f.message}" for f in pace.findings)), True
+    known = region.n_electrons and region.volume_bohr3 and region.cutoff_ry
+    alike = [p for p in paces if known and p.engine == "cpmd" and p.s_per_step
+             and p.functional == region.functional and p.cutoff_ry == region.cutoff_ry
+             and p.n_electrons and p.qm_box_volume_bohr3]
+    if alike:
+        work = step_work(region.n_electrons, region.volume_bohr3, region.cutoff_ry)
+        near = min(alike, key=lambda p: (abs(math.log(step_work(
+            p.n_electrons, p.qm_box_volume_bohr3, region.cutoff_ry) / work)),
+            abs(math.log((p.cores or cores) / cores))))
+        seconds = (near.s_per_step * _cores(cores, near.cores or cores) * work
+                   / step_work(near.n_electrons, near.qm_box_volume_bohr3, region.cutoff_ry))
+        return seconds, (f"{seconds:.3g} s/step scaled by the step work from the nearest region "
+                         f"measured here, {near.s_per_step:g} s/step on {near.n_electrons} "
+                         f"electrons, {near.qm_box_volume_bohr3:.4g} bohr³, {near.cutoff_ry:g} "
+                         f"Ry, {near.cores} cores ({near.where})"), True
     ref = compute.plausible_s_per_step
     n, volume, cutoff = (region.n_electrons or ref.n_electrons,
                          region.volume_bohr3 or ref.volume_bohr3, region.cutoff_ry or ref.cutoff_ry)
@@ -345,7 +362,7 @@ def pricer(ctx: ToolContext | None, spec: SimulationSpec, manifest: Manifest | N
             else None, volume, float(qm["cutoff_ry"]) if qm.get("cutoff_ry") else None, extent,
             f"cell from the selected atoms' extent in {structure} and {padding} nm padding per "
             "side" if volume else "")
-    paces = ([*study_paces(ctx.workspace)[0], *read_paces(ctx.config.studies_root)]
+    paces = ([*study_paces(ctx.workspace)[0], *read_paces(ctx.config.pace_file)]
              if study and ctx else [])
     return MimicPricer(out, paces)
 

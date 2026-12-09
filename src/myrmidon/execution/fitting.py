@@ -178,7 +178,7 @@ def _reference_rerun(ctx: ToolContext, study: Workspace, source: DatasetSource,
     price = price_stage(
         spec, point, templates=TemplateStore.default(),
         methods=methods_for(spec, MethodStore.default()), atoms=None,
-        paces=[*study_paces(study)[0], *read_paces(ctx.config.studies_root)],
+        paces=[*study_paces(study)[0], *read_paces(ctx.config.pace_file)],
         compute=ctx.config.compute,
         qm=owner.qm_method.pricer(None if source.study else ctx, spec, None)
         if owner is not None and owner.qm_method is not None else None)
