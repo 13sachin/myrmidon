@@ -713,7 +713,9 @@ def _then(change):
 # kind). Every critic approves. A workflow completes on a current report whose figures the
 # referee was shown as the study holds them; a proposal with no design is the lead's to
 # complete, once, before any critic is asked, and a design gone after analysis ends the
-# workflow; a report that is absent, stale, held or changed is the lead's to write, once; a
+# workflow; a report that is absent, stale or changed once every deliverable is measured
+# is drafted by the harness, its interpretation left the lead's, and one held is the lead's
+# to write, once; a
 # review the study changed under is no review; figures a referee could not be shown leave
 # its approval to the researcher
 PRE = ("pre_spend", "approve", False, "inspected")
@@ -728,13 +730,13 @@ STANDS = [
     ("design_stated_on_revision", _no_design, _design_stated, None, True,
      "completed", True, "current", 2, [PRE, POST], THREE_FIGURES),
     ("report_absent", _unreported, None, None, True,
-     "needs_researcher", True, "absent", 3, [PRE, POST, POST], THREE_FIGURES),
+     "needs_researcher", True, "draft", 3, [PRE, POST, POST], THREE_FIGURES),
     ("report_stale", _then(_measured_again), None, None, True,
-     "needs_researcher", True, "stale", 3, [PRE, POST, POST], THREE_FIGURES),
+     "needs_researcher", True, "draft", 3, [PRE, POST, POST], THREE_FIGURES),
     ("report_held", _then(_figure_replaced), None, None, True,
      "needs_researcher", True, "held", 3, [PRE, POST, POST], ("trace", "gap")),
     ("report_changed", _then(_report_edited), None, None, True,
-     "needs_researcher", True, "changed", 3, [PRE, POST, POST], THREE_FIGURES),
+     "needs_researcher", True, "draft", 3, [PRE, POST, POST], THREE_FIGURES),
     ("measured_under_review", _drafted, None, _measured_again, True,
      "needs_researcher", True, "stale", 1, [PRE, OVERTAKEN, POST], THREE_FIGURES),
     ("figure_replaced_under_review", _drafted, None, _figure_replaced, True,

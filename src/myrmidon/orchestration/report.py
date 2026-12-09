@@ -2025,6 +2025,70 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     return out
 
 
+#: how report.json marks a report the harness wrote with no interpretation (``draft_report``)
+INTERPRETATION_MISSING = "missing"
+INTERPRETATION_MISSING_TEXT = (
+    "Interpretation missing: the harness wrote this report's facts from the ledger, and no "
+    "claim, interpretation or limit of the study has been written for them.")
+#: the program that draws a guided design's figures: each (deliverable, quantity)'s
+#: standard trace, one figure each
+_DESIGN_FIGURES = """\
+import myrmidon_study
+
+study = myrmidon_study.open()
+for name, quantity in {plots!r}:
+    try:
+        study.plot_deliverable(name, quantity, filename=name + ".png")
+    except myrmidon_study.StudyError as refused:
+        print(name, refused)
+"""
+
+
+def design_figures(ctx: ToolContext) -> Observation | None:
+    """The figures a guided design's report rests on (``FIGURE_ROLES``), drawn by the
+    harness from the measured series where they do not all stand: the standard trace
+    (``plot_deliverable``) of the design's primary measurements first, then of the
+    protocol's other measured time series, as many as there are roles, in one recorded
+    script. A series of several quantities, none bound, is drawn of its first. None where
+    the figures stand, the protocol states no such design, or nothing measured is a time
+    series."""
+    from myrmidon.execution.scripts import ScriptRequest, run_script
+    from myrmidon.execution.study_context import measured_deliverables
+
+    ws = ctx.workspace
+    spec = read_protocol(ws)
+    if spec is None or spec.active_site is None:
+        return None
+    figures = figure_references(ws, spec, LedgerView.read(ws), *_counted(ws))
+    if all(any(f["roles_by_design"].get("active_site") == role for f in figures)
+           for role in FIGURE_ROLES):
+        return None
+    series = {name: sorted(entry["quantities"])
+              for name, entry in measured_deliverables(ws, spec).items()
+              if entry["available"] and entry.get("quantities")
+              and entry.get("axis") == {"key": "time_ps", "unit": "ps"}}
+    bound = [row["deliverable"] for row in resolved_design(spec)["bindings"]]
+    quantity = {row["deliverable"]: row["quantity"] for row in resolved_design(spec)["bindings"]}
+    names = [*dict.fromkeys(n for n in [*bound, *series] if n in series)][:len(FIGURE_ROLES)]
+    if not names:
+        return None
+    plots = [(n, quantity.get(n) or (None if len(series[n]) == 1 else series[n][0]))
+             for n in names]
+    return run_script(ctx, ScriptRequest(code=_DESIGN_FIGURES.format(plots=plots),
+                                         walltime_min=2, stage="figures"))
+
+
+def draft_report(ctx: ToolContext) -> Observation:
+    """The report the harness writes once the study's deliverables are measured, before
+    the lead interprets them: the design's figures drawn from the measured series
+    (``design_figures``), then every fact the ledger states (the stages and their lengths,
+    the measurements and contrasts, the annealing and NVE check figures, what the
+    researcher accepted of the proposal's critique, where the arms part), its
+    interpretation marked missing."""
+    design_figures(ctx)
+    return write_study_report(ctx, StudyReportRequest(), drafted=True)
+
+
 def study_report_gate(ctx: ToolContext, params: StudyReportRequest):
     from pathlib import PurePosixPath
 
@@ -2256,8 +2320,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
       their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file
       is not the bytes that call wrote; ``stale`` where a run was collected, a measurement
-      made or a figure saved after it, or its design is not the protocol's; ``held``
-      where its claims are refused by the gate that report writing passes
+      made or a figure saved after it, or its design is not the protocol's; ``draft``
+      where the harness wrote it with its interpretation missing (``draft_report``);
+      ``held`` where its claims are refused by the gate that report writing passes
       (``study_report_gate``, the refusals' ids in ``findings``); else ``current``.
     - ``figures``: each figure that stands as an artifact (``figure_references`` with no
       ``reason``): its ``path`` in the study, ``type``, ``sha256``, ``role`` and what it
@@ -2304,6 +2369,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
         elif (any(ev.event_id in evidence_ids for ev in later)
               or record.get("design") != design):
             report["status"] = "stale"
+        elif record.get("interpretation") == INTERPRETATION_MISSING:
+            report["status"] = "draft"
         else:
             refused = [f for f in study_report_gate(ctx, StudyReportRequest(
                 claims=record.get("claims", []), output=name))[0] if f.severity == "block"]
@@ -2381,13 +2448,20 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))
-def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observation:
+def write_study_report(ctx: ToolContext, params: StudyReportRequest, *,
+                       drafted: bool = False) -> Observation:
     """The study's report written from its trace, with its data as report.json beside it:
     every value the harness's, read from the ledger, the caller's prose per section after
     it; what the harness states of each claim's evidence (``claim_results``) in the Answer
     and the record alike; under a guided design, that design as it resolves and each
-    figure's role, and under a calibration design each figure's role."""
-    precheck(ctx, study_report_gate(ctx, params)[0])
+    figure's role, and under a calibration design each figure's role. ``drafted``: the
+    harness's own draft (``draft_report``), its facts alone, written whatever the claims'
+    gate holds, its interpretation stated missing in the Answer and the record."""
+    if drafted:
+        params = StudyReportRequest(output=params.output,
+                                    narrative={"answer": INTERPRETATION_MISSING_TEXT})
+    else:
+        precheck(ctx, study_report_gate(ctx, params)[0])
     import json
 
     from myrmidon.core.artifacts import ArtifactRef
@@ -2420,6 +2494,7 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest) -> Observat
     sidecar.write_text(json.dumps(
         {**record, "claims": [c.model_dump() for c in params.claims],
          **({"claim_results": results} if results else {}),
+         **({"interpretation": INTERPRETATION_MISSING} if drafted else {}),
          "values": [v.model_dump() for v in values]},
         indent=1, sort_keys=True, default=str) + "\n")
     own = list(narrative_sections(params.narrative)[1])

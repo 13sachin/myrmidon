@@ -35,7 +35,7 @@ from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
-from myrmidon.orchestration.report import execution_digest, review_snapshot
+from myrmidon.orchestration.report import draft_report, execution_digest, review_snapshot
 from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.pydantic_adapter import read_attachment
@@ -85,12 +85,25 @@ Prepare the study up to its mandate proposal and book nothing. Use skill_lookup 
 the applicable workflow and read its guidance. An independent critic reviews the proposal
 before the researcher approves it."""
 
-_SYNTHESIZE = """Use the recorded execution digest and the applicable guides below. Complete
-the outstanding scripted measurements and figures, preserve sampling limits and draft the
-report. If a declared follow-up is needed, record its trigger evidence and protocol and end
-this turn so approved work can run.
+_SYNTHESIZE = """Use the recorded execution digest and the applicable guides below. {first}
+If a declared follow-up is needed, record its trigger evidence and protocol and end this turn
+so approved work can run.
 {guide}
 {digest}"""
+#: the first instruction of a synthesis whose deliverables are not all measured yet
+_OUTSTANDING = """Complete the outstanding scripted measurements and figures, preserve
+sampling limits and draft the report."""
+#: the first instruction of a synthesis whose report the harness drafted (``draft_report``)
+_DRAFTED = """The harness wrote the report from the ledger ({path}): every stage and its
+length, each measurement and contrast, the annealing and NVE check figures, what the researcher
+accepted of the proposal's critique, where the arms part, and the design's figures drawn from
+the measured series. Its
+interpretation is missing. First write the report from what exists: study_report with the
+claims, each with its status, evidence, scope and caveats (the study's limits), and the prose
+interpreting them. Only after that, and only where a claim needs it, measure further or run a
+script, then write the report again."""
+#: how a lead's episode ends when it has spent what it was allowed
+BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
 
 _REVISE = """\
 An independent review of the study has these issues:
@@ -441,6 +454,39 @@ class WorkflowRunner:
 
         fresh = {"due": resume or self.spec is not None}
 
+        def drafted() -> str:
+            """The report's facts written by the harness where every deliverable is measured
+            and no report stands for the study as it is (none, or one the evidence moved
+            past or whose files changed): a report the lead wrote is never replaced. Its
+            path; the standing draft's where one stands; "" where there is none."""
+            report = snapshot("post_analysis")
+            if report["work_outstanding"]:
+                return ""
+            if report["report"]["status"] == "draft":
+                return report["report"]["path"]
+            if report["report"]["status"] not in ("absent", "stale", "changed"):
+                return ""
+            try:
+                written = draft_report(self.ctx)
+            except (Refused, MyrmidonError) as refused:
+                phase("report_drafted", path="", error=str(refused))
+                return ""
+            phase("report_drafted", path=written.path or "", ok=written.ok)
+            return (written.path or "") if written.ok else ""
+
+        def instruction() -> str:
+            path = drafted()
+            return _DRAFTED.format(path=path) if path else _OUTSTANDING
+
+        def spent() -> bool:
+            """Whether the lead's last episode stopped on what it was allowed: its report is
+            then the harness's, drafted from what exists and sent to the referee."""
+            stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
+            if stopped not in BUDGET_STOPS or self.ctx.workspace is None:
+                return False
+            drafted()
+            return True
+
         def synthesize(prompt):
             before = snapshot("pre_spend")
             if before["approval"] != proposal["approval"]:
@@ -456,9 +502,9 @@ class WorkflowRunner:
             # Only the deterministic runner advances or polls stages during a workflow.
             lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
                              not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
-            if not ask(prompt + "\n" + spec_view(self.ctx)
-                       + _SYNTHESIZE.format(guide=result.guide, digest=digest())):
-                return False
+            if not ask(prompt + "\n" + spec_view(self.ctx) + _SYNTHESIZE.format(
+                    first=instruction(), guide=result.guide, digest=digest())):
+                return spent()
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
                 result.awaits_approval = True
@@ -471,8 +517,9 @@ class WorkflowRunner:
                 needs_draft = (after["live_job_ids"]
                                and snapshot("post_analysis")["report"]["status"] != "current")
                 if changed or needs_draft:
-                    if not ask(_SYNTHESIZE.format(guide=result.guide, digest=digest())):
-                        return False
+                    if not ask(_SYNTHESIZE.format(first=instruction(), guide=result.guide,
+                                                  digest=digest())):
+                        return spent()
                     if snapshot("post_analysis")["work_outstanding"]:
                         return execute()
             return True

@@ -891,16 +891,6 @@ BASELINE_SPEC = {
 
 #: the lead's figures: each arm's primary measurement and one donor's occupancy, drawn from
 #: the measured data
-BASELINE_FIGURES = """\
-import myrmidon_study
-
-study = myrmidon_study.open()
-study.plot_deliverable("hold_qmmm_start_1", filename="hold_qmmm.png")
-study.plot_deliverable("hold_mm_start_1", filename="hold_mm.png")
-study.plot_deliverable("donors_qmmm_start_1", "ASP1:OD1", filename="donors.png")
-"""
-
-
 def ran(ctx) -> None:
     """Every stage of the protocol run and collected as a run leaves it: a stage measured
     over wrote a trajectory of the site with the water ``WATER_AT`` from the ion along z
@@ -960,7 +950,9 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     comparison with a further start left to the agent, the design binding each arm's
     primary measurement, and the recovery the budget allows. Approved and resumed, the walk
     measures every arm's deliverables itself, the donor occupancy as the measurement
-    defines it; the lead draws the figures and writes the report, and the referee approves."""
+    defines it. With every deliverable measured, the harness drafts the report's facts and
+    draws the design's figures from the measured series before the lead's first word; the
+    lead writes only the claims, and the referee approves."""
     import yaml
     from tests.conftest import FIXTURES, sign
 
@@ -968,7 +960,7 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     from myrmidon.core.observation import Observation
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration import pipeline
-    from myrmidon.orchestration.report import start_lineage
+    from myrmidon.orchestration.report import review_snapshot, start_lineage
 
     ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
@@ -983,7 +975,6 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     monkeypatch.setattr(pipeline, "inspect_run",
                         lambda ctx, request: Observation(ok=True, summary="inspected"))
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(
-        calls("script_run", code=BASELINE_FIGURES, walltime_min=2),
         calls("study_report", claims=[{
             "claim": "the coupled Hamiltonian holds the aspartate as the classical one does",
             "status": "inconclusive", "comparison": "hold", "scope": "one matched start",
@@ -1018,6 +1009,12 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert ((protocol.observables["donors_mm_start_1"].element,
              protocol.observables["donors_mm_start_1"].identity),
             (mandate.recovery.reruns, mandate.recovery.model_fixes)) == (("O", "atom"), (2, 1))
+    reports = [(e.tool, bool(e.params.get("claims"))) for e in ws.ledger.events()
+               if e.ok and e.tool in ("script_run", "study_report")]
+    assert (reports, sorted(f["role"] for f in review_snapshot(ctx, "post_analysis")["figures"]
+                            if f["role"])) == (
+        [("script_run", False), ("study_report", False), ("study_report", True)],
+        ["motif", "primary", "process"])
     assert (proposed.awaits_approval, result.status, measured,
             [(v.checkpoint, v.decision)
              for v in proposed.critic_verdicts + result.critic_verdicts]) == (
