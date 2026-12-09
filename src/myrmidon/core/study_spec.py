@@ -301,12 +301,28 @@ class Classical(_Spec):
     timestep_fs: float | None = Field(default=None, gt=0)
 
 
+class StageLength(_Spec):
+    """One stage's length: its steps or its simulated time, one of them."""
+
+    steps: int | None = Field(default=None, ge=1)
+    duration_ps: float | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def _one(self) -> StageLength:
+        if (self.steps is None) == (self.duration_ps is None):
+            raise ValueError("give exactly one of steps or duration_ps")
+        return self
+
+
 class Coupled(_Spec):
     production_ps: float = Field(gt=0)
     timestep_fs: float | None = Field(default=None, gt=0)
     #: frames of the coupled production whose QM/MM forces a reference calculation writes,
     #: spread evenly over it, for a later force-matching calibration
     reference_frames: int | None = Field(default=None, ge=1)
+    #: the length of each coupled stage before the production, by the protocol's name for
+    #: it (``anneal``, ``nve_check``); a stage not named keeps the protocol's length
+    stages: dict[str, StageLength] = Field(default_factory=dict)
 
 
 class Sampling(_Spec):

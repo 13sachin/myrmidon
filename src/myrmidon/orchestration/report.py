@@ -33,6 +33,7 @@ from myrmidon.orchestration.position import (
     run_positions,
 )
 from myrmidon.orchestration.protocol import resolved_design, write_study_protocol
+from myrmidon.orchestration.spec import length_origins, pinned_spec
 from myrmidon.orchestration.study import summarize
 
 #: the backend of a run nothing ran (``--mock``)
@@ -263,7 +264,9 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     if found:
         s["results"] += ["", "### Additional measurements", "", *table]
         values += found
-    s["stages"], stages = stage_rows(spec, staged, segments)
+    pinned = pinned_spec(ws)
+    s["stages"], stages = stage_rows(spec, staged, segments, length_origins(
+        pinned[1], [stage.name for stage in spec.stages]) if pinned else {})
     s["methods"] = ["```", *method_lines(mandate, spec), "```"]
     s["decisions"], decided = decision_rows(events)
     review = mandates.proposal_review(ws, mandate)
@@ -911,9 +914,12 @@ def method_lines(mandate, spec) -> list[str]:
     return [line for line in rendered[start:end] if not line.startswith("GUARDRAILS")]
 
 
-def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list[dict]]:
+def stage_rows(spec, staged, segments: dict[str, list], origins: dict[str, str]
+               ) -> tuple[list[str], list[dict]]:
     """(the Stage Table, its rows as report.json states them): each protocol stage's kind,
-    its target against how far its latest run got over the jobs of its ``segments``, the
+    its target, marked with where its length came from (``origins``: stated in the study's
+    spec or the protocol's default), against how far its latest run got over the jobs of its
+    ``segments``, the
     facts its engine states first of such a run, and the core-hours its jobs booked; and,
     where the coupled stages anneal, how many annealing cycles ran: each NVE check of an
     annealing that completed is one, its row numbering it (``cycle``)."""
@@ -951,9 +957,12 @@ def stage_rows(spec, staged, segments: dict[str, list]) -> tuple[list[str], list
         said = "; ".join(f"{label} {_fmt(v)}{' ' + unit if unit else ''}"
                          for label, v, unit in checks)
         said = "; ".join([said, *(f.message for f in reader_findings)]).strip("; ")
-        lines.append(f"| {stage.name} | {kind} | {target or '—'} → {reached} | {said or '—'} "
+        shown = f"{target} ({origins[stage.name]})" if target and stage.name in origins \
+            else target or "—"
+        lines.append(f"| {stage.name} | {kind} | {shown} → {reached} | {said or '—'} "
                      f"| {_fmt(core_h)} |")
-        rows.append({"stage": stage.name, "kind": kind, "target": target, "reached": reached,
+        rows.append({"stage": stage.name, "kind": kind, "target": target,
+                     "length": origins.get(stage.name), "reached": reached,
                      "checks": [{"label": label, "value": v, "unit": unit}
                                 for label, v, unit in checks],
                      "reader_findings": [f.model_dump(mode="json") for f in reader_findings],

@@ -686,7 +686,9 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     production length in the researcher's words, the step on each template of the
     classical dynamics, the override on its stage, which the stage's engine input takes);
     the spec revision is archived and pinned, so an edit to it lifts the approval. Changing
-    the aim and a lock's words alone changes nothing that is built, run or measured."""
+    the aim and a lock's words alone changes nothing that is built, run or measured. A
+    coupled stage's length stated by its name compiles to its steps and is held by its lock,
+    the stages not stated keep the protocol's, and a name the protocol lacks is refused."""
     import yaml
     from tests.conftest import sign
 
@@ -695,7 +697,12 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     from myrmidon.core.study_spec import StudySpec
     from myrmidon.execution.stage import compile_stage
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for, templates_for
-    from myrmidon.orchestration.spec import compile_spec, pinned_spec
+    from myrmidon.orchestration.spec import (
+        compile_spec,
+        coupled_stages,
+        pinned_spec,
+        spec_problems,
+    )
 
     ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
     path.write_text(yaml.safe_dump(SITE_SPEC))
@@ -738,6 +745,16 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert (float(compiled.values["emtol"]), compiled.origin["emtol"]) == (
         500.0, "mandate:overrides.minimise")
     assert decided(reworded) == decided(spec)
+    lengths = {**built, "locks": [*built["locks"], {"field": "sampling.coupled.stages.anneal",
+                                                    "said": "thirty steps"}],
+               "sampling": {**built["sampling"], "coupled": {
+                   **built["sampling"]["coupled"], "stages": {"anneal": {"steps": 30}}}}}
+    stated, stated_locks, _ = decided(StudySpec.model_validate(lengths))
+    steps = {stage["name"]: stage.get("steps") for stage in stated["stages"]}
+    lengths["sampling"]["coupled"]["stages"]["annealing"] = {"steps": 30}
+    assert (steps["anneal"], steps["nve_check"], {"locks": {"anneal.steps": 30}} in stated_locks,
+            [p.split(": ")[0] for p in spec_problems(StudySpec.model_validate(lengths))]) == (
+        30, coupled_stages()["nve_check"].steps, True, ["sampling.coupled.stages.annealing"])
     assert {key for rule in mandate.locks for key in rule.locks
             if key.endswith(".temperature_k")} == {f"{s.name}.temperature_k"
                                                    for s in protocol.stages if s.temperature_k}

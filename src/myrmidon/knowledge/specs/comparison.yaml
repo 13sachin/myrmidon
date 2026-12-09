@@ -39,6 +39,10 @@ method:
 sampling:
   classical: {equilibration_ps: 100, production_ps: 100}
   coupled: {production_ps: 0.25, reference_frames: 30}   # forces of 30 frames, to calibrate
+  # a coupled stage before the production keeps the protocol's length unless stated here,
+  # in steps or duration_ps (one of them), by the protocol's stage name:
+  # coupled: {production_ps: 0.25, reference_frames: 30, stages: {anneal: {steps: 300},
+  #   nve_check: {steps: 200}, heat: {steps: 100}, equilibrate_qmmm: {steps: 100}}}
 measure:
   salt_bridge:
     quantity: pair_distance

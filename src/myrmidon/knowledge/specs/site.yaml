@@ -30,6 +30,10 @@ method:
 sampling:
   classical: {equilibration_ps: 200}
   coupled: {production_ps: 1.0}
+  # a coupled stage before the production keeps the protocol's length unless stated here,
+  # in steps or duration_ps (one of them), by the protocol's stage name:
+  # coupled: {production_ps: 1.0, stages: {anneal: {steps: 300},
+  #   nve_check: {steps: 200}, heat: {steps: 100}, equilibrate_qmmm: {steps: 100}}}
 measure:
   shell:
     quantity: donor_occupancy       # the fraction of frames each donor atom is within the cutoff

@@ -40,7 +40,8 @@ REFERENCE_FORCES = "reference_forces"
 #: key the spec passes through, the built system the mandate pins, the budget its digest
 #: holds, and a comparison's design as its signed baseline freezes it
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
-            "sampling.coupled.production_ps", "sampling.classical.timestep_fs",
+            "sampling.coupled.production_ps", "sampling.coupled.stages",
+            "sampling.classical.timestep_fs",
             "sampling.coupled.timestep_fs", "overrides", "system.source", "system.keep",
             "system.states", "system.model", "system.conditions.temperature_k",
             "system.conditions.pressure_bar", "budget")
@@ -50,6 +51,18 @@ FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contra
 LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
            "sampling.classical.production_ps": "classical_production",
            "sampling.coupled.production_ps": "coupled_production"}
+#: where a spec states the length of a coupled stage before the production
+COUPLED_STAGES = "sampling.coupled.stages"
+STATED, DEFAULT = "stated in the spec", "protocol default"
+
+
+def coupled_stages() -> dict[str, Stage]:
+    """The coupled stages of the published sequence whose length ``sampling.coupled.stages``
+    states, by name: each before the production, whose length is ``production_ps``."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    return {s.name: s for s in ProtocolStore.default().get(SITE_PROTOCOL).stages
+            if s.regime == "qmmm" and s.name != ROLES["coupled_production"]}
 
 
 def stage_words(spec: StudySpec) -> set[str]:
@@ -110,12 +123,20 @@ def spec_problems(spec: StudySpec) -> list[str]:
             and primary.over not in ("each_arm", "coupled_production"):
         out.append(f"measure.{spec.design.primary}.over: a comparison's primary measurement "
                    "is taken over each arm (each_arm)")
+    coupled = spec.sampling.coupled if spec.sampling is not None else None
+    stated = coupled.stages if coupled is not None else {}
+    named = coupled_stages()
+    out += [f"{COUPLED_STAGES}.{name}: no coupled stage of {SITE_PROTOCOL} before its "
+            f"production is named so; its stages: {', '.join(named)}"
+            for name in stated if name not in named]
     lengths = _length_keys()
     for name, keys in spec.overrides.items():
         if name not in stages:
             out.append(f"overrides.{name}: no stage of {SITE_PROTOCOL} is named so")
-        out += [f"overrides.{name}.{key}: a stage's length is set by the spec's length fields "
-                "(sampling) or the protocol, which price it; an engine key cannot set it"
+        field = (f"{COUPLED_STAGES}.{name}.steps or .duration_ps" if name in named
+                 else "sampling")
+        out += [f"overrides.{name}.{key}: a stage's length is set in the spec ({field}) or "
+                "by the protocol, which price it; an engine key cannot set it"
                 for key in keys if _bare(key) in lengths]
     keep = spec.system.keep
     kept = set(keep.ligands + keep.hetero + keep.waters) if keep else None
@@ -130,6 +151,10 @@ def spec_problems(spec: StudySpec) -> list[str]:
     lockable = LOCKABLE + (FROZEN_DESIGN if spec.design.kind == "comparison" else ())
     out += [f"locks: {lock.field} cannot be held by a lock yet" for lock in spec.locks
             if not any(lock.field == f or lock.field.startswith(f + ".") for f in lockable)]
+    out += [f"locks: {lock.field} holds no length the spec states" for lock in spec.locks
+            if lock.field == COUPLED_STAGES and not stated
+            or lock.field.startswith(COUPLED_STAGES + ".")
+            and lock.field.split(".")[3] not in stated]
     return out
 
 
@@ -364,6 +389,10 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
             data["duration_ps"] = coupled.production_ps
             if coupled.reference_frames:
                 data["sampling_ps"] = round(coupled.production_ps / coupled.reference_frames, 9)
+        if stage.name in coupled.stages:
+            data.pop("steps", None)
+            data.pop("duration_ps", None)
+            data.update(coupled.stages[stage.name].model_dump(exclude_none=True))
         base.append(Stage.model_validate(data))
     if spec.design.mode == "classical_baseline":
         base.append(Stage.model_validate({
@@ -536,6 +565,14 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
             locks += [LockRule(said=said[path],
                                locks={f"{stage}.duration_ps": value_at(spec, path)})
                       for stage in named.get(word, [])]
+    for name, length in spec.sampling.coupled.stages.items():
+        path = f"{COUPLED_STAGES}.{name}"
+        held = next((said[f] for f in said if f in (COUPLED_STAGES, path)
+                     or f.startswith(path + ".")), None)
+        if held is not None:
+            locks += [LockRule(said=held, locks={f"{stage}.{key}": value for key, value in
+                                                  length.model_dump(exclude_none=True).items()})
+                      for stage in named.get(name, [])]
     # a condition held on every stage that states it, as that stage states it (a ramp to it)
     for condition in ("temperature_k", "pressure_bar"):
         path = f"system.conditions.{condition}"
@@ -895,21 +932,55 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
     def walk(path: str, value):
         if value in ({}, []):
             return
-        if isinstance(value, dict) and path.count(".") < 2:
+        if isinstance(value, dict) and (path.count(".") < 2 or path == COUPLED_STAGES):
             for key, inner in value.items():
                 walk(f"{path}.{key}", inner)
         else:
-            row(path, value, "researcher")
+            length = path in LENGTHS or path.startswith(COUPLED_STAGES + ".")
+            row(path, value, "researcher", STATED if length else "")
 
     data = spec.model_dump(mode="json", by_alias=True, exclude_none=True,
                            exclude={"aim", "locks", "schema_"})
     for key, value in data.items():
         walk(key, value)
+    if spec.design.kind in ("site", "comparison"):  # a coupled design runs the coupled stages
+        stated = spec.sampling.coupled.stages if spec.sampling and spec.sampling.coupled else {}
+        for name, stage in coupled_stages().items():
+            if name not in stated:
+                row(f"{COUPLED_STAGES}.{name}", stage.model_dump(
+                    mode="json", include={"steps", "duration_ps"}, exclude_none=True),
+                    "default", f"{DEFAULT} ({SITE_PROTOCOL})")
     if spec.method is not None and spec.method.cutoff_ry is None:
         row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
     for name in undecided(spec):
         row(name, None, "undecided")
     return rows
+
+
+def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
+    """Whether each named stage of the compiled protocol has its length stated in the spec
+    or keeps the protocol's: a stage is read as the published (or design-added) stage it
+    copies, whatever arm prefix or start suffix the copy carries; a stage of no length is
+    left out."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    published = {s.name: s for s in ProtocolStore.default().get(SITE_PROTOCOL).stages}
+    sampling = spec.sampling
+    stated = {ROLES["coupled_production"], CLASSICAL_PRODUCTION}
+    if sampling is not None and sampling.classical is not None:
+        stated.add(ROLES["classical_equilibration"])
+    if sampling is not None and sampling.coupled is not None:
+        stated |= set(sampling.coupled.stages)
+    bases = sorted([*published, CLASSICAL_PRODUCTION], key=len, reverse=True)
+    out = {}
+    for name in names:
+        base = next((b for b in bases
+                     if re.fullmatch(rf"(?:\w+_)?{re.escape(b)}(?:_s\d+)?", name)), None)
+        if base in stated:
+            out[name] = STATED
+        elif base in published and (published[base].steps or published[base].duration_ps):
+            out[name] = DEFAULT
+    return out
 
 
 def render_rows(rows: list[dict]) -> str:
