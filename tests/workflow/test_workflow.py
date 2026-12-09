@@ -879,6 +879,7 @@ BASELINE_SPEC = {
     **SITE_SPEC, "aim": "Does polarisation shorten the aspartate's hold on the zinc?",
     "design": {"kind": "comparison", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
                "primary": "hold", "hypothesis": "polarisation shortens the bond",
+               "expected_sign": "negative",
                "competing_explanation": "one conformer's fluctuation spans the difference"},
     "sampling": {"classical": {"equilibration_ps": 1, "production_ps": 2},
                  "coupled": {"production_ps": 0.0024, "reference_frames": 3}},
@@ -997,9 +998,9 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert (comparison.arms, [s.stages for s in comparison.matched_starts],
             len(comparison.allowed_followups)) == (
         ["qmmm", "mm"], [{"qmmm": "production", "mm": "mm_production"}], 1)
-    assert {name: (len(c.allowed_followups), c.matched_starts[0].independence)
+    assert {name: (len(c.allowed_followups), c.matched_starts[0].independence, c.expected_sign)
             for name, c in protocol.comparisons.items()} == {
-        "hold": (1, "shared_start"), "donors": (0, "shared_start")}
+        "hold": (1, "shared_start", "negative"), "donors": (0, "shared_start", "negative")}
     assert start_lineage(protocol, ["production", "mm_production"], ["qmmm", "mm"]) == {
         "branches_from": "equilibrate",
         "conditioning": {"qmmm": ["anneal", "nve_check", "heat", "equilibrate_qmmm"], "mm": []}}

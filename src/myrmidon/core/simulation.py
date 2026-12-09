@@ -576,7 +576,7 @@ class ComparisonSpec(_Strict):
     the explanation that competes with it, the observable each arm is measured by, the
     reacting atoms, the arms, the matched starts each arm is run from, the contrast taken
     between two arms (``<arm>_minus_<arm>``; unset, the first arm minus the second), the
-    smallest effect that matters and the follow-ups it may take."""
+    sign expected of it, the smallest effect that matters and the follow-ups it may take."""
 
     hypothesis: str = Field(min_length=1)
     competing_explanation: str = Field(min_length=1)
@@ -587,6 +587,8 @@ class ComparisonSpec(_Strict):
     arms: list[str] = Field(min_length=2)
     contrast: str = ""
     matched_starts: list[MatchedStartSpec] = Field(min_length=1)
+    #: the sign expected of the contrast, stated before any arm runs
+    expected_sign: Literal["positive", "negative"] | None = None
     meaningful_effect: float | None = Field(default=None, gt=0)
     allowed_followups: list[FollowupSpec] = Field(default_factory=list)
 

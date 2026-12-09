@@ -523,8 +523,9 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
                         else "velocity_seed")
 
         def compared(name: str) -> dict:
-            """The contrast of one measurement between the arms; the primary's is the one
-            the verdict is read from, with the smallest effect and the follow-up."""
+            """The contrast of one measurement between the arms, each with the design's
+            expected sign; the primary's is the one the verdict is read from, with the
+            smallest effect and the follow-up."""
             primary = name == design.primary
             return ComparisonSpec.model_validate({
                 "hypothesis": design.hypothesis,
@@ -534,6 +535,7 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
                 "matched_starts": [{"id": start, "independence": independence,
                                     "stages": {arm: read_on[(arm, start)]
                                                for arm in design.arms}} for start in starts],
+                **({"expected_sign": design.expected_sign} if design.expected_sign else {}),
                 **({"meaningful_effect": design.meaningful_effect}
                    if primary and design.meaningful_effect else {}),
                 **({"roles": roles} if roles else {}),

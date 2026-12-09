@@ -711,8 +711,9 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     if spec.comparisons:
         lines.append(pad + "comparisons:")
     for name, c in spec.comparisons.items():
-        effect = (f", smallest effect that matters {c.meaningful_effect:g}"
-                  if c.meaningful_effect is not None else "")
+        effect = (f", expected sign {c.expected_sign}" if c.expected_sign else "") + (
+            f", smallest effect that matters {c.meaningful_effect:g}"
+            if c.meaningful_effect is not None else "")
         lines += [
             f"{pad}  {name}: {c.observable} of arms {', '.join(c.arms)}; contrast "
             + " minus ".join(c.contrast_arms()) + effect,
