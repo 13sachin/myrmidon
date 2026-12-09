@@ -102,6 +102,12 @@ interpretation is missing. First write the report from what exists: study_report
 claims, each with its status, evidence, scope and caveats (the study's limits), and the prose
 interpreting them. Only after that, and only where a claim needs it, measure further or run a
 script, then write the report again."""
+#: what the lead is told where an approved stage stopped on a finding its skill answers
+_FINDING = """Stage {stage} stopped the approved work on a finding, which is yours to act on \
+within the approved mandate, as the study's skill states its response (skill_lookup the \
+study's workflow skill): {blocker}
+Act once (a continuation of the stage, or the stages the response adds with protocol_write, \
+each priced against the ceiling), then end your turn: the approved work goes on from it."""
 #: how a lead's episode ends when it has spent what it was allowed
 BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
 
@@ -418,6 +424,8 @@ class WorkflowRunner:
             result.blocker = proposal["approval_blocker"]
             return self._closed(result)
 
+        handed: dict[str, str] = {}  # each finding the lead was given, and what was said of it
+
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
@@ -428,6 +436,22 @@ class WorkflowRunner:
                     return True
                 if work.status == "running":
                     time.sleep(pipeline.poll_seconds_of(self.ctx))  # another tick holds it
+                    continue
+                if work.status == "needs_lead":
+                    again = [code for code in work.findings if code in handed]
+                    if again:  # the lead acted on this finding once: a second stops the study
+                        blocked("; ".join(dict.fromkeys(
+                            [*(handed[code] for code in again), work.blocker])))
+                        return False
+                    handed.update({code: work.blocker for code in work.findings})
+                    phase("finding", stage=work.stage, findings=list(work.findings))
+                    kept, lead._schemas = lead._schemas, None  # the response may run a stage
+                    asked = ask(_FINDING.format(stage=work.stage, blocker=work.blocker))
+                    if kept is not None:
+                        lead._schemas = kept
+                    if not asked:
+                        blocked(result.blocker or work.blocker)
+                        return False
                     continue
                 incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
                             if work.status == "needs_operator" else None)

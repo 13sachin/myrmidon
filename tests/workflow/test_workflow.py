@@ -1023,6 +1023,60 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
         [("pre_spend", "approve"), ("post_analysis", "approve")])
 
 
+@pytest.mark.parametrize("failures", [1, 2], ids=["answered", "repeated"])
+def test_an_nve_check_that_still_rises_is_the_leads_to_act_on_once_and_a_second_stops_the_study(
+        ws_ctx, tmp_path, monkeypatch, failures):
+    """An approved walk that stops on a failed NVE check hands the finding to the lead, named
+    in its message, before anything else is booked; the walk goes on from the lead's turn. A
+    second failed check ends the study for the researcher, both checks' figures in the
+    blocker."""
+    import yaml
+    from tests.conftest import FIXTURES, sign
+
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.validation import Theirs
+    from myrmidon.orchestration import pipeline
+
+    ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
+        FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
+    ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
+    path.write_text(yaml.safe_dump(BASELINE_SPEC))
+    aim = BASELINE_SPEC["aim"]
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                   critic_completion_fn=scripted(says("approve")), spec=path).run(aim)
+    sign(ctx)
+    ran(ctx)
+    raised = []
+
+    def inspected(ctx, request):
+        if request.stage != "nve_check" or len(raised) >= failures:
+            return Observation(ok=True, summary="inspected")
+        raised.append(request.stage)
+        return Observation(ok=True, summary="Run finished normally", findings=[Theirs(
+            id="NVE_CHECK_RISING", message=f"check {len(raised)}: the energy rises")])
+
+    monkeypatch.setattr(pipeline, "inspect_run", inspected)
+    given = []
+
+    def lead(messages):
+        given.append(messages[-1]["content"])
+        return FakeMessage(content="Reheated and annealed again.")
+
+    result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+        lead, calls("study_report", claims=[{
+            "claim": "the coupled Hamiltonian holds the aspartate as the classical one does",
+            "status": "inconclusive", "comparison": "hold", "scope": "one matched start",
+            "next_test": "both arms from a further independent start",
+            "evidence": {"kind": "contrast", "comparison": "hold"}}]),
+        FakeMessage(content="Done.")), critic_completion_fn=scripted(says("approve"))
+    ).run(aim, resume=True)
+    assert len(given) == 1 and "NVE_CHECK_RISING: check 1" in given[0]
+    assert (result.status, len(result.lead_episodes)) == (
+        ("completed", 2) if failures == 1 else ("needs_researcher", 1)), result.blocker
+    assert failures == 1 or all(f"check {n}: the energy rises" in result.blocker
+                                for n in (1, 2))
+
+
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):
     """One state characterized, with no comparison and no classical production. The report
     is held while its primary deliverable is unmeasured, then while no figure is saved, and
