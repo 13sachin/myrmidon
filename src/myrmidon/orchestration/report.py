@@ -312,8 +312,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "core_h_ceiling": mandate.ceiling_core_h,
               "synthetic": any(rec.backend == SIMULATED for rec in runs),
               "deliverables": delivered, "figures": figures,
-              "measurements": [{"event": ev.event_id, **m} for ev in extra
-                               for m in measurement_records(measured_of(ev))],
+              "additional_measurements": [{"event": ev.event_id, **m} for ev in extra
+                                          for m in measurement_records(measured_of(ev))],
               "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
               **({"force_matching": fit_record} if fit_record else {}),

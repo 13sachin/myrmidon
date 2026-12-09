@@ -720,7 +720,7 @@ def test_a_report_under_a_mandate_states_the_measurements_that_name_no_deliverab
              for cell in line.split("|")}
     assert (record["deliverables"]["energy"]["event"],
             [(m["event"], m["property"], m["quantities"][0]["statistics"])
-             for m in record["measurements"]],
+             for m in record["additional_measurements"]],
             [(v.step, v.label, v.value, v.event) for v in obs.values
              if v.step.startswith("measurement:")],
             cells & {"kept", "failed", "early", "elsewhere"}) == (
