@@ -287,6 +287,17 @@ def proton_sharing_summary(r_da_a, delta_a) -> dict[str, float | int]:
             "delta_median_a": float(np.median(delta))}
 
 
+def start_spread(values) -> dict[str, object]:
+    """The spread of one quantity across the starts that measured it: how many (``n``), the
+    ``mean``, the sample standard deviation ``std`` (None for one start), the ``min`` and the
+    ``max``; every field but ``n`` None where there is none. It describes the starts as
+    made, whatever their kind: a spread of velocity seeds is no spread of conformers."""
+    found = [float(v) for v in values if v is not None and np.isfinite(float(v))]
+    return {"n": len(found), "mean": float(np.mean(found)) if found else None,
+            "std": float(np.std(found, ddof=1)) if len(found) > 1 else None,
+            "min": min(found) if found else None, "max": max(found) if found else None}
+
+
 def paired_contrasts(starts, arm_a: str, arm_b: str, *,
                      min_starts_for_interval: int = 3) -> dict[str, object]:
     """The contrast ``arm_a - arm_b`` of one quantity between two arms run from matched
@@ -302,6 +313,9 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
     (``independent_starts``), over every completed start where there is none, and None
     where no start completed. ``consistent_direction`` is whether every completed contrast
     has the same strict sign.
+
+    ``start_spread`` is the spread of the completed contrasts over every completed start
+    (``start_spread``), and ``start_independence`` the kinds of start they are.
 
     ``across_start_interval`` is the 95 % Student-t confidence interval ``[lo, hi]`` of
     the mean contrast over the independent-conformer starts, ``mean -+ t(0.975, k - 1) *
@@ -348,6 +362,8 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
             "mean_contrast": float(np.mean(independent or contrasts)) if contrasts else None,
             "consistent_direction": bool(contrasts) and (
                 all(c > 0 for c in contrasts) or all(c < 0 for c in contrasts)),
+            "start_spread": start_spread(contrasts),
+            "start_independence": sorted({p["independence"] for p in per_start}),
             "across_start_interval": interval, "interval_reason": reason}
 
 

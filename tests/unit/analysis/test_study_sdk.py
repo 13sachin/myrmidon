@@ -548,3 +548,11 @@ def test_a_calibration_figure_draws_the_evaluation_the_harness_holds_it_to(
     drew = (figure_evidence(tmp_path, f"{plot}.png", {}, calibration).calibration
             if not code else "")
     assert (code, drew) == found
+
+
+def test_the_spread_across_velocity_seeded_starts_is_reported_without_an_interval():
+    found = metrics.paired_contrasts(
+        _starts(*[("velocity_seed", a, 1.0) for a in (2.0, 3.0, 4.0)]), "a", "b")
+    assert found["across_start_interval"] is None
+    assert found["start_independence"] == ["velocity_seed"]
+    assert found["start_spread"] == {"n": 3, "mean": 2.0, "std": 1.0, "min": 1.0, "max": 3.0}

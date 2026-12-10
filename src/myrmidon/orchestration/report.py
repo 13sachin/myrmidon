@@ -1270,6 +1270,12 @@ class DeclaredContrast(BaseModel):
 
     kind: Literal["contrast"]
     comparison: str = Field(min_length=1, description="the protocol comparison, by name")
+    reading: Literal["conformers", "start_spread"] = Field(
+        default="conformers", exclude_if=lambda v: v == "conformers",
+        description="what the claim takes the matched starts to show: conformers, the "
+        "variation between independently prepared configurations, which starts from one "
+        "configuration with their own velocities do not sample; or start_spread, only the "
+        "spread across the starts as the comparison states how they were made")
 
 
 class ClaimVerdict(BaseModel):
@@ -1548,7 +1554,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     ``statement`` says all of it in one sentence. Every difference is of two recorded
     values; nothing is recomputed from a run's files."""
     from myrmidon.execution.jobs import existing_jobstore
-    from myrmidon_study.metrics import paired_contrasts
+    from myrmidon_study.metrics import paired_contrasts, start_spread
 
     store = existing_jobstore(ws)
     standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
@@ -1608,6 +1614,9 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                                                 comp.arms) for start in comp.matched_starts},
             "design": design["kind"], "guided": design["guided"],
             "unresolved": design["unresolved"],
+            "starts_made": starts_made(spec, comp, comp.matched_starts),
+            "arm_spread": {arm: start_spread([a["value"] for a in arms if a["arm"] == arm])
+                           for arm in comp.arms},
             "observable": comp.observable,
             "competing_explanation": comp.competing_explanation,
             "expected_sign": design["expected_sign"],
@@ -1641,8 +1650,12 @@ def _contrast_words(drawn: dict) -> str:
             f"mean {drawn['mean_contrast']:+.4g}{unit} over "
             + (f"{independent} independent start(s)" if independent else
                f"{drawn['completed_starts']} start(s), none an independent conformer"),
-            f"95 % interval {interval[0]:+.4g} to {interval[1]:+.4g}{unit}" if interval
-            else f"no interval across starts ({drawn['interval_reason']})"]
+            f"95 % interval across the independent conformers {interval[0]:+.4g} to "
+            f"{interval[1]:+.4g}{unit}" if interval
+            else f"no interval across independent conformers ({drawn['interval_reason']})"]
+    if drawn["start_spread"]["n"] > 1:
+        said.append(f"spread across the starts ({drawn['starts_made']}): "
+                    + spread_words(drawn["start_spread"], unit))
     if drawn["completed_starts"] > 1:
         said.append("same sign at every start" if drawn["consistent_direction"]
                     else "the sign differs between starts")
@@ -1904,10 +1917,14 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             overstates(at, c, "", "unequal_windows", of + ", and the arms of "
                        + ", ".join(drawn["unequal_window_starts"]) + " sample windows of "
                        "different lengths", comparison=cid)
-        if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS:
+        spread_only = getattr(c.evidence, "reading", "conformers") == "start_spread"
+        if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS and not (
+                spread_only and drawn["completed_starts"] >= FEWEST_INDEPENDENT_STARTS):
             overstates(at, c, "", drawn["interval_reason"], of
                        + f", {drawn['independent_starts']} of them an independent conformer: "
-                       "the variation between conformers is not sampled", comparison=cid)
+                       "the variation between conformers is not sampled (a claim of the spread "
+                       "across the starts alone says so: evidence reading start_spread)",
+                       comparison=cid)
         if not drawn["consistent_direction"]:
             overstates(at, c, "", "start_dependent_direction", of + ", and their "
                        "contrasts differ in sign: the effect depends on the start",
@@ -2177,19 +2194,56 @@ def unmeasured_deliverables(ws) -> list[Finding]:
     return out
 
 
+def _chain(spec: SimulationSpec, name: str) -> list[str]:
+    """The stages a stage continues from, nearest first."""
+    out, at = [], spec.starts_from(name)
+    while at is not None and at.name not in out:
+        out.append(at.name)
+        at = spec.starts_from(at)
+    return out
+
+
+def starts_made(spec: SimulationSpec, comp, starts: list) -> str:
+    """How a comparison's starts were made, in words: from one prepared configuration each
+    with its own velocities, or each its own conformer; and for each start the classical
+    dynamics only it ran (a stage no other start's chain holds), which is the separate
+    equilibration its velocities were given."""
+    kinds = {s.independence for s in starts}
+    n = len(starts)
+    if kinds == {"independent_conformer"}:
+        return f"{n} starts, each an independent conformer"
+    if "independent_conformer" in kinds:
+        return (f"{n} starts, {sum(s.independence == 'independent_conformer' for s in starts)}"
+                " of them independent conformers and the others from a shared configuration")
+    arm = comp.arms[0]
+    chains = {s.id: {s.stages[arm], *_chain(spec, s.stages[arm])} for s in starts}
+    apart = {sid: sum(spec.stage(name).duration_ps or 0 for name in held
+                      if all(name not in other for oid, other in chains.items() if oid != sid)
+                      and spec.stage(name).regime == "mm"
+                      and spec.stage(name).kind == "molecular_dynamics")
+             for sid, held in chains.items()}
+    made = (f"{n} starts from one prepared configuration, each with its own velocities"
+            if kinds == {"velocity_seed"} else f"{n} starts that share one configuration")
+    return made + (" and separate classical dynamics of " + ", ".join(
+        f"{ps:g} ps at {sid}" for sid, ps in apart.items() if ps) if any(apart.values())
+                   else "")
+
+
+def spread_words(spread: dict, unit: str = "") -> str:
+    """One spread (``metrics.start_spread``) as a phrase: mean, standard deviation, range, n."""
+    if not spread["n"]:
+        return "no value"
+    std = f"{spread['std']:.4g}" if spread["std"] is not None else "n/a"
+    return (f"mean {spread['mean']:.4g}{unit}, sd {std}, range {spread['min']:.4g} to "
+            f"{spread['max']:.4g}, n={spread['n']}")
+
+
 def start_lineage(spec: SimulationSpec, stages: list[str], arms: list[str]) -> dict:
     """Where the arms of one start part, as the protocol's ``starts_from`` chains state it:
     ``branches_from``, the latest stage every arm continues from ("" where none is shared),
     and ``conditioning``, by arm, the stages it alone ran after that one and before the
     stage it is measured on."""
-    def chain(name: str) -> list[str]:
-        out, at = [], spec.starts_from(name)
-        while at is not None and at.name not in out:
-            out.append(at.name)
-            at = spec.starts_from(at)
-        return out  # nearest first
-
-    chains = [chain(stage) for stage in stages]
+    chains = [_chain(spec, stage) for stage in stages]
     branch = next((name for name in chains[0] if all(name in c for c in chains[1:])), "")
     return {"branches_from": branch, "conditioning": {
         arm: list(reversed(c[:c.index(branch)] if branch else c))
@@ -2234,6 +2288,10 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
     return [f"- comparison `{cid}`: {drawn['statement']}",
             *(["- per start: " + "; ".join(starts)] if starts else []),
             *(["- where the arms part: " + "; ".join(parted)] if parted else []),
+            *([f"- spread of each arm across its starts ({drawn['starts_made']}): " + "; ".join(
+                f"{arm} {spread_words(spread, ' ' + unit if unit else '')}"
+                for arm, spread in drawn["arm_spread"].items())]
+              if any(sp["n"] > 1 for sp in drawn["arm_spread"].values()) else []),
             f"- starts: {drawn['attempted_starts']} attempted, {drawn['completed_starts']} "
             f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
             f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"
@@ -2259,7 +2317,8 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
                                                             c.evidence)})
         elif cid in evidence:
             out.append({"claim": at, "kind": "contrast", "comparison": cid,
-                        "statement": evidence[cid]["statement"]})
+                        "statement": evidence[cid]["statement"],
+                        "reading": getattr(c.evidence, "reading", "conformers")})
     return out
 
 
@@ -2283,6 +2342,9 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
             seen.add(cid)
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
             ("observed", observed.get(at, "")),
+            ("reading", "the spread across the starts as they were made, not a variation "
+             "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
+             else ""),
             ("rests on", ", ".join(c.deliverables)), ("scope", c.scope),
             ("competing explanation", c.competing_explanation), ("next test", c.next_test),
             ("caveats", "; ".join(c.caveats))) if text]

@@ -832,6 +832,9 @@ COMPARED = [
     (SEEDS, 42.0, {"status": "supported"},
      [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")], THREE,
      ([0.4, 0.4, 0.4], 0.4), False),
+    (SEEDS, 42.0, {"status": "supported", "evidence": {
+        "kind": "contrast", "comparison": "state", "reading": "start_spread"}},
+     [], THREE, ([0.4, 0.4, 0.4], 0.4), False),
     ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
      [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")], (2, 2, [], [], []),
      ([0.4, -0.4], 0.0), False),

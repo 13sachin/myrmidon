@@ -81,7 +81,7 @@ Does each claim state no more than the evidence of the design supports?
 | windows | the arms of a contrast are read over windows that are not comparable, and the claim treats their difference as an effect |
 | follow-ups | a matched start was added that names no allowed follow-up or has no recorded decision behind it, or more than one was |
 | the count | an attempted start or a failed run is left out of what a claim rests on |
-| generality | a general claim rests on one start, on starts that are not independent, or on starts that disagree in sign; a single state's observation is stated beyond its sampled window |
+| generality | a general claim rests on one start, on starts that are not independent, or on starts that disagree in sign, unless it states `reading: start_spread` and claims only the spread across the starts as the report says they were made; a single state's observation is stated beyond its sampled window |
 | uncertainty | a number is stated without it and without saying it is unavailable, or a spread is offered as the uncertainty of a mean |
 | figures | the design's three are not all there; one has no evidence file, or its evidence names a run, source or measurement the study does not hold, or axes that are not the measurement's quantity against its own axis |
 | explanations | the evidence does not exclude a competing explanation the claim does not name |
