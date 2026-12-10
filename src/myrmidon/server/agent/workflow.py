@@ -250,6 +250,18 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
                 f"{episode.stop_reason.value}): {answer[-200:]}"])
 
 
+def tokens_used(directory: Path) -> int:
+    """The model tokens every session recorded in ``directory`` spent, as its transcripts
+    state them: the lead's across every resume, each review, each diagnosis."""
+    total = 0
+    for path in Path(directory).glob("*.jsonl"):
+        for event in Transcript(path.parent, episode_id=path.stem).events():
+            if event.get("kind") == "model_call":
+                usage = (event.get("response") or {}).get("usage") or {}
+                total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+    return total
+
+
 def workflow_guide(snapshot: dict) -> str:
     """The guides applicable to the recorded study, in orchestration order."""
     return "\n".join(snapshot["guides"])
@@ -258,7 +270,7 @@ def workflow_guide(snapshot: dict) -> str:
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                prompt: str = RECORDED_QUESTION, completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
-               images: bool | None = None) -> CriticVerdict:
+               images: bool | None = None, token_budget: int | None = None) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
@@ -273,7 +285,8 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     loop = build_loop(ctx, model, endpoint=endpoint, tool_profile=CRITIC_PROFILE,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir,
-                      **({} if images is None else {"images": images}))
+                      **({} if images is None else {"images": images}),
+                      **({} if token_budget is None else {"token_budget": token_budget}))
     prompt += "\nApplicable guidance:\n" + workflow_guide(snapshot)
     if checkpoint == "post_analysis":
         prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
@@ -334,6 +347,19 @@ class WorkflowRunner:
         # are the researcher's to answer in the spec
         self.spec = Path(spec) if spec else None
 
+    def _allowance(self) -> tuple[int, str]:
+        """(the tokens the study may still spend, what to say once none is left): the
+        session's ``max_tokens`` less what every role's recorded sessions have spent."""
+        limit = self.ctx.config.session.max_tokens
+        used = tokens_used(self.transcript_dir)
+        return max(0, limit - used), (
+            f"the study's token ceiling is reached ({used} of {limit} model tokens, all roles "
+            "and resumes): raise [session] max_tokens in the project config, then `myrmidon "
+            "workflow --resume` carries the study on from where it stopped")
+
+    def _episode_budget(self) -> int:
+        return min(self.ctx.config.session.max_episode_tokens, self._allowance()[0])
+
     def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
         the lead's session restored from its transcript. A workflow run again on a study
@@ -357,6 +383,11 @@ class WorkflowRunner:
                 for e in transcript.events())
 
         def ask(prompt: str) -> bool:
+            left, reached = self._allowance()
+            if not left:
+                blocked(reached)
+                return False
+            lead.token_budget = self._episode_budget()
             episode = lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:
@@ -462,6 +493,9 @@ class WorkflowRunner:
                     time.sleep(pipeline.poll_seconds_of(self.ctx))  # another tick holds it
                     continue
                 if work.status == "needs_lead":
+                    if not self._allowance()[0]:  # the lead's turn waits for the ceiling
+                        blocked(self._allowance()[1])
+                        return False
                     given = handed()
                     if len(given) >= MAX_HANDOFFS:  # the lead has had its turns
                         blocked("; ".join(dict.fromkeys(
@@ -486,9 +520,12 @@ class WorkflowRunner:
                     blocked(work.blocker)
                     return False
                 from uuid import uuid4
+                if not self._allowance()[0]:
+                    blocked(self._allowance()[1])
+                    return False
                 loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
                                   completion_fn=self.operator_completion_fn,
-                                  tool_profile="operator",
+                                  tool_profile="operator", token_budget=self._episode_budget(),
                                   assigned_stage=work.stage, allow_continuation=work.continue_run,
                                   assigned_submission=incident["submission"],
                                   mandate_digest=proposal["approval"],
@@ -539,7 +576,8 @@ class WorkflowRunner:
             """Whether the lead's last episode stopped on what it was allowed: its report is
             then the harness's, drafted from what exists and sent to the referee."""
             stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
-            if stopped not in BUDGET_STOPS or self.ctx.workspace is None:
+            if (stopped not in BUDGET_STOPS or self.ctx.workspace is None
+                    or not self._allowance()[0]):  # the study's ceiling is no episode's
                 return False
             drafted()
             return True
@@ -634,8 +672,12 @@ class WorkflowRunner:
                     break
                 issues = [_NO_DESIGN]
             else:
+                if not self._allowance()[0]:
+                    result.status, result.blocker = "needs_researcher", self._allowance()[1]
+                    return False
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
+                    token_budget=self._episode_budget(),
                     prompt=(f"The question the study is to answer:\n{question}" +
                             ("\n" + json.dumps(self._digest(), default=str)
                              if checkpoint == "post_analysis" else "")),

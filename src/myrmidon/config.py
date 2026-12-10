@@ -169,6 +169,9 @@ class SessionEnvelope(BaseModel):
     #: the model tokens (input and output together) a session may spend through the relay,
     #: the client's requests and its shell's alike; the person raises it, never the model
     max_tokens: int = Field(default=20_000_000, ge=1)
+    #: the model tokens one episode of a native workflow (a lead turn sequence, a review, a
+    #: diagnosis) may spend; a workflow's own total is ``max_tokens``
+    max_episode_tokens: int = Field(default=1_500_000, ge=1)
     #: the uncached model tokens (input not read from prompt cache plus output) a session
     #: may spend before the relay pauses for the person
     max_uncached_tokens: int = Field(default=4_000_000, ge=1)

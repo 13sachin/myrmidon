@@ -1096,6 +1096,64 @@ def test_a_rising_nve_check_is_the_leads_three_times_and_a_fourth_stops_the_stud
                               for n in range(1, len(given) + 1))
 
 
+def test_a_study_stops_at_its_token_ceiling_and_resumes_once_it_is_raised(
+        ws_ctx, tmp_path, monkeypatch):
+    """The ceiling counts every role's recorded tokens, across resumes. A study that has spent
+    it stops, the blocker naming the ceiling, before the lead's pending finding is handed
+    over; raised, a resume hands the same finding over and finishes."""
+    import yaml
+    from tests.conftest import FIXTURES, sign
+
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.validation import Theirs
+    from myrmidon.orchestration import pipeline
+    from myrmidon.server.agent.workflow import tokens_used
+
+    ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
+        FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
+    ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
+    path.write_text(yaml.safe_dump(BASELINE_SPEC))
+    aim = BASELINE_SPEC["aim"]
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                   critic_completion_fn=scripted(says("approve")), spec=path).run(aim)
+    sign(ctx)
+    ran(ctx)
+    given = []
+
+    def inspected(ctx, request):
+        if request.stage != "nve_check" or given:
+            return Observation(ok=True, summary="inspected")
+        return Observation(ok=True, summary="Run finished normally", findings=[Theirs(
+            id="NVE_CHECK_RISING", message="the energy rises")])
+
+    monkeypatch.setattr(pipeline, "inspect_run", inspected)
+
+    def lead(messages):
+        given.append(messages[-1]["content"])
+        return FakeMessage(content="Annealed again.")
+
+    def resume():
+        return WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+            lead, calls("study_report", claims=[{
+                "claim": "the coupled Hamiltonian holds the aspartate as the classical one does",
+                "status": "inconclusive", "comparison": "hold", "scope": "one matched start",
+                "next_test": "both arms from a further independent start",
+                "evidence": {"kind": "contrast", "comparison": "hold"}}]),
+            FakeMessage(content="Done.")), critic_completion_fn=scripted(says("approve"))
+        ).run(aim, resume=True)
+
+    spent = tokens_used(eps)
+    assert spent > 0
+    ctx.config.session.max_tokens = spent
+    stopped = resume()
+    assert stopped.status == "needs_researcher" and not given
+    assert "token ceiling" in stopped.blocker and "--resume" in stopped.blocker
+    ctx.config.session.max_tokens = spent + 100_000
+    result = resume()
+    assert len(given) == 1 and "NVE_CHECK_RISING" in given[0]
+    assert result.status == "completed", result.blocker
+
+
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):
     """One state characterized, with no comparison and no classical production. The report
     is held while its primary deliverable is unmeasured, then while no figure is saved, and
