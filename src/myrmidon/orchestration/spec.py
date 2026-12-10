@@ -130,6 +130,10 @@ def spec_problems(spec: StudySpec) -> list[str]:
     out += [f"{COUPLED_STAGES}.{name}: no coupled stage of {SITE_PROTOCOL} before its "
             f"production is named so; its stages: {', '.join(named)}"
             for name in stated if name not in named]
+    out += [f"{COUPLED_STAGES}.{name}.annealing_factor: {name} of {SITE_PROTOCOL} does not "
+            "anneal" for name, length in stated.items()
+            if length.annealing_factor is not None and name in named
+            and named[name].annealing_factor is None]
     lengths = _length_keys()
     for name, keys in spec.overrides.items():
         if name not in stages:
@@ -421,9 +425,11 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
             if coupled.reference_frames:
                 data["sampling_ps"] = round(coupled.production_ps / coupled.reference_frames, 9)
         if stage.name in coupled.stages:
-            data.pop("steps", None)
-            data.pop("duration_ps", None)
-            data.update(coupled.stages[stage.name].model_dump(exclude_none=True))
+            stated = coupled.stages[stage.name].model_dump(exclude_none=True)
+            if {"steps", "duration_ps"} & set(stated):  # a length stated replaces the protocol's
+                data.pop("steps", None)
+                data.pop("duration_ps", None)
+            data.update(stated)
         base.append(Stage.model_validate(data))
     if spec.design.mode == "classical_baseline":
         base.append(Stage.model_validate({
@@ -981,10 +987,16 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
     if spec.design.kind in ("site", "comparison"):  # a coupled design runs the coupled stages
         stated = spec.sampling.coupled.stages if spec.sampling and spec.sampling.coupled else {}
         for name, stage in coupled_stages().items():
-            if name not in stated:
-                row(f"{COUPLED_STAGES}.{name}", stage.model_dump(
-                    mode="json", include={"steps", "duration_ps"}, exclude_none=True),
-                    "default", f"{DEFAULT} ({SITE_PROTOCOL})")
+            said = stated[name].model_fields_set if name in stated else set()
+            kept = {"steps", "duration_ps", "annealing_factor"} - said
+            if said & {"steps", "duration_ps"}:
+                kept -= {"steps", "duration_ps"}
+            held = stage.model_dump(mode="json", include=kept, exclude_none=True)
+            # a stage stated in part keeps the rest of the protocol's on rows of their own
+            rows_of = list(held.items()) if name in stated else [(None, held)] * bool(held)
+            for key, value in rows_of:
+                row(".".join(filter(None, [COUPLED_STAGES, name, key])), value, "default",
+                    f"{DEFAULT} ({SITE_PROTOCOL})")
     if spec.method is not None and spec.method.cutoff_ry is None:
         row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
     for name in undecided(spec):
@@ -1005,7 +1017,8 @@ def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
     if sampling is not None and sampling.classical is not None:
         stated.add(ROLES["classical_equilibration"])
     if sampling is not None and sampling.coupled is not None:
-        stated |= set(sampling.coupled.stages)
+        stated |= {name for name, held in sampling.coupled.stages.items()
+                   if held.steps or held.duration_ps}
     bases = sorted([*published, CLASSICAL_PRODUCTION], key=len, reverse=True)
     out = {}
     for name in names:

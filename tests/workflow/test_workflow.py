@@ -748,13 +748,16 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     lengths = {**built, "locks": [*built["locks"], {"field": "sampling.coupled.stages.anneal",
                                                     "said": "thirty steps"}],
                "sampling": {**built["sampling"], "coupled": {
-                   **built["sampling"]["coupled"], "stages": {"anneal": {"steps": 30}}}}}
+                   **built["sampling"]["coupled"],
+                   "stages": {"anneal": {"steps": 30, "annealing_factor": 0.99}}}}}
     stated, stated_locks, _ = decided(StudySpec.model_validate(lengths))
     steps = {stage["name"]: stage.get("steps") for stage in stated["stages"]}
+    factor = next(s["annealing_factor"] for s in stated["stages"] if s["name"] == "anneal")
     lengths["sampling"]["coupled"]["stages"]["annealing"] = {"steps": 30}
-    assert (steps["anneal"], steps["nve_check"], {"locks": {"anneal.steps": 30}} in stated_locks,
+    assert (steps["anneal"], factor, steps["nve_check"],
+            {"locks": {"anneal.steps": 30, "anneal.annealing_factor": 0.99}} in stated_locks,
             [p.split(": ")[0] for p in spec_problems(StudySpec.model_validate(lengths))]) == (
-        30, coupled_stages()["nve_check"].steps, True, ["sampling.coupled.stages.annealing"])
+        30, 0.99, coupled_stages()["nve_check"].steps, True, ["sampling.coupled.stages.annealing"])
     assert {key for rule in mandate.locks for key in rule.locks
             if key.endswith(".temperature_k")} == {f"{s.name}.temperature_k"
                                                    for s in protocol.stages if s.temperature_k}

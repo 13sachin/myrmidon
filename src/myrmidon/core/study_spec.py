@@ -308,15 +308,20 @@ class Classical(_Spec):
 
 
 class StageLength(_Spec):
-    """One stage's length: its steps or its simulated time, one of them."""
+    """What a coupled stage's setting states: its length, in steps or in simulated time (one
+    of them), and for an annealing stage the factor its velocities are scaled by a step
+    (``annealing_factor``), each kept at the protocol's where not stated."""
 
     steps: int | None = Field(default=None, ge=1)
     duration_ps: float | None = Field(default=None, gt=0)
+    annealing_factor: float | None = Field(default=None, gt=0, lt=1)
 
     @model_validator(mode="after")
     def _one(self) -> StageLength:
-        if (self.steps is None) == (self.duration_ps is None):
-            raise ValueError("give exactly one of steps or duration_ps")
+        if self.steps is not None and self.duration_ps is not None:
+            raise ValueError("give one of steps or duration_ps")
+        if not self.model_fields_set:
+            raise ValueError("give steps, duration_ps or annealing_factor")
         return self
 
 
@@ -327,7 +332,8 @@ class Coupled(_Spec):
     #: spread evenly over it, for a later force-matching calibration
     reference_frames: int | None = Field(default=None, ge=1)
     #: the length of each coupled stage before the production, by the protocol's name for
-    #: it (``anneal``, ``nve_check``); a stage not named keeps the protocol's length
+    #: it (``anneal``, ``nve_check``), and an annealing stage's factor; what is not stated
+    #: keeps the protocol's
     stages: dict[str, StageLength] = Field(default_factory=dict)
 
 
