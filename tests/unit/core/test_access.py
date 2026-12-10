@@ -1,4 +1,5 @@
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 
@@ -22,6 +23,22 @@ def test_a_path_is_authorized_by_where_it_resolves(session, path, allowed):
     except Refused:
         reached = False
     assert reached is allowed
+
+
+# (a harness file, what the refusal says to use in its place)
+HARNESS_FILES = [("knowledge/skills/_topics/study-review.md", 'skill_lookup(topic="study-review")'),
+                 ("knowledge/skills/classical-md/SKILL.md", 'skill_lookup(skill="classical-md")'),
+                 ("core/access.py", "skill_lookup gives the guidance")]
+
+
+@pytest.mark.parametrize("path,use", HARNESS_FILES)
+def test_a_refused_file_of_the_harness_names_what_serves_its_guidance(session, path, use):
+    import myrmidon
+
+    policy, _ = session
+    with pytest.raises(Refused) as refused:
+        authorize(policy, Path(myrmidon.__file__).parent / path, "read")
+    assert use in refused.value.findings[0].suggestion
 
 
 def test_a_link_out_of_the_roots_is_refused(session):

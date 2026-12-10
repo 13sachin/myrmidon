@@ -127,6 +127,25 @@ def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
     return policy.project is not None and under(policy.project)
 
 
+def harness_hint(target: Path) -> str | None:
+    """What to use in place of reading the harness's own files, where ``target`` is one: a
+    skill or a topic is read with ``skill_lookup`` (by the name its path states); other
+    source is not for reading, and its answers are in the catalog and the skills."""
+    package = Path(__file__).resolve().parents[1]
+    if not target.is_relative_to(package):
+        return None
+    parts = target.relative_to(package).parts
+    if parts[:2] == ("knowledge", "skills") and len(parts) > 2:
+        if parts[2] == "_topics":
+            return (f'read it with skill_lookup(topic="{Path(parts[-1]).stem}"): skill and '
+                    "topic files are served by that tool, not by file_read")
+        return (f'read it with skill_lookup(skill="{parts[2]}"): skill and topic files are '
+                "served by that tool, not by file_read")
+    return ("the harness's own source is not for reading: skill_lookup gives the guidance "
+            "(no argument lists the skills and topics), catalog_lookup the methods, stages "
+            "and protocols")
+
+
 def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
               named: str | None = None, param: str = "path") -> Path:
     """The path, resolved, when the session may ``operation`` it; else raises a refusal
@@ -139,7 +158,8 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
         id="ACCESS_OUTSIDE_SESSION",
         message=f"{named or path} is outside what this session may {operation.replace('_', ' ')}"
         f" ({roots}), or hidden",
-        suggestion="name a file in the study or the project directory; the researcher lists "
-        "other directories to read under [sandbox] read in the machine config",
+        suggestion=harness_hint(target) or "name a file in the study or the project directory; "
+        "the researcher lists other directories to read under [sandbox] read in the machine "
+        "config",
         needs=[param])])
 
