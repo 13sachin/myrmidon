@@ -43,6 +43,12 @@ protonation_variants:
            CYS: [CYSH]}
   gromos: {HIS: [HISA, HISB, HISH], ASP: [ASPH], GLU: [GLUH], LYS: [LYSH], ARG: [ARGN],
            CYS: [CYSH]}
+# the heavy atoms that can carry the proton of a neutral carboxylic acid, by the force field's
+# residue name (amber*): the force field's own residue template places the proton on the
+# last, so a proton on the other is stated by exchanging the two atoms' names beforehand
+proton_sites:
+  ASH: [OD1, OD2]
+  GLH: [OE1, OE2]
 # the solvent coordinates GROMACS fills a box with, by the water model's geometry
 # (share/gromacs/top): a four- or five-site model needs its own sites placed, every
 # three-site model takes the equilibrated SPC box

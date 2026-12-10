@@ -44,7 +44,8 @@ class StructureSelectParams(StructureSelectRequest):
 
 @tool(
     select_structure,
-    report_params=('structure', 'chains', 'ligand', 'ligands', 'keep', 'mutations', 'altloc'),
+    report_params=('structure', 'chains', 'ligand', 'ligands', 'keep', 'mutations', 'proton_on',
+                   'altloc'),
     description="Split a deposited structure (.cif or .pdb) into the macromolecule (chains kept, "
                 "residues mutated or protonated as named), one file per ligand copy, what is "
                 "kept (a residue name, or one residue as 'A:HOH416') and what is discarded "

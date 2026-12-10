@@ -135,7 +135,16 @@ COMPARISONS = [
     (IONS, "aim", "another question", set()),
     (STATES, "locks", [{"field": "budget", "said": "this budget"}], set()),
     (STATES, "overrides", {"mm_production": {"emtol": 500}}, {"overrides.mm_production"}),
+    (STATES, "design.arms.ash.states.A:ASP57", {"form": "ASH", "proton_on": "OD1"}, set()),
+    (STATES, "design.arms.ash.states.A:ASP57", {"form": "ASH", "proton_on": "CG"},
+     {"design.arms.ash.states.A:ASP57.proton_on"}),
+    (STATES, "design.arms.asp.states.A:ASP57", {"form": "ASP", "proton_on": "OD1"},
+     {"design.arms.asp.states.A:ASP57.proton_on"}),
 ]
+
+#: (the state's proton, the deposited atom measured, the atom the built system names it)
+EXCHANGED = [("OD1", "OD1", "OD2"), ("OD1", "OD2", "OD1"), ("OD2", "OD1", "OD1"),
+             (None, "OD2", "OD2")]
 
 
 @pytest.mark.parametrize("path,value,fields", CHECKS)
@@ -179,3 +188,17 @@ def test_a_revision_is_built_again_only_where_it_decides_something_else(path, va
     base = {**copy.deepcopy(BASELINE), "locks": [{"field": "budget", "said": "my words"}]}
     first, revised = (StudySpec.model_validate(d) for d in (base, _with(path, value, base)))
     assert (scientific_digest(first) != scientific_digest(revised)) == decided
+
+
+@pytest.mark.parametrize("proton_on,measured,built", EXCHANGED)
+def test_a_measurement_keeps_the_deposited_atom_the_build_renamed_to_place_the_proton(
+        proton_on, measured, built):
+    from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.core.study_spec import State
+    from myrmidon.orchestration.spec import _atom, _System, proton_exchanges
+
+    state = State(form="ASH", **({"proton_on": proton_on} if proton_on else {}))
+    held = _System(files={}, manifest=None, kept=[], region={},
+                   labelled=lambda label: SelectionDefinition(of="protein", residues=[label]),
+                   renamed=proton_exchanges({"A:ASP25": state}))
+    assert _atom(f"A:ASP25:{measured}", held)["name"] == built

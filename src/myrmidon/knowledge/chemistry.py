@@ -64,6 +64,13 @@ def protonation_variant(old: str, new: str) -> bool:
     return old != new and any({old, new} <= names for names in _protonation_families())
 
 
+def proton_sites(form: str) -> tuple[str, ...]:
+    """The heavy atoms of a residue form that can carry its proton, the force field
+    template's own last; empty for a form with one place for it."""
+    table = yaml.safe_load(FILE.read_text()).get("proton_sites", {})
+    return tuple(table.get(form.upper(), ()))
+
+
 def solvent_template(water: str) -> str:
     """The solvent coordinate file a box is filled with for this water model."""
     table = yaml.safe_load(FILE.read_text()).get("solvent_templates", {})

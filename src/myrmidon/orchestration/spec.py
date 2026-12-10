@@ -115,6 +115,7 @@ def spec_problems(spec: StudySpec) -> list[str]:
                 "so the region's charge differs between the arms; leave it to be derived"
                 for arm, held in spec.design.arms.items() for label in held.states
                 if label in members]
+    out += _proton_problems(spec)
     primary = spec.measure.get(spec.design.primary)
     if primary is not None and len(primary.pairs) > 1:  # the design binds one quantity
         out.append(f"measure.{spec.design.primary}.pairs: it states "
@@ -156,6 +157,21 @@ def spec_problems(spec: StudySpec) -> list[str]:
             or lock.field.startswith(COUPLED_STAGES + ".")
             and lock.field.split(".")[3] not in stated]
     return out
+
+
+def _proton_problems(spec: StudySpec) -> list[str]:
+    """Each ``proton_on`` that names no atom able to carry the proton of its state's form."""
+    from myrmidon.knowledge.chemistry import proton_sites
+
+    held = {f"system.states.{label}": state for label, state in spec.system.states.items()}
+    if spec.design.arms and spec.design.mode == "chemical_state":
+        held |= {f"design.arms.{arm}.states.{label}": state
+                 for arm, one in spec.design.arms.items() for label, state in one.states.items()}
+    return [f"{where}.proton_on: {state.proton_on} cannot carry the proton of {state.form}"
+            + (f"; its atoms: {', '.join(proton_sites(state.form))}" if proton_sites(state.form)
+               else "; this form has one place for it")
+            for where, state in held.items()
+            if state.proton_on is not None and state.proton_on not in proton_sites(state.form)]
 
 
 def _bare(key: str) -> str:
@@ -325,7 +341,7 @@ def _bound_system(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
                                       ).model_dump(mode="json")
                            for label in region.residues]}
     return _System(files=files, manifest=manifest, kept=list(copies), labelled=labelled,
-                   region=held)
+                   region=held, renamed=proton_exchanges(states))
 
 
 @dataclass
@@ -338,6 +354,21 @@ class _System:
     kept: list[str]
     labelled: object
     region: dict
+    #: per residue label, the deposited atom names whose built names differ (``OD1``: ``OD2``)
+    renamed: dict[str, dict[str, str]] = field(default_factory=dict)
+
+
+def proton_exchanges(states: dict) -> dict[str, dict[str, str]]:
+    """Per residue label, the deposited name of each atom whose name the build exchanges to
+    place the proton where a state states it, as the built system names it."""
+    from myrmidon.knowledge.chemistry import proton_sites
+
+    out = {}
+    for label, state in states.items():
+        sites = proton_sites(state.form) if state.proton_on else ()
+        if sites and state.proton_on != sites[-1]:
+            out[label] = {sites[0]: sites[-1], sites[-1]: sites[0]}
+    return out
 
 
 def _arms(spec: StudySpec) -> list[str]:
@@ -630,7 +661,7 @@ def _atom(atom: str, system: _System) -> dict | None:
     if held is None:
         return None
     return NamedAtom(of=held.of, residue=label if held.residues else "",
-                     name=name).model_dump(mode="json")
+                     name=system.renamed.get(label, {}).get(name, name)).model_dump(mode="json")
 
 
 def _subsystem(word: str, system: _System, selections: dict, as_name: str) -> str | None:
@@ -860,6 +891,8 @@ def _build_system(ctx: ToolContext, spec: StudySpec, deposit: str, system: str, 
              if ":" in label and state.form and state.form != resname(label)]
     selected = step(select_structure, StructureSelectRequest(
         structure=deposit, chains=keep.chains, keep=keep.hetero + keep.waters, mutations=forms,
+        proton_on=[f"{label}:{state.proton_on}" for label, state in states.items()
+                   if ":" in label and state.proton_on],
         ligands=list(dict.fromkeys(resname(label) for label in keep.ligands)),
         protein_output=f"{system or 'protein'}.pdb"), "system.keep")
     if selected is None:

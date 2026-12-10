@@ -49,6 +49,27 @@ def test_mutation_modelling_has_no_bond_across_a_requested_chain_end(modelling_i
     assert observed == [('1', '2')]
 
 
+@pytest.mark.parametrize('resname,oxygens,spec,placed', [
+    ('ASH', ('OD1', 'OD2'), 'A:ASP25:OD1', ['OD2', 'OD1']),
+    ('ASH', ('OD1', 'OD2'), 'A:ASP25:OD2', ['OD1', 'OD2']),
+    ('GLH', ('OE1', 'OE2'), 'A:GLU25:OE1', ['OE2', 'OE1']),
+    ('ASH', ('OD1', 'OD2'), 'A:ASP25:CG', None),
+    ('ASP', ('OD1', 'OD2'), 'A:ASP25:OD1', None),
+])
+def test_a_proton_is_placed_by_exchanging_the_names_of_the_acids_oxygens(
+        resname, oxygens, spec, placed):
+    from myrmidon.engines.structure.prepare import place_protons
+
+    atoms = [PdbAtom(record='ATOM', serial=n, name=name, altloc='', resname=resname,
+                     chain='A', resseq=25, icode='', element=name[0], x=float(n))
+             for n, name in enumerate(['CG', *oxygens], 1)]
+    out, _, refusal = place_protons(atoms, [spec])
+    assert (refusal is None) == (placed is not None)
+    if placed:
+        assert [a.name for a in out if a.x > 1] == placed
+        assert [a.x for a in out] == [1.0, 2.0, 3.0]
+
+
 def _chain_atom(number, residue, record='ATOM', chain='A', icode='', serial=None):
     return PdbAtom(record=record, serial=serial or number, name='CA', altloc='',
                    resname=residue, chain=chain, resseq=number, icode=icode, element='C')

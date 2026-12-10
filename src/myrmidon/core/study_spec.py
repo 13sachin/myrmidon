@@ -79,13 +79,17 @@ class Keep(_Spec):
 
 class State(_Spec):
     """A chemical state, of one of three kinds: a residue's protonation form by the force
-    field's residue name (``ASP``, ``ASH``, ``HIE``); a monatomic ion's charge; or an organic
+    field's residue name (``ASP``, ``ASH``, ``HIE``), with the atom that carries the proton
+    where the form has a choice (``proton_on``); a monatomic ion's charge; or an organic
     ligand's, either as the molecule to parametrise (``smiles``, ``net_charge``, its spin,
     atom types and charge method) or as the researcher's own parameters (``itp``, with its
     ``gro`` where the deposit's coordinates are not used). The spin of what the QM region
     holds is the region's (``method.region.multiplicity``)."""
 
     form: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,4}$")
+    #: the heavy atom that carries the proton of a neutral acid's form (``OD1`` of ``ASH``),
+    #: by the atom's name in the deposit; unstated, the force field's own place
+    proton_on: str | None = Field(default=None, pattern=r"^[A-Z0-9']{1,4}$")
     charge: int | None = None
     multiplicity: int | None = Field(default=None, ge=1)
     smiles: str | None = Field(default=None, min_length=1)
@@ -103,6 +107,8 @@ class State(_Spec):
         if sum(map(bool, (self.form is not None, organic, supplied, ion))) > 1:
             raise ValueError("a state is one of a residue's form, an ion's charge, a ligand "
                              "to parametrise (smiles) or a ligand's own parameters (itp)")
+        if self.proton_on is not None and self.form is None:
+            raise ValueError("the atom that carries the proton is a residue form's")
         if organic and None in (self.smiles, self.net_charge, self.atom_types,
                                 self.charge_method):
             raise ValueError("a ligand to parametrise states its smiles, net_charge, "

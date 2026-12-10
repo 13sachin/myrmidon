@@ -886,6 +886,43 @@ def apply_mutations(polymer: list[PdbAtom], mutations: list[str], *,
     return out, made, None
 
 
+_PROTON_ON = re.compile(r"^(?P<chain>[^:\s]+):(?P<name>[A-Za-z]{3,4})(?P<num>-?\d+)"
+                        r"(?P<icode>[A-Za-z]?):(?P<atom>[A-Za-z0-9']{1,4})$")
+
+
+def place_protons(polymer: list[PdbAtom], proton_on: list[str]
+                  ) -> tuple[list[PdbAtom], list[str], tuple[str, Finding] | None]:
+    """The polymer with the proton of each neutral acid (``A:ASP25:OD1``) on the atom named:
+    the force field's template protonates its own oxygen, so the two oxygens exchange names
+    and the one named becomes the template's. Returns the polymer, each placement as made,
+    and (summary, finding) for a residue the polymer does not hold in a form with a
+    choice, or an atom that cannot carry the proton."""
+    from myrmidon.knowledge.chemistry import proton_sites
+
+    names = {a.residue: a.resname for a in polymer}
+    swapped: dict[tuple, tuple[str, str]] = {}
+    for spec in proton_on:
+        m = _PROTON_ON.match(spec.strip())
+        key = (m.group("chain"), int(m.group("num")), m.group("icode")) if m else None
+        sites = proton_sites(names.get(key, ""))
+        if m is None or not sites or m.group("atom").upper() not in sites:
+            held = (f"; {names[key]} has {', '.join(proton_sites(names[key])) or 'one place'}"
+                    " for it" if key in names else "")
+            return polymer, [], (f"no proton site {spec}", selection_finding(
+                "STRUCTURE_PROTON_SITE_INVALID",
+                f"{spec!r} names no atom that carries the proton of a residue of the "
+                f"selected polymer in a neutral acid form (as CHAIN:NAME<number>:ATOM){held}",
+                "protonate the residue as ASH or GLH, naming one of its carboxylate oxygens",
+                ["proton_on"]))
+        if m.group("atom").upper() != sites[-1]:
+            swapped[key] = (sites[0], sites[-1])
+    out = [a.model_copy(update={"name": dict(zip(swapped[a.residue], swapped[a.residue][::-1],
+                                                   strict=True)).get(a.name, a.name)})
+           if a.residue in swapped else a for a in polymer]
+    return out, [f"{k[0]}:{names[k]}{k[1]}{k[2]}: proton on {a} (names of {a} and {b} "
+                 "exchanged)" for k, (a, b) in swapped.items()], None
+
+
 def _swap_side_chains(polymer: list[PdbAtom], swaps: dict[tuple, tuple[str, str]], *,
                       end_after: set[tuple[str, int, str]] | None = None
                       ) -> tuple[list[PdbAtom], list[tuple]]:
@@ -1469,6 +1506,13 @@ class StructureSelectRequest(BaseModel):
         "state is a rename ('A:HIS64->HIE', 'A:ASP25->ASH'), which pdb2gmx then keeps; any "
         "other residue a side chain built by PDBFixer ('A:LEU99->ALA'). The states are the "
         "researcher's")
+    proton_on: list[str] = Field(
+        default_factory=list,
+        description="the heavy atom that carries the proton of a neutral acid, as "
+        "CHAIN:NAME<number>:ATOM ('A:ASP25:OD1'; the residue is renamed 'A:ASP25->ASH' in "
+        "mutations): the force field places it on one oxygen of its own, and the two oxygens "
+        "exchange names so the one named carries it, the deposited coordinates kept",
+    )
     build_missing_atoms: bool = Field(
         default=True,
         description="build the heavy atoms residues of the kept chains lack (a side chain "
@@ -1583,7 +1627,11 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
             "(pip install 'myrmidon[structure]')", "install it", ["mutations"]))
     if refusal is not None:
         return refuse(*refusal)
-    mutated = [_relabel(m, deposited) for m in mutated]
+    polymer, placed, refusal = place_protons(
+        polymer, [_relabel(m, chain_ids) for m in params.proton_on])
+    if refusal is not None:
+        return refuse(*refusal)
+    mutated = [_relabel(m, deposited) for m in mutated + placed]
     if any("PDBFixer" in m for m in mutated):
         advisory.append(Finding(
             id="STRUCTURE_RESIDUES_MUTATED",
