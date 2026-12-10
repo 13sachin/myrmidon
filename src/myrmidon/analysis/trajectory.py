@@ -141,6 +141,10 @@ class TrajectoryRequest(BaseModel):
     unwrap: bool = True
     #: pair_distance: label -> (atom, atom), 1-based serials as in the structure file
     pairs: dict[str, tuple[int, int]] = Field(default_factory=dict)
+    #: pair_distance: one series from the pairs at each frame instead of one per pair: the
+    #: first pair's distance minus the second's (``difference``), or the smallest
+    #: (``minimum``)
+    combine: Literal["difference", "minimum"] | None = None
     #: bond_angle: label -> (atom, vertex, atom); dihedral: label -> four atoms; serials
     angles: dict[str, tuple[int, int, int]] = Field(default_factory=dict)
     dihedrals: dict[str, tuple[int, int, int, int]] = Field(default_factory=dict)
@@ -851,6 +855,14 @@ def _donor_occupancy(ctx: ToolContext, params: TrajectoryRequest, u, atoms, g2,
         identity=identity, element=element, donors=rows)
 
 
+def _combined(d: np.ndarray, how: str | None) -> np.ndarray:
+    """The pairs' distances (frames × pairs) as one column per frame: the first pair's minus
+    the second's, or the smallest; as they are for none."""
+    if how == "difference":
+        return (d[:, 0] - d[:, 1])[:, None]
+    return d.min(axis=1)[:, None] if how == "minimum" else d
+
+
 def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,
                   stop: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(times, values frames × tuples): each pair's distance in Å, each triple's angle at its
@@ -887,6 +899,11 @@ def _named_atoms(ctx: ToolContext, params: TrajectoryRequest, u, structure, traj
 
     if not tuples:
         return refuse(f"{metric} needs {field}: label -> its atoms")
+    how = params.combine
+    if how and (len(tuples) != 2 if how == "difference" else len(tuples) < 2):
+        return refuse(f"a {how} of pair distances is of "
+                      + ("two pairs" if how == "difference" else "two or more pairs")
+                      + f", not {len(tuples)}")
     n_atoms = len(u.atoms)
     bad = sorted({i for atoms in tuples.values() for i in atoms if not 1 <= i <= n_atoms})
     if bad:
@@ -901,7 +918,8 @@ def _named_atoms(ctx: ToolContext, params: TrajectoryRequest, u, structure, traj
         return refuse(f"no frame between {params.start_ps} and {params.stop_ps} ps")
     start, stop = int(np.argmax(inside)), int(len(times) - np.argmax(inside[::-1]))
     t, d = _tuple_series(u, metric, tuples, start, stop)
-    labels = list(tuples)
+    labels = [f"pair_{how}"] if how else list(tuples)
+    d = _combined(d, how)
     arrays = {"time_ps": t, metric: d, field: np.array(labels)}
     series = {label: Series(time_ps=[float(v) for v in t], values=[float(v) for v in d[:, k]])
               for k, label in enumerate(labels)}
@@ -924,6 +942,7 @@ def _named_atoms(ctx: ToolContext, params: TrajectoryRequest, u, structure, traj
     if params.reference:
         ref_u = universe(structure, resolve_in_ws(ctx, params.reference))
         _, r = _tuple_series(ref_u, metric, tuples)
+        r = _combined(r, how)
         for k, label in enumerate(labels):
             stats[label]["reference_mean"] = float(r[:, k].mean())
             stats[label]["reference_std"] = float(r[:, k].std())

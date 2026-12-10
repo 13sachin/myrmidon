@@ -19,6 +19,7 @@ from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import QMBoundary, QMRegion, Scan, Stage
 from myrmidon.core.study_spec import (
+    PAIR_QUANTITIES,
     Measure,
     StudySpec,
     resname,
@@ -118,9 +119,11 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
                 if label in members]
     out += _proton_problems(spec)
     primary = spec.measure.get(spec.design.primary)
-    if primary is not None and len(primary.pairs) > 1:  # the design binds one quantity
+    several = [held for held in [primary.pairs, *primary.arm_pairs.values()] if len(held) > 1
+               ] if primary is not None and primary.quantity == "pair_distance" else []
+    if several:  # the design binds one quantity
         out.append(f"measure.{spec.design.primary}.pairs: it states "
-                   f"{', '.join(primary.pairs)}: name one")
+                   f"{', '.join(several[0])}: name one")
     if spec.design.kind == "comparison" and primary is not None \
             and primary.over not in ("each_arm", "coupled_production"):
         out.append(f"measure.{spec.design.primary}.over: a comparison's primary measurement "
@@ -737,9 +740,9 @@ def _observable(name: str, measure: Measure, system: _System, selections: dict,
     where each arm is built on its own), over the stage set later."""
     out: dict = {"property": measure.quantity}
     lost = len(problems)
-    if measure.quantity == "pair_distance":
+    if measure.quantity in PAIR_QUANTITIES:
         out["pairs"] = {}
-        for pair, ends in measure.pairs.items():
+        for pair, ends in (measure.arm_pairs.get(arm) or measure.pairs).items():
             atoms = [_atom(atom, system) for atom in ends]
             absent = [atom for atom, held in zip(ends, atoms, strict=True)
                       if held is not None and system.holds and not system.holds(held)]

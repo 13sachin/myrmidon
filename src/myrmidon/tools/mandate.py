@@ -186,7 +186,8 @@ class ProtocolWriteParams(ProtocolStatement):
         "shell or contact distance a coordination_number states}. " + schema_words()
         + ". The harness compiles the call that measures it. pair_distance uses pairs: "
         "{label: [{of: ligand, name: N1}, {of: protein, residue: A:42A, name: OG}]}; "
-        "endpoints may also be "
+        "pair_difference (two pairs, the first less the second) and pair_minimum state one "
+        "quantity from their pairs at each frame; endpoints may also be "
         "1-based atom ordinals. Each endpoint is resolved and pinned before approval")
 
 

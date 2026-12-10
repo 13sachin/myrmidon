@@ -53,6 +53,9 @@ class ObservableDef(BaseModel):
     profile: tuple[tuple[str, str], ...] = ()
     #: the Observable's field naming its atoms, for a property of named atoms
     named_atoms: Literal["", "pairs", "angles", "dihedrals"] = ""
+    #: a property that states one quantity from its pairs at each frame: their difference
+    #: (the first less the second) or their minimum
+    combines: Literal["", "difference", "minimum"] = ""
     #: a periodic angle in degrees, summarised on the circle (analysis/series.py)
     periodic_deg: bool = False
     #: a property of the target alone where no reference is named
@@ -133,6 +136,11 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     # its atoms are the call's own: no subsystem names them
     _extractor("pair_distance", "distance of each named atom pair", "pair_distance", "Å",
                named_atoms="pairs"),
+    _extractor("pair_difference", "distance of the first of two named atom pairs less that of "
+               "the second, at each frame (a proton's O-H less its H···O distance)",
+               "pair_distance", "Å", named_atoms="pairs", combines="difference"),
+    _extractor("pair_minimum", "smallest distance of the named atom pairs at each frame",
+               "pair_distance", "Å", named_atoms="pairs", combines="minimum"),
     _extractor("bond_angle", "angle of each named atom triple at its middle atom",
                "bond_angle", "deg", aliases=("angle",), named_atoms="angles"),
     _extractor("dihedral", "dihedral angle of each named atom quadruple about its middle "
@@ -152,7 +160,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "between a target and a reference": ("min_distance", "contacts", "rdf",
                                          "hydrogen_bonds", "coordination_number",
                                          "donor_occupancy"),
-    "on named atoms": ("pair_distance", "bond_angle", "dihedral"),
+    "on named atoms": ("pair_distance", "pair_difference", "pair_minimum", "bond_angle",
+                       "dihedral"),
 }
 
 

@@ -600,3 +600,21 @@ def test_contacts_preserve_unread_deposit_map(ws_ctx):
     assert obs.ok
     assert obs.contacts
     assert obs.notes[0].details["file"] == str(source)
+
+
+@pytest.mark.parametrize("combine,pairs,label,value", [
+    ("difference", {"a": [1, 3], "b": [1, 2]}, "pair_difference", 2.0 - 8 ** 0.5),
+    ("minimum", {"a": [1, 2], "b": [1, 3], "c": [3, 4]}, "pair_minimum", 2.0),
+    ("difference", {"a": [1, 3]}, None, None),
+])
+def test_named_pairs_combine_into_one_series_per_frame(ws_ctx, combine, pairs, label, value):
+    stage = ws_ctx.workspace.stage("input")
+    (stage / "four.pdb").write_text(FOUR_PDB)
+    _write_frames(stage / "four.trr", stage / "four.pdb", [FOUR, FOUR])
+    obs = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/four.pdb", trajectory="01_input/four.trr", metric="pair_distance",
+        pairs=pairs, combine=combine))
+    assert obs.ok == (label is not None)
+    if label:
+        assert {k: v.values for k, v in obs.series.items()} == {
+            label: [pytest.approx(value, abs=1e-4)] * 2}

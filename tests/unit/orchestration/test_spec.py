@@ -132,6 +132,22 @@ COMPARISONS = [
     (STATES, "locks", [{"field": "design.arms", "said": "these arms"}], set()),
     (BASELINE, "measure.salt_bridge.pairs.second", ["A:ASP189:OD2", "BEN:N2"],
      {"measure.salt_bridge.pairs"}),
+    (BASELINE, "measure.salt_bridge", {**BASELINE["measure"]["salt_bridge"],
+                                       "quantity": "pair_minimum", "pairs": {
+        "n1_od1": ["BEN:N1", "A:ASP189:OD1"], "n2_od2": ["BEN:N2", "A:ASP189:OD2"]}}, set()),
+    (BASELINE, "measure.salt_bridge.quantity", "pair_difference", {"measure.salt_bridge"}),
+    (BASELINE, "measure.salt_bridge", {**BASELINE["measure"]["salt_bridge"],
+                                       "quantity": "pair_minimum"}, {"measure.salt_bridge"}),
+    (STATES, "measure.shell", {"quantity": "pair_difference", "over": "each_arm", "arm_pairs": {
+        arm: {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"], "ho": ["A:ASP57:HD2", "A:MG130:MG"]}
+        for arm in ("asp", "ash")}}, set()),
+    (STATES, "measure.shell", {"quantity": "pair_distance", "over": "each_arm", "arm_pairs": {
+        "ash": {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]}}}, {"spec"}),
+    (STATES, "measure.shell", {"quantity": "pair_distance", "over": "each_arm", "arm_pairs": {
+        arm: {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]} for arm in ("asp", "ash")},
+        "pairs": {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]}}, set()),
+    (BASELINE, "measure.salt_bridge.arm_pairs", {"qmmm": {
+        "n1_od1": ["BEN:N1", "A:ASP189:OD1"]}}, {"spec"}),
     (STATES, "method.region.charge", 2, {"method.region.charge"}),
     (BASELINE, "method.region.charge", 2, set()),
     (IONS, "method.region.charge", 2, {"method.region.charge"}),

@@ -766,7 +766,8 @@ def _bound(spec: simulation.SimulationSpec, binding: simulation.PrimaryBinding,
         return row if binding.quantity else no(
             "measurement_undeclared", "a measurement no property declares states the "
             "quantity read of it")
-    names = (list(getattr(o, declared.named_atoms)) if declared.named_atoms
+    names = (list(getattr(o, declared.named_atoms))
+             if declared.named_atoms and not declared.combines
              else [declared.name] if declared.stated_by == "extractor" else [])
     if binding.quantity and names and binding.quantity not in names:
         return no("quantity_unknown", f"it states {', '.join(names)}, not {binding.quantity}")

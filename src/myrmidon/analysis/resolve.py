@@ -206,6 +206,8 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
     if out.reads != "trajectory":
         return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
+    if found.combines:
+        out.params["combine"] = found.combines
     out.params |= {k: v for k in ("cutoff_angstrom", "angle_cutoff_deg", "element", "identity")
                    if (v := getattr(o, k)) is not None}
     if found.kind == "profile" and o.window is not None and o.window.from_ps is not None:

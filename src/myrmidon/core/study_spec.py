@@ -361,6 +361,8 @@ class AlignTo(_Spec):
 #: the quantities a spec measures, and the fields each one needs
 QUANTITY_FIELDS: dict[str, tuple[str, ...]] = {
     "pair_distance": ("pairs",),
+    "pair_difference": ("pairs",),
+    "pair_minimum": ("pairs",),
     "coordination_number": ("of", "candidates", "distance"),
     "donor_occupancy": ("of", "candidates", "distance"),
     "hydrogen_bonds": ("of",),
@@ -370,19 +372,30 @@ QUANTITY_FIELDS: dict[str, tuple[str, ...]] = {
 }
 
 
+#: the quantities of named atom pairs: each pair's distance, the first pair's less the
+#: second's, the smallest of them
+PAIR_QUANTITIES = ("pair_distance", "pair_difference", "pair_minimum")
+
+
 class Measure(_Spec):
     """One measurement, defined before the run, over a stage (``over``: a stage, or a role
     the design gives stages, ``coupled_production``, ``each_arm``): the distance of named atom
-    pairs; the molecules (``coordination_number``) or donor atoms or residues
-    (``donor_occupancy``) of ``candidates`` within a cutoff of ``of``; the hydrogen bonds of
-    ``of`` (with ``reference``); the RMSD of ``of`` superposed on ``align_to``; or a quantity
-    the engine states."""
+    pairs, or at each frame the first of two pairs' distance less the second's
+    (``pair_difference``) or the smallest of several (``pair_minimum``); the molecules
+    (``coordination_number``) or donor atoms or residues (``donor_occupancy``) of
+    ``candidates`` within a cutoff of ``of``; the hydrogen bonds of ``of`` (with
+    ``reference``); the RMSD of ``of`` superposed on ``align_to``; or a quantity the engine
+    states."""
 
-    quantity: Literal["pair_distance", "coordination_number", "donor_occupancy",
-                      "hydrogen_bonds", "rmsd", "dipole_moment", "interaction_energy"]
+    quantity: Literal["pair_distance", "pair_difference", "pair_minimum", "coordination_number",
+                      "donor_occupancy", "hydrogen_bonds", "rmsd", "dipole_moment",
+                      "interaction_energy"]
     over: str = Field(min_length=1)
     of: str | None = Field(default=None, min_length=1)
     pairs: dict[str, tuple[Atom, Atom]] = Field(default_factory=dict)
+    #: the pairs of an arm of a chemical-state comparison that has its own (the hydrogen a
+    #: proton's residue holds differs by arm), in place of ``pairs`` for that arm
+    arm_pairs: dict[ArmName, dict[str, tuple[Atom, Atom]]] = Field(default_factory=dict)
     candidates: Candidates | None = None
     identity: Literal["atom", "residue"] | None = None
     reference: str | None = Field(default=None, min_length=1)
@@ -392,11 +405,17 @@ class Measure(_Spec):
 
     @model_validator(mode="after")
     def _needs(self) -> Measure:
-        lacking = [name for name in QUANTITY_FIELDS[self.quantity] if not getattr(self, name)]
+        lacking = [name for name in QUANTITY_FIELDS[self.quantity]
+                   if not getattr(self, name) and not (name == "pairs" and self.arm_pairs)]
         if lacking:
             raise ValueError(f"a {self.quantity} measurement states {', '.join(lacking)}")
-        if self.pairs and self.quantity != "pair_distance":
-            raise ValueError("pairs are measured as pair_distance")
+        if (self.pairs or self.arm_pairs) and self.quantity not in PAIR_QUANTITIES:
+            raise ValueError(f"pairs are measured as {', '.join(PAIR_QUANTITIES)}")
+        for held in [self.pairs, *self.arm_pairs.values()]:
+            if held and self.quantity == "pair_difference" and len(held) != 2:
+                raise ValueError("a pair_difference is of two pairs, the first less the second")
+            if held and self.quantity == "pair_minimum" and len(held) < 2:
+                raise ValueError("a pair_minimum is of two or more pairs")
         return self
 
 
@@ -448,6 +467,16 @@ class StudySpec(_Spec):
             if not any(key in (label, resname(label)) for key in ligands):
                 raise ValueError(f"system.keep.ligands: {label} has no state to build it "
                                  "from (system.states: smiles or itp)")
+        arms = list(self.design.arms or [])
+        for name, measure in self.measure.items():
+            stray = sorted(set(measure.arm_pairs) - set(arms))
+            if measure.arm_pairs and (self.design.mode != "chemical_state" or stray):
+                raise ValueError(f"measure.{name}.arm_pairs: pairs per arm are of the arms of a "
+                                 "chemical-state comparison"
+                                 + (f"; {', '.join(stray)} is none" if stray else ""))
+            if measure.arm_pairs and not measure.pairs and set(measure.arm_pairs) != set(arms):
+                raise ValueError(f"measure.{name}: states no pairs for arm "
+                                 f"{', '.join(sorted(set(arms) - set(measure.arm_pairs)))}")
         unread = [lock.field for lock in self.locks if value_at(self, lock.field) is None]
         if unread:
             raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
