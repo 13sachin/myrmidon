@@ -660,6 +660,15 @@ def poll_seconds_of(ctx: ToolContext) -> float:
     return POLL_SECONDS.get(ctx.backend.name if ctx.backend else ctx.config.backend, 1.0)
 
 
+def _refresh_view(ctx: ToolContext) -> None:
+    """STATUS.md and the study's position see what a pass did, as they do after a tool call:
+    a pass submits, collects and inspects stages without one."""
+    from myrmidon.core.tool import REGISTRY
+
+    if REGISTRY.result_finalizer is not None:
+        REGISTRY.result_finalizer(ctx)(Observation(ok=True, summary="Approved work advanced."))
+
+
 def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = "",
             poll_seconds: float | None = None) -> Advance:
     """Advance approved work without a model, dropping the shared lock between polls. A pass
@@ -678,6 +687,8 @@ def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = 
             result = replace(_advance_once(ctx, mandate_digest), job_ids=_live(ctx.workspace))
         finally:
             lock.close()
+        if result.status != "running" or result.job_ids != seen:
+            _refresh_view(ctx)
         if result.status != "running" or time.monotonic() >= deadline:
             return result
         idle, seen = (idle + 1 if result.job_ids == seen else 0), result.job_ids

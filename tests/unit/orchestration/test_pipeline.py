@@ -439,6 +439,14 @@ def _job_ids(ctx, *stages):
             if rec.label in labels}
 
 
+def test_a_pass_that_submits_a_stage_is_in_the_status_view(ws_ctx, monkeypatch):
+    _frontier_study(ws_ctx, design="grouped")
+    _hold_scheduler(ws_ctx, monkeypatch)
+    assert pipeline.advance(ws_ctx).status == "running"
+    status = (ws_ctx.workspace.root / "STATUS.md").read_text()
+    assert "nvt not started" not in status and "nvt" in status
+
+
 @pytest.mark.parametrize("design", ["grouped", "matched", "shared-parent-only",
                                     "aliased-outputs", "internal-dependency"])
 def test_frontier_waits_for_all_required_siblings(ws_ctx, monkeypatch, design):
