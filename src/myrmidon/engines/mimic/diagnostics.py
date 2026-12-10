@@ -13,17 +13,20 @@ from pathlib import Path
 from myrmidon.core.observable import Series, Window
 from myrmidon.engines.reading import Reading
 
-#: what an unthermostatted run's log says of its second half, where it has settled or still
-#: climbs: the span, and the drift and fluctuation about it of the ionic temperature and of
-#: the conserved energy
-NVE_HALF = {
+#: what an unthermostatted run's log says of where it settles or still climbs: the conserved
+#: energy's drift and its fluctuation about the fit over the second half, and the ionic
+#: temperature's over the last third, with the temperature at the run's start, middle and end
+NVE_TRENDS = {
     "half_span_ps": ("span of the run's second half", "ps"),
-    "half_temperature_drift_k_per_ps": ("ionic-temperature drift over the second half",
-                                        "K/ps"),
-    "half_temperature_fluctuation_k": ("its fluctuation about the fit", "K"),
     "half_eclassic_drift_ha_per_ps": ("conserved-energy drift over the second half",
                                       "Ha/ps"),
     "half_eclassic_fluctuation_ha": ("its fluctuation about the fit", "Ha"),
+    "late_span_ps": ("span of the run's last third", "ps"),
+    "late_temperature_drift_k_per_ps": ("ionic-temperature drift over the last third", "K/ps"),
+    "late_temperature_fluctuation_k": ("its fluctuation about the fit", "K"),
+    "temperature_first_k": ("ionic temperature at the run's start", "K"),
+    "temperature_middle_k": ("ionic temperature at the run's middle", "K"),
+    "temperature_last_k": ("ionic temperature at the run's end", "K"),
 }
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
@@ -45,18 +48,19 @@ RUN_FACTS = {
     "t_mm_last": ("last MM-subsystem temperature", "K"),
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
-    **NVE_HALF,
+    **NVE_TRENDS,
     "total_spin_density": ("integrated spin density", "e"),
     "total_abs_spin_density": ("integrated absolute spin density", "e"),
     "finished_normally": ("finished normally", ""),
 }
 #: what says a coupled run of each stage kind did what it asks: an annealing's final ionic
 #: temperature; an NVE run's conserved-energy drift and fluctuation, and how its temperature
-#: and energy trend over its second half; any other run's mean ionic temperature
+#: trend over its last third and the energy's over its second half; any other run's mean
+#: ionic temperature
 HEADLINE = {
     "molecular_dynamics annealing": ("final_temperature_k",),
     "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps", "eclassic_fluctuation_ha",
-                               *NVE_HALF),
+                               *NVE_TRENDS),
     "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a coupled run got: the span its log covers, else its steps
@@ -428,8 +432,8 @@ def nve_drift(text: str) -> dict:
     read from the header before the MD table (an NVE log names Nose only in its end-of-run
     summary), how long the dynamics ran, and, only when the header says the ionic
     temperature is not controlled, the drift of ECLASSIC with its fluctuation about that
-    line, over the run and over its second half, and those of the ionic temperature over
-    its second half (``NVE_HALF``): whether either still climbs once the run has settled."""
+    line, over the run and over its second half, and that of the ionic temperature over its last
+    third (``NVE_TRENDS``): whether either still climbs once the run has settled."""
     table = _MD_TABLE_RE.search(text)
     if not table:
         return {}
@@ -448,14 +452,22 @@ def nve_drift(text: str) -> dict:
     whole = _trend(energy)
     if control is None and whole is not None:
         facts["eclassic_drift_ha_per_ps"], facts["eclassic_fluctuation_ha"] = whole
-        half = Window(last_ps=span / 2)
+        half, third = Window(last_ps=span / 2), Window(last_ps=span / 3)
         temperature = series.get("temperature")
-        trends = (_trend(temperature, half) if temperature else None, _trend(energy, half))
-        if None not in trends:
+        energy_trend = _trend(energy, half)
+        temperature_trend = _trend(temperature, third) if temperature else None
+        if energy_trend is not None:
             facts["half_span_ps"] = span / 2
-            (facts["half_temperature_drift_k_per_ps"], facts["half_temperature_fluctuation_k"],
-             facts["half_eclassic_drift_ha_per_ps"],
-             facts["half_eclassic_fluctuation_ha"]) = (*trends[0], *trends[1])
+            facts["half_eclassic_drift_ha_per_ps"], facts["half_eclassic_fluctuation_ha"] = (
+                energy_trend)
+        if temperature_trend is not None:
+            values = temperature.values
+            facts["late_span_ps"] = span / 3
+            facts["late_temperature_drift_k_per_ps"], facts["late_temperature_fluctuation_k"] = (
+                temperature_trend)
+            facts["temperature_first_k"] = values[0]
+            facts["temperature_middle_k"] = values[len(values) // 2]
+            facts["temperature_last_k"] = values[-1]
     return facts
 
 
@@ -649,7 +661,7 @@ def cpmd_facts(text: str) -> dict:
         facts["ion_temperature_control"] = (parsed.get("ion_temperature_control")
                                             or "none (energy conserved)")
     for key in ("md_steps_completed", "md_time_ps", "eclassic_drift_ha_per_ps",
-                "eclassic_fluctuation_ha", *NVE_HALF, "total_spin_density",
+                "eclassic_fluctuation_ha", *NVE_TRENDS, "total_spin_density",
                 "total_abs_spin_density",
                 *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
                                              for stat in ("mean", "sd", "tail_mean", "last"))):

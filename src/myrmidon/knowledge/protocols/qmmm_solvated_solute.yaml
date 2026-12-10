@@ -101,9 +101,7 @@ stage_basis:
     rationale: '1000 steps without a thermostat from the annealed state (the tutorial''s test).
       The tutorial: "if after some steps these two quantities stabilize" (the temperature and the
       physical energy) the structure is a good minimum; "if energy and/or temperature continuously
-      increase ... another annealing procedure is required". The test here, NVE_CHECK_RISING: over
-      the second half of the run, the trend of the ionic temperature or of the physical energy is
-      upward and its rise over that half exceeds the fluctuation about the trend (harness choice;
+      increase ... another annealing procedure is required". The test here, NVE_CHECK_RISING: the trend of the ionic temperature over the last third of the run, or of the physical energy over its second half, is upward and its rise over that span exceeds the fluctuation about the trend (harness choice;
       not stated by the tutorial). The tutorial anneals again "usually starting from a different
       configuration (for example, after heating the system at 300 K ...), or changing the
       annealing parameters (for example the annealing factor)"; here the system is reheated to the

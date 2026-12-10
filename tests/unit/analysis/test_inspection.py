@@ -287,11 +287,11 @@ _HEAT = {"name": "heat", "kind": "molecular_dynamics", "ensemble": "NVT", "steps
 
 
 # (the stage the real NVE-check log is read as and the stage it starts from, a climb added to
-# one column of its table, the findings). The log settles in its second half: its
-# temperature trend there is downward
+# one column of its table, the findings). The log's temperature climbs from 4 to 83 K and
+# then levels off and declines: a rise that has levelled off passes
 @pytest.mark.parametrize(("start", "column", "per_step", "expected"), [
-    (_ANNEAL, 1, 0.0, []),
-    (_ANNEAL, 1, 0.01, [("NVE_CHECK_RISING", "warn")]),  # 5 K over the second half
+    (_ANNEAL, 1, 0.0, []),  # rose early, levelled off
+    (_ANNEAL, 1, 0.05, [("NVE_CHECK_RISING", "warn")]),  # 17 K over the last third
     (_ANNEAL, 3, 1e-5, [("NVE_CHECK_RISING", "warn")]),  # 5 mHa over the second half
     (_ANNEAL, 1, None, []),  # a constant temperature does not rise
     (_ANNEAL, 3, None, []),  # a constant conserved energy does not rise, to its last digit

@@ -342,13 +342,15 @@ def subsystem_findings(spec, name: str, obs: Observation) -> list[Finding]:
 #: K, the temperature a coupled annealing ends at or below: the MiMiC acetone tutorial's 300
 #: steps "should be enough to reach a low temperature, about 1-2K"
 ANNEALED_K = 2.0
-#: what an NVE check's second half is read for, by quantity: (its drift, its fluctuation
-#: about the fit), as the engine's reader states them
+#: what an NVE check is read for, by quantity: (its drift, its fluctuation about the fit, its
+#: unit, the span the drift is read over), as the engine's reader states them. The
+#: temperature is read over the run's last third, so a rise that has levelled off passes;
+#: the conserved energy over its second half
 NVE_CHECK_TRENDS = {
-    "ionic temperature": ("half_temperature_drift_k_per_ps", "half_temperature_fluctuation_k",
-                          "K"),
+    "ionic temperature": ("late_temperature_drift_k_per_ps", "late_temperature_fluctuation_k",
+                          "K", "late_span_ps"),
     "conserved energy": ("half_eclassic_drift_ha_per_ps", "half_eclassic_fluctuation_ha",
-                         "Ha"),
+                         "Ha", "half_span_ps"),
 }
 
 
@@ -356,10 +358,10 @@ def annealing_findings(spec, name: str, obs: Observation) -> list[Finding]:
     """What a finished coupled annealing, and an NVE stage that starts from one, say of the
     minimum it reached; each the researcher's to act on before heating. An annealing that
     ends above :data:`ANNEALED_K` is not yet cold (``ANNEALING_NOT_COLD``). An NVE check has
-    not settled where, over its second half, the trend of the ionic temperature or of the
-    conserved energy is upward and rises by more than the fluctuation about it
-    (``NVE_CHECK_RISING``): unrelaxed forces are still turning potential into kinetic
-    energy."""
+    not settled where the trend of the ionic temperature over its last third, or of the
+    conserved energy over its second half, is upward and rises by more than the fluctuation
+    about it (``NVE_CHECK_RISING``): unrelaxed forces are still turning potential into
+    kinetic energy. A temperature that rose early and has levelled off has settled."""
     stage = spec.stage(name) if spec is not None else None
     facts = obs.model_extra or {}
     if stage is None or stage.regime != "qmmm" or not facts.get("finished_normally"):
@@ -377,28 +379,36 @@ def annealing_findings(spec, name: str, obs: Observation) -> list[Finding]:
             "ended; then the NVE check",
             details={"final_temperature_k": final, "bound_k": ANNEALED_K})]
     begins = spec.starts_from(name)
-    span = facts.get("half_span_ps")
-    if (stage.ensemble != "NVE" or begins is None or begins.annealing_factor is None
-            or span is None):
+    if stage.ensemble != "NVE" or begins is None or begins.annealing_factor is None:
         return []
-    read = {quantity: (facts[drift], facts[spread], unit)
-            for quantity, (drift, spread, unit) in NVE_CHECK_TRENDS.items()}
-    rising = [quantity for quantity, (drift, spread, _) in read.items()
-              if drift > 0 and drift * span > spread]
+    read = {quantity: (facts.get(drift), facts.get(spread), unit, facts.get(span))
+            for quantity, (drift, spread, unit, span) in NVE_CHECK_TRENDS.items()}
+    rising = [quantity for quantity, (drift, spread, _, span) in read.items()
+              if span is not None and drift > 0 and drift * span > spread]
     if not rising:
         return []
+    trace = ""
+    if all(facts.get(k) is not None for k in ("temperature_first_k", "temperature_middle_k",
+                                              "temperature_last_k")):
+        trace = (f" (ionic temperature {facts['temperature_first_k']:.3g} K at the start, "
+                 f"{facts['temperature_middle_k']:.3g} K in the middle, "
+                 f"{facts['temperature_last_k']:.3g} K at the end)")
     return [Theirs(
         id="NVE_CHECK_RISING",
-        message=f"NVE check {name}: over its last {span:.3g} ps the "
-        + "; the ".join(f"{q} rises {read[q][0] * span:.3g} {read[q][2]} against a "
-                        f"fluctuation of {read[q][1]:.3g} {read[q][2]} about its trend"
-                        for q in rising),
+        message=f"NVE check {name}: "
+        + "; the ".join(f"over its last {read[q][3]:.3g} ps the {q} rises "
+                        f"{read[q][0] * read[q][3]:.3g} {read[q][2]} against a fluctuation of "
+                        f"{read[q][1]:.3g} {read[q][2]} about its trend" for q in rising)
+        + trace,
         means=f"{begins.name} did not reach a minimum: the structure is not ready to heat",
-        suggestion="reheat to the target temperature as the heat stage does, anneal and "
-        "check again, each a stage added with protocol_write (qmmm-simulation)",
-        details={"half_span_ps": span, "rising": rising,
+        suggestion="a longer anneal at a factor nearer 1, or a reheat to the target "
+        "temperature and an anneal from there, each a stage added with protocol_write "
+        "(qmmm-simulation)",
+        details={"rising": rising,
                  **{key: facts[key] for keys in NVE_CHECK_TRENDS.values()
-                    for key in keys[:2]}})]
+                    for key in (*keys[:2], keys[3]) if key in facts},
+                 **{key: facts[key] for key in ("temperature_first_k", "temperature_middle_k",
+                                                "temperature_last_k") if key in facts}})]
 
 
 def _run_of(ctx: ToolContext, stage: str) -> StageRun | None:
