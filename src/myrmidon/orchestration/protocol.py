@@ -361,6 +361,7 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
     manifest = protocol_manifest(ctx, spec)
     sides = {selection_key(ref): protocol_selection(ctx, spec, ref, manifest)
              for ref in references(spec)}
+    _read_in_own_system(ctx, spec, sides)
     paces, pace_findings = study_paces(ws)
     count_read = atom_count(ws.resolve(structure.path)) if structure else Reading(None)
     methods = methods_for(spec, MethodStore.default(), ff.value if ff else None)
@@ -377,6 +378,28 @@ def compiled(ctx: ToolContext, spec: simulation.SimulationSpec | None, locks: li
                                           *count_read.findings(structure.path if structure
                                                                else "structure")])
     return result
+
+
+def _read_in_own_system(ctx: ToolContext, spec: simulation.SimulationSpec, sides: dict) -> None:
+    """The atoms an observable over another system's stage names, which the protocol's own
+    manifest lacks, resolved in the manifest of the system that stage runs on."""
+    from myrmidon.analysis.selection import SelectionFinding, protocol_selection
+    from myrmidon.core.observable import tuple_references
+    from myrmidon.engines.facts import system_manifest
+    from myrmidon.execution.prepare import _own_system
+
+    held: dict[str, object] = {}
+    for o in spec.observables.values():
+        stage = spec.stage(o.over)
+        absent = [ref for ref in tuple_references(o).values()
+                  if isinstance(sides.get(selection_key(ref)), SelectionFinding)]
+        own = _own_system(ctx, spec, stage) if stage is not None and absent else {}
+        if own:
+            held.setdefault(own["topology"], system_manifest(ctx, {
+                kind: ctx.workspace.resolve(path) for kind, path in own.items()}))
+            for ref in absent if held[own["topology"]] is not None else ():
+                sides[selection_key(ref)] = protocol_selection(ctx, spec, ref,
+                                                               held[own["topology"]])
 
 
 def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolStatement | None:
@@ -485,8 +508,15 @@ def _bind(ctx: ToolContext, spec: simulation.SimulationSpec) -> tuple[list[str],
                 "files to resolve them against"], None
     spec.system.manifest = simulation.pin_manifest(ws, made)
     problems = []
+    # what only an observable over another system's stage names is that system's to resolve,
+    # as the measurement reads it in that system's own manifest
+    own = {selection_key(r) for r in references(spec.model_copy(update={"observables": {
+        n: o for n, o in spec.observables.items()
+        if not getattr(spec.stage(o.over), "parameters_from", "")}}))}
     for ref in refs:
         found = resolve(made, ref, spec.system.selections, ws)
+        if isinstance(found, SelectionFinding) and selection_key(ref) not in own:
+            continue
         if isinstance(found, SelectionFinding):
             problems.append(f"{ref} resolves to no atoms of the system: {found.message}"
                             + (f" (it has: {', '.join(found.candidates[:12])})"
