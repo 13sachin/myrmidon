@@ -54,7 +54,7 @@ def spec_check(path: str = typer.Argument("", help=SPEC_HELP)) -> None:
     nobody decided, each design, measurement or lock this harness cannot bind yet."""
     from myrmidon.orchestration.spec import spec_problems
 
-    problems = spec_problems(_read(path))
+    problems = spec_problems(_read(path), tool_context(""))
     for problem in problems:
         typer.echo(f"✗ {problem}")
     if not problems:

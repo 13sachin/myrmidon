@@ -2,6 +2,7 @@
 by its field."""
 
 import copy
+from functools import cache
 
 import pytest
 
@@ -122,6 +123,8 @@ COMPARISONS = [
     (STATES, "design.arms.ash.states.A:ASP57.form", "ASP", {"design"}),
     (STATES, "design.arms", ["asp", "ash"], {"design"}),
     (STATES, "overrides", {"each_arm": {"emtol": 500}}, set()),
+    (STATES, "overrides", {"each_arm": {"emtl": 500}}, {"overrides.each_arm"}),
+    (BASELINE, "overrides", {"mm_production": {"tau_tt": 1}}, {"overrides.mm_production"}),
     (STATES, "overrides", {"each_arm": {"nsteps": 1000, "&CPMD/MAXSTEP": 10}},
      {"overrides.each_arm.nsteps", "overrides.each_arm.&CPMD/MAXSTEP"}),
     (STATES, "system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
@@ -161,11 +164,18 @@ def test_a_comparison_is_held_from_approval_by_each_field_it_cannot_compile(
     _held_by(_with(path, value, base), fields)
 
 
+@cache
+def _context():
+    from myrmidon.server.mcp_server import build_context
+
+    return build_context()
+
+
 def _held_by(data, fields):
     from myrmidon.core.study_spec import StudySpec, spec_errors
     from myrmidon.orchestration.spec import spec_problems
 
-    problems = spec_errors(data) or spec_problems(StudySpec.model_validate(data))
+    problems = spec_errors(data) or spec_problems(StudySpec.model_validate(data), _context())
     assert {p.split(": ")[0] for p in problems} == fields, problems
 
 
@@ -205,3 +215,23 @@ def test_a_measurement_keeps_the_deposited_atom_the_build_renamed_to_place_the_p
                    labelled=lambda label: SelectionDefinition(of="protein", residues=[label]),
                    renamed=proton_exchanges({"A:ASP25": state}))
     assert _atom(f"A:ASP25:{measured}", held)["name"] == built
+
+
+@pytest.mark.parametrize("arm,expected", [
+    ("ash", []),
+    ("asp", ["measure.shell.pairs.a: A:ASP57:HD2 is no atom of the built system of arm asp"])])
+def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm_and_atom(
+        arm, expected):
+    from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.core.study_spec import Measure
+    from myrmidon.orchestration.spec import _observable, _System
+
+    absent = {"ash": set(), "asp": {"HD2"}}[arm]
+    held = _System(files={}, manifest=None, kept=[], region={}, holds=lambda a: a["name"] not in
+                   absent, labelled=lambda label: SelectionDefinition(of="protein",
+                                                                      residues=[label]))
+    measure = Measure(quantity="pair_distance", over="each_arm",
+                      pairs={"a": ("A:ASP57:HD2", "A:ASP57:OD1")})
+    problems = []
+    _observable("shell", measure, held, {}, problems, arm)
+    assert problems == expected

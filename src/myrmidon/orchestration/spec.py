@@ -83,10 +83,11 @@ def stage_words(spec: StudySpec) -> set[str]:
     return words
 
 
-def spec_problems(spec: StudySpec) -> list[str]:
+def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps the spec from compiling, each as ``field: cause``: a value nobody decided,
     a design or measurement this harness cannot bind yet, a name that is no stage of the
-    sequence, a lock nothing can hold."""
+    sequence, a lock nothing can hold, and, given the context that knows the engines' keys,
+    an override key no stage reads."""
     from myrmidon.knowledge.methods import MethodStore
 
     out = [f"{name}: undecided" for name in undecided(spec)]
@@ -143,6 +144,8 @@ def spec_problems(spec: StudySpec) -> list[str]:
         out += [f"overrides.{name}.{key}: a stage's length is set in the spec ({field}) or "
                 "by the protocol, which price it; an engine key cannot set it"
                 for key in keys if _bare(key) in lengths]
+    if ctx is not None:
+        out += _unread_overrides(ctx, spec, lengths)
     keep = spec.system.keep
     kept = set(keep.ligands + keep.hetero + keep.waters) if keep else None
     region = spec.method.region if spec.method else None
@@ -176,6 +179,31 @@ def _proton_problems(spec: StudySpec) -> list[str]:
                else "; this form has one place for it")
             for where, state in held.items()
             if state.proton_on is not None and state.proton_on not in proton_sites(state.form)]
+
+
+def _unread_overrides(ctx: ToolContext, spec: StudySpec, lengths: set[str]) -> list[str]:
+    """Each override key that no stage it is stated for reads, with the nearest keys the
+    stage does read, as the mandate refuses it once built: the stages are the published
+    sequence's and a classical baseline's classical production."""
+    from myrmidon.core.mandate import LockRule
+    from myrmidon.knowledge.methods import ProtocolStore
+    from myrmidon.orchestration.mandate import _unread_targets
+
+    stages = list(ProtocolStore.default().get(SITE_PROTOCOL).stages)
+    if spec.design.mode == "classical_baseline":
+        stages.append(_classical_production(spec))
+    names = {s.name for s in stages}
+    out = []
+    for word, said in spec.overrides.items():
+        keys = {k: v for k, v in said.items() if _bare(k) not in lengths}
+        read = {**ROLES, "classical_production": CLASSICAL_PRODUCTION}.get(word, word)
+        targets = ([ROLES["coupled_production"], *([CLASSICAL_PRODUCTION] * (CLASSICAL_PRODUCTION
+                                                                          in names))]
+                   if word == "each_arm" else [read])
+        for target in dict.fromkeys(t for t in targets if t in names):
+            out += [f"overrides.{word}: {finding.message}" for finding in _unread_targets(
+                ctx, [LockRule(said=f"overrides.{word}", target=target, keys=keys)], stages)]
+    return out
 
 
 def _bare(key: str) -> str:
@@ -344,8 +372,12 @@ def _bound_system(ctx: ToolContext, spec: StudySpec, files: dict[str, str],
                                       cap=NamedAtom(of="protein", residue=label, name="CA")
                                       ).model_dump(mode="json")
                            for label in region.residues]}
+    def holds(atom: dict) -> bool:
+        return isinstance(protocol_selection(
+            ctx, bound, NamedAtom.model_validate(atom).selection(), manifest), ResolvedSelection)
+
     return _System(files=files, manifest=manifest, kept=list(copies), labelled=labelled,
-                   region=held, renamed=proton_exchanges(states))
+                   region=held, holds=holds, renamed=proton_exchanges(states))
 
 
 @dataclass
@@ -358,6 +390,8 @@ class _System:
     kept: list[str]
     labelled: object
     region: dict
+    #: whether the built system holds an atom as the protocol names it
+    holds: object = None
     #: per residue label, the deposited atom names whose built names differ (``OD1``: ``OD2``)
     renamed: dict[str, dict[str, str]] = field(default_factory=dict)
 
@@ -391,6 +425,19 @@ def _arm_states(spec: StudySpec, system: str) -> dict:
     if system:
         states.update(spec.design.arms[system].states)
     return states
+
+
+def _classical_production(spec: StudySpec) -> Stage:
+    """The classical arm of a classical baseline: a production from the classical
+    equilibration."""
+    sampling = spec.sampling
+    return Stage.model_validate({
+        "name": CLASSICAL_PRODUCTION, "kind": "molecular_dynamics",
+        "starts_from": ROLES["classical_equilibration"], "ensemble": "NVT",
+        "temperature_k": spec.system.conditions.temperature_k,
+        # a length nobody stated is reported as undecided, and the stage held to a placeholder
+        "duration_ps": (sampling.classical.production_ps if sampling and sampling.classical
+                        else None) or 1.0})
 
 
 def _sequence(spec: StudySpec, published, systems: dict[str, _System]
@@ -432,11 +479,7 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
             data.update(stated)
         base.append(Stage.model_validate(data))
     if spec.design.mode == "classical_baseline":
-        base.append(Stage.model_validate({
-            "name": CLASSICAL_PRODUCTION, "kind": "molecular_dynamics",
-            "starts_from": ROLES["classical_equilibration"], "ensemble": "NVT",
-            "temperature_k": conditions.temperature_k,
-            "duration_ps": sampling.classical.production_ps}))
+        base.append(_classical_production(spec))
     if coupled.reference_frames:
         base.append(Stage(
             name=REFERENCE_FORCES, kind="single_point_calculation", regime="qmmm",
@@ -507,17 +550,23 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
 
     observables, selections = {}, {}
     for name, measure in spec.measure.items():
-        defined = _observable(name, measure, first, selections, out.problems)
-        if defined is None:
+        defined = {}  # per system the arm is built on: a state may rename an atom it holds
+        for key, held in bound.items():
+            at = _observable(name, measure, held, selections, out.problems, key)
+            if at is not None:
+                defined[key] = at
+        if not defined:
             continue
+        shared = next(iter(defined.values()))
         over = named.get(measure.over) or [measure.over]
         if design.kind == "comparison" and measure.over in ("each_arm", "coupled_production"):
             for (arm, start), stage in read_on.items():
-                observables[f"{name}_{arm}_{start}"] = {**defined, "over": stage}
+                observables[f"{name}_{arm}_{start}"] = {
+                    **defined.get(arm, shared), "over": stage}
         elif len(over) == 1:
-            observables[name] = {**defined, "over": over[0]}
+            observables[name] = {**shared, "over": over[0]}
         else:
-            observables.update({f"{name}_{stage}": {**defined, "over": stage}
+            observables.update({f"{name}_{stage}": {**shared, "over": stage}
                                 for stage in over})
     site = design.site  # each part of the site the design names, a selection the study reads
     for part, label in ([("metal", site.metal), ("ligand", site.ligand)] + [
@@ -683,15 +732,20 @@ def _subsystem(word: str, system: _System, selections: dict, as_name: str) -> st
 
 
 def _observable(name: str, measure: Measure, system: _System, selections: dict,
-                problems: list[str]) -> dict | None:
-    """The protocol observable a spec's measurement defines, over the stage set later."""
+                problems: list[str], arm: str = "") -> dict | None:
+    """The protocol observable a spec's measurement defines on one built system (the arm's,
+    where each arm is built on its own), over the stage set later."""
     out: dict = {"property": measure.quantity}
     lost = len(problems)
     if measure.quantity == "pair_distance":
         out["pairs"] = {}
         for pair, ends in measure.pairs.items():
             atoms = [_atom(atom, system) for atom in ends]
-            if None not in atoms:
+            absent = [atom for atom, held in zip(ends, atoms, strict=True)
+                      if held is not None and system.holds and not system.holds(held)]
+            problems += [f"measure.{name}.pairs.{pair}: {atom} is no atom of the built system"
+                         + (f" of arm {arm}" if arm else "") for atom in absent]
+            if None not in atoms and not absent:
                 out["pairs"][pair] = atoms
     if measure.quantity == "coordination_number":
         target = _subsystem(measure.of, system, selections, f"{name}_of")
@@ -802,7 +856,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
-    problems = spec_problems(spec)
+    problems = spec_problems(spec, ctx)
     if problems:
         return SpecBuild(ok=False, step="check", problems=problems)
     ws = ctx.workspace
