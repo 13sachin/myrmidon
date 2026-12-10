@@ -408,14 +408,45 @@ def params_query(query: str) -> str:
 # --- the skills and the documentation, read by a call ---------------------------------
 
 
+#: the most of a text one result carries: the loop cuts a tool result at a limit of its own,
+#: and a text it cut would reach the model as if it ended there
+PART_CHARS = 6500
+
+#: words a model looks guidance up by, and the skill or topic that holds it: the anneal,
+#: NVE check, re-anneal loop is the coupled skill's, which says where to read further
+ALIASES = {
+    "annealing": "qmmm-simulation", "anneal": "qmmm-simulation", "re-anneal": "qmmm-simulation",
+    "nve": "qmmm-simulation", "nve-check": "qmmm-simulation",
+    "equilibration": "qmmm-simulation", "equilibrate": "qmmm-simulation",
+    "harness": "how-the-harness-works", "orientation": "how-the-harness-works",
+}
+
+
 class SkillLookupRequest(BaseModel):
     skill: str = Field(
         default="",
-        description="the skill to read in full. Empty lists what there is, with what each "
-        "one is for.",
+        description="the skill to read in full (a topic's name is read as the topic). Empty "
+        "lists the skills and the topics, with what each skill is for.",
     )
     topic: str = Field(default="", description="a shared craft topic a skill names, read in "
-                       "full in place of the skill")
+                       "full in place of the skill (a skill's name is read as the skill)")
+    offset: int = Field(default=0, ge=0, description="where in the text to read from, for "
+                        "one that is longer than a result carries; the result says where "
+                        "the next part starts")
+    max_chars: int = Field(default=PART_CHARS, ge=1, le=PART_CHARS,
+                           description="the most of the text to return")
+
+
+def _resolved(name: str, skills: dict[str, Path], shared: dict[str, Path]
+              ) -> tuple[str, str, Path] | None:
+    """(``skill`` or ``topic``, its name, its file) for a name given as either, spelled
+    with spaces or underscores as it may be; one of ``ALIASES`` is the guidance it names."""
+    key = "-".join(name.lower().replace("_", " ").split())
+    key = ALIASES.get(key, key)
+    for kind, table in (("skill", skills), ("topic", shared)):
+        if key in table:
+            return kind, key, table[key]
+    return None
 
 
 @recorded("skill_lookup", navigation=True, needs_workspace=False)
@@ -434,48 +465,45 @@ def lookup_skill(ctx: ToolContext, params: SkillLookupRequest) -> Observation:
     """
     root = ctx.workspace.root if ctx.workspace else None
     shared = topics()
-    if params.topic:
-        path = shared.get(params.topic)
-        if path is None:
-            return failed("SKILL_TOPIC_UNKNOWN",
-                          f"no topic {params.topic!r}; there is: {', '.join(shared) or 'none'}",
-                          "set topic to one of these")
-        ref = ArtifactRef.from_path(path, "skill", root)
-        # hashed into the event's inputs: the ledger says which topic text the study read
-        return Observation(ok=True, summary=f"topic {params.topic}", content=path.read_text(),
-                           topic=params.topic, sha256=ref.sha256, inputs=[ref])
     found = [(path.parent.name, read_skill_properties(path), path) for path in study_skills()]
+    named = params.topic or params.skill
 
-    if params.skill:
-        hit = next((f for f in found if f[0] == params.skill), None)
+    if named:
+        hit = _resolved(named, {name: path for name, _, path in found}, shared)
         if hit is None:
-            known = ", ".join(f[0] for f in found) or "none"
-            return failed("SKILL_UNKNOWN", f"no skill {params.skill!r}; there is: {known}",
-                          "set skill to one of these, or leave it empty to list them")
-        name, props, path = hit
+            return failed(
+                "SKILL_TOPIC_UNKNOWN" if params.topic else "SKILL_UNKNOWN",
+                f"no skill or topic {named!r}; skills: {', '.join(f[0] for f in found) or 'none'}"
+                f"; topics: {', '.join(shared) or 'none'}",
+                "set skill or topic to one of these, or leave both empty to list them")
+        kind, name, path = hit
         ref = ArtifactRef.from_path(path, "skill", root)
-        return Observation(
-            ok=True,
-            summary=f"{name}: {props['description'][:160]}",
-            skills=[skill_hit(name, props)],
-            content=path.read_text(),
-            skill_id=name,
-            topics=list(shared),
-            sha256=ref.sha256,
-            # the SKILL.md is a file this call consumed: hashed into the event's inputs,
-            # so the ledger says which skill *text* drove the study
-            inputs=[ref],
-        )
+        text = path.read_text()
+        part = text[params.offset:params.offset + params.max_chars]
+        end = params.offset + len(part)
+        more = (f"; characters {params.offset}-{end} of {len(text)}: read on with "
+                f"offset={end}" if end < len(text) else "")
+        # hashed into the event's inputs: the ledger says which text the study read
+        props = {n: p for n, p, _ in found}.get(name)
+        extra = ({"skill_id": name, "skills": [skill_hit(name, props)], "topics": list(shared)}
+                 if kind == "skill" else {"topic": name})
+        said = f"{name}: {props['description'][:160]}" if kind == "skill" else f"topic {name}"
+        said += f" (read as {named!r})" if name != named else ""
+        return Observation(ok=True, summary=said + more, content=part, sha256=ref.sha256,
+                           inputs=[ref], offset=params.offset,
+                           next_offset=end if end < len(text) else None,
+                           total_chars=len(text), **extra)
 
     listing = ", ".join(
         f"{n} ({p['question']})" if p["question"] else n for n, p, _ in found
     )
     return Observation(
         ok=True,
-        summary=f"{len(found)} skill(s): {listing}"
-        + ". Read one in full with skill_lookup skill=<name> before assembling that kind "
-        "of study.",
+        summary=f"{len(found)} skill(s): {listing}. Topics: {', '.join(shared) or 'none'}. "
+        "Read one in full with skill_lookup skill=<name> before assembling that kind of "
+        "study, or topic=<name>; how the harness works is the topic how-the-harness-works.",
         skills=[skill_hit(n, p) for n, p, _ in found],
+        topics=list(shared),
     )
 
 

@@ -126,6 +126,11 @@ LOOKUPS = [
     ("classical-md", "structure-curation", None, "_topics/structure-curation.md"),
     ("", "absent", "SKILL_TOPIC_UNKNOWN", None),
     ("absent", "", "SKILL_UNKNOWN", None),
+    # either argument takes either kind, and the words a model looks guidance up by
+    ("study-review", "", None, "_topics/study-review.md"),
+    ("", "classical-md", None, "classical-md/SKILL.md"),
+    ("annealing", "", None, "qmmm-simulation/SKILL.md"),
+    ("", "NVE check", None, "qmmm-simulation/SKILL.md"),
 ]
 
 
@@ -134,6 +139,21 @@ def test_a_skill_or_topic_read_is_hashed_into_the_call(ctx, skill, topic, code, 
     obs = REGISTRY.call("skill_lookup", ctx, {"skill": skill, "topic": topic})
     assert (obs.error.code if obs.error else None) == code, obs.summary
     assert [a.path.endswith(read) for a in obs.inputs] == ([True] if read else [])
+
+
+def test_a_text_longer_than_a_result_is_read_in_parts_and_a_name_unknown_lists_both_kinds(ctx):
+    from myrmidon.knowledge.docs import PART_CHARS
+
+    whole = topics()["active-site-qmmm"].read_text()
+    parts, offset = [], 0
+    while offset is not None:
+        obs = REGISTRY.call("skill_lookup", ctx, {"topic": "active-site-qmmm", "offset": offset})
+        assert len(obs.content) <= PART_CHARS
+        parts.append(obs.content)
+        offset = obs.next_offset
+    unknown = REGISTRY.call("skill_lookup", ctx, {"skill": "absent"})
+    assert ("".join(parts), "classical-md" in unknown.error.message,
+            "active-site-qmmm" in unknown.error.message) == (whole, True, True)
 
 
 def test_no_value_leaks_into_skill_or_topic_prose(skills):
