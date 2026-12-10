@@ -810,8 +810,16 @@ def _compared_rows(spec: simulation.SimulationSpec, design: simulation.Compariso
                 open_before = len(unresolved)
                 rows.append(_bound(spec, binding, where, unresolved))
                 bound += rows[-1:] if len(unresolved) == open_before else []
-    stated = [(row, spec.observables[row["deliverable"]].model_dump(
-        mode="json", include=_MATCHED_FIELDS)) for row in bound]
+    def matched(name: str) -> dict:
+        definition = spec.observables[name].model_dump(mode="json", include=_MATCHED_FIELDS)
+        if design.kind == "chemical_state_comparison":
+            # arms built apart name their own atoms (a proton's hydrogen differs by state):
+            # what they share is the labels of the atoms' tuples
+            definition |= {f: sorted(definition[f]) for f in ("pairs", "angles", "dihedrals")
+                           if f in definition}
+        return definition
+
+    stated = [(row, matched(row["deliverable"])) for row in bound]
     for row, definition in stated[1:]:
         first, reference = stated[0]
         where = {"start": row["start"], "arm": row["arm"], "deliverable": row["deliverable"]}

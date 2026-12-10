@@ -424,6 +424,9 @@ PAIRS = {"property": "pair_distance", "pairs": {
     "near": [{"of": "protein", "name": "CB"}, {"of": "ligand", "name": "C1"}],
     "far": [{"of": "protein", "name": "CA"}, {"of": "ligand", "name": "C1"}]}}
 SCRIPTED = {"tool": "script_run"}
+#: the pairs one arm names as its own, under the same labels: another atom for the first end
+SHIFTED = {**PAIRS, "pairs": {**PAIRS["pairs"], "near": [
+    {"of": "protein", "name": "CA"}, {"of": "ligand", "name": "C1"}]}}
 
 
 def _effect(kind: str = "chemical_state_comparison", **stated) -> dict:
@@ -483,6 +486,16 @@ DESIGNS = [
     (_designed(_effect(bindings=_bindings(prot={"quantity": "gap", "unit": "Å"},
                                           deprot={"quantity": "gap", "unit": "Å"})),
                measured=SCRIPTED), [], [("gap", "Å")] * 2),
+    (_designed(_effect(bindings=_bindings(prot={"quantity": "near"},
+                                          deprot={"quantity": "near"})),
+               observables={**_observables(), "primary_prot": {**PAIRS, "over": "prot_a"},
+                            "primary_deprot": {**SHIFTED, "over": "deprot_a"}}),
+     [], [("near", "Å")] * 2),
+    (_designed(_effect("classical_baseline_comparison", bindings=_bindings(
+        prot={"quantity": "near"}, deprot={"quantity": "near"})), coupled=("prot_a",),
+        observables={**_observables(), "primary_prot": {**PAIRS, "over": "prot_a"},
+                     "primary_deprot": {**SHIFTED, "over": "deprot_a"}}),
+     ["definition_mismatch"], []),
     (_designed(_effect(), measured=SCRIPTED), ["measurement_undeclared"], []),
     (_designed(_effect(), coupled=("prot_a",)), ["regime_mismatch"], []),
     (_designed(_effect("classical_baseline_comparison")), ["regime_mismatch"], []),
