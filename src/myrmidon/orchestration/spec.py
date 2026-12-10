@@ -712,8 +712,17 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
                    "model_fixes": budget.model_fixes,
                    "locks": [lock.model_dump(mode="json", exclude_defaults=True)
                              for lock in locks],
-                   "system_files": [archived]}
+                   "system_files": [archived, *arm_files(systems)]}
     return out
+
+
+def arm_files(systems: dict[str, dict[str, str]]) -> list[str]:
+    """The files of every system the design builds beyond the first, each once: an arm's
+    stages are built from its own structure, topology and index, so the approval pins them
+    as it pins the first system's, which the protocol holds."""
+    first, *others = systems.values()
+    return list(dict.fromkeys(path for files in others for path in files.values()
+                              if path not in first.values()))
 
 
 def _atom(atom: str, system: _System) -> dict | None:

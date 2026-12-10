@@ -254,3 +254,12 @@ def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm
     problems = []
     _observable("shell", measure, held, {}, problems, arm)
     assert problems == expected
+
+
+def test_the_approval_pins_every_arms_structure_and_index_beyond_the_first_system():
+    from myrmidon.orchestration.spec import arm_files
+
+    built = {arm: {"structure": f"prep/{arm}.gro", "topology": f"prep/{arm}.top",
+                   "index": f"prep/{arm}.ndx"} for arm in ("a", "b")}
+    assert arm_files(built) == ["prep/b.gro", "prep/b.top", "prep/b.ndx"]
+    assert arm_files({"": built["a"]}) == []
