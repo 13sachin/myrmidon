@@ -30,7 +30,8 @@ stages:
   temperature_k: 300
   duration_ps: 100
   restraints:
-  - protein
+  - target: protein
+    k_kj_mol_nm2: 1000
 - name: equilibrate_npt
   kind: molecular_dynamics
   ensemble: NPT
@@ -38,7 +39,8 @@ stages:
   pressure_bar: 1
   duration_ps: 100
   restraints:
-  - protein
+  - target: protein
+    k_kj_mol_nm2: 1000
 - name: equilibrate
   kind: molecular_dynamics
   ensemble: NPT
