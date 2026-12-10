@@ -458,6 +458,8 @@ class StudyBoard(StudyCard):
     against trusting the answer, the spend and where to read further."""
 
     mandate_digest: str = ""
+    #: whether a simulated run wrote any of the study's evidence
+    synthetic: bool = False
     handoff: dict[str, Line] = Field(default_factory=dict)
     stages: list[StageRow] = Field(default_factory=list)
     deliverables: list[DeliverableRow] = Field(default_factory=list)
@@ -494,6 +496,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
         spec = read_protocol(ws)
         mandate = read_mandate(ws)
     board.mandate_digest = mandate.digest[:12] if mandate is not None else ""
+    board.synthetic = bool(digest.get("synthetic"))
     board.deliverables = [_deliverable_row(name, rec)
                           for name, rec in digest.get("deliverables", {}).items()]
     board.comparisons = [_comparison_row(name, rec)
@@ -595,6 +598,39 @@ def _handoff(board: StudyBoard) -> dict[str, Line]:
         decision = Line(text="unknown: no record names a stop reason or who acts next")
     return {"execution": execution, "evidence": evidence, "conclusion": conclusion,
             "decision": decision}
+
+
+# --- the situation a session is woken in ---------------------------------------------
+
+
+def _names(items) -> str:
+    return ", ".join(items) or "none"
+
+
+def situation(ctx, purpose: str) -> str:
+    """A short block of the study's recorded state, for the head of a request to a session
+    that carries the study on: the stages collected and pending, the deliverables measured
+    and owed, the findings open, the report and its path, the spend against the ceiling,
+    whether the data is simulated, and ``purpose``, what this request is for. Read from the
+    board, so it states what ``study_status`` states."""
+    from myrmidon.core.studies import studies_dir
+
+    if ctx.workspace is None:
+        return f"SITUATION: no study is open yet.\nThis request is for: {purpose}\n\n"
+    board = study_board(ctx, studies_dir(ctx))
+    ex, ev, spend = board.execution, board.evidence, board.spend
+    found = [f"{f['id']} on {f['stage']}" for f in board.open_findings]
+    report = board.review.status + (f" ({board.review.path})" if board.review.path else "")
+    return "\n".join([
+        "SITUATION (recorded state of the study)",
+        f"- stages collected: {_names(ex.collected)}; pending: {_names(ex.outstanding)}",
+        f"- deliverables measured: {_names(ev.measured)}; outstanding: {_names(ev.owed)}",
+        f"- findings open: {_names(found)}",
+        f"- report: {report}",
+        f"- core-hours: {_count(spend.used)} used, {_count(spend.booked)} booked, "
+        f"{_count(spend.in_flight)} in flight, ceiling {_count(spend.ceiling)}",
+        f"- data: {'simulated' if board.synthetic else 'from the engines'}",
+        f"This request is for: {purpose}", "", ""])
 
 
 # --- terminal text --------------------------------------------------------------------
@@ -745,3 +781,91 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
     board = study_board(replace(ctx, workspace=ws), root)
     return Observation(ok=True, record=False, summary=render_board(board),
                        console=board.model_dump(mode="json"))
+
+
+class LedgerQueryRequest(BaseModel):
+    what: Literal["findings", "review", "runs", "decisions"] = Field(
+        description="findings: those the stages' collections and inspections recorded, open "
+        "or resolved; review: the pre-run review's points and what the researcher accepted "
+        "of them; runs: each stage's run, job state, simulated or real data and core-hours; "
+        "decisions: the choices recorded, by whom, and why")
+    stage: str = Field(default="", description="only this stage's rows (findings, runs)")
+    status: Literal["", "open", "resolved"] = Field(
+        default="", description="only findings in this state")
+    limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
+
+
+def _say(text, width: int = 300) -> str:
+    text = " ".join(str(text or "").split())
+    return text if len(text) <= width else text[:width - 1] + "…"
+
+
+def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]]:
+    """(the rows asked for, notes after them), read from the readers the board and the
+    report use, so that no second account of the study stands beside theirs."""
+    from dataclasses import replace
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.report import decision_rows, execution_digest, finding_rows
+
+    ws = ctx.workspace
+    view, spec = LedgerView.read(ws), read_protocol(ws)
+    mandate = mandates.read_mandate(ws)
+    if request.what == "review":
+        review = mandates.proposal_review(ws, mandate) if mandate is not None else None
+        if review is None:
+            return [], ["no review of the proposal is recorded"]
+        said = review["accepted"]
+        head = f"review {review['event']}: {review['decision']}"
+        if said is not None:
+            head += (f"; the researcher {said['approver']} accepted its points "
+                     f"({said['event']}): {_say(said['reason'])}")
+        return [head, *(f"- {_say(point)}" for point in review["findings"])], []
+    if request.what == "decisions":
+        rows = decision_rows(view.events)[1]
+        return [f"{d['event']} {d['category']}/{d['subject']}: {_say(d['choice'])} "
+                f"({d['by']}{', superseded' if d.get('superseded') else ''})"
+                + (f" — {_say(d['basis']['says'])}" if d.get("basis", {}).get("says") else "")
+                for d in rows], []
+    if spec is None:
+        return [], ["the study records no protocol"]
+    stages = [s.name for s in spec.stages if request.stage in ("", s.name)]
+    if request.what == "findings":
+        rows = [r for r in finding_rows(view, spec) if r["stage"] in stages
+                and request.status in ("", r["status"])]
+        return [f"{r['status']} {r['id']} on {r['stage']} ({r['severity']}, {r['event']}): "
+                f"{_say(r['message'])}" for r in rows], []
+    with _looking():
+        digest = execution_digest(replace(ctx, backend=None))
+    jobs = _stored_jobs(ws) or []
+    latest = {r.stage: r for r in run_positions(view, jobs)}
+    facts = {row["stage"]: row for row in digest.get("stages", [])}
+    rows = []
+    for name in stages:
+        run, row = latest.get(name), facts.get(name, {})
+        data = ("simulated" if row.get("synthetic") else "engine") if row else "unknown"
+        rows.append(f"{name}: {run.state if run else 'not run'}"
+                    + (f" (job {run.job_id})" if run and run.job_id else "")
+                    + f"; data {data}; reached {row.get('reached', '—')}; "
+                    f"{_count(row.get('core_h_booked'))} core-h booked")
+    spend = f"core-h: {_count(digest.get('core_h_used'))} used, " \
+            f"{_count(digest.get('core_h_booked'))} booked, " \
+            f"{_count(digest.get('core_h_in_flight'))} in flight, " \
+            f"ceiling {_count(digest.get('core_h_ceiling'))}"
+    return rows, [spend] if digest else []
+
+
+@recorded("study_ledger", navigation=True)
+def query_ledger(ctx, request: LedgerQueryRequest) -> Observation:
+    """A bounded, read-only look at what the study's ledger records of one kind, from the
+    readers the report and the board use (``finding_rows``, ``proposal_review``,
+    ``run_positions`` and the execution digest, ``decision_rows``); a read, kept off the
+    ledger."""
+    rows, notes = _ledger_rows(ctx, request)
+    kept = rows[-request.limit:]
+    if len(kept) < len(rows):
+        notes = [f"{len(rows) - len(kept)} earlier row(s) left out: narrow with stage= or "
+                 "status=, or raise limit", *notes]
+    text = "\n".join([*kept, *notes]) or f"no {request.what} recorded"
+    return Observation(ok=True, record=False, summary=text)

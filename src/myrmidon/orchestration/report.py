@@ -1360,15 +1360,21 @@ def open_findings(view: LedgerView, spec: SimulationSpec,
     return found
 
 
+def _stage_events(view: LedgerView, stage: str) -> tuple[list, list]:
+    """The calls that collected ``stage``'s runs and the calls that inspected them."""
+    submitted = {e.event_id for e in view.calls if named_stage(e) == stage}
+    collected = [c for sub, c in view.collections.items() if sub in submitted]
+    inspected = [e for e in view.calls if any(a.role == "inspection" for a in e.outputs)
+                 and _stage_of_inspection(e) == stage]
+    return collected, inspected
+
+
 def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
     """The unaccepted findings of the latest collection and the latest inspection of
     ``stage``'s runs, as :func:`open_findings` reads them."""
     from myrmidon.core.evidence import study_decisions
 
-    submitted = {e.event_id for e in view.calls if named_stage(e) == stage}
-    collected = [c for sub, c in view.collections.items() if sub in submitted]
-    inspected = [e for e in view.calls if any(a.role == "inspection" for a in e.outputs)
-                 and _stage_of_inspection(e) == stage]
+    collected, inspected = _stage_events(view, stage)
     cited = {r.ref for _, d in study_decisions(view.events, forms=False)
              if d.by == "researcher" for r in d.basis.references if r.kind == "event"}
     found = []
@@ -1384,6 +1390,26 @@ def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
                   if (f.severity in ("warn", "block") or f.holds_claims)
                   and f.id not in later]
     return found
+
+
+def finding_rows(view: LedgerView, spec: SimulationSpec) -> list[dict]:
+    """Every warn or block finding, and every one that holds a claim, that a collection or
+    an inspection of a stage recorded: its stage, ``event`` and ``message``, and whether it
+    is ``open`` (:func:`open_findings` states it) or ``resolved`` (accepted, acknowledged by
+    a later call, or left by a collection that a later one replaced)."""
+    still = {(source, f.id, f.message) for stage in spec.stages
+             for source, f in open_findings(view, spec, stage.name)}
+    latest, rows = {}, []
+    for stage in spec.stages:
+        for event in sorted((e for group in _stage_events(view, stage.name) for e in group),
+                            key=lambda e: view.order[e.event_id]):
+            for f in event.findings:
+                if f.severity in ("warn", "block") or f.holds_claims:
+                    latest[stage.name, f.id, f.message] = event.event_id
+                    rows.append({"stage": stage.name, "id": f.id, "severity": f.severity,
+                                 "message": f.message, "event": event.event_id})
+    return [{**row, "status": "open" if (key := (row["stage"], row["id"], row["message"])) in still
+             and latest[key] == row["event"] else "resolved"} for row in rows]
 
 
 def _ledger_measurement(name: str, events, digests, since) -> list[dict]:

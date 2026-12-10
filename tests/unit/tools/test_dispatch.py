@@ -69,6 +69,7 @@ DISPATCH = {
     "stage_run": ({"stage": "nvt", "through": "nvt"}, OK),
     "structure_select": ({"structure": S, "chains": ["A"]}, REFUSED),
     "study_attention": ({}, OK),
+    "study_ledger": ({"what": "findings"}, OK),
     "study_list": ({"all": True}, OK),
     "study_status": ({}, OK),
     "study_create": ({"name": "other", "description": "x"}, OK),

@@ -16,9 +16,11 @@ from myrmidon.core.studies import record_decision
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.orchestration.lab import (
     LabRequest,
+    LedgerQueryRequest,
     StudyStatusRequest,
     list_attention,
     list_studies,
+    query_ledger,
     show_study,
 )
 from myrmidon.orchestration.report import ClaimVerdict, StudyReportRequest, write_study_report
@@ -116,6 +118,21 @@ class StudyStatusParams(StudyStatusRequest):
 )
 def study_status(ctx: ToolContext, params: StudyStatusParams) -> Observation:
     return show_study(ctx, params)
+
+
+class StudyLedgerParams(LedgerQueryRequest):
+    pass
+
+
+@tool(
+    query_ledger,
+    description="What the ledger records, bounded, one kind at a time: findings (open or "
+    "resolved, stage, message), review (the pre-run review's points and what the researcher "
+    "accepted, and why), runs (job state, simulated or real data, core-hours), decisions.",
+    tags={"workspace"},
+)
+def study_ledger(ctx: ToolContext, params: StudyLedgerParams) -> Observation:
+    return query_ledger(ctx, params)
 
 
 # --- a decision: why, on the ledger where a wake, a mandate and the report read it -----

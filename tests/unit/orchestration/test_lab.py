@@ -283,6 +283,38 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
         study_card(ws.root, root).model_dump()
 
 
+def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, project,
+                                                                      no_backend):
+    from myrmidon.core.validation import Finding
+    from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger, situation
+
+    root = tmp_path / "studies"
+    ws = planted_study(root, "motion", origin=project, stages=["equilibrate", "production"],
+                       observables={"rmsd": RMSD})
+    planted_run(ws, "equilibrate", job=ENDED)
+    planted_run(ws, "production", job=ENDED, findings=[
+        Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)])
+    planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0, end_ps=200.0)
+    _, ctx = _board(ws, root)
+
+    def asked(what, **more):
+        return query_ledger(ctx, LedgerQueryRequest(what=what, **more)).summary
+
+    block = situation(ctx, "decide")
+    assert block.splitlines()[1:6] == [
+        "- stages collected: equilibrate, production; pending: none",
+        "- deliverables measured: rmsd; outstanding: none",
+        "- findings open: DRIFT_UNEXPLAINED on production",
+        "- report: absent",
+        "- core-hours: 3 used, 3 booked, 0 in flight, ceiling 10"]
+    assert block.endswith("This request is for: decide\n\n")
+    assert asked("findings").startswith("open DRIFT_UNEXPLAINED on production")
+    assert asked("findings", status="resolved", stage="equilibrate") == "no findings recorded"
+    assert asked("runs", stage="production").startswith("production: collected, unmeasured")
+    assert (asked("review"), asked("decisions")) == (
+        "no review of the proposal is recorded", "no decisions recorded")
+
+
 def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_backend):
     from myrmidon.orchestration.continuation import Inbox
 
