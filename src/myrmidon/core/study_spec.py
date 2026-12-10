@@ -301,7 +301,14 @@ class Method(_Spec):
 
 
 class Classical(_Spec):
+    """The classical sampling's lengths in ps: the equilibration, which holds nothing in
+    place, and before it the two phases that hold the protein's heavy atoms where they
+    start, at constant volume (``restrained_nvt_ps``) and then at constant pressure
+    (``restrained_npt_ps``); a phase not stated keeps the protocol's length."""
+
     equilibration_ps: float = Field(gt=0)
+    restrained_nvt_ps: float | None = Field(default=None, gt=0)
+    restrained_npt_ps: float | None = Field(default=None, gt=0)
     #: the classical arm's production, for a classical baseline
     production_ps: float | None = Field(default=None, gt=0)
     timestep_fs: float | None = Field(default=None, gt=0)

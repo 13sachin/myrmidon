@@ -747,13 +747,18 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert decided(reworded) == decided(spec)
     lengths = {**built, "locks": [*built["locks"], {"field": "sampling.coupled.stages.anneal",
                                                     "said": "thirty steps"}],
-               "sampling": {**built["sampling"], "coupled": {
+               "sampling": {**built["sampling"], "classical": {
+                   **built["sampling"]["classical"], "restrained_nvt_ps": 7}, "coupled": {
                    **built["sampling"]["coupled"],
                    "stages": {"anneal": {"steps": 30, "annealing_factor": 0.99}}}}}
     stated, stated_locks, _ = decided(StudySpec.model_validate(lengths))
     steps = {stage["name"]: stage.get("steps") for stage in stated["stages"]}
+    held = {stage["name"]: [stage.get("duration_ps"), bool(stage.get("restraints"))]
+            for stage in stated["stages"] if stage["name"].startswith("equilibrate")}
     factor = next(s["annealing_factor"] for s in stated["stages"] if s["name"] == "anneal")
     lengths["sampling"]["coupled"]["stages"]["annealing"] = {"steps": 30}
+    assert held["equilibrate_nvt"] == [7, True] and held["equilibrate"][1] is False
+    assert held["equilibrate_npt"] == [100, True]
     assert (steps["anneal"], factor, steps["nve_check"],
             {"locks": {"anneal.steps": 30, "anneal.annealing_factor": 0.99}} in stated_locks,
             [p.split(": ")[0] for p in spec_problems(StudySpec.model_validate(lengths))]) == (

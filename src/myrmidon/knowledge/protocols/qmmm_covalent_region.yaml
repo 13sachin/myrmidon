@@ -24,6 +24,21 @@ hamiltonian:
 stages:
 - name: minimise
   kind: energy_minimization
+- name: equilibrate_nvt
+  kind: molecular_dynamics
+  ensemble: NVT
+  temperature_k: 300
+  duration_ps: 100
+  restraints:
+  - protein
+- name: equilibrate_npt
+  kind: molecular_dynamics
+  ensemble: NPT
+  temperature_k: 300
+  pressure_bar: 1
+  duration_ps: 100
+  restraints:
+  - protein
 - name: equilibrate
   kind: molecular_dynamics
   ensemble: NPT
@@ -89,8 +104,17 @@ stage_basis:
     rationale: 'Adapted starting sequence: Relax the starting classical coordinates before equilibration.'
     source: 0
     validated_on: not stated for this system class
+  equilibrate_nvt:
+    rationale: 'Heavy atoms of the protein held at their starting positions while the solvent
+      and the temperature settle at constant volume (harness choice; not stated by the tutorial).'
+    validated_on: not stated for this system class
+  equilibrate_npt:
+    rationale: 'Heavy atoms of the protein still held while the density settles at constant
+      pressure (harness choice; not stated by the tutorial).'
+    validated_on: not stated for this system class
   equilibrate:
-    rationale: 'Adapted starting sequence: The tutorial input specifies 200 ps of classical equilibration.'
+    rationale: 'Adapted starting sequence: The tutorial input specifies 200 ps of classical equilibration,
+      here with nothing held in place.'
     source: 0
     validated_on: not stated for this system class
   anneal:
@@ -209,4 +233,4 @@ notes: Classical preparation and any solvent replacement precede this sequence. 
   paper supports biomolecular application, not transfer of the tutorial convergence evidence. Use
   energy drift and temperature measurements to assess each run; select production length for the
   requested observable. Region boundaries and unresolved electronic states require explicit evidence.
-version: 4
+version: 5

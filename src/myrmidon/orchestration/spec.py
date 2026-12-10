@@ -41,6 +41,7 @@ REFERENCE_FORCES = "reference_forces"
 #: key the spec passes through, the built system the mandate pins, the budget its digest
 #: holds, and a comparison's design as its signed baseline freezes it
 LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.production_ps",
+            "sampling.classical.restrained_nvt_ps", "sampling.classical.restrained_npt_ps",
             "sampling.coupled.production_ps", "sampling.coupled.stages",
             "sampling.classical.timestep_fs",
             "sampling.coupled.timestep_fs", "overrides", "system.source", "system.keep",
@@ -49,12 +50,20 @@ LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.productio
 FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contrast",
                  "design.meaningful_effect")
 #: each stage length a spec states, by the stage word it sets
-LENGTHS = {"sampling.classical.equilibration_ps": "classical_equilibration",
+LENGTHS = {"sampling.classical.restrained_nvt_ps": "equilibrate_nvt",
+           "sampling.classical.restrained_npt_ps": "equilibrate_npt",
+           "sampling.classical.equilibration_ps": "classical_equilibration",
            "sampling.classical.production_ps": "classical_production",
            "sampling.coupled.production_ps": "coupled_production"}
 #: where a spec states the length of a coupled stage before the production
 COUPLED_STAGES = "sampling.coupled.stages"
 STATED, DEFAULT = "stated in the spec", "protocol default"
+
+
+def _published():
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    return ProtocolStore.default().get(SITE_PROTOCOL)
 
 
 def coupled_stages() -> dict[str, Stage]:
@@ -469,6 +478,9 @@ def _sequence(spec: StudySpec, published, systems: dict[str, _System]
         if stage.name == ROLES["classical_equilibration"]:
             data.pop("steps", None)
             data["duration_ps"] = sampling.classical.equilibration_ps
+        for path, word in LENGTHS.items():  # the restrained phases, where the spec states them
+            if word == stage.name and (said := value_at(spec, path)) is not None:
+                data["duration_ps"] = said
         if stage.name == production:
             data.pop("steps", None)
             data["duration_ps"] = coupled.production_ps
@@ -1054,6 +1066,11 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
             for key, value in rows_of:
                 row(".".join(filter(None, [COUPLED_STAGES, name, key])), value, "default",
                     f"{DEFAULT} ({SITE_PROTOCOL})")
+    published = {s.name: s for s in _published().stages}
+    if spec.sampling is not None and spec.sampling.classical is not None:
+        for path, word in LENGTHS.items():  # a restrained phase the spec leaves to the protocol
+            if word in published and value_at(spec, path) is None:
+                row(path, published[word].duration_ps, "default", f"{DEFAULT} ({SITE_PROTOCOL})")
     if spec.method is not None and spec.method.cutoff_ry is None:
         row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
     for name in undecided(spec):
@@ -1073,6 +1090,8 @@ def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
     stated = {ROLES["coupled_production"], CLASSICAL_PRODUCTION}
     if sampling is not None and sampling.classical is not None:
         stated.add(ROLES["classical_equilibration"])
+        stated |= {word for path, word in LENGTHS.items()
+                   if word in published and value_at(spec, path) is not None}
     if sampling is not None and sampling.coupled is not None:
         stated |= {name for name, held in sampling.coupled.stages.items()
                    if held.steps or held.duration_ps}
