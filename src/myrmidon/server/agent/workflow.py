@@ -35,9 +35,11 @@ from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.lab import situation
 from myrmidon.orchestration.report import draft_report, execution_digest, review_snapshot
 from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import Episode, StopReason
+from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
 from myrmidon.server.agent.transcript import Transcript, image_part, restored_history
@@ -108,6 +110,20 @@ within the approved mandate, as the study's skill states its response (skill_loo
 study's workflow skill): {blocker}
 Act once (a continuation of the stage, or the stages the response adds with protocol_write, \
 each priced against the ceiling), then end your turn: the approved work goes on from it."""
+#: what each request to the lead is for, said in the situation block that heads it, with
+#: what it is not to redo
+PURPOSES = {
+    "setup": "build the study up to its mandate proposal; book nothing and run no stage",
+    "finding": "answer the one finding below within the approved mandate; the harness has "
+               "built, priced, run and collected everything else: do not rebuild, re-run or "
+               "re-measure it",
+    "outstanding": "make the scripted measurements and figures still outstanding; every "
+                   "stage is collected and every protocol deliverable measured by the "
+                   "harness: do not run or measure them again",
+    "drafted": "write the interpretation into the drafted report (claims, evidence, limits); "
+               "the recorded numbers are final: do not re-derive them",
+    "revise": "correct what the review's issues name, once; change nothing else",
+}
 #: how a lead's episode ends when it has spent what it was allowed
 BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
 
@@ -344,7 +360,7 @@ class WorkflowRunner:
                     and self.ctx.workspace is not None)
 
         events = transcript.events() if recorded else []
-        lead.start(transcript=transcript,
+        lead.start(workflow_system_prompt(), transcript=transcript,
                    messages=_saved_history(transcript) if recorded else None)
 
         def phase(name, **details):
@@ -383,7 +399,7 @@ class WorkflowRunner:
                 return blocked("; ".join(built.problems))
         elif not resume:
             phase("setup")
-            if not ask(_SETUP.format(question=question)):
+            if not ask(situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question)):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -446,7 +462,8 @@ class WorkflowRunner:
                     handed.update({code: work.blocker for code in work.findings})
                     phase("finding", stage=work.stage, findings=list(work.findings))
                     kept, lead._schemas = lead._schemas, None  # the response may run a stage
-                    asked = ask(_FINDING.format(stage=work.stage, blocker=work.blocker))
+                    asked = ask(situation(self.ctx, PURPOSES["finding"])
+                                + _FINDING.format(stage=work.stage, blocker=work.blocker))
                     if kept is not None:
                         lead._schemas = kept
                     if not asked:
@@ -498,9 +515,15 @@ class WorkflowRunner:
             phase("report_drafted", path=written.path or "", ok=written.ok)
             return (written.path or "") if written.ok else ""
 
-        def instruction() -> str:
+        def synthesis(lead_in: str = "") -> str:
+            """A synthesis request: the study's situation and what it is for, then the
+            digest and the guides; its first instruction is the draft's where the harness
+            drafted the report, else the measurements outstanding."""
             path = drafted()
-            return _DRAFTED.format(path=path) if path else _OUTSTANDING
+            return (situation(self.ctx, PURPOSES["drafted" if path else "outstanding"])
+                    + lead_in + _SYNTHESIZE.format(
+                        first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
+                        guide=result.guide, digest=digest()))
 
         def spent() -> bool:
             """Whether the lead's last episode stopped on what it was allowed: its report is
@@ -526,8 +549,7 @@ class WorkflowRunner:
             # Only the deterministic runner advances or polls stages during a workflow.
             lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
                              not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
-            if not ask(prompt + "\n" + spec_view(self.ctx) + _SYNTHESIZE.format(
-                    first=instruction(), guide=result.guide, digest=digest())):
+            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx))):
                 return spent()
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
@@ -541,8 +563,7 @@ class WorkflowRunner:
                 needs_draft = (after["live_job_ids"]
                                and snapshot("post_analysis")["report"]["status"] != "current")
                 if changed or needs_draft:
-                    if not ask(_SYNTHESIZE.format(first=instruction(), guide=result.guide,
-                                                  digest=digest())):
+                    if not ask(synthesis()):
                         return spent()
                     if snapshot("post_analysis")["work_outstanding"]:
                         return execute()
@@ -589,7 +610,8 @@ class WorkflowRunner:
         issues = []
         if previous.get("kind") == "review_revision":  # the lead's revision, interrupted
             issue_list = "\n".join(f"- {issue}" for issue in previous.get("issues", []))
-            if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
+            if not ask(situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
+                       + _REVISE.format(issues=issue_list)):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])
@@ -643,7 +665,8 @@ class WorkflowRunner:
             transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"],
                             issues=issues)
             issue_list = "\n".join(f"- {issue}" for issue in issues)
-            if not ask(result.guide + "\n" + _REVISE.format(issues=issue_list)):
+            if not ask(situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
+                       + _REVISE.format(issues=issue_list)):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])

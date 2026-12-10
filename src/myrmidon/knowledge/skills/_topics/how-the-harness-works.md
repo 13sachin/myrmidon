@@ -1,0 +1,82 @@
+# How the harness works
+
+The orientation every lead session is given, in depth: what each object is, where it lives
+in a study, which tool reads it, and who acts when.
+
+## The objects
+
+- **spec**: the researcher's description of the study (system, states, stages and their
+  lengths, observables, comparisons, ceiling). The harness builds the protocol and the mandate
+  from it and pins the revision it built from (`spec/`). A change of what it decides is built
+  again; a change of prose alone is not.
+- **protocol** (`protocol.yaml`): what is simulated, in physical terms: the system's files and
+  selections, the Hamiltonian, the stage graph, the named observables. `protocol_write` changes
+  what the researcher did not lock; the mandate's approval stands while it does.
+- **mandate** (`mandate.yaml`): the question, `ceiling_core_h`, the researcher's `locks` and the
+  `recovery` bounds. Only the researcher approves it, outside any session. A different system,
+  another value of a locked field or a larger ceiling is a revision they approve again.
+- **stage**: a protocol node of one `kind` (minimisation, dynamics, single point, force
+  matching). `starts_from` takes its coordinates from another stage, `parameters_from` its
+  settings; a dead-end branch (an NVE check) feeds nothing after it.
+- **run, segment**: a submission of a stage and its collection. A continuation of a stage that
+  ended short or on a finding adds a segment to the same run; a measurement joins the segments.
+- **ledger** (`myrmidon.ledger.jsonl`): every call, its inputs and outputs by SHA-256, typed
+  results, findings, decisions. Append-only; the reports, `STATUS.md` and every read tool below
+  are views of it.
+- **deliverable**: a protocol observable the report owes. `observable_measure` measures it over
+  its stage's run; the harness computes the statistics with their window and uncertainty.
+- **finding**: what the harness noticed about a stage (`warn`, `block`, or one that holds a
+  claim). It is open until a later call acknowledges it, the researcher decides on it, or the
+  stage is run again. Some are the lead's to act on within the mandate (an anneal that ended
+  warm, an NVE check that still rises); the rest are the researcher's.
+- **report**: `report.md` with `report.json`. The harness writes every number, check and figure
+  link; you add `claims` (status, evidence, scope, caveats) and `narrative` prose. A report
+  is `current` only while no run, measurement or figure came after it.
+
+## Who acts when (a workflow with a lead)
+
+```text
+spec ──► harness builds protocol + mandate ──► critic reviews the proposal
+     ──► researcher approves (outside any session)
+     ──► harness walks every stage: prepare, submit, collect, inspect, measure
+            ├── a finding the lead may answer ──► you act once (continue a stage, or add
+            │     stages with protocol_write, priced against the ceiling); a second
+            │     failure stops the study for the researcher
+            └── all collected ──► harness drafts the report ──► you write the interpretation
+     ──► a referee reviews the report; one revision may be asked of you
+```
+
+Each request to you opens with a situation block from the recorded state: what is collected,
+measured, open, the spend and what this request is for. Trust it over your own tally.
+
+## Reading the record
+
+- `study_status`: the board (stages, deliverables with units and windows, spend, report status).
+- `study_ledger`: findings (open or resolved, with stage and message), the review's points and
+  the researcher's acceptance with the reason, runs per stage (state, simulated or real,
+  core-hours), decisions. Filter with `stage`, `status`, `limit`.
+- `stage_inspect stage=<name>`: one run's log as facts, the settings it ran with, warnings.
+- `mandate_show`: the mandate, whether its approval holds, spend against the ceiling.
+- `script_run` with `import myrmidon_study as study`: the study's series and records for
+  anything these do not answer. A script that parses the ledger file by hand reads a second,
+  unchecked copy of what `study_ledger` states.
+
+## Simulated data
+
+A study may run on a simulated backend that writes files shaped like an engine's. Its numbers
+test the harness. Runs and deliverables from it are marked synthetic in the record; a report
+over them states that no chemistry is concluded.
+
+## Limits of a session
+
+A session has a token and a turn budget. One that spends it stops with its work recorded; the
+harness then drafts the report from what exists and sends it to the referee. A workflow run
+again with `--resume` carries the same study on from where it stopped: collected stages are not
+run again.
+
+## Guidance
+
+`skill_lookup` with no argument lists the skills and the topics. `skill` or `topic` takes either
+kind. Long texts are returned in parts: the result says where the next part starts (`offset`).
+`skill_lookup(topic="study-review")` is what the critic and the referee review against: read it
+before you write the report. Skill and topic files are served only through `skill_lookup`.

@@ -115,6 +115,7 @@ Stop when:
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 | what the region must hold for the pocket's chemistry, and the coordinate that follows it | `skill_lookup(topic="pocket-and-process-metrics")` |
+| how a study, its ledger, findings and report fit together, and who acts when | `skill_lookup(topic="how-the-harness-works")` |
 
 ## Reporting
 

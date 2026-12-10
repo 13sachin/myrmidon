@@ -95,6 +95,7 @@ Stop when:
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane or polyanion | `skill_lookup(topic="membranes-and-polyanions")` |
 | a cryo-EM map, or candidate ligand poses to screen against one | `skill_lookup(topic="cryo-em-density-guided-md")` |
+| how a study, its ledger, findings and report fit together, and who acts when | `skill_lookup(topic="how-the-harness-works")` |
 
 ## Reporting
 

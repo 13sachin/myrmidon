@@ -54,3 +54,13 @@ def default_system_prompt() -> str:
     from myrmidon.server.install import guidance_text
 
     return f"{LOOP_PREAMBLE}\n{guidance_text().strip()}\n"
+
+
+def workflow_system_prompt() -> str:
+    """The lead of a workflow is given the loop's prompt and, after it, the orientation
+    (``server/orientation.md``): how a study is laid out, which tool answers which question
+    and what the harness has done before the lead is asked anything."""
+    from pathlib import Path
+
+    orientation = (Path(__file__).parent.parent / "orientation.md").read_text().strip()
+    return f"{default_system_prompt()}\n{orientation}\n"

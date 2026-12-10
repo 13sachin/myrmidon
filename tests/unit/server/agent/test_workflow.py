@@ -27,6 +27,7 @@ from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE, review_snapshot
 from myrmidon.server.agent import pydantic_adapter
+from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
 from myrmidon.server.agent.workflow import (
     LEAD_EPISODE,
@@ -862,10 +863,11 @@ def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                    critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     _drafted(ws_ctx, monkeypatch, run=run, reported=False)
-    sent, answer = [], scripted(*[did() for _ in range(3)])
+    sent, opened, answer = [], [], scripted(*[did() for _ in range(3)])
 
     def lead(model, messages, tools, **kwargs):
         sent.append([m["role"] for m in messages])
+        opened.append([m["content"] for m in messages[:2]])
         return answer(model, messages, tools, **kwargs)
 
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
@@ -874,3 +876,7 @@ def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
     restarted = [e for e in Transcript(eps, episode_id="lead").events()
                  if e["kind"] == "resumed" and "replace" in e]
     assert (sent[0], [len(e["replace"]) for e in restarted]) == (["system", "user"], [1])
+    # the lead is given the orientation after the loop's rules, and each request opens with
+    # the study's situation
+    assert opened[0][0] == workflow_system_prompt()
+    assert opened[0][1].startswith("SITUATION")

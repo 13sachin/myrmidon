@@ -105,3 +105,14 @@ def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
     unshown = re.compile(r"\b(" + "|".join(
         sorted({s.name for s in registry.specs()} - critic)) + r")\b")
     assert unshown.findall(PRE_SPEND_CRITIC_PROMPT + POST_ANALYSIS_REFEREE_PROMPT) == []
+
+
+def test_the_orientation_a_lead_is_given_is_short_and_names_tools_the_lead_is_shown(registry):
+    from myrmidon.knowledge.docs import topics
+
+    text = (SRC / "server" / "orientation.md").read_text()
+    rows = [line.split("|")[-2] for line in text.splitlines() if line.startswith("| ")][2:]
+    named = [re.search(r"`(\w+)", cell).group(1) for cell in rows]
+    topic = re.search(r"topic=([\w-]+)", text).group(1)
+    assert (len(text.splitlines()) <= 60, [t for t in named if t not in shown("study")],
+            topic in topics()) == (True, [], True)
