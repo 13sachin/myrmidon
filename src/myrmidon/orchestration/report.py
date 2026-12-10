@@ -1657,7 +1657,9 @@ def _contrast_words(drawn: dict) -> str:
         said.append(f"spread across the starts ({drawn['starts_made']}): "
                     + spread_words(drawn["start_spread"], unit))
     if drawn["completed_starts"] > 1:
-        said.append("same sign at every start" if drawn["consistent_direction"]
+        said.append("no difference at any start" if not any(p["contrast"]
+                                                            for p in drawn["per_start"])
+                    else "same sign at every start" if drawn["consistent_direction"]
                     else "the sign differs between starts")
     if drawn["expected_sign"]:
         said.append(f"expected {drawn['expected_sign']}, measured {drawn['measured_sign']}")
