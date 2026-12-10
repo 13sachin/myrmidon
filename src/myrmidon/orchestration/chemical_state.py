@@ -37,6 +37,8 @@ class ResidueState(_State):
     target_state: str
     source_tool: str
     event_id: str
+    #: the file the selection wrote, where a study selects more than one system's structure
+    selection: str = ""
 
 
 class LigandState(_State):
@@ -164,12 +166,13 @@ def _said(value) -> str:
 def _residue_states(params: dict, event_id: str) -> list[ResidueState]:
     """Each ``CHAIN:OLD<number>->NEW`` a selection was made with."""
     out = []
+    written = params.get("protein_output") or ""
     for spec in params.get("mutations") or []:
         label, sep, target = str(spec).partition("->")
         if sep and label.strip() and target.strip():
             out.append(ResidueState(label=label.strip(), target_state=target.strip().upper(),
                                     source_tool=select_structure.step.name,
-                                    event_id=event_id))
+                                    event_id=event_id, selection=written))
     return out
 
 
@@ -256,7 +259,7 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
     ligand; the latest partition of each stage's QM region."""
     select, build = select_structure.step.name, build_system.step.name
     ligand_step, partition_step = parametrize_ligand.step.name, partition_region.step.name
-    residues: list[ResidueState] = []
+    residues: dict[str, list[ResidueState]] = {}  # per file a selection wrote
     selected: dict = {}
     built: dict = {}
     systems: list[BuiltSystemState] = []
@@ -267,7 +270,9 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
             continue
         params = ev.params
         if ev.tool == select:
-            residues = _residue_states(params, ev.event_id)
+            written = params.get("protein_output") or ""
+            residues.pop(written, None)
+            residues[written] = _residue_states(params, ev.event_id)
             kept = (list(ev.result.kept) if isinstance(ev.result, StructurePreparation)
                     else list(params.get("keep") or []))
             selected = {"chains_kept": list(params.get("chains") or []),
@@ -304,7 +309,8 @@ def harvest_chemical_state(ws: Workspace) -> ChemicalState:
             partitions[partition.stage] = partition
     polymer = (PolymerBuildState.model_validate({**selected, **built})
                if selected or built else None)
-    return ChemicalState(polymer=polymer, residue_states=residues,
+    return ChemicalState(polymer=polymer,
+                         residue_states=[r for held in residues.values() for r in held],
                          ligands=list(ligands.values()),
                          quantum_partitions=list(partitions.values()),
                          systems=systems if len(systems) > 1 else [])
