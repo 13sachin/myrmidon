@@ -375,8 +375,8 @@ def annealing_findings(spec, name: str, obs: Observation) -> list[Finding]:
             message=f"annealing stage {name} ended at {final:.4g} K, above {ANNEALED_K:g} K",
             means="the coupled coordinates are still moving: the annealing has not reached a "
             "minimum the NVE check could test",
-            suggestion=f"stage_run stage={name} continue_run=true anneals on from where it "
-            "ended; then the NVE check",
+            suggestion=f"stage_run stage={name} continue_run=true extend_ps=<ps> anneals on from "
+            "where it ended; then the NVE check",
             details={"final_temperature_k": final, "bound_k": ANNEALED_K})]
     begins = spec.starts_from(name)
     if stage.ensemble != "NVE" or begins is None or begins.annealing_factor is None:

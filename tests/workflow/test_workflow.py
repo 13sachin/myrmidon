@@ -1032,13 +1032,15 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
         [("pre_spend", "approve"), ("post_analysis", "approve")])
 
 
-@pytest.mark.parametrize("failures", [1, 2], ids=["answered", "repeated"])
-def test_an_nve_check_that_still_rises_is_the_leads_to_act_on_once_and_a_second_stops_the_study(
-        ws_ctx, tmp_path, monkeypatch, failures):
+@pytest.mark.parametrize(("failures", "before"), [(1, 0), (3, 0), (4, 0), (1, 3)],
+                         ids=["answered", "third", "fourth", "after-three-before-a-resume"])
+def test_a_rising_nve_check_is_the_leads_three_times_and_a_fourth_stops_the_study(
+        ws_ctx, tmp_path, monkeypatch, failures, before):
     """An approved walk that stops on a failed NVE check hands the finding to the lead, named
-    in its message, before anything else is booked; the walk goes on from the lead's turn. A
-    second failed check ends the study for the researcher, both checks' figures in the
-    blocker."""
+    in its message, before anything else is booked; the walk goes on from the lead's turn. The
+    fourth failed check ends the study for the researcher, every check's figures in the
+    blocker. The count is read from the lead's record, so hand-offs of a run before a resume
+    count."""
     import yaml
     from tests.conftest import FIXTURES, sign
 
@@ -1066,24 +1068,32 @@ def test_an_nve_check_that_still_rises_is_the_leads_to_act_on_once_and_a_second_
 
     monkeypatch.setattr(pipeline, "inspect_run", inspected)
     given = []
+    from myrmidon.server.agent.transcript import Transcript
+
+    for _ in range(before):
+        Transcript(eps, episode_id="lead").emit("phase", phase="finding", stage="nve_check",
+                                                findings=["NVE_CHECK_RISING"], blocker="earlier")
 
     def lead(messages):
         given.append(messages[-1]["content"])
         return FakeMessage(content="Reheated and annealed again.")
 
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-        lead, calls("study_report", claims=[{
+        *[lead] * min(failures, 3 - before), calls("study_report", claims=[{
             "claim": "the coupled Hamiltonian holds the aspartate as the classical one does",
             "status": "inconclusive", "comparison": "hold", "scope": "one matched start",
             "next_test": "both arms from a further independent start",
             "evidence": {"kind": "contrast", "comparison": "hold"}}]),
         FakeMessage(content="Done.")), critic_completion_fn=scripted(says("approve"))
     ).run(aim, resume=True)
-    assert len(given) == 1 and "NVE_CHECK_RISING: check 1" in given[0]
+    stopped = failures + before > 3
+    assert len(given) == min(failures, 3 - before), (result.status, result.blocker)
+    assert not given or "NVE_CHECK_RISING: check 1" in given[0]
     assert (result.status, len(result.lead_episodes)) == (
-        ("completed", 2) if failures == 1 else ("needs_researcher", 1)), result.blocker
-    assert failures == 1 or all(f"check {n}: the energy rises" in result.blocker
-                                for n in (1, 2))
+        ("needs_researcher", len(given)) if stopped else ("completed", len(given) + 1)
+    ), result.blocker
+    assert not stopped or all(f"check {n}: the energy rises" in result.blocker
+                              for n in range(1, len(given) + 1))
 
 
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):

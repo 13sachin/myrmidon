@@ -52,6 +52,9 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
+#: times the lead is handed a finding of the study's own (``pipeline.LEAD_FINDINGS``) before
+#: the next stops the study for the researcher
+MAX_HANDOFFS = 3
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
 
@@ -107,9 +110,11 @@ script, then write the report again."""
 #: what the lead is told where an approved stage stopped on a finding its skill answers
 _FINDING = """Stage {stage} stopped the approved work on a finding, which is yours to act on \
 within the approved mandate, as the study's skill states its response (skill_lookup the \
-study's workflow skill): {blocker}
+study's workflow skill). This is hand-off {n} of {limit}; the next after it stops the study \
+for the researcher: {blocker}
 Act once (a continuation of the stage, or the stages the response adds with protocol_write, \
-each priced against the ceiling), then end your turn: the approved work goes on from it."""
+each priced against the ceiling and recorded with decision_record), then end your turn: the \
+approved work goes on from it."""
 #: what each request to the lead is for, said in the situation block that heads it, with
 #: what it is not to redo
 PURPOSES = {
@@ -440,7 +445,10 @@ class WorkflowRunner:
             result.blocker = proposal["approval_blocker"]
             return self._closed(result)
 
-        handed: dict[str, str] = {}  # each finding the lead was given, and what was said of it
+        def handed() -> list[dict]:
+            """The hand-offs the lead has had, in this run and in any before it."""
+            return [e for e in transcript.events()
+                    if e.get("kind") == "phase" and e.get("phase") == "finding"]
 
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
@@ -454,16 +462,18 @@ class WorkflowRunner:
                     time.sleep(pipeline.poll_seconds_of(self.ctx))  # another tick holds it
                     continue
                 if work.status == "needs_lead":
-                    again = [code for code in work.findings if code in handed]
-                    if again:  # the lead acted on this finding once: a second stops the study
+                    given = handed()
+                    if len(given) >= MAX_HANDOFFS:  # the lead has had its turns
                         blocked("; ".join(dict.fromkeys(
-                            [*(handed[code] for code in again), work.blocker])))
+                            [*(e["blocker"] for e in given if e.get("blocker")), work.blocker])))
                         return False
-                    handed.update({code: work.blocker for code in work.findings})
-                    phase("finding", stage=work.stage, findings=list(work.findings))
+                    phase("finding", stage=work.stage, findings=list(work.findings),
+                          blocker=work.blocker)
                     kept, lead._schemas = lead._schemas, None  # the response may run a stage
                     asked = ask(situation(self.ctx, PURPOSES["finding"])
-                                + _FINDING.format(stage=work.stage, blocker=work.blocker))
+                                + _FINDING.format(
+                                    stage=work.stage, blocker=work.blocker,
+                                    n=len(given) + 1, limit=MAX_HANDOFFS))
                     if kept is not None:
                         lead._schemas = kept
                     if not asked:
