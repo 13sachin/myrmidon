@@ -58,3 +58,26 @@ def test_boundary_physical_choices_are_not_inferred_from_topology(ws_ctx, charge
                             "cap": {"of": "protein", "name": "CA"}}]}}]})
     asked, derived = region_charges(ws_ctx, spec, [], {})
     assert (len(asked), spec.stages[0].qm_region.charge, derived) == (questions, charge, {})
+
+
+@pytest.mark.parametrize("held", [True, False])
+def test_a_topology_the_protocol_holds_beside_its_first_is_read_in_its_own_manifest(
+        ws_ctx, held):
+    """Another arm's system lays its atoms out differently; its region resolves in its own
+    manifest where the protocol holds its topology, and is refused where it does not."""
+    from tests.conftest import four_atoms_manifest, planted_complex, planted_system
+
+    from myrmidon.core.manifest import SelectionDefinition
+    from myrmidon.core.simulation import write_protocol
+    from myrmidon.execution.qm_region import region_selections
+
+    first = planted_complex(ws_ctx)
+    other = planted_system(ws_ctx, four_atoms_manifest(), stage="other")
+    files = [{"path": path, "kind": kind} for kind, path in first.items()]
+    write_protocol(ws_ctx.workspace, SimulationSpec.model_validate({"system": {"files": [
+        *files, *([{"path": other["topology"], "kind": "topology"}] if held else [])]},
+        "stages": []}))
+    found = region_selections(ws_ctx, other["topology"], other["structure"],
+                              [SelectionDefinition(of="ligand", atoms="heavy")])
+    assert [("does not lay its atoms out" in why) for why in found.unresolved] == (
+        [] if held else [True])

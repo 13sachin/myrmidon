@@ -50,7 +50,8 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
     """(the selection commands the named atoms come to, why a name does not resolve, what
     each name resolved to): the atoms the protocol pinned for each name, else the ones the
     manifest of these files resolves it to, held to these files' own layout and taken in by
-    their ordinals, in the partitioning engine's words."""
+    their ordinals, in the partitioning engine's words. A topology the protocol holds beside
+    its first (another arm's system) is read in its own manifest."""
     from myrmidon.analysis.selection import (
         SelectionFinding,
         protocol_manifest,
@@ -74,6 +75,10 @@ def region_selections(ctx: ToolContext, topology: str, coords: str,
     if manifest is None or here is None:
         return QMSelection(unresolved=[f"{n}: no manifest of these files to resolve it in"
                                        for n in names])
+    if not same_layout(manifest, here) and spec is not None and any(
+            f.kind == "topology" and f.path == ctx.workspace.relpath(files["topology"])
+            for f in spec.system.files):
+        manifest = here  # another system of the study, as built: the names resolve in its own
     if not same_layout(manifest, here):
         return QMSelection(unresolved=[f"{n}: {topology} does not lay its atoms out as the "
                                        "system's manifest does" for n in names])
