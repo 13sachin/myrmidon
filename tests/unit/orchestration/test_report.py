@@ -624,6 +624,8 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
         claims=[{"claim": "the ligand stays bound", **claim}]))
     assert [(f.id, f.severity, f.needs, f.details["reason"]) for f in found] == [
         (code, "block", ["claims"], reason) for code, reason in refused]
+    assert all('topic="study-review"' in f.suggestion for f in found
+               if f.id == "CLAIM_OVERSTATES_EVIDENCE")
 
 
 NOTED = [("DELIVERABLE_UNMEASURED", "info")]

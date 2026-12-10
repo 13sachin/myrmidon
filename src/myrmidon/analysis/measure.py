@@ -675,6 +675,10 @@ def execute_measurement(ctx: ToolContext, params: MeasurementSpec, *,
              else reader.series(ctx, params))
     code, hint = _FAILED[reads]
     code = found.code or code
+    if (not found.ok and request is not None and request.metric == "pair_distance"
+            and not request.pairs):
+        hint = ('name the atoms: pairs={"OG-C7": ["protein A:195 OG", "ligand C7"]}, a label '
+                "for two atoms each")
     obs = Observation(ok=found.ok, summary=found.summary,
                       error=None if found.ok else ToolError(code=code, message=found.summary,
                                                             hint=hint),

@@ -1735,12 +1735,13 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             id="CLAIM_OVERSTATES_EVIDENCE", needs=["claims"],
             message=f"claim {at + 1} ({c.claim!r}) is {c.status}, but "
                     + (f"deliverable {deliverable!r} {why}" if deliverable else why),
-            suggestion="downgrade status to 'under_sampled' or 'inconclusive' and state the "
+            suggestion=("downgrade status to 'under_sampled' or 'inconclusive' and state the "
             "limitation in caveats, or extend the run until the deliverable is thermalised "
             "and adequately sampled" if not comparison else
             "downgrade status to 'under_sampled' or 'inconclusive', state what the starts "
             "sampled in scope and what would settle it in next_test, or complete the "
-            "comparison's matched starts",
+            "comparison's matched starts") + '; skill_lookup(topic="study-review") says what '
+            "a claim may state",
             details={"claim": at, "deliverable": deliverable, "reason": reason,
                      **({"stage": stage} if stage else {}),
                      **({"comparison": comparison} if comparison else {})}))

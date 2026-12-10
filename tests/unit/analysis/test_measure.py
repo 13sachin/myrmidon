@@ -268,6 +268,18 @@ def test_adhoc_pair_distance_resolves_named_atoms_on_manifest(ws_ctx, pair, ordi
         {"p": ordinals}, pytest.approx(distance, abs=1e-3))
 
 
+def test_a_pair_distance_naming_no_pairs_is_told_how_to_name_one(ws_ctx):
+    from tests.conftest import GROMACS_FIXTURES, compiles, planted_complex
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    obs = execute_measurement(ws_ctx, resolve_measurement(ws_ctx, MeasurementSpec(
+        property="pair_distance", structure=files["structure"],
+        trajectory=files["structure"], topology=files["topology"])))
+    assert (obs.ok, obs.error.code, "pairs=" in obs.error.hint) == (
+        False, "MEASURE_TRAJECTORY_FAILED", True)
+
+
 def _files_named(ctx):
     return {"structure": "other/md.tpr", "trajectory": "other/md.xtc"}
 
