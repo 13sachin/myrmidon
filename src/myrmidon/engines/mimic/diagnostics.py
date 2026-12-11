@@ -28,6 +28,24 @@ NVE_TRENDS = {
     "temperature_middle_k": ("ionic temperature at the run's middle", "K"),
     "temperature_last_k": ("ionic temperature at the run's end", "K"),
 }
+#: what a coupled run's log states of each subsystem apart: the QM and MM temperatures
+#: (T(QM), T(MM)) at the run's start, middle and end, the QM temperature's drift over the
+#: last third, and the conserved-energy drift per atom of the system (the rows of GEOMETRY
+#: beside the log) and per QM atom (the rows of the log's ATOMS table)
+REGION_TRENDS = {
+    "qm_temperature_first_k": ("QM-subsystem temperature at the run's start", "K"),
+    "qm_temperature_middle_k": ("QM-subsystem temperature at the run's middle", "K"),
+    "qm_temperature_last_k": ("QM-subsystem temperature at the run's end", "K"),
+    "qm_late_temperature_drift_k_per_ps": ("QM-subsystem temperature drift over the last "
+                                           "third", "K/ps"),
+    "mm_temperature_first_k": ("MM-subsystem temperature at the run's start", "K"),
+    "mm_temperature_middle_k": ("MM-subsystem temperature at the run's middle", "K"),
+    "mm_temperature_last_k": ("MM-subsystem temperature at the run's end", "K"),
+    "system_atoms": ("atoms of the system", ""),
+    "qm_atoms": ("QM atoms", ""),
+    "eclassic_drift_ha_per_atom_ps": ("conserved-energy drift per atom", "Ha/ps"),
+    "eclassic_drift_ha_per_qm_atom_ps": ("conserved-energy drift per QM atom", "Ha/ps"),
+}
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
     "ion_temperature_control": ("ionic temperature control", ""),
@@ -49,18 +67,20 @@ RUN_FACTS = {
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
     **NVE_TRENDS,
+    **REGION_TRENDS,
     "total_spin_density": ("integrated spin density", "e"),
     "total_abs_spin_density": ("integrated absolute spin density", "e"),
     "finished_normally": ("finished normally", ""),
 }
 #: what says a coupled run of each stage kind did what it asks: an annealing's final ionic
 #: temperature; an NVE run's conserved-energy drift and fluctuation, and how its temperature
-#: trend over its last third and the energy's over its second half; any other run's mean
+#: trend over its last third and the energy's over its second half; for both, each
+#: subsystem's temperature and the drift per atom (REGION_TRENDS); any other run's mean
 #: ionic temperature
 HEADLINE = {
-    "molecular_dynamics annealing": ("final_temperature_k",),
+    "molecular_dynamics annealing": ("final_temperature_k", *REGION_TRENDS),
     "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps", "eclassic_fluctuation_ha",
-                               *NVE_TRENDS),
+                               *NVE_TRENDS, *REGION_TRENDS),
     "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a coupled run got: the span its log covers, else its steps
@@ -471,6 +491,53 @@ def nve_drift(text: str) -> dict:
     return facts
 
 
+_ATOMS_TABLE_RE = re.compile(r"^\s*\*+ ATOMS \*+\s*$(.*?)^\s*\*+\s*$",
+                             re.MULTILINE | re.DOTALL)
+_ATOM_ROW_RE = re.compile(r"^\s*\d+\s+[A-Z][a-z]?\s+-?\d", re.MULTILINE)
+
+
+def system_atoms(log: Path) -> int | None:
+    """The atoms of the system a coupled run simulated: the rows of the GEOMETRY file CPMD
+    writes beside its log, one per atom of the whole system the run holds; None without it."""
+    geometry = log.parent / "GEOMETRY"
+    if not geometry.is_file():
+        return None
+    with geometry.open("rb") as fh:
+        return sum(1 for line in fh if line.strip()) or None
+
+
+def region_trends(text: str, atoms: int | None = None, drift: float | None = None) -> dict:
+    """``REGION_TRENDS`` of a BO-MD log: each subsystem temperature series' first, middle
+    and last value, the QM one's drift over the last third (``_trend``), the QM atoms its
+    ATOMS table lists, and the conserved energy's drift ``drift`` (``nve_drift``, Ha/ps)
+    divided by the QM atoms and by ``atoms``, the system's (``system_atoms``)."""
+    facts: dict = {}
+    table = _ATOMS_TABLE_RE.search(text)
+    qm_atoms = len(_ATOM_ROW_RE.findall(table.group(1))) if table else 0
+    if qm_atoms:
+        facts["qm_atoms"] = qm_atoms
+    if atoms:
+        facts["system_atoms"] = atoms
+    series = log_series(text)
+    for prefix, name in (("qm", "qm_temperature"), ("mm", "mm_temperature")):
+        held = series.get(name)
+        if held is None:
+            continue
+        values = held.values
+        facts[f"{prefix}_temperature_first_k"] = values[0]
+        facts[f"{prefix}_temperature_middle_k"] = values[len(values) // 2]
+        facts[f"{prefix}_temperature_last_k"] = values[-1]
+        span = held.time_ps[-1] - held.time_ps[0]
+        late = _trend(held, Window(last_ps=span / 3)) if prefix == "qm" and span > 0 else None
+        if late is not None:
+            facts["qm_late_temperature_drift_k_per_ps"] = late[0]
+    if drift is not None and atoms:
+        facts["eclassic_drift_ha_per_atom_ps"] = drift / atoms
+    if drift is not None and qm_atoms:
+        facts["eclassic_drift_ha_per_qm_atom_ps"] = drift / qm_atoms
+    return facts
+
+
 _OMEGA_RE = re.compile(r"VOLUME\(OMEGA IN BOHR\^3\):[^\S\n]*([^\n]*)")
 #: one atomic unit of dipole moment (e bohr) in debye
 _AU_DEBYE = 2.541746
@@ -649,11 +716,12 @@ def is_cpmd_text(text: str) -> bool:
     return any(mark.decode() in head for mark in _CPMD_MARKS)
 
 
-def cpmd_facts(text: str) -> dict:
+def cpmd_facts(text: str, atoms: int | None = None) -> dict:
     """What a coupled run's CPMD log states, by RUN_FACTS key: how the ionic temperature
-    was controlled, how far the dynamics got, the temperature it ran at, an open-shell
-    run's integrated spin density, and — only for a run whose header says the ions were not
-    thermostatted — the drift of the conserved energy."""
+    was controlled, how far the dynamics got, the temperature it ran at, each subsystem's
+    temperature (``region_trends``, the drift per atom over ``atoms``, the system's), an
+    open-shell run's integrated spin density, and — only for a run whose header says the
+    ions were not thermostatted — the drift of the conserved energy."""
     parsed = parse_cpmd_output(text)
     series = parse_cpmd_series(text)
     facts: dict = {}
@@ -682,8 +750,14 @@ def cpmd_facts(text: str) -> dict:
         if n > 1:
             facts["mean_temperature_k"] = stated["mean"]
             facts["sd_temperature_k"] = stated["sd"]
+    facts.update(region_trends(text, atoms, parsed.get("eclassic_drift_ha_per_ps")))
     facts["finished_normally"] = bool(parsed.get("finished_normally"))
     return facts
+
+
+def log_facts(log: Path) -> dict:
+    """``cpmd_facts`` of a log with the system's atoms the GEOMETRY beside it states."""
+    return cpmd_facts(log.read_text(errors="replace"), system_atoms(log))
 
 
 def is_cpmd_output(path: Path) -> bool:

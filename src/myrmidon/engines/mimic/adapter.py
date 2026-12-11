@@ -263,6 +263,7 @@ ADAPTER = EngineAdapter(
     is_log_text=diagnostics.is_cpmd_text,
     is_log=diagnostics.is_cpmd_output,
     run_facts=lambda text: Reading(diagnostics.cpmd_facts(text)),
+    log_facts=lambda log: Reading(diagnostics.log_facts(log)),
     fact_labels=diagnostics.RUN_FACTS,
     headline=diagnostics.HEADLINE,
     progress=diagnostics.PROGRESS,

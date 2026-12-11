@@ -74,14 +74,19 @@ def run_values(text: str, *, source: str | None = None) -> Reading[list]:
 
 
 def headline_values(text: str, kind: str, ensemble: str = "", *,
-                    source: str | None = None) -> Reading[list]:
+                    source: str | None = None, log: Path | None = None) -> Reading[list]:
     """What a report states first of a run of a stage of this kind and ensemble, as
-    (label, value, unit): the facts the engine that wrote the log names for it."""
+    (label, value, unit): the facts the engine that wrote the log names for it, with what
+    it reads beside ``log``, the file the text is, where given."""
     engine = adapter_of_log(text)
     if engine is None or not engine.headline:
         return Reading([])
     keys = engine.headline.get(f"{kind} {ensemble}".strip()) or engine.headline.get(kind, ())
-    reading = run_facts(text, source=source)
+    if log is not None and engine.log_facts is not None:
+        reading = engine.log_facts(log)
+        reading.unread = [replace(u, file=u.file or source) for u in reading.unread]
+    else:
+        reading = run_facts(text, source=source)
     facts = reading.value
     out = []
     for key in keys:

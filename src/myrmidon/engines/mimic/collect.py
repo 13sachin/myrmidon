@@ -14,6 +14,7 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.diagnostics import (
     NVE_TRENDS,
+    REGION_TRENDS,
     cpmd_facts,
     dipole_facts,
     force_references,
@@ -22,6 +23,7 @@ from myrmidon.engines.mimic.diagnostics import (
     parse_population_analysis,
     read_local_errors,
     run_completed,
+    system_atoms,
 )
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.reader import halves_agree
@@ -276,8 +278,9 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         else ToolError(code="CPMD_WAVEFUNCTION_NOT_CONVERGED", message=summary)
         if converged is False
         else ToolError(code="CPMD_NOT_FINISHED", message=summary))
-    # the ionic temperature as the run states it: what a next stage starts from
-    ionic = cpmd_facts(text)
+    # the ionic temperature as the run states it: what a next stage starts from, and each
+    # subsystem's apart
+    ionic = cpmd_facts(text, system_atoms(path))
     return Observation(
         ok=ok,
         summary=summary,
@@ -297,7 +300,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         energy_first=facts.get("energy_first"),
         energy_last=facts.get("energy_last"),
         eclassic_last=facts.get("eclassic_last"),
-        qm_atoms=_qm_atoms(path.parent),
+        qm_atoms=_qm_atoms(path.parent) or ionic.get("qm_atoms"),
         t_qm_mean=facts.get("t_qm_mean"),
         t_qm_sd=facts.get("t_qm_sd"),
         t_qm_tail_mean=facts.get("t_qm_tail_mean"),
@@ -317,6 +320,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         eclassic_drift_ha_per_ps=facts.get("eclassic_drift_ha_per_ps"),
         eclassic_fluctuation_ha=facts.get("eclassic_fluctuation_ha"),
         **{key: facts.get(key) for key in NVE_TRENDS},
+        **{key: ionic.get(key) for key in REGION_TRENDS if key != "qm_atoms"},
         total_spin_density=facts.get("total_spin_density"),
         total_abs_spin_density=facts.get("total_abs_spin_density"),
         population_analysis=population,
