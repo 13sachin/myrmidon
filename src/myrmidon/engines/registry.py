@@ -294,6 +294,9 @@ class EngineAdapter:
     is_log: Callable[[Path], bool] | None = None
     #: a log's text -> what it states, by fact key
     run_facts: Callable[[str], Reading[dict]] | None = None
+    #: a log it wrote -> run_facts with what the files beside it add (the system's atom
+    #: count, say); run_facts of its text where unset
+    log_facts: Callable[[Path], Reading[dict]] | None = None
     #: fact key -> (how a report labels it, its unit), in the order a report states them
     fact_labels: Mapping[str, tuple[str, str]] | None = None
     #: "<stage kind> <ensemble>" or "<stage kind>" -> the fact keys a report states first of

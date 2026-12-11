@@ -948,8 +948,8 @@ def stage_rows(spec, staged, segments: dict[str, list], origins: dict[str, str]
             reader_findings += progress_read.findings("run log")
             got = progress_read.value
             reached = f"{got:g} {unit}" if got is not None else "completed"
-            check_read = (headline_values(texts[-1], stage.kind, how,
-                                          source=str(logs[-1])) if texts else Reading([]))
+            check_read = (headline_values(texts[-1], stage.kind, how, source=str(logs[-1]),
+                                          log=logs[-1]) if texts else Reading([]))
             checks = check_read.value
             reader_findings += [f for f in check_read.findings("run log")
                                 if f not in reader_findings]

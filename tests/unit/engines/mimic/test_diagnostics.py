@@ -195,3 +195,43 @@ def test_a_population_analysis_reads_as_atomic_charges_and_spin_populations(log,
     assert reading.value == read
     assert [(u.first_row, u.file) for u in reading.unread] == [(row, "cpmd.out")
                                                                for row in unread]
+
+
+#: a real coupled NVE check after an anneal of a solvated protein with an 18-atom QM region
+#: (cpmd/README.md), read with the 41854 atoms its GEOMETRY holds
+SOLVATED = "nve_check_solvated_protein.out"
+
+
+@pytest.mark.parametrize(("key", "value"), [
+    ("qm_temperature_first_k", 0.6), ("qm_temperature_middle_k", 9.01),
+    ("qm_temperature_last_k", 12.11), ("qm_late_temperature_drift_k_per_ps", 3.006),
+    ("mm_temperature_first_k", 1.22), ("mm_temperature_middle_k", 9.42),
+    ("mm_temperature_last_k", 13.85), ("temperature_first_k", 1.2),
+    ("temperature_middle_k", 9.4), ("temperature_last_k", 13.8),
+    ("system_atoms", 41854), ("qm_atoms", 18),
+    ("eclassic_drift_ha_per_ps", 1.0007e-2),
+    ("eclassic_drift_ha_per_atom_ps", 2.391e-7),
+    ("eclassic_drift_ha_per_qm_atom_ps", 5.559e-4),
+])
+def test_an_nve_check_states_each_subsystem_and_the_drift_per_atom(key, value):
+    from myrmidon.engines.mimic.diagnostics import cpmd_facts
+
+    facts = cpmd_facts((CPMD / SOLVATED).read_text(), 41854)
+    assert facts[key] == pytest.approx(value, rel=1e-3)
+
+
+@pytest.mark.parametrize(("log", "geometry", "stated"), [
+    (SOLVATED, 41854, {"system_atoms", "eclassic_drift_ha_per_atom_ps"}),
+    (SOLVATED, 0, set()),
+    # a thermostatted run states no conserved-energy drift to divide
+    ("mimic_heating_berendsen.out", 1525, {"system_atoms"}),
+])
+def test_the_drift_per_atom_is_read_with_the_geometry_beside_the_log(tmp_path, log, geometry,
+                                                                      stated):
+    from myrmidon.engines.mimic.diagnostics import log_facts
+
+    (tmp_path / "cpmd.out").write_text((CPMD / log).read_text())
+    if geometry:
+        (tmp_path / "GEOMETRY").write_text("  0.0  0.0  0.0  0.0  0.0  0.0\n" * geometry)
+    facts = log_facts(tmp_path / "cpmd.out")
+    assert {"system_atoms", "eclassic_drift_ha_per_atom_ps"} & set(facts) == stated
