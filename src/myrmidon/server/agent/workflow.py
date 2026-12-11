@@ -52,8 +52,8 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
-#: times the lead is handed a finding of the study's own (``pipeline.LEAD_FINDINGS``) before
-#: the next stops the study for the researcher
+#: times the lead is handed a stop of the approved walk before the next stops the study for
+#: the researcher
 MAX_HANDOFFS = 3
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"

@@ -45,11 +45,6 @@ POLL_SECONDS = {"slurm": 30.0}
 BACKOFF = (1 / 6, 1 / 2, 1)
 
 
-#: the findings of a stage that the lead acts on within the approved mandate, by the response
-#: the study's skill states for each, before the walk goes on
-LEAD_FINDINGS = ("ANNEALING_NOT_COLD", "NVE_CHECK_RISING")
-
-
 def _stopping(obs: Observation) -> bool:
     """Whether a step of a walk is a judgment point: it failed, was refused or waits, or it
     carries a finding that stops a call or is the researcher's to accept."""
@@ -248,28 +243,8 @@ class Advance:
 
 
 def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
-    """A stage stopped on findings, each named with its message: the lead's to act on where
-    every one is of :data:`LEAD_FINDINGS`, else the researcher's."""
-    text = "; ".join(f"{f.id}: {f.message}" for f in found)
-    if found and all(f.id in LEAD_FINDINGS for f in found):
-        return Advance("needs_lead", stage, text, findings=tuple(dict.fromkeys(
-            f.id for f in found)))
-    return Advance("needs_researcher", stage, text)
-
-
-def _superseded(spec, origin: str, finding: Finding) -> bool:
-    """Whether a failed NVE check was answered by a stage that anneals again from it, on the
-    path from it to a stage after it: the finding then names a check the study moved past."""
-    if finding.id != "NVE_CHECK_RISING":
-        return False
-    for stage in spec.stages:
-        at, seen = spec.starts_from(stage), {stage.name}
-        while at is not None and at.name not in seen:
-            if at.name == origin and stage.annealing_factor is not None:
-                return True
-            seen.add(at.name)
-            at = spec.starts_from(at)
-    return False
+    """A stage stopped on findings, each named with its message: the researcher's."""
+    return Advance("needs_researcher", stage, "; ".join(f"{f.id}: {f.message}" for f in found))
 
 
 def _live(ws):
@@ -623,8 +598,8 @@ def _advance_once(ctx, mandate_digest):
                 from myrmidon.orchestration.position import LedgerView
                 from myrmidon.orchestration.report import open_findings
 
-                pending = [f for origin, f in open_findings(LedgerView.read(ws), spec, stage.name)
-                           if f.severity in ("warn", "block") and not _superseded(spec, origin, f)]
+                pending = [f for _, f in open_findings(LedgerView.read(ws), spec, stage.name)
+                           if f.severity in ("warn", "block")]
                 if pending:
                     blocker = _held_by(stage.name, pending)
                     continue
