@@ -143,11 +143,31 @@ class LigandPlacementSpec(StudySpec):
 
 SPEC = LigandPlacementSpec
 
-def undecided(spec: LigandPlacementSpec) -> list[str]:
-    """The placement's fields nobody has chosen: the regime, until assessment proposes it
-    and the researcher approves it; the force constant, until it is verified from an engine
-    input; the overlay's contour."""
+#: where each field the template leaves undecided stops the study, and what to ask: none
+#: holds the build, the assessment or the rigid placement, which cost nothing
+BLOCKS = {
+    "design.regime": ("approval", "Which evidence regime (R1-R4) does the assessment "
+                      "support? Set design.regime."),
+    "refinement.force_constant": ("approval", "Which density-guided force constant "
+                                  "(kJ/mol), verified from an engine input, does every "
+                                  "refinement run? Set refinement.force_constant."),
+    "figures.contour": ("overlay", "At which contour is the overlay drawn? Set "
+                        "figures.contour."),
+}
+
+
+def undecided(spec: LigandPlacementSpec, at: str | None = None) -> list[str]:
+    """The placement's fields nobody has chosen (the regime, until assessment proposes it
+    and the researcher approves it; the force constant, until it is verified from an
+    engine input; the overlay's contour), or those of them that stop the study ``at`` one
+    point of ``BLOCKS``."""
     held = {"design.regime": spec.design.regime,
             "refinement.force_constant": spec.refinement.force_constant,
             "figures.contour": spec.figures.contour}
-    return [name for name, value in held.items() if value is None]
+    return [name for name, value in held.items()
+            if value is None and at in (None, BLOCKS[name][0])]
+
+
+def questions(spec: LigandPlacementSpec, at: str) -> list[str]:
+    """What to ask the researcher of each field undecided that stops the study ``at``."""
+    return [BLOCKS[name][1] for name in undecided(spec, at)]

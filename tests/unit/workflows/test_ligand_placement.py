@@ -108,3 +108,130 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         archived, *data["design"]["candidates"].values(), *filter(None, (
             "maps/half_1.mrc", reserved)),
         *(path for c in candidates[1:] for path in systems[c].values())} if stages else set())
+
+
+#: a ligand of five distinct heavy atoms and one of two equivalent oxygens on one carbon
+#: (Å, about the middle of the test map)
+ASYMMETRIC = [("C", (10.0, 10.0, 9.0)), ("N", (11.4, 10.2, 9.0)), ("O", (12.1, 11.4, 9.1)),
+              ("S", (9.2, 11.3, 9.4)), ("C", (8.0, 10.6, 10.1))]
+CARBOXYLATE = [("C", (10.0, 10.0, 9.0)), ("C", (11.5, 10.0, 9.0)), ("O", (12.2, 11.1, 9.0)),
+               ("O", (12.2, 8.9, 9.0))]
+
+
+def _fitted_as_given(calls: list):
+    """A stand-in for ChimeraX that saves each placement where it was given, recording
+    each command of the script with the placement's name in place of its files."""
+    from myrmidon.engines.process import Completed
+
+    def run(name, argv, cwd, stdin, env, timeout):
+        source = None
+        for line in Path(argv[-1]).read_text().splitlines():
+            word, *rest = line.split()
+            if word == "open" and rest[0].endswith(".pdb"):
+                source = Path(rest[0])
+            if word == "save":
+                Path(rest[0]).write_text(source.read_text())
+            calls.append((name, line.replace(str(source), "{source}").replace(
+                str(Path(rest[0]) if word == "save" else source), "{placed}")
+                if source else line))
+        return Completed(args=argv, returncode=0)
+
+    return run
+
+
+# (the ligand, whether flips are decoys, the decoys dropped as duplicates of a placement
+# kept before them). Candidate b is a flipped about its long axis: a's flip about that axis
+# is b, a 180° rotation is its axis's flip, b's flips and rotations are a's. The
+# carboxylate's flip is itself, so b is a, every decoy of b one of a's, and a quarter turn
+# about its symmetry axis either way is one placement
+DECOYS = [
+    (ASYMMETRIC, True, [
+        "a_flip1", *(f"a_rot180_{k}{side}" for k in (1, 2, 3) for side in "pm"),
+        "b_flip1", "b_flip2", "b_flip3", "b_rot90_1p", "b_rot90_1m",
+        *(f"b_rot180_{k}{side}" for k in (1, 2, 3) for side in "pm")]),
+    (CARBOXYLATE, False, [
+        "a_rot90_1m", "a_rot180_1p", "a_rot180_1m", "a_rot180_2m", "a_rot180_3p",
+        "a_rot180_3m", *(f"b_{move}_{k}{side}" for move in ("rot90", "rot180", "shift0.2")
+                         for k in (1, 2, 3) for side in "pm")]),
+]
+
+
+@pytest.mark.parametrize("ligand,flips,dropped", DECOYS)
+def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedure(
+        ws_ctx, ligand, flips, dropped):
+    import json
+
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from tests.unit.analysis.test_poses import write_map
+
+    from myrmidon import knowledge
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import spec_problems
+    from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon.workflows.ligand_placement import spec as placement
+    from myrmidon_study.poses import heavy_atom_graph, symmetric_rmsd
+
+    # nothing undecided stops the build, the assessment or the rigid placement
+    template = yaml.safe_load((Path(knowledge.__file__).parent / "specs"
+                               / "ligand_placement.yaml").read_text())
+    held = spec_model(template).model_validate(template)
+    assert ([p for p in spec_problems(held) if "undecided" in p],
+            {at: placement.undecided(held, at) for at in ("build", "approval", "overlay")}) == (
+        [], {"build": [], "approval": ["design.regime", "refinement.force_constant"],
+             "overlay": ["figures.contour"]})
+
+    ws, calls = ws_ctx.workspace, []
+    ws_ctx.process = _fitted_as_given(calls)
+    elements = [e for e, _ in ligand]
+    a = np.array([at for _, at in ligand])
+    b = Rotation.from_rotvec(np.pi * np.linalg.eigh(np.cov((a - a.mean(0)).T))[1][:, -1]
+                             ).apply(a - a.mean(0)) + a.mean(0)  # a's flip about its long axis
+    (ws.root / "in").mkdir()
+    for name, xyz in (("a", a), ("b", b), ("receptor", a[:1] + 6.0)):
+        assessment._write_pdb(ws.root / "in" / f"{name}.pdb", elements[:len(xyz)], xyz)
+    for half, noise in (("half_1", 0.02), ("half_2", 0.05)):
+        write_map(ws.root / "in" / f"{half}.mrc", list(a), noise=noise)
+    observed = assessment.assess(ws_ctx, assessment.AssessmentRequest(
+        receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
+        work_map="in/half_1.mrc", reserved_map="in/half_2.mrc", mask_padding_nm=0.3,
+        rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05))
+    assert observed.ok, observed.summary
+    record = json.loads((ws.root / observed.artifacts[0].path).read_text())
+    mol = heavy_atom_graph(elements, a)
+    kept = {name: np.array(assessment._atoms(ws.root / "in" / f"{name}.pdb")[1])
+            for name in ("a", "b")}
+    kept |= {name: assessment._atoms(next(ws.root.glob("*_assessment")) / "given"
+                                     / f"{name}.pdb")[1] for name in record["decoys"]["of"]}
+    closest = min(symmetric_rmsd(mol, kept[name], y)[0] for name in record["decoys"]["of"]
+                  for other, y in kept.items() if other != name)
+    scores = {name: s["correlation"] for name, s in record["scores"].items()}
+    assert record["decoys"]["dropped"] == dropped
+    assert closest >= 0.5  # every decoy kept is apart from every other placement
+    # one script, the same commands for every candidate and decoy
+    assert {line for _, line in calls if "{source}" in line or "{placed}" in line
+            or line.startswith(("fitmap", "close"))} == set(assessment.FITMAP)
+    assert sum(line.startswith("fitmap") for _, line in calls) == len(scores)
+    assert max(scores, key=scores.get) == "a" and set(record["maps"]["reserved"]) == {
+        "path", "sha256"}
+
+
+@pytest.mark.chimerax
+def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
+    import numpy as np
+    from tests.unit.analysis.test_poses import write_map
+
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.engines import discovery
+    from myrmidon.workflows.ligand_placement import assessment
+
+    found = discovery.find_chimerax(MyrmidonConfig.load())
+    if not found.available:
+        pytest.skip(f"ChimeraX is not runnable here: {found.hint}")
+    ws_ctx.process, ws_ctx.config.chimerax_bin = None, found.path
+    a = np.array([at for _, at in ASYMMETRIC])
+    work = write_map(ws_ctx.workspace.root / "work.mrc", list(a))
+    placed, _ = assessment.rigid_placement(
+        ws_ctx, ws_ctx.workspace.stage("placement"), work, [e for e, _ in ASYMMETRIC],
+        {"moved": a + (0.8, -0.6, 0.4)})
+    assert np.abs(placed["moved"] - a).max() < 0.3

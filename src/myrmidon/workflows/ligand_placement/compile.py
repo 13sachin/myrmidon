@@ -7,7 +7,8 @@ minimisation and restrained equilibration, a fixed-length refinement on the work
 ``releases.count`` releases with the density forces off, each drawing its velocities from a
 seed of its own. The mandate holds every refinement's and release's engine keys, pins the
 spec revision (so the approval covers the evaluation block, which no stage holds), each
-candidate's files and both maps."""
+candidate's files and both maps, and waits on the researcher for each field undecided that
+stops approval."""
 
 from __future__ import annotations
 
@@ -16,7 +17,8 @@ from pathlib import PurePosixPath
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import Stage
 from myrmidon.core.tool import ToolContext
-from myrmidon.workflows.ligand_placement.spec import LigandPlacementSpec
+from myrmidon.workflows.ligand_placement.assessment import AssessmentRequest, assess
+from myrmidon.workflows.ligand_placement.spec import LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
 PREPARATION = "protein_ligand_complex_in_water"
@@ -162,22 +164,25 @@ def _shift(ctx: ToolContext, ligand: str, given: str, structure: str
 def _refine_keys(spec: LigandPlacementSpec, shift: tuple[float, float, float]) -> dict:
     """A refinement's engine keys (``REFINE_KEYS``): the density forces on the ligand, from
     the work map beside the run, at the spec's force constant and scaling, the built atoms
-    moved back into the maps' frame by ``shift``."""
+    moved back into the maps' frame by ``shift``; a force constant still undecided is left
+    out, the mandate waiting on it."""
     refinement = spec.refinement
-    return dict(zip(REFINE_KEYS, (
+    return {key: value for key, value in zip(REFINE_KEYS, (
         "yes", spec.ligand, PurePosixPath(spec.maps.work).name, refinement.force_constant,
         "yes" if refinement.adaptive_scaling else "no", " ".join(f"{x:g}" for x in shift)),
-        strict=True))
+        strict=True) if value is not None}
 
 
 def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
           ) -> dict[str, dict[str, str]] | None:
-    """Each candidate built into the receptor, by the candidate's name: the receptor's
+    """Each candidate built into the receptor, by the candidate's name, then the placement
+    assessed on the work map (``assessment.assess``): the receptor's
     chains, hetero groups and waters kept with the residue forms renamed (one selection);
     the ligand parametrised once, from the first candidate, or taken as the researcher's
     parameters, so every candidate runs on the same atom types and charges; and each
     candidate built with the receptor in a run directory of its own. Each one's structure,
-    topology and index; None where a step stopped."""
+    topology and index; None where a step stopped. Nothing undecided stops it: each
+    undecided field stops the study later (``spec.BLOCKS``)."""
     from myrmidon.core.study_spec import resname
     from myrmidon.engines.structure.prepare import (
         ComponentFiles,
@@ -230,7 +235,13 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
             return None
         systems[candidate] = {role: next(a.path for a in built if a.role == role)
                               for role in ("structure", "topology", "index")}
-    return systems
+    decoys, maps = spec.decoys, spec.maps
+    assessed = step(assess, AssessmentRequest(
+        receptor=receptor, candidates=candidates, work_map=maps.work, reserved_map=maps.reserved,
+        mask_padding_nm=spec.site.mask_padding_nm, rotations_deg=decoys.rotations_deg,
+        flips=decoys.flips, translations_nm=decoys.translations_nm,
+        cluster_rmsd_nm=decoys.cluster_rmsd_nm), "maps")
+    return None if assessed is None else systems
 
 
 def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
@@ -296,7 +307,7 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     out.mandate = {
         "question": spec.aim or f"ligand placement of {spec.ligand}",
         "ceiling_core_h": budget.ceiling_core_h, "reruns": spec.evaluation.retry_allowance,
-        "model_fixes": budget.model_fixes,
+        "model_fixes": budget.model_fixes, "questions": questions(spec, "approval"),
         "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
         "system_files": list(dict.fromkeys([
             archived, *arm_files(systems), *candidates.values(),

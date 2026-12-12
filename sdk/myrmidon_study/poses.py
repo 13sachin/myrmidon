@@ -168,17 +168,20 @@ def local_map_correlation(density: DensityMap,
                           candidates: Mapping[str, tuple[Sequence[str], np.ndarray]], *,
                           resolution_a: float, mask_radius_a: float,
                           receptor: tuple[Sequence[str], np.ndarray] | None = None,
-                          ) -> dict[str, MapScore]:
+                          mask_atoms=None) -> dict[str, MapScore]:
     """Each candidate's masked real-space correlation with ``density``: candidates map a
     name to the ligand's elements and positions in the map's frame (Å), and the mask is
-    every voxel within ``mask_radius_a`` of any candidate's ligand atom. ``receptor``'s
-    atoms add to every calculated map, so a correlation reads the pose in its pocket and
-    ``ligand_share`` says how much of it is the ligand's. A score is unavailable where the
-    mask holds too few voxels, leaves the map, or the observed map is flat within it."""
+    every voxel within ``mask_radius_a`` of any candidate's ligand atom, or of
+    ``mask_atoms`` where given (a site's, so placements moved off it score on it too).
+    ``receptor``'s atoms add to every calculated map, so a correlation reads the pose in its
+    pocket and ``ligand_share`` says how much of it is the ligand's. A score is unavailable
+    where the mask holds too few voxels, leaves the map, or the observed map is flat within
+    it."""
     ligands = [np.atleast_2d(np.asarray(xyz, dtype=np.float64)) for _, xyz in candidates.values()]
     if not ligands or not all(len(xyz) for xyz in ligands):
         raise ValueError("every candidate needs ligand atoms to score")
-    union = np.concatenate(ligands)
+    union = (np.concatenate(ligands) if mask_atoms is None
+             else np.atleast_2d(np.asarray(mask_atoms, dtype=np.float64)))
     shape = np.array(density.values.shape)
     low = np.floor((union.min(axis=0) - mask_radius_a - density.origin_a) / density.spacing_a)
     high = np.ceil((union.max(axis=0) + mask_radius_a - density.origin_a) / density.spacing_a)
@@ -291,7 +294,37 @@ def ligand_rmsd(mol, reference_pocket, reference_ligand, pocket, ligand,
     ref_centre, centre = ref_pocket.mean(axis=0), mobile_pocket.mean(axis=0)
     rotation, _ = rotation_matrix(mobile_pocket - centre, ref_pocket - ref_centre)
     moved = (np.asarray(ligand, dtype=np.float64) - centre) @ np.asarray(rotation).T + ref_centre
-    reference = np.asarray(reference_ligand, dtype=np.float64)
-    best = min(((float(np.sqrt(((reference - moved[list(m)]) ** 2).sum(axis=1).mean())), m)
+    return symmetric_rmsd(mol, reference_ligand, moved)
+
+
+def symmetric_rmsd(mol, reference, positions) -> tuple[float, tuple[int, ...]]:
+    """The heavy-atom RMSD, Å, of ``positions`` from ``reference`` as they lie (nothing is
+    superposed), minimized over ``automorphisms(mol)``, with the mapping that gave it; rows
+    follow ``mol``'s heavy atoms in order."""
+    reference = np.asarray(reference, dtype=np.float64)
+    positions = np.asarray(positions, dtype=np.float64)
+    return min(((float(np.sqrt(((reference - positions[list(m)]) ** 2).sum(axis=1).mean())), m)
                 for m in automorphisms(mol)), key=lambda found: found[0])
-    return best
+
+
+def heavy_atom_graph(elements: Sequence[str], positions_a):
+    """An RDKit molecule of a ligand's heavy atoms in the order given, its bonds perceived
+    from their distances in one pose (``positions_a``, Å; RDKit's ``DetermineConnectivity``)
+    and no bond orders, for ``symmetric_rmsd`` where no bonded molecule is at hand. Its
+    symmetry is its element graph's: two terminal atoms of one element on one centre are
+    one group (a carboxylic acid's oxygens as a carboxylate's)."""
+    from rdkit import Chem
+    from rdkit.Chem import rdDetermineBonds
+    from rdkit.Geometry import Point3D
+
+    drawn = Chem.RWMol()
+    conformer = Chem.Conformer(len(elements))
+    for i, (element, xyz) in enumerate(zip(elements, np.asarray(positions_a, dtype=np.float64),
+                                           strict=True)):
+        drawn.AddAtom(Chem.Atom(element.capitalize()))
+        conformer.SetAtomPosition(i, Point3D(*(float(x) for x in xyz)))
+    drawn.AddConformer(conformer, assignId=True)
+    mol = drawn.GetMol()
+    rdDetermineBonds.DetermineConnectivity(mol)
+    mol.UpdatePropertyCache(strict=False)
+    return mol

@@ -101,10 +101,12 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     an override key no stage reads."""
     from myrmidon.knowledge.methods import MethodStore
 
-    out = [f"{name}: undecided" for name in undecided(spec)]
     held = workflow(spec.design.kind)
-    if held is not None:
-        return out + held.problems(spec, ctx)
+    if held is not None:  # the workflow's own undecided fields stop it where it says
+        own = set(held.undecided(spec))
+        return [f"{name}: undecided" for name in undecided(spec) if name not in own] + \
+            held.problems(spec, ctx)
+    out = [f"{name}: undecided" for name in undecided(spec)]
     if spec.design.kind not in ("site", "comparison"):
         out.append(f"design.kind: a {spec.design.kind} design is not yet available from a spec")
         return out
