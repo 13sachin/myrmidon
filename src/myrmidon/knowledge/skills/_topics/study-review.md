@@ -50,6 +50,14 @@ report says whether a measurement meets a criterion: that reading is the lead's 
 and the referee's in the review, against the criteria the researcher approved, never
 against a number of one's own.
 
+Each claim's `controls` (the Answer's "upstream" line) follows the lineage of each
+contrasted arm, or of the observed state, from its own production stage back along the
+stages it continues from: the criteria of each stage followed, and the nearest earlier stage
+of the same regime that holds a temperature, with its run and what an inspection of that run
+measured over the window a criterion asks, or the reason nothing is stated. Where the walk
+reaches a change of regime it names the runs it followed and the stage it stopped at. An
+arm is never read through another arm's conditioning.
+
 - Effective samples: the frames over the statistical inefficiency (N_eff = n / g). The
   standard error of a mean is SD / sqrt(N_eff), and that error is itself uncertain by
   roughly 1 / sqrt(2 N_eff) of its size, so at small N_eff two runs of one state can give

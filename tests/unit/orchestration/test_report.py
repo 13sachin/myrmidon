@@ -947,7 +947,8 @@ INCOMPLETE = "CLAIM_EVIDENCE_INCOMPLETE"
 
 def _designed_study(ws, starts, arms=("thiolate", "thiol"),
                     kind: str | None = "chemical_state_comparison", matched_on="sample",
-                    classical: tuple[str, ...] = (), approved=False, **design):
+                    classical: tuple[str, ...] = (), approved=False, classical_settle=(),
+                    criteria=None, before=None, **design):
     """A study comparing two chemical states (``arms``, the first minus the
     second) from each of ``starts``: per start and arm a conditioning stage ``settle_…`` and
     the production stage ``sample_…`` continued from it, each coupled unless its arm is in
@@ -957,7 +958,10 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
     ``thiol_state`` matches the arms on their ``matched_on`` stages. A guided design of
     ``kind`` binds each arm's deliverable over its production stage (a start's ``bound``
     names another stage for an arm), with ``design``'s expectation; ``kind`` None states
-    the comparison alone. With ``approved``, bind the recorded evidence to an approval."""
+    the comparison alone. With ``approved``, bind the recorded evidence to an approval. An
+    arm in ``classical_settle`` conditions classically before its coupled production; the
+    protocol holds the ``criteria`` set; ``before`` runs on the study before any
+    production stage is run."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import CoverageSpan
     from myrmidon.core.observable import Measurement, MeasurementContext, Quantity
@@ -967,7 +971,8 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
     cells = [(s, arm, f"{arm}_{s['id']}") for s in starts for arm in arms]
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": [_stage(f"{step}_{of}", "NVT", **(
-            {} if arm in classical else {"regime": "qmmm", "qm_region": QM_REGION}), **(
+            {} if arm in classical or (step == "settle" and arm in classical_settle)
+            else {"regime": "qmmm", "qm_region": QM_REGION}), **(
             {"starts_from": f"settle_{of}"} if step == "sample" else {}))
             for _, arm, of in cells for step in ("settle", "sample")],
         "observables": {f"reach_{of}": {**REACH, "over": f"sample_{of}"}
@@ -982,7 +987,10 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
         **({"active_site": {"kind": kind, "comparison": "thiol_state", **design, "bindings": {
             s["id"]: {arm: {"stage": s.get("bound", {}).get(arm, f"sample_{arm}_{s['id']}"),
                             "deliverable": f"reach_{arm}_{s['id']}"} for arm in arms}
-            for s in starts}}} if kind else {})}))
+            for s in starts}}} if kind else {}),
+        **({"criteria": criteria} if criteria else {})}))
+    if before is not None:
+        before(ws)
     mandate = ""
     if approved:
         from myrmidon.core import mandate as mandates
@@ -996,11 +1004,9 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
         stage = f"sample_{of}"
         submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run", mandate=mandate,
                                                      knowledge_refs=[f"stage:{stage}"]))
-        outputs = []
-        if approved:
-            path = ws.stage(stage) / "sample.trr"
-            path.write_text(f"recorded trajectory for {stage}")
-            outputs.append(ArtifactRef.from_path(path, "trajectory", ws.root))
+        path = ws.stage(stage) / "sample.trr"
+        path.write_text(f"recorded trajectory for {stage}")
+        outputs = [ArtifactRef.from_path(path, "trajectory", ws.root)]
         ws.ledger.append(ProvenanceEvent(tool="job_collect", mandate=mandate,
                                          outputs=outputs, knowledge_refs=[f"collects:{submitted}"]))
         if s["values"].get(arm) is None:
@@ -1355,6 +1361,121 @@ def test_a_claims_evidence_is_stated_beside_the_criteria_of_its_kind_and_stage(
     evidence = comparison_evidence(ws, read_protocol(ws), LedgerView.read(ws), *_counted(ws))
     (result,) = claim_results(ws, [ClaimVerdict(**claim)], evidence)
     assert (result["criteria"], result["measured"]) == (criteria, measured)
+
+
+def _run_stage(ws, stage: str, qm_temperature: float | None = None) -> str:
+    """One run of ``stage``, submitted and collected; with ``qm_temperature``, inspected,
+    the QM region's mean temperature over the closing window a criterion asks recorded.
+    Its run id."""
+    import json
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
+                                                 knowledge_refs=[f"stage:{stage}"]))
+    path = ws.stage(stage) / f"{stage}.trr"
+    path.write_text(f"recorded trajectory of {submitted}")
+    ws.ledger.append(ProvenanceEvent(tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
+                                     outputs=[ArtifactRef.from_path(path, "trajectory", ws.root)]))
+    run = f"{stage}@{submitted}"
+    if qm_temperature is not None:
+        path = ws.stage(stage) / f"{stage}.inspect.json"
+        path.write_text(json.dumps({"over_requested_window": [{
+            "quantity": "qm_temperature", "tail_fraction": 0.25, "from_ps": 1.5, "to_ps": 2.0,
+            "mean": qm_temperature, "units": {"mean": "K"}, "run": run}]}))
+        ws.ledger.append(ProvenanceEvent(tool="stage_inspect", params={"stage": stage}, outputs=[
+            ArtifactRef.from_path(path, "inspection", ws.root)]))
+    return run
+
+
+def _settled(*inspected: str):
+    """Each conditioning stage run before any production; those of the arms ``inspected``
+    inspected."""
+    from myrmidon.core.simulation import read_protocol
+
+    return lambda ws: [_run_stage(ws, st.name, 300.0 if st.name.split("_")[1] in inspected
+                                  else None)
+                       for st in read_protocol(ws).stages if st.name.startswith("settle_")]
+
+
+ONE = [{"id": "a", "values": {"thiolate": 2.1, "thiol": 2.6}}]
+#: per start and arm: the criteria governing its production stage; the stage holding its
+#: temperature before it in the same regime, the criteria governing that one, which of its
+#: runs, and why nothing is stated measured there; the stage of another regime the walk
+#: stopped at
+OWN = {"thiolate": (["of_coupled"], "settle_thiolate_a", ["of_coupled"], 0, "", ""),
+       "thiol": (["of_coupled"], "settle_thiol_a", ["of_coupled"], 0, "", "")}
+
+# (the study, what befalls it after its production ran, the upstream evidence of each arm):
+# each arm's control is its own conditioning, never another arm's; a classical arm is held
+# to no coupled criterion; a coupled arm conditioned classically names the runs followed
+# and the stage it stopped at; a conditioning run again stands for the production run
+# continued from it only once that production is run again from it
+LINEAGE = {
+    "chemical states, one inspected": (
+        {"starts": ONE, "before": _settled("thiolate")}, None,
+        {"a/thiolate": OWN["thiolate"], "a/thiol": (*OWN["thiol"][:4], "not_inspected", "")}),
+    "classical baseline": (
+        {"starts": [{"id": "a", "independence": "shared_start",
+                     "values": {"coupled": 3.41, "classical": 3.05}}],
+         "arms": ("coupled", "classical"), "classical": ("classical",),
+         "kind": "classical_baseline_comparison", "before": _settled("coupled", "classical")},
+        None, {"a/coupled": (["of_coupled"], "settle_coupled_a", ["of_coupled"], 0, "", ""),
+               "a/classical": (["of_classical"], "settle_classical_a", ["of_classical"], 0,
+                               "", "")}),
+    "coupled after classical conditioning": (
+        {"starts": ONE, "classical_settle": ("thiol",), "before": _settled("thiolate")},
+        None, {"a/thiolate": OWN["thiolate"],
+               "a/thiol": (["of_coupled"], None, None, None, None, "settle_thiol_a")}),
+    "three arms": (
+        {"starts": [{"id": "a", "values": {"thiolate": 2.1, "thiol": 2.6, "other": 2.4}}],
+         "arms": ("thiolate", "thiol", "other"), "before": _settled("other")}, None,
+        {"a/thiolate": (*OWN["thiolate"][:4], "not_inspected", ""),
+         "a/thiol": (*OWN["thiol"][:4], "not_inspected", ""),
+         "a/other": (["of_coupled"], "settle_other_a", ["of_coupled"], 0, "", "")}),
+    "conditioning run again": (
+        {"starts": ONE, "before": _settled("thiolate", "thiol")},
+        lambda ws: _run_stage(ws, "settle_thiol_a"), {f"a/{arm}": own for arm, own in OWN.items()}),
+    "conditioning and production run again": (
+        {"starts": ONE, "before": _settled("thiolate", "thiol")},
+        lambda ws: [_run_stage(ws, "settle_thiol_a"), _run_stage(ws, "sample_thiol_a")],
+        {"a/thiolate": OWN["thiolate"],
+         "a/thiol": (*OWN["thiol"][:3], 1, "not_inspected", "")}),
+}
+
+
+@pytest.mark.parametrize(("study", "then", "upstream"), LINEAGE.values(), ids=LINEAGE)
+def test_claim_controls_follow_each_contrasted_arms_own_lineage(ws_ctx, study, then,
+                                                                upstream):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import (
+        ClaimVerdict,
+        _counted,
+        claim_results,
+        comparison_evidence,
+    )
+
+    ws = ws_ctx.workspace
+    _designed_study(ws, criteria=SCOPED, **study)
+    if then is not None:
+        then(ws)
+    view = LedgerView.read(ws)
+    drawn = comparison_evidence(ws, read_protocol(ws), view, *_counted(ws))
+    stated = {f"{a['start']}/{a['arm']}": a["controls"] for a in drawn["thiol_state"]["arms"]}
+    runs = {name: [r.run_id for r in StageRun.all(ws, name)] for name in
+            {c["control"]["stage"] for c in stated.values() if c["control"]}}
+    (result,) = claim_results(ws, [ClaimVerdict(claim="the arms differ", **CONTRAST)], drawn)
+    assert {key: (sorted(c["followed"][0]["criteria"]),
+                  (k := c["control"]) and k["stage"], k and sorted(k["criteria"]),
+                  k and runs[k["stage"]].index(k["run"]), k and k["reason"],
+                  (c["stopped_at"] or {}).get("stage", "")) for key, c in stated.items()
+            } == upstream
+    assert all(view.by_id[k["inspection"]].tool == "stage_inspect" for c in stated.values()
+               if (k := c["control"]) and k["inspection"])
+    assert result["controls"] == {key: stated[key] for key in result["controls"]}
 
 
 def _figure(ws, name: str, evidence: dict | None) -> str:

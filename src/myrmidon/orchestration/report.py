@@ -1312,7 +1312,8 @@ def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, 
     the one ``quantity`` read of it (the one it states, where none is named) with its
     ``unit``, ``estimate`` (its ``mean``, else its ``value``), ``uncertainty`` (its
     ``standard_error``; None where the measurement estimated none), ``effective_samples``,
-    the ``window`` it covers (``sampled_window``) and its ``frames``. ``reason`` says why it
+    the ``window`` it covers (``sampled_window``), its ``frames`` and the ``definition``
+    digest it was measured under. ``reason`` says why it
     gives no estimate: ``unmeasured``; ``other_definition_or_run`` for one of another definition
     than the protocol states of that deliverable, or that does not read the stage's latest
     collected run (``run``) as it stands (``StageRun.read_by``: another run, or that run
@@ -1344,6 +1345,7 @@ def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, 
     read = "mean" if "mean" in s else "value"
     return {"deliverable": name, "stage": stage, "quantity": quantity or q.get("name", ""),
             "event": ev.event_id if ev is not None else "", "run": measured_on,
+            "definition": stated.get("observable_digest", ""),
             "unit": (q.get("units") or {}).get(read, q.get("unit") or ""),
             "estimate": None if reason else s.get(read),
             "uncertainty": None if reason else s.get("standard_error"),
@@ -1373,6 +1375,101 @@ def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
     return set()
 
 
+def run_continued(earlier: list[StageRun], run: StageRun | None,
+                  order: dict[str, int]) -> StageRun | None:
+    """The run of ``earlier`` (one stage's collected runs, oldest first) that ``run``
+    continued from: the latest whose first segment was collected before ``run`` was
+    submitted. None where ``run`` is None, names no submission, or none was collected
+    before it."""
+    when = order.get(run.root_submission, -1) if run is not None else -1
+    return next((r for r in reversed(earlier)
+                 if -1 < order.get(r.segments[0].collection, -1) < when), None)
+
+
+def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None) -> dict:
+    """What the latest inspection of ``stage`` after ``run`` was collected measured of that
+    run over the window a criterion asks (``analysis/inspection.py::over_requested_window``,
+    as the inspection's record states it): its ``inspection`` event and each ``measured``
+    quantity, or the ``reason`` none is stated: ``not_run``; ``not_inspected``;
+    ``inspection_changed``, its record not the bytes the ledger holds;
+    ``inspection_of_other_run``; ``not_measured``, the record states no such quantity."""
+    import json
+
+    from myrmidon.core.artifacts import sha256_file
+
+    if run is None:
+        return {"inspection": "", "measured": [], "reason": "not_run"}
+    after = view.order.get(run.segments[-1].collection, -1)
+    seen = [(e, a) for e in view.calls if e.ok and _stage_of_inspection(e) == stage
+            and view.order[e.event_id] > after for a in e.outputs if a.role == "inspection"]
+    if not seen:
+        return {"inspection": "", "measured": [], "reason": "not_inspected"}
+    event, record = seen[-1]
+    path = ws.root / record.path
+    if not path.is_file() or sha256_file(path) != record.sha256:
+        return {"inspection": event.event_id, "measured": [], "reason": "inspection_changed"}
+    stated = json.loads(path.read_text()).get("over_requested_window") or []
+    measured = [{k: v for k, v in m.items() if k != "run"} for m in stated
+                if m.get("run") == run.run_id]
+    return {"inspection": event.event_id, "measured": measured, "reason": "" if measured
+            else "inspection_of_other_run" if stated else "not_measured"}
+
+
+def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
+                     runs: dict[str, list[StageRun]], stage: str) -> dict:
+    """What a measurement over ``stage`` rests on upstream, back along the stages each one
+    continues from (``starts_from``), each run the one the run after it continued from
+    (``run_continued``; ``stage``'s own is its latest collected run). ``followed``: each
+    stage walked, ``stage`` first, with its regime, its run ("" where none is traced) and
+    the approved criteria that govern that stage (``criteria``: value and origin).
+    ``control``: the nearest earlier stage in ``stage``'s regime that holds a temperature,
+    with its run, criteria and what an inspection of that run measured
+    (``inspected_over_window``); None where the walk reached none. ``stopped_at``: the stage
+    of another regime the walk stopped at, with its regime, so that ``followed`` names
+    every run the walk read; "" where it did not stop there. No stage outside this one
+    chain and no run but the one continued from is read."""
+    root, out = spec.stage(stage), {"followed": [], "control": None, "stopped_at": ""}
+    at, run, seen = root, (runs.get(stage) or [None])[-1], set()
+    while at is not None and at.name not in seen:
+        seen.add(at.name)
+        if at.regime != root.regime:
+            out["stopped_at"] = {"stage": at.name, "regime": at.regime}
+            break
+        criteria = {name: {"value": c.value, "origin": c.origin} for name, c in
+                    (spec.criteria.governing(at).items() if spec.criteria else ())}
+        held = {"stage": at.name, "run": run.run_id if run is not None else "",
+                "criteria": criteria}
+        if at is not root and at.holds_temperature:
+            out["control"] = {**held, **inspected_over_window(ws, view, at.name, run)}
+            break
+        out["followed"].append({**held, "regime": at.regime})
+        at = spec.starts_from(at)
+        run = run_continued(runs.get(at.name, []), run, view.order) if at is not None else None
+    return out
+
+
+def control_words(controls: dict) -> str:
+    """One arm's or state's upstream evidence (``lineage_controls``) as a phrase."""
+    followed = ", ".join(f["stage"] + (f" ({f['run']})" if f["run"] else " (no run traced)")
+                         for f in controls["followed"])
+    control, stop = controls["control"], controls["stopped_at"]
+    if control is None:
+        return f"followed {followed}" + (
+            f"; stopped at {stop['stage']}, where the regime changes to {stop['regime']}"
+            if stop else "; no earlier stage holds a temperature")
+    measured = "; ".join(
+        f"{m['quantity']} " + (f"{m['mean']:.4g} {m.get('units', {}).get('mean', '')}".rstrip()
+                               + f" over {m['from_ps']:g} to {m['to_ps']:g} ps"
+                               if m.get("mean") is not None else
+                               f"not measured ({m.get('not_measured', '')})")
+        for m in control["measured"])
+    return (f"followed {followed}; nearest earlier stage of its regime at a held temperature "
+            f"{control['stage']}"
+            + (f" ({control['run']})" if control["run"] else " (no run traced)") + ": "
+            + (f"inspected at {control['inspection']}, {measured}" if measured
+               else f"no measurement over the requested window ({control['reason']})"))
+
+
 def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
                         since) -> dict[str, dict]:
     """Each of the protocol's comparisons as the ledger bears it out, by name. Its arms
@@ -1383,10 +1480,12 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
 
     ``arms`` states what each number rests on: per start and arm, its stage, how that
     stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of a run
-    not yet collected), the measurement bound (``bound_measurement``: its event, value,
-    unit, uncertainty, effective samples, window and frames) and the ``reason`` it gives no
-    value. An arm whose stage no run was submitted of or whose latest run failed, or that
-    nothing current measured as one number, has no value, so its start is incomplete; the
+    not yet collected), the measurement bound (``bound_measurement``: its event, the run it
+    read, its definition digest, value, unit, uncertainty, effective samples, window and
+    frames), the ``reason`` it gives no value, the start's independence and the arm's own
+    upstream evidence (``controls``, ``lineage_controls`` from that arm's stage). An arm
+    whose stage no run was submitted of or whose latest run failed, or that nothing current
+    measured as one number, has no value, so its start is incomplete; the
     stages whose latest run failed are ``failed_runs``. ``unit`` is the one unit every
     valued contrasted arm states, "" where they state several.
 
@@ -1414,7 +1513,11 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
     runs = {run.stage: standing.get(run.state, run.state)
             for run in run_positions(view, store.list() if store else [])}
-    current = {run.stage: run for run in StageRun.all(ws)}
+    collected = StageRun.all(ws)
+    current = {run.stage: run for run in collected}
+    ran_of: dict[str, list[StageRun]] = {}
+    for done in collected:
+        ran_of.setdefault(done.stage, []).append(done)
     counted = recorded_measurements(view.events, digests, since)
     named = [(m.get("property") or "", m["stage"]) for ev in counted
              for m in measurement_records(measured_of(ev)) if m.get("stage")]
@@ -1435,16 +1538,20 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                         if at is not None else {"reason": "unbound"})
                 ran = run not in ("failed", "not run")
                 row[arm] = cell.get("estimate") if ran else None
-                arms.append({"start": start.id, "arm": arm, "stage": stage, "run": run,
+                arms.append({"start": start.id, "independence": start.independence,
+                             "arm": arm, "stage": stage, "run": run,
+                             "run_id": cell.get("run", ""),
                              "deliverable": cell.get("deliverable", ""),
-                             "event": cell.get("event", ""), "value": row[arm],
+                             "event": cell.get("event", ""),
+                             "definition": cell.get("definition", ""), "value": row[arm],
                              "unit": cell.get("unit", "") if row[arm] is not None else "",
                              "uncertainty": cell.get("uncertainty") if ran else None,
                              "effective_samples": (cell.get("effective_samples")
                                                    if row[arm] is not None else None),
                              "window": cell.get("window"), "frames": cell.get("frames"),
                              "reason": cell["reason"] or ("" if ran else "run_" + run.replace(
-                                 " ", "_"))})
+                                 " ", "_")),
+                             "controls": lineage_controls(ws, spec, view, ran_of, stage)})
             rows.append(row)
         pair = comp.contrast_arms()
         units = {a["unit"] for a in arms if a["value"] is not None and a["arm"] in pair}
@@ -2151,23 +2258,34 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
     against (``measured``): an observation's effective samples; a contrast's completed and
     independent starts, how many of its completed contrasts are positive, negative and
     zero and how many starts are incomplete, whether they share one strict sign, each start's
-    shorter over longer sampled window and each contrasted arm's effective samples. A claim
+    shorter over longer sampled window and each contrasted arm's effective samples. The
+    claim-wide criteria stand at claim level; ``controls`` states, per start and contrasted
+    arm (``start/arm``) or for the observed state, the upstream evidence of its own stage's
+    lineage (``lineage_controls``): the stage criteria of each stage it followed and the
+    nearest earlier stage of its regime that holds a temperature, with what was measured
+    there, or where the walk stopped at another regime. A claim
     with neither states nothing. The words a model wrote of the claim are no part of it,
     and nothing here says whether a fact meets a criterion."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
+    runs: dict[str, list[StageRun]] = {}
+    for done in StageRun.all(ws):
+        runs.setdefault(done.stage, []).append(done)
     out = []
     for at, c in enumerate(claims):
         cid = c.comparison or getattr(c.evidence, "comparison", "")
         kind = getattr(c.evidence, "kind", "")
-        governing = spec.criteria.governing(spec.stage(getattr(c.evidence, "stage", None)),
+        stage = getattr(c.evidence, "stage", None)
+        governing = spec.criteria.governing(spec.stage(stage),
                                             kind or "contrast") if spec.criteria else {}
         criteria = {name: held.value for name, held in governing.items()}
         if kind == "within_state":
             observed = observation_evidence(ws, spec, view, digests, since, c.evidence)
             out.append({"claim": at, **observed, "criteria": criteria,
-                        "measured": {"effective_samples": observed["effective_samples"]}})
+                        "measured": {"effective_samples": observed["effective_samples"]},
+                        "controls": {c.evidence.state: lineage_controls(
+                            ws, spec, view, runs, stage)}})
         elif cid in evidence:
             drawn = evidence[cid]
             out.append({"claim": at, "kind": "contrast", "comparison": cid,
@@ -2182,7 +2300,10 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
                             "effective_samples": {
                                 f"{a['start']}/{a['arm']}": a["effective_samples"]
                                 for a in drawn["arms"] if a["arm"] in drawn["contrast_arms"]
-                                and a["value"] is not None}}})
+                                and a["value"] is not None}},
+                        "controls": {f"{a['start']}/{a['arm']}": a["controls"]
+                                     for a in drawn["arms"]
+                                     if a["arm"] in drawn["contrast_arms"]}})
     return out
 
 
@@ -2192,7 +2313,8 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     ones first — the claim and its status, what its comparison's evidence bears out
     (``comparison_rows``, the values of a comparison stated once) or its observation's
     sentence (``results``, of ``claim_results``), the approved criteria that govern its
-    evidence and the measured facts beside them, the deliverables it rests on, then its
+    evidence and the measured facts beside them, each arm's or state's upstream evidence
+    (``control_words``), the deliverables it rests on, then its
     scope, competing explanation, next test and caveats where given."""
     lines, values, seen = [], [], set()
     observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
@@ -2210,6 +2332,9 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     measured = {r["claim"]: "; ".join(f"{name} = {fact(value)}"
                                       for name, value in r["measured"].items())
                 for r in results}
+    upstream = {r["claim"]: "; ".join(f"{held}: {control_words(controls)}"
+                                      for held, controls in r.get("controls", {}).items())
+                for r in results}
     for at, c in sorted(enumerate(claims), key=lambda found: found[1].kind != "primary"):
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
@@ -2221,7 +2346,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
             seen.add(cid)
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
             ("observed", observed.get(at, "")), ("approved criteria", judged.get(at, "")),
-            ("measured", measured.get(at, "")),
+            ("measured", measured.get(at, "")), ("upstream", upstream.get(at, "")),
             ("reading", "the spread across the starts as they were made, not a variation "
              "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
              else ""),
@@ -2267,7 +2392,9 @@ def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> d
         if compact and len(rows) > 24:
             comparison["arm_events"] = {r["stage"]: r["event"] for r in rows}
             comparison["arms"] = [r for r in rows if r["reason"] or r["value"] is None
-                                  or comparison["window_ratio"].get(r["start"], 1) != 1]
+                                  or comparison["window_ratio"].get(r["start"], 1) != 1
+                                  or (r["controls"]["control"] or {}).get("reason")
+                                  or r["controls"]["stopped_at"]]
             comparison["detail_source"] = "myrmidon.ledger.jsonl"
     return record
 
