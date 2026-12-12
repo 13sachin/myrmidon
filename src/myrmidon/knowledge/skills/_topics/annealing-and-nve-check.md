@@ -40,12 +40,12 @@ headline states the same):
 A system exactly at a harmonic minimum with kinetic temperature T₀ shares that energy between
 kinetic and potential terms, so its temperature falls to about T₀/2. A rise means the
 structure sits above its nearest minimum and the excess potential energy turns into heat. A
-short quench cannot minimise tens of thousands of atoms: velocity scaling damps the fast bond
+short quench cannot minimise a large solvated system: velocity scaling damps the fast bond
 and angle vibrations, but water reorientation, side chains and collective modes have hardly
 moved. Once scaling stops they slide downhill and `TEMPP` climbs over the following ps, more
 the larger and less relaxed the system. A small solute in water has little such excess and levels off quickly, which is what the
-tutorial describes. For heating, the size of the excess is what matters: a rise of ΔT releases
-1.5 N k_B ΔT, and heating to the target T adds 1.5 N k_B T under the thermostat's control, so
+tutorial describes. For heating, the size of the excess is what matters: a rise of ΔT adds
+1.5 N k_B ΔT of kinetic energy, and heating to the target T adds 1.5 N k_B T under the thermostat's control, so
 the excess is ΔT/T of what heating adds whatever the system's size. A
 still-rising whole-system temperature after an anneal is therefore not by itself a reason to
 anneal a large system again. Three things are: a rise that keeps speeding up, a QM-region
@@ -55,7 +55,7 @@ temperature well above the whole system's, or a conserved energy that is not con
 
 For N atoms the instantaneous temperature fluctuates by about √(2/3N), large for a QM region
 of a few tens of atoms: judge it by its trend and against the whole-system temperature, not by single values.
-It should track the whole system within a small factor; one that climbs to several times the
+It should track the whole system within a small factor (judgement); one that climbs to several times the
 whole-system value and keeps rising marks a strained contact.
 
 ### Reading the drift (judgement, from published scales)
@@ -66,14 +66,15 @@ The drift is normalised by all atoms, because the published scales are stated th
   (1.9×10⁻⁶ Ha/atom/ps), and "in practice the energy drift is usually an order of magnitude
   smaller" (https://manual.gromacs.org/current/reference-manual/algorithms/molecular-dynamics.html).
 - QM/MM NVE benchmarks with GENESIS report PBE/MM drifts of 3.7×10⁻⁹ to 6.5×10⁻⁸ Ha/atom/ps,
-  each over all atoms (https://pmc.ncbi.nlm.nih.gov/articles/PMC12020374/).
+  each over all atoms, for that study's benchmark systems and settings (https://pmc.ncbi.nlm.nih.gov/articles/PMC12020374/).
 - CP2K asks that drift be "small relative to the kinetic energy or target temperature"
   (https://manual.cp2k.org/trunk/methods/sampling/molecular_dynamics.html).
 
 From these, as judgement and not a source's criterion: at most 1×10⁻⁶ Ha/atom/ps is
 acceptable (about 0.2 K/ps of equivalent heating); 1×10⁻⁶ to 1×10⁻⁵ is marginal, so heating
 under a thermostat may proceed but the settings are tightened before a long or NVE-sensitive
-production; above 1×10⁻⁵, fix the setup before heating. Two cross-checks: the equivalent
+production; above 1×10⁻⁵, fix the setup before heating. Criteria the researcher approved for the study
+take precedence over these bands. Two cross-checks: the equivalent
 heating rate, (2/3k_B) × the drift per atom, is a small fraction of a kelvin per ps; and the
 change in `ECLASSIC` is at most a few per cent of the kinetic energy gained over the check. A
 short check resolves a drift poorly: where the change over the fit is below about three times
