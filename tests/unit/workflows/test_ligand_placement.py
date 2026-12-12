@@ -121,7 +121,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         from myrmidon.core.mandate import Mandate, Pin, write_mandate
         from myrmidon.core.provenance import ProvenanceEvent
         from myrmidon.workflows.ligand_placement import assessment
-        from myrmidon.workflows.ligand_placement.evidence import _site_only
+        from myrmidon.workflows.ligand_placement.evidence import _site_only, receptor_source
 
         write_mandate(ws, Mandate(question="q",
                                   system_pins=[Pin(path="maps/half_1.mrc", sha256="")]))
@@ -129,6 +129,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         held.write_text(json.dumps({
             "resolution": {"a": 1.0, "basis": assessment.RESOLUTION_BASIS["nyquist"]},
             "mask": {"padding_nm": spec.site.mask_padding_nm},
+            "receptor_source": receptor_source(ws, spec),
             "maps": {"work": {"sha256": sha256_file(ws.root / "maps/half_1.mrc")}},
             "mask_sha256": assessment.mask_sha256(
                 assessment._atoms(ws.root / "in" / f"{c}.pdb")[1] for c in candidates),
@@ -228,6 +229,7 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     request = assessment.AssessmentRequest(
         receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
         work_map="in/half_1.mrc", reserved_sha256="r" * 64, resolution_a="nyquist",
+        receptor_source="in/receptor.pdb",
         mask_padding_nm=0.3,
         rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05)
     observed = assessment.assess(ws_ctx, request)

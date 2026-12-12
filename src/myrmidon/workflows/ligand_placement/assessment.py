@@ -43,6 +43,8 @@ class AssessmentRequest(BaseModel):
     #: the reserved map's hash, which the build registers: its path is no parameter, so the
     #: step is handed no byte of it
     reserved_sha256: str | None = None
+    #: the receptor the spec builds from, one way spelled (``evidence.receptor_source``)
+    receptor_source: str
     #: ``evaluation.resolution_a``: Å, or the rule ``nyquist``
     resolution_a: float | Literal["nyquist"]
     mask_padding_nm: float
@@ -222,7 +224,8 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
                           **({"unavailable": score.unavailable} if score.unavailable else {})}
                    for name, score in scores.items()},
         "model": dict(next(iter(scores.values())).model),
-        "resolution": resolution, "mask_sha256": mask_sha256(candidates.values())}
+        "resolution": resolution, "mask_sha256": mask_sha256(candidates.values()),
+        "receptor_source": params.receptor_source}
     path = run / "assessment.json"
     path.write_text(json.dumps(record, indent=1, sort_keys=True))
     # the reserved map is registered by its hash in the record alone: this step reads no

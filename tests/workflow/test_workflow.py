@@ -1546,7 +1546,8 @@ def _placements(ctx) -> dict:
     data["design"]["regime"] = "R2"
     data["refinement"]["force_constant"] = 1000.0
     data["figures"]["contour"] = "1.5 sigma"
-    data["maps"] = {"work": "maps/half_1.mrc", "reserved": "maps/half_2.mrc"}
+    # the work map spelled with a leading ./, as the mandate pins it without one
+    data["maps"] = {"work": "./maps/half_1.mrc", "reserved": "maps/half_2.mrc"}
     data["budget"]["ceiling_core_h"] = 5000.0
     return {"spec": data, "systems": systems}
 
@@ -1573,6 +1574,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon.workflows.ligand_placement.evidence import receptor_source
     from myrmidon_study import poses
 
     ctx, eps, path = placement_ctx, tmp_path / "eps", tmp_path / "spec.yaml"
@@ -1587,7 +1589,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                   "mask_sha256": assessment.mask_sha256(
                       assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
                   "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {},
-                  "maps": {"work": work.provenance()}}
+                  "maps": {"work": work.provenance()},
+                  "receptor_source": receptor_source(ws, spec)}
         where = ws.stage("ligand_placement_assessment") / "assessment.json"
         where.write_text(json.dumps(record))
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[

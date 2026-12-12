@@ -133,41 +133,64 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
             "exploratory": sorted(set(exploratory))}
 
 
+def pins(ws) -> dict[str, str]:
+    """Each file the held mandate pins, by its path as the mandate names it, to its hash."""
+    from myrmidon.core.mandate import read_mandate
+
+    held = read_mandate(ws)
+    return {pin.path: pin.sha256 for pin in (held.system_pins if held else [])}
+
+
+def pinned_as(ws, path: str) -> str:
+    """A path as a mandate pins it (``./maps/a.mrc`` and its absolute path are
+    ``maps/a.mrc``)."""
+    return ws.relpath(ws.resolve(path))
+
+
+def receptor_source(ws, spec) -> str:
+    """The receptor a spec builds from, one way spelled: its structure file (given, or
+    a prepared system's) as a mandate would pin it, or ``pdb:<id>``."""
+    source = spec.system.source
+    structure = source.structure or source.files.get("structure")
+    return pinned_as(ws, structure) if structure else f"pdb:{source.pdb}"
+
+
 def expected(ws, spec) -> dict:
     """What every score record must have been computed by: the approved scored window and
     mask padding, the resolution and site mask of the assessment record the pinned spec
     agrees with (``agreed``; None for both where none does), and each map by role as the
     mandate pins its bytes."""
-    from myrmidon.core.mandate import read_mandate
-
-    record, held = agreed(ws, spec) or {}, read_mandate(ws)
-    pins = {pin.path: pin.sha256 for pin in (held.system_pins if held else [])}
+    record, held = agreed(ws, spec) or {}, pins(ws)
     return {"fraction": spec.evaluation.frames, "resolution": record.get("resolution"),
             "mask_sha256": record.get("mask_sha256"),
             "mask_radius_a": 10 * spec.site.mask_padding_nm,
-            "maps": {role: pins.get(path) for role, path in (
+            "maps": {role: held.get(pinned_as(ws, path)) for role, path in (
                 ("work", spec.maps.work), ("reserved", spec.maps.reserved)) if path}}
 
 
 def agreed(ws, spec) -> dict | None:
-    """The assessment's record (``scoring.assessed``) where the pinned spec made it: on the
-    work map whose bytes the mandate pins, over the site mask of the spec's candidates'
-    atoms, at the resolution by the rule or the number ``evaluation.resolution_a`` states
-    and the mask padding ``site.mask_padding_nm``; None otherwise, as for a draft's."""
-    from myrmidon.core.mandate import read_mandate
-    from myrmidon.workflows.ligand_placement.assessment import RESOLUTION_BASIS, _atoms, mask_sha256
+    """The assessment's record (``scoring.assessed``) where the pinned spec made it: of the
+    receptor the spec builds from (``receptor_source``), on the work map whose bytes the
+    mandate pins, over the site mask of the spec's candidates' atoms, at the resolution by
+    the rule or the number ``evaluation.resolution_a`` states and the mask padding
+    ``site.mask_padding_nm``; None otherwise, as for a draft's."""
+    from myrmidon.workflows.ligand_placement.assessment import (
+        RESOLUTION_BASIS,
+        _atoms,
+        mask_sha256,
+    )
     from myrmidon.workflows.ligand_placement.scoring import assessed
 
-    record, stated, held = assessed(ws), spec.evaluation.resolution_a, read_mandate(ws)
+    record, stated = assessed(ws), spec.evaluation.resolution_a
     resolution = (record or {}).get("resolution") or {}
-    pinned = next((pin.sha256 for pin in (held.system_pins if held else [])
-                   if pin.path == spec.maps.work), None)
+    pinned = pins(ws).get(pinned_as(ws, spec.maps.work))
     try:
         mask = mask_sha256(_atoms(ws.resolve(path))[1]
                            for path in spec.design.candidates.values())
     except (OSError, ValueError):
         mask = None
     if (record is None or pinned is None or mask is None
+            or record.get("receptor_source") != receptor_source(ws, spec)
             or ((record.get("maps") or {}).get("work") or {}).get("sha256") != pinned
             or record.get("mask_sha256") != mask
             or (record.get("mask") or {}).get("padding_nm") != spec.site.mask_padding_nm
