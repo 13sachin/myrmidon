@@ -83,6 +83,23 @@ def test_a_coupled_log_is_read_as_series_with_segment_starts():
     assert (joined.segments, joined.time_ps[6] > joined.time_ps[5]) == ([0, 6], True)
 
 
+# (the step numbers of logs joined, the times kept in steps, the segment starts): a count
+# begun again from step 1 runs on; one beginning above step 1 carries on the earlier count
+JOINED_STEPS = [
+    ([1, 2, 3, 4, 1, 2], [1, 2, 3, 4, 5, 6], [0, 4]),
+    ([1, 2, 3, 4, 3, 4, 5], [1, 2, 3, 4, 5], [0, 2]),
+    ([1, 2, 3, 1, 2, 2, 3], [1, 2, 3, 4, 5, 6], [0, 3, 4]),
+]
+
+
+@pytest.mark.parametrize("steps,times,starts", JOINED_STEPS)
+def test_joined_step_counts_are_placed_on_one_clock(steps, times, starts):
+    from myrmidon.engines.mimic.diagnostics import _times
+
+    found, segments, kept = _times(steps, 1.0)
+    assert (found, segments, len(kept)) == (times, starts, len(times))
+
+
 def test_a_coupled_log_states_its_kohn_sham_energy_per_step():
     from myrmidon.engines.mimic.diagnostics import log_series
 

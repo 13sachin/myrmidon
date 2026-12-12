@@ -419,7 +419,9 @@ def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int], list
     count them. A step numbered no higher than the one before begins a segment: one counted
     again from the start runs on from the last one's time; one whose count carries on the
     current count (a restart that kept the step counter) is on that clock, and each earlier
-    step at or after its time, which it runs again, gives way to the later segment's."""
+    step at or after its time, which it runs again, gives way to the later segment's. CPMD
+    counts a run whose counter it resets from step 1, so a segment beginning above step 1
+    carries on a count."""
     times: list[float] = []
     starts: list[int] = []
     kept: list[int] = []
