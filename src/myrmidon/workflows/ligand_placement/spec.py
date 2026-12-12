@@ -45,10 +45,13 @@ class PlacementDesign(_Section):
 class Maps(_Section):
     """The half-maps: the work map every candidate is placed and refined on, and the reserved
     one, registered and opened once after every candidate's stages end; with no reserved map
-    every score is labelled in-sample."""
+    every score is labelled in-sample. Its resolution, where the researcher states it."""
 
     work: FilePath
     reserved: FilePath | None
+    #: the map's resolution as the researcher reports it (Å), metadata reported beside the
+    #: scores: it sets neither the model-density blur nor the regime
+    experimental_resolution_a: Positive | None = None
 
     @model_validator(mode="after")
     def _apart(self) -> Maps:
@@ -61,11 +64,20 @@ class SiteMask(_Section):
     """The common site mask: the candidates' union, padded by ``mask_padding_nm``; and the
     receptor atoms each frame's pocket is superposed on before the ligand's motion relative
     to it is measured (three or more distinct heavy atoms off one line; unstated, that
-    motion is reported unavailable)."""
+    motion is reported unavailable); the local resolution at the site, where the
+    researcher states it."""
 
     mask_padding_nm: Positive
-    #: the one optional field: the starting spec states it only as a commented example
+    #: optional: the starting spec states it only as a commented example
     alignment_atoms: list[Atom] | None = None
+    #: the local resolution at the site (Å) as the researcher estimated it, metadata reported
+    #: beside the scores: estimating it here would need both half-maps, opening the reserved
+    #: one, and it sets neither the model-density blur nor the regime
+    local_resolution_a: Positive | None = None
+
+
+#: where the model-density blur comes from under the rule ``nyquist``
+BLUR_SOURCE = "twice the work map's largest voxel spacing (nyquist)"
 
 
 class Decoys(_Section):
@@ -149,6 +161,25 @@ class LigandPlacementSpec(StudySpec):
             raise ValueError("system.states: a ligand placement states one ligand, by its "
                              "residue name (smiles or itp)")
         return self
+
+    def readings(self) -> dict:
+        """The three resolutions a placement reports, each labelled for what it is: the
+        model-density blur every calculated map is computed at (``evaluation.resolution_a``)
+        with its source, and the researcher's experimental and local resolutions, which
+        change neither the blur nor the regime."""
+        blur = self.evaluation.resolution_a
+        out = {"evaluation.resolution_a": (
+            blur, "model-density blur (Å): " + (BLUR_SOURCE if blur == "nyquist"
+                                                else "stated by the researcher"), False)}
+        for path, value, what in (
+                ("maps.experimental_resolution_a", self.maps.experimental_resolution_a,
+                 "experimental resolution (Å)"),
+                ("site.local_resolution_a", self.site.local_resolution_a,
+                 "local resolution at the site (Å)")):
+            if value is not None:
+                out[path] = (value, f"{what}, researcher-supplied metadata; it changes "
+                             "neither the model-density blur nor the regime", False)
+        return out
 
     @property
     def ligand(self) -> str:

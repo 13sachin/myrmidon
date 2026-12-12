@@ -51,14 +51,29 @@ refinement's shift vector and scored with `myrmidon_study.poses.local_map_correl
 the site mask (every candidate's supplied atoms, `site.mask_padding_nm`), first on the work
 map, then on the reserved map. That step is the one that opens the reserved map.
 
-Every calculated map is blurred to one resolution, `evaluation.resolution_a`, frozen at
-approval: the template's rule `nyquist` (twice the work map's largest voxel spacing) or a
-number in Å, such as the local resolution at the site. The Nyquist value is usually finer
-than the resolution the map actually reaches, so state which was used when comparing
-correlations with another study. The assessment records the value used and its basis in
-`assessment.json` with a hash of the site mask's atoms, and each score record carries both
-with its scored window; a record computed otherwise counts as unscored, as does one whose
-file changed after the ledger recorded it.
+Three resolutions are reported, each labelled. The **model-density blur**
+(`evaluation.resolution_a`, frozen at approval) is the one every calculated map is computed
+at: the template's rule `nyquist` (twice the work map's largest voxel spacing) or a number in
+Å. The Nyquist value is usually finer than the resolution the map actually reaches, and the
+blur changes how much of the masked calculated density the receptor and the ligand each
+contribute, so state which was used when comparing correlations with another study. The
+**experimental resolution** (`maps.experimental_resolution_a`) and the **local resolution at
+the site** (`site.local_resolution_a`) are yours to supply, from the deposition and a
+local-resolution tool of your choice: estimating local resolution needs both half-maps, so
+the study does not compute it before the reserved map opens. Neither changes the blur or the
+regime; to compute the maps at the local value, state it as `evaluation.resolution_a`. The
+assessment records the blur and its basis in `assessment.json` with a hash of the site mask's
+atoms, and each score record carries both with its scored window; a record computed
+otherwise counts as unscored, as does one whose file changed after the ledger recorded it.
+
+Beside each release's scores the workflow measures, over the same frames: the ligand's share
+of the masked calculated density and the receptor's correlation alone on the mask, the
+ligand's RMSD relative to its pocket (`site.alignment_atoms` superposed) and its displacement
+in the maps' frame, both against the end of the parent refinement, and each named pair of
+`measure` with its distance and, with a cutoff, the frames at or below it per valid frame.
+After every candidate settles it also compares the refined candidates with one another and
+with their supplied coordinates, and scores the assessment's rigid placements, decoys
+included, on the reserved map: a null that cost no simulation.
 
 Anything a script measures afterwards (contacts, ligand RMSD, interaction energy, half-map
 local agreement, its own map scores) is exploratory: the report lists it and no finding
@@ -85,6 +100,15 @@ same record.
   shows its formula, operands and whether the inequality holds for each held-out pair.
 - **Release persistence:** every release of every candidate with its status (`released` is
   verified density-off from its run input) and its scored-window statistics.
+- **What the approval rested on** (`approved`): the three resolutions, the assessment's
+  record and event, every rigid placement (supplied, fitted, its fit displacement, work-map
+  score and ligand share, and its reserved-map score once recorded), the receptor alone on
+  the mask, and each candidate's scored receptor atoms with any the build added or dropped.
+- **Release measurements** (`release_measurements`): one row per release with its ligand
+  share and receptor-alone score per map, pocket-relative RMSD and map-frame displacement,
+  named pair distances with their coverage and every unavailable reason; and the refined
+  candidates' drift and pairwise RMSD. A pair distance alone establishes neither a hydrogen
+  bond nor an energetic contribution.
 - Under R3 or R4 nothing is refined: site support is the assessment's rigid work-map
   scores, stated as limited site evidence, and the other two findings are `not_attempted`.
 
@@ -100,7 +124,8 @@ placement, look at:
 - that all releases of a candidate start from one refinement, so they are not independent
   of its starting structure;
 - whether the work map and the reserved map order the candidates alike;
-- how the candidates compare with their rigid decoys on the work map (`assessment.json`);
+- how the candidates compare with their rigid decoys on the work map, and on the reserved
+  map, where a release's score sits relative to the rigid placements of the same mask;
 - how much of the masked calculated density is the receptor's rather than the ligand's,
   which dilutes any difference between placements;
 - what is missing: a failed release, unscored frames, or measurements the study did not make.
@@ -109,6 +134,23 @@ A score that falls once the density forces are off can mean the forces held the 
 but also that the receptor relaxed, that the ligand moved within a broad density, or that
 the scored window samples a different part of the trajectory; name the alternatives you
 cannot exclude.
+
+## Choosing coordinates and reading a missing input
+
+The supplied coordinates start each candidate's build; the rigid fit to the work map is
+recorded beside them, and its displacement says how far the map moved each placement before
+any simulation. A large displacement means the refinement starts from a placement the map
+does not hold as given. Where a row says `unavailable`, its reason names what is missing: no
+alignment atoms stated, a pocket whose atoms fall on a line in a frame, a refinement that
+left no structure, a frame without map support. Supply the input the reason names, or state
+the gap with the interpretation.
+
+Example (a made-up system): candidate P separates from Q on the reserved map in every
+release, while P's one named polar pair is within its cutoff in few of its frames and its
+pocket-relative RMSD grows over the window. Report both facts: the map score and the lost
+contact. A map score is read over the whole mask, so it can favour a placement that keeps
+the ligand's bulk in density while a specific contact breaks. Whether the binding mode is
+biochemically plausible is the lead's statement and the referee's check.
 
 ## Conflicts
 
@@ -126,8 +168,12 @@ candidate the receptor came from.
 
 ## Figures
 
-Three, saved with evidence naming every candidate under `candidates`, a failed one too:
-`pose_map_support` (each candidate's scored-window scores, the map among its sources),
-`released_persistence` (per-frame scores over every release, every release stage under
-`stages`) and `pose_overlay` (the refined placements over the work map at the approved
-contour).
+Three, saved with evidence naming every candidate under `candidates`, a failed one too; the
+values they draw are the ones `report.json` states, each with its record's path:
+`pose_map_support` (each candidate's
+scored-window scores per map, the rigid placements in a panel apart, the map among its
+sources), `released_persistence` (pocket-relative RMSD and map-frame displacement against
+time by release, named pair distances alongside, every release stage under `stages`) and
+`pose_overlay` (the refined placements over the work map at the approved contour). Caption
+the map figures with the model-density blur and the experimental and local resolutions, and
+draw an unavailable panel with its reason.

@@ -23,8 +23,11 @@ design:
 maps:
   work: inputs/half_map_1.mrc       # the half-map every candidate is placed and refined on
   reserved: inputs/half_map_2.mrc   # the other half-map, opened once after every candidate's stages end; empty: scores in-sample
+  experimental_resolution_a:        # optional: the map's reported resolution (Å), shown beside the scores; sets no blur
 site:
   mask_padding_nm: 0.5              # padding of the common site mask around the candidates' union
+  local_resolution_a:               # optional: your local-resolution estimate at the site (Å), from a tool of your
+                                    # choice; computing it needs both half-maps, so the study does not; sets no blur
   # alignment_atoms: ["A:ALA10:CA", "A:GLY11:CA", "A:SER12:CA"]   # pocket atoms each frame is superposed on
   #                                 # before the ligand's motion relative to them is measured; an example
   #                                 # of the syntax, no default for another receptor
@@ -51,7 +54,8 @@ releases:
   length_ns: 1.0                    # length of each release
 evaluation:
   frames: 0.5                       # the scored window of each release, as a fraction from its end
-  resolution_a: nyquist             # calculated maps' resolution, Å; nyquist: twice the work map's largest voxel spacing
+  resolution_a: nyquist             # model-density blur of every calculated map, Å; nyquist: twice the work map's
+                                    # largest voxel spacing, usually finer than the map's real resolution
   criterion:                        # asked before approval: the criterion the reserved-map scores are read against, stated
                                     # before the map opens: gap_exceeds_both_ranges (a pair's |difference of means| above
                                     # both frame ranges), reported as arithmetic beside the measurements; or none

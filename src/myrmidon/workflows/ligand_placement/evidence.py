@@ -30,12 +30,16 @@ RELEASED = "released"
 #: the figures a placement's report rests on, each by its role, and what it shows of every
 #: candidate; the overlay waits for ``figures.contour``
 FIGURES = {
-    "pose_map_support": "each candidate's scores on each map, every frame of the scored "
-                        "window, with the map's provenance",
-    "released_persistence": "each candidate's per-frame scores over every release, a failed "
-                            "or missing release named",
+    "pose_map_support": "each candidate's scores on each map over the scored window, the "
+                        "release scores in one panel and the rigid placements' scores (decoys "
+                        "included) in another, the caption naming the model-density blur and "
+                        "the researcher's experimental and local resolutions",
+    "released_persistence": "each candidate's pocket-relative RMSD and map-frame displacement "
+                            "against time by release, its named pair distances alongside, a "
+                            "failed or missing release named, an unavailable panel with its "
+                            "reason",
     "pose_overlay": "every candidate's refined placement over the work map at the approved "
-                    "contour",
+                    "contour, the caption naming the three resolutions",
 }
 #: the arithmetic of each criterion ``evaluation.criterion`` may state, over one pair of
 #: candidates' reserved-map statistics
@@ -403,6 +407,171 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
             "rigid_reserved": latest_record(ws, events, RIGID_STEP)}
 
 
+def resolutions(spec, record: dict | None) -> dict:
+    """The three resolutions a placement reports, each by what it is and where it comes
+    from: the model-density blur every calculated map is computed at, as the assessment
+    record resolved it (None without one), and the researcher's experimental and local
+    resolutions (None where not stated), which change neither the blur nor the regime."""
+    from myrmidon.workflows.ligand_placement.spec import BLUR_SOURCE
+
+    stated = spec.evaluation.resolution_a
+    return {"model_density_blur_a": {
+                "value": ((record or {}).get("resolution") or {}).get("a"),
+                "source": BLUR_SOURCE if stated == "nyquist"
+                else "evaluation.resolution_a, stated by the researcher"},
+            "experimental_resolution_a": {"value": spec.maps.experimental_resolution_a,
+                                          "source": "maps.experimental_resolution_a"},
+            "local_resolution_a": {"value": spec.site.local_resolution_a,
+                                   "source": "site.local_resolution_a"}}
+
+
+def _a(value) -> str:
+    return "not stated" if value is None else f"{value:g} Å"
+
+
+def assessment_view(ws, spec, record: dict | None, rigid: dict | None) -> tuple[list[str], dict]:
+    """(the lines, the record) of what the approval rests on, the same for the researcher,
+    the lead and the referee: the three resolutions; the assessment record the approved spec
+    made (its path and event), each candidate's supplied and rigidly fitted placement, the
+    fit's displacement, its work-map score and ligand share, and each decoy's, beside the
+    rigid placements' reserved-map scores once they are recorded (``rigid``); the
+    receptor-alone score on the site mask; and each candidate's scored atoms as the approval
+    pinned them, with the receptor atoms its build added or dropped."""
+    from myrmidon.workflows.ligand_placement.measures import pinned_binding
+
+    held = resolutions(spec, record)
+    lines = ["", "Resolutions:", "",
+             f"- model-density blur: {_a(held['model_density_blur_a']['value'])} "
+             f"({held['model_density_blur_a']['source']})",
+             f"- experimental resolution: {_a(held['experimental_resolution_a']['value'])} "
+             "(researcher-supplied; sets neither the blur nor the regime)",
+             f"- local resolution at the site: {_a(held['local_resolution_a']['value'])} "
+             "(researcher-supplied; sets neither the blur nor the regime)"]
+    out = {"resolutions": held, "assessment": None}
+    if record is None:
+        lines += ["", "Assessment: no record the approved spec made"]
+        return lines, out
+    written = next(((ev.event_id, a.path) for ev in ws.ledger.events()
+                    if ev.tool == "ligand_placement_assessment" and ev.ok for a in ev.outputs
+                    if a.path.endswith("assessment.json")
+                    and a.sha256 == pins(ws).get(a.path)), (None, None))
+    fitted = (record.get("placement") or {}).get("fitted") or {}
+    scores, reserved = record.get("scores") or {}, (rigid or {}).get("scores") or {}
+    of = (record.get("decoys") or {}).get("of") or {}
+    rows = {name: {"kind": (scores.get(name) or {}).get("kind"),
+                   "of": (of.get(name) or {}).get("candidate", name),
+                   "move": (of.get(name) or {}).get("move"),
+                   "supplied": spec.design.candidates.get(name),
+                   "fitted": (fitted.get(name) or {}).get("path"),
+                   "displacement_a": (fitted.get(name) or {}).get("displacement_a"),
+                   "work": (scores.get(name) or {}).get("correlation"),
+                   "work_ligand_share": (scores.get(name) or {}).get("ligand_share"),
+                   "reserved": (reserved.get(name) or {}).get("correlation"),
+                   "reserved_ligand_share": (reserved.get(name) or {}).get("ligand_share")}
+            for name in sorted(set(scores) | set(fitted))}
+    bindings = {name: {"heavy_atoms": len(b["receptor"]), "components": b["components"],
+                       "differs": b.get("differs", [])} if b else None
+                for name in sorted(spec.design.candidates)
+                for b in (pinned_binding(ws, name),)}
+    out["assessment"] = {
+        "record": written[1], "event": written[0], "placements": rows,
+        "receptor_only": {"work": (record.get("receptor_only") or {}).get("correlation"),
+                          "reserved": ((rigid or {}).get("receptor_only") or {})
+                          .get("correlation")},
+        "after_fit": record.get("after_fit"), "bindings": bindings,
+        "rigid_reserved": {"record": rigid.get("record"), "event": rigid.get("event")}
+        if rigid else None,
+        "scope": "the density-guided force acts on the ligand alone; every score's calculated "
+                 "density holds the receptor's heavy atoms within the site mask as well"}
+    lines += ["", f"Assessment `{written[1]}` (event {written[0]}): rigid placements fitted "
+              "to the work map; " + out["assessment"]["scope"]
+              + (f"; reserved-map scores from `{rigid['record']}`" if rigid else
+                 "; reserved-map scores of the rigid placements not recorded"), "",
+              "| placement | of | move | fitted | fit displacement (Å) | work map | ligand share "
+              "| reserved map | ligand share |", "|---|---|---|---|---|---|---|---|---|",
+              *(f"| {n} | {r['of']} | {r['move'] or 'supplied'} | {r['fitted'] or '-'} | "
+                f"{_number(r['displacement_a'])} | {_number(r['work'])} | "
+                f"{_number(r['work_ligand_share'])} | {_number(r['reserved'])} | "
+                f"{_number(r['reserved_ligand_share'])} |" for n, r in rows.items()),
+              "", "- receptor alone on the site mask: work map "
+              f"{_number(out['assessment']['receptor_only']['work'])}, reserved map "
+              f"{_number(out['assessment']['receptor_only']['reserved'])}",
+              *(f"- {n}: scored atoms unbound or not pinned" if b is None else
+                f"- {n}: {b['heavy_atoms']} receptor heavy atoms scored"
+                + "".join(f"; {d['residue']} built with {', '.join(d['added']) or 'none'} "
+                          f"added, {', '.join(d['dropped']) or 'none'} dropped"
+                          for d in b["differs"]) for n, b in bindings.items())]
+    return lines, out
+
+
+def _mean(series) -> float | None:
+    held = [float(v) for v in series or [] if _finite(v)]
+    return fmean(held) if held else None
+
+
+def _span(summary: dict | None) -> str:
+    summary = summary or {}
+    if summary.get("mean") is None:
+        return "unavailable"
+    return (f"{summary['mean']:.2f} [{summary['min']:.2f}–{summary['max']:.2f}] "
+            f"({summary['valid']}/{summary['total']})")
+
+
+def release_measurements(releases: dict, refined: dict | None) -> tuple[list[str], dict]:
+    """(the lines, the record) of what each release measured beside its map scores, one
+    row per release: its status and run, the mean ligand share and receptor-alone score on
+    each map, pocket-relative RMSD and map-frame displacement against the end of its parent
+    refinement, each named pair's distance with its hits per valid frame, and every reason a
+    frame or the whole geometry is unavailable; and the refined candidates' drift from their
+    supplied coordinates and their pairwise RMSD (``refined``)."""
+    rows = {}
+    for stage in sorted(releases):
+        release = releases[stage]
+        geometry = release.get("geometry") or {}
+        rows[stage] = {
+            "status": release.get("status"), "run_id": release.get("run_id"),
+            **{f"{role}_{key}": _mean((release.get(role) or {}).get(key))
+               for role in ("work", "reserved") for key in ("ligand_share", "receptor_only")},
+            "geometry": geometry.get("record"), "parent": (geometry.get("parent") or {}).get(
+                "run_id"),
+            "pocket_rmsd_a": (geometry.get("summary") or {}).get("pocket_rmsd_a"),
+            "map_displacement_a": (geometry.get("summary") or {}).get("map_displacement_a"),
+            "pairs": {f"{m}.{p}": {k: v for k, v in held.items() if k != "distance_a"}
+                      for m, named in (geometry.get("pairs") or {}).items()
+                      for p, held in named.items()},
+            "unavailable": sorted({u["reason"] for u in geometry.get("unavailable") or []})
+            if geometry else ["geometry_unrecorded"]}
+    lines = ["", "Each release beside its map scores (mean [min–max] (valid/total frames) "
+             "against the end of its parent refinement):", "",
+             "| release | status | ligand share work / reserved | receptor alone work / "
+             "reserved | pocket-relative RMSD (Å) | map-frame displacement (Å) | named pairs "
+             "(Å) | unavailable |", "|---|---|---|---|---|---|---|---|",
+             *(f"| {stage} | {r['status']} | {_number(r['work_ligand_share'])} / "
+               f"{_number(r['reserved_ligand_share'])} | {_number(r['work_receptor_only'])} / "
+               f"{_number(r['reserved_receptor_only'])} | {_span(r['pocket_rmsd_a'])} | "
+               f"{_span(r['map_displacement_a'])} | "
+               + ("; ".join(f"{name} {_span(p)}" + (
+                   f", {p['hits']}/{p['valid']} at ≤ {p['cutoff_a']:g}"
+                   if p.get("cutoff_a") is not None else "") for name, p in r["pairs"].items())
+                  or "-")
+               + f" | {', '.join(r['unavailable']) or '-'} |" for stage, r in rows.items())]
+    compared = None
+    if refined is not None:
+        compared = {"record": refined.get("record"), "event": refined.get("event"),
+                    "drift_a": refined.get("drift_a") or {}, "pairs": refined.get("pairs") or [],
+                    "unavailable": {n: c["unavailable"] for n, c in
+                                    (refined.get("candidates") or {}).items()
+                                    if "unavailable" in c}}
+        lines += ["", f"Refined candidates (`{compared['record']}`), heavy atoms in the maps' "
+                  "frame, nothing superposed, minimized over the ligand's symmetry:", "",
+                  *(f"- {n}: drift from its supplied coordinates {_number(d)} Å"
+                    for n, d in compared["drift_a"].items()),
+                  *(f"- {p['left']} vs {p['right']}: RMSD {_number(p['rmsd_a'])} Å"
+                    for p in compared["pairs"]),
+                  *(f"- {n}: unavailable ({why})" for n, why in compared["unavailable"].items())]
+    return lines, {"releases": rows, "refined": compared}
+
+
 def _site_only(ws, spec) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a placement whose regime stops it at assessment:
     the work-map scores of each candidate of the assessment record the pinned spec agrees
@@ -421,7 +590,8 @@ def _site_only(ws, spec) -> tuple[list[str], dict]:
              f"- scores: in-sample, rigid placement on the work map `{spec.maps.work}`", "",
              "| candidate | work-map score |", "|---|---|",
              *(f"| {n} | {_number(v)} |" for n, v in site.items())]
-    return lines, found
+    shown, found["approved"] = assessment_view(ws, spec, agreed(ws, spec), None)
+    return lines + shown, found
 
 
 def _number(value) -> str:
@@ -500,8 +670,14 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
              + (f"; gaps: {'; '.join(gaps)}" if gaps else ""),
              *([f"- exploratory, cited by no finding: {', '.join(found['exploratory'])}"]
                if found["exploratory"] else [])]
+    shown, found["approved"] = assessment_view(ws, spec, agreed(ws, spec),
+                                               held["rigid_reserved"])
+    lines += shown
     for role, measured in orientation["by_map"].items():
         lines += _map_lines(role, measured)
+    measured_lines, found["release_measurements"] = release_measurements(
+        held["releases"], held["refined"])
+    lines += measured_lines
     if calculation is not None:
         lines += ["", f"Stated criterion `{calculation['rule']}` ({calculation['source']}): "
                   f"{calculation['definition']}"

@@ -1659,32 +1659,24 @@ def _placements(ctx) -> dict:
     data["figures"]["contour"] = "1.5 sigma"
     data["evaluation"]["criterion"] = "none"
     # the work map spelled with a leading ./, as the mandate pins it without one
-    data["maps"] = {"work": "./maps/half_1.mrc", "reserved": "maps/half_2.mrc"}
+    data["maps"] = {"work": "./maps/half_1.mrc", "reserved": "maps/half_2.mrc",
+                    "experimental_resolution_a": 3.0}
+    data["site"]["local_resolution_a"] = 4.0
     data["budget"]["ceiling_core_h"] = 5000.0
     return {"spec": data, "systems": systems}
 
 
-def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
-                                                                monkeypatch):
-    """A ligand placement spec carried from its file to a refereed report with no model
-    writing the setup. The workflow builds each candidate (its assessment's record stood in
-    for, which the mandate pins), compiles
-    the same stages for both and the mandate the critic passes; approved and resumed, every
-    candidate is prepared, refined on the work map and released twice with the density off,
-    each release verified from its run input. The walk then has the workflow score every
-    release's scored window on the work map and, the reserved map opened only then, on it;
-    the lead's script saves the three figures; the report states the three findings as
-    measurements from the workflow's scores, choosing no candidate, and a referee shown the
-    figures and the same record approves."""
+def _placement_ran(placement_ctx, tmp_path, monkeypatch):
+    """The placement spec of ``_placements`` carried to its mandate, approved and resumed to a
+    refereed report: (the study, the build's systems, the proposal, the result, the
+    referee)."""
     import yaml
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
     from myrmidon.orchestration.spec import WorkflowBuild
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement import assessment
@@ -1746,6 +1738,30 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
 
     assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
                                           result.lead_episodes[-1].error)
+    return ws, held, proposed, result, referee
+
+
+def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
+                                                                monkeypatch):
+    """A ligand placement spec carried from its file to a refereed report with no model
+    writing the setup. The workflow builds each candidate (its assessment's record stood in
+    for, which the mandate pins), compiles
+    the same stages for both and the mandate the critic passes; approved and resumed, every
+    candidate is prepared, refined on the work map and released twice with the density off,
+    each release verified from its run input. The walk then has the workflow score every
+    release's scored window on the work map and, the reserved map opened only then, on it;
+    the lead's script saves the three figures; the report states the three findings as
+    measurements from the workflow's scores, choosing no candidate, and a referee shown the
+    figures and the same record approves."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
+    from myrmidon.workflows import ligand_placement
+
+    ws, held, proposed, result, referee = _placement_ran(placement_ctx, tmp_path, monkeypatch)
+    ctx = placement_ctx
     record = json.loads((ws.root / "report.json").read_text())
     placed, protocol = record["ligand_placement"], read_protocol(ws)
     stages = [s for c in ("placement_a", "placement_b")
@@ -1803,6 +1819,45 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]
+
+
+def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tmp_path,
+                                                                monkeypatch):
+    """The approval, the report and the referee's snapshot state one record: on a work map
+    of 1 Å voxels, the model-density blur of 2 Å by its rule, the researcher's experimental
+    3 Å and local 4 Å resolutions each apart; every release's measurements beside its scores,
+    a geometry the spec gave no alignment for unavailable with its reason beside a complete
+    map comparison; and the same record read again from the reopened study."""
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.orchestration.report import review_snapshot, workflow_rows
+    from myrmidon.orchestration.spec import pinned_spec, spec_rows
+
+    ws = _placement_ran(placement_ctx, tmp_path, monkeypatch)[0]
+    placed = json.loads((ws.root / "report.json").read_text())["ligand_placement"]
+    rows = {r["field"]: r for r in spec_rows(placement_ctx, pinned_spec(ws)[1])}
+    approved = placed["approved"]
+    assert ({k: v["value"] for k, v in approved["resolutions"].items()},
+            [rows[f]["value"] for f in ("evaluation.resolution_a",
+                                        "maps.experimental_resolution_a",
+                                        "site.local_resolution_a")]) == (
+        {"model_density_blur_a": 2.0, "experimental_resolution_a": 3.0,
+         "local_resolution_a": 4.0}, ["nyquist", 3.0, 4.0])
+    assert len({rows[f]["basis"] for f in ("evaluation.resolution_a",
+                                           "maps.experimental_resolution_a",
+                                           "site.local_resolution_a")}) == 3
+    measured = placed["release_measurements"]
+    assert (placed["orientation_discrimination"]["status"],
+            {r["unavailable"][0] for r in measured["releases"].values()},
+            sorted(measured["refined"]["drift_a"])) == (
+        "complete", {"alignment_atoms_unspecified"}, ["placement_a", "placement_b"])
+    # the referee's snapshot, and the study opened again, read the same record
+    snapshot = review_snapshot(placement_ctx, "post_analysis")["workflow_findings"]
+    again = Workspace.open(ws.root)
+    reread = workflow_rows(again, read_protocol(again), list(again.ledger.events()))[1]
+    assert [json.loads(json.dumps({k: held[k] for k in ("approved", "release_measurements")},
+                                  default=str)) for held in (snapshot, reread)] == [
+        {"approved": approved, "release_measurements": measured}] * 2
 
 
 @pytest.mark.parametrize("regime", ["R3", "R4"])
