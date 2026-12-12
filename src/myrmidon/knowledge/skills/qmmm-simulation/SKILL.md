@@ -77,28 +77,29 @@ convergence elsewhere.
    completion and wavefunction convergence.
 6. MiMiC+CPMD has no coupled geometry optimizer: `anneal` is simulated annealing, dynamics
    whose ionic velocities are scaled by `annealing_factor` every step, and the NVE stage
-   after it tests whether that reached a minimum. The tutorial's criterion: the test passes
-   "if after some steps these two quantities stabilize" (temperature and physical energy);
-   it fails "if energy and/or temperature continuously increase", and then "another
-   annealing procedure is required, usually starting from a different configuration (for
-   example, after heating the system ...), or changing the annealing parameters
-   (for example the annealing factor)". The walk stops at either finding and hands it to
-   you, up to three times in a study; the fourth stops the study for the researcher with
-   every check's figures. Each hand-off, in this order of remedy; the finding gives the
-   temperature at the NVE check's start, middle and end:
+   that starts from it checks, before heating, that the settings conserve energy and that
+   the QM region holds no strained contact. That check is where the approved walk pauses
+   for you: once it is collected you are asked to decide, up to three times at one check;
+   the fourth time the study waits for the researcher. Read `stage_inspect` on the anneal
+   and on the check: `final_temperature_k`, wavefunction convergence,
+   `eclassic_drift_ha_per_atom_ps` with `eclassic_fluctuation_ha`,
+   `qm_temperature_first_k`/`_middle_k`/`_last_k` and `qm_late_temperature_drift_k_per_ps`
+   against `temperature_first_k`/`_middle_k`/`_last_k`; `eclassic_drift_ha_per_qm_atom_ps`
+   is a diagnostic only. What the numbers mean, and the drift bands, are in
+   `skill_lookup(topic="annealing-and-nve-check")`.
 
-   | What the check's temperature does | Meaning | Response |
-   |---|---|---|
-   | rises early, then levels off (no `NVE_CHECK_RISING`) | stabilised | passes; `heat` follows |
-   | `ANNEALING_NOT_COLD` on `anneal`: it ended above the tutorial's low temperature | its steps "should be enough to reach a low temperature" | `stage_run stage=anneal continue_run=true extend_ps=<ps>`, then the NVE stage |
-   | rises steadily to the end after a fast quench (the anneal reached its low temperature in a fraction of its steps) | the anneal froze the ions before they relaxed | `protocol_write` an anneal from the NVE check, longer and with `annealing_factor` nearer 1, then an NVE check from it |
-   | rises steadily again after that | annealing from this configuration does not reach a minimum | `protocol_write` a reheat to the study's target temperature with the heat stage's terms, starting from the NVE stage, then an anneal from it, then an NVE check; `heat` then starts from the last check |
+   | What the measurements show | Action |
+   |---|---|
+   | the anneal ended cold, every step converged, the drift is in the acceptable band, the QM region tracks the whole system; the whole-system temperature levels off or rises slowly | proceed: `decision_record category=protocol subject=<check>` with the measurements as basis; `heat` follows |
+   | the anneal was still cooling at its last step | continue it: `stage_run stage=<anneal> continue_run=true extend_ps=<ps>`, then `stage_run stage=<check>`; the check's new run is asked about in turn |
+   | the anneal stalled warm, or a small system's check keeps rising with the energy conserved | re-anneal nearer 1: `protocol_write` an anneal from the check with `annealing_factor` nearer 1, an NVE check from it, and `heat` from that check; then `decision_record subject=<check>` stating the re-anneal |
+   | the drift is above the marginal band, or steps reach the iteration limit | fix the setup: change the check's input with `protocol_write` (orbital convergence, time step), then `stage_run stage=<check>`; annealing does not cure a drift |
+   | the QM region climbs to several times the whole system | fix the setup: the boundary, the charges near the QM density, the charge and multiplicity; then re-anneal as above |
+   | a large system rises again after a second anneal, with the drift and the QM region fine | proceed, as in the first row: a longer anneal cannot minimise it |
+   | a fix would change the QM region or the model chemistry, two rounds of fixes failed, or it would pass the ceiling | ask the researcher: end your turn stating what is unresolved, without a decision |
 
-   A longer NVE check (`stage_run` on the check with `continue_run=true extend_ps=<ps>`)
-   distinguishes a rise that is levelling off from a steady one before you add stages. Each
-   remedy is priced against the ceiling, recorded with `decision_record`, and may change an
-   unlocked stage's length or factor; a stage the researcher locked stays as locked. Then
-   walk the new stages.
+   Each action is priced against the ceiling and may change an unlocked stage's length or
+   factor; a stage the researcher locked stays as locked.
 
 7. A global temperature ramp warms the classical bath but leaves the small QM subsystem
    cold; `equilibrate_qmmm` (`NOSE IONS LOCAL`) couples a dedicated thermostat chain to the
@@ -129,6 +130,7 @@ Stop when:
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 | what the region must hold for the pocket's chemistry, and the coordinate that follows it | `skill_lookup(topic="pocket-and-process-metrics")` |
+| what the anneal and the NVE check measure, and how to read them | `skill_lookup(topic="annealing-and-nve-check")` |
 | how a study, its ledger, findings and report fit together, and who acts when | `skill_lookup(topic="how-the-harness-works")` |
 
 ## Reporting

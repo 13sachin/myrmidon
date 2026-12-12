@@ -93,22 +93,23 @@ stage_basis:
       annealed: Born-Oppenheimer QM/MM dynamics, a molecular_dynamics stage and no energy
       minimisation, whose ionic velocities are scaled by the annealing factor 0.95 every step from
       300 K (the tutorial''s template.inp), for 300 steps, which the tutorial says "should be
-      enough to reach a low temperature, about 1-2K". An anneal that ends above 2 K (the
-      tutorial''s bound) leaves ANNEALING_NOT_COLD and is continued before the NVE check
-      (continuing it: harness choice; not stated by the tutorial).'
+      enough to reach a low temperature, about 1-2K". Whether
+      it went far enough is read with the NVE check''s measurements at the check (skill topic
+      annealing-and-nve-check; harness choice, not stated by the tutorial).'
     source: 1
   nve_check:
     rationale: '1000 steps without a thermostat from the annealed state (the tutorial''s test).
       The tutorial: "if after some steps these two quantities stabilize" (the temperature and the
       physical energy) the structure is a good minimum; "if energy and/or temperature continuously
-      increase ... another annealing procedure is required". The test here, NVE_CHECK_RISING: the trend of the ionic temperature over the last third of the run, or of the physical energy over its second half, is upward and its rise over that span exceeds the fluctuation about the trend (harness choice;
+      increase ... another annealing procedure is required". The
+      check pauses the approved walk for the lead, who reads the anneal''s and the check''s
+      measurements (each subsystem''s temperature, the conserved-energy drift per atom) by the
+      skill topic annealing-and-nve-check and decides whether heating follows (harness choice;
       not stated by the tutorial). The tutorial anneals again "usually starting from a different
       configuration (for example, after heating the system at 300 K ...), or changing the
-      annealing parameters (for example the annealing factor)"; here the system is reheated to the
-      study''s target temperature as the heat stage heats it, annealed and checked again, each a
-      stage added to the protocol, priced and charged against the ceiling (harness choice; not
-      stated by the tutorial). The cycle repeats once; a second failed check stops for the
-      researcher with both checks'' figures (harness choice; not stated by the tutorial).'
+      annealing parameters (for example the annealing factor)"; here the lead continues the
+      anneal, or adds an anneal from the check with a factor nearer 1 and a check from it, each
+      priced and charged against the ceiling (harness choice; not stated by the tutorial).'
     source: 1
   heat:
     rationale: The tutorial input heats over 1500 steps; a ramp with one thermostat over every
@@ -176,9 +177,6 @@ sources:
 
     '
   locator: https://mimic-project.org/en/latest/tutorials/acetone_tutorial.html
-pitfalls:
-- ANNEALING_NOT_COLD
-- NVE_CHECK_RISING
 validated_by:
 - src/myrmidon/knowledge/methods.py (a protocol whose stages do not hold together as a mandate's
   method is refused at load)

@@ -27,8 +27,10 @@ in a study, which tool reads it, and who acts when.
   its stage's run; the harness computes the statistics with their window and uncertainty.
 - **finding**: what the harness noticed about a stage (`warn`, `block`, or one that holds a
   claim). It is open until a later call acknowledges it, the researcher decides on it, or the
-  stage is run again. Some are the lead's to act on within the mandate (an anneal that ended
-  warm, an NVE check that still rises); the rest are the researcher's.
+  stage is run again. A finding that stops the walk is the researcher's.
+- **decision point**: an NVE stage that starts from an annealing is the check before heating.
+  Once it is collected the walk waits for the lead's `decision_record` on it, recorded after
+  its latest run (`skill_lookup(topic="annealing-and-nve-check")`).
 - **report**: `report.md` with `report.json`. The harness writes every number, check and figure
   link; you add `claims` (status, evidence, scope, caveats) and `narrative` prose. A report
   is `current` only while no run, measurement or figure came after it.
@@ -39,9 +41,11 @@ in a study, which tool reads it, and who acts when.
 spec ──► harness builds protocol + mandate ──► critic reviews the proposal
      ──► researcher approves (outside any session)
      ──► harness walks every stage: prepare, submit, collect, inspect, measure
-            ├── a finding the lead may answer ──► you act once (continue a stage, or add
-            │     stages with protocol_write, priced against the ceiling); a second
-            │     failure stops the study for the researcher
+            ├── an NVE check of an annealing collected ──► you read its measurements and
+            │     decide once: decision_record on the check goes on to heating; a continued
+            │     anneal, or a new anneal and check, is run and asked about in turn. You are
+            │     asked at most three times at one check; the fourth waits for the researcher
+            ├── a finding that stops the walk ──► the researcher
             └── all collected ──► harness drafts the report ──► you write the interpretation
      ──► a referee reviews the report; one revision may be asked of you
 ```
