@@ -57,7 +57,7 @@ def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[
     measurement or a sampling block it does not run, retries stated outside the evaluation
     block, no pressure for the equilibration, and an override on no stage word or setting a
     length or a key the refinement or the releases set."""
-    from myrmidon.orchestration.spec import _bare, _length_keys
+    from myrmidon.orchestration.spec import bare_key, length_keys
 
     out = []
     if spec.method is not None:
@@ -77,17 +77,17 @@ def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[
     if spec.design.regime in SITE_ONLY:
         out += [f"overrides.{word}: regime {spec.design.regime} stops at assessment, so no "
                 "candidate stage runs" for word in spec.overrides]
-    words, lengths = stage_words(), _length_keys()
-    set_here = {_bare(key) for key in (*REFINE_KEYS, *RELEASE_KEYS)}
+    words, lengths = stage_words(), length_keys()
+    set_here = {bare_key(key) for key in (*REFINE_KEYS, *RELEASE_KEYS)}
     for word, keys in spec.overrides.items():
         if word not in words:
             out.append(f"overrides.{word}: no stage of a ligand placement is named so; its "
                        f"stages: {', '.join(words)}")
         out += [f"overrides.{word}.{key}: a stage's length is set in refinement or releases, "
                 "which price it; an engine key cannot set it"
-                for key in keys if _bare(key) in lengths]
+                for key in keys if bare_key(key) in lengths]
         out += [f"overrides.{word}.{key}: the spec's refinement and releases set it"
-                for key in keys if _bare(key) in set_here]
+                for key in keys if bare_key(key) in set_here]
     return out
 
 

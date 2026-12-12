@@ -159,7 +159,7 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
             "anneal" for name, length in stated.items()
             if length.annealing_factor is not None and name in named
             and named[name].annealing_factor is None]
-    lengths = _length_keys()
+    lengths = length_keys()
     for name, keys in spec.overrides.items():
         if name not in stages:
             out.append(f"overrides.{name}: no stage of {SITE_PROTOCOL} is named so")
@@ -167,7 +167,7 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
                  else "sampling")
         out += [f"overrides.{name}.{key}: a stage's length is set in the spec ({field}) or "
                 "by the protocol, which price it; an engine key cannot set it"
-                for key in keys if _bare(key) in lengths]
+                for key in keys if bare_key(key) in lengths]
     if ctx is not None:
         out += _unread_overrides(ctx, spec, lengths)
     keep = spec.system.keep
@@ -267,7 +267,7 @@ def _unread_overrides(ctx: ToolContext, spec: StudySpec, lengths: set[str]) -> l
     sequence's and a classical baseline's classical production."""
     from myrmidon.core.mandate import LockRule
     from myrmidon.knowledge.methods import ProtocolStore
-    from myrmidon.orchestration.mandate import _unread_targets
+    from myrmidon.orchestration.mandate import unread_targets
 
     stages = list(ProtocolStore.default().get(SITE_PROTOCOL).stages)
     if spec.design.mode == "classical_baseline":
@@ -275,28 +275,28 @@ def _unread_overrides(ctx: ToolContext, spec: StudySpec, lengths: set[str]) -> l
     names = {s.name for s in stages}
     out = []
     for word, said in spec.overrides.items():
-        keys = {k: v for k, v in said.items() if _bare(k) not in lengths}
+        keys = {k: v for k, v in said.items() if bare_key(k) not in lengths}
         read = {**ROLES, "classical_production": CLASSICAL_PRODUCTION}.get(word, word)
         targets = ([ROLES["coupled_production"], *([CLASSICAL_PRODUCTION] * (CLASSICAL_PRODUCTION
                                                                           in names))]
                    if word == "each_arm" else [read])
         for target in dict.fromkeys(t for t in targets if t in names):
-            out += [f"overrides.{word}: {finding.message}" for finding in _unread_targets(
+            out += [f"overrides.{word}: {finding.message}" for finding in unread_targets(
                 ctx, [LockRule(said=f"overrides.{word}", target=target, keys=keys)], stages)]
     return out
 
 
-def _bare(key: str) -> str:
+def bare_key(key: str) -> str:
     """An engine key as any engine spells it: ``&CPMD/MAXSTEP``, ``MAXSTEP`` and ``maxstep``
     alike."""
     return key.strip("&").rstrip("/").split("/")[-1].lower().replace("-", "_")
 
 
-def _length_keys() -> set[str]:
+def length_keys() -> set[str]:
     """The keys of any engine's run input that state how long a run goes."""
     from myrmidon.engines.registry import adapters
 
-    return {_bare(key) for engine in adapters() for key in engine.length_keys}
+    return {bare_key(key) for engine in adapters() for key in engine.length_keys}
 
 
 def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:

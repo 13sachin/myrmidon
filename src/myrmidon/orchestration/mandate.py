@@ -64,7 +64,7 @@ class MandateStatement(BaseModel):
     reason: str = Field(default="", description="why the approved mandate is revised")
 
 
-def _unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
+def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
                     stages: list[simulation.Stage] | None = None) -> list[Finding]:
     """A lock whose target names no input set, no stage of the protocol (read as the
     templates the stage is told with), no tool that books, no backend and is
@@ -325,7 +325,7 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
         return failed("MANDATE_REVISION_REASON_MISSING", "a revision says why",
                       "reason: why the approved mandate changes")
     locks = [rule.model_copy(deep=True) for rule in params.locks or []]
-    unread = _unread_targets(ctx, locks, spec.stages if spec else [])
+    unread = unread_targets(ctx, locks, spec.stages if spec else [])
     if unread:  # a lock that holds nothing is not put to the researcher as one
         return Observation(ok=False, summary="a lock binds nothing as written: "
                            + " ".join(f.message for f in unread), findings=unread,

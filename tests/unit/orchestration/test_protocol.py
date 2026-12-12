@@ -376,14 +376,12 @@ JUDGED = {"criteria": {"name": "reporting", "version": 1, "criteria": {"min_effe
 
 # (whether a run of start a was submitted, the writes made after the first; each write's
 # refusal as (code, reason), None where it is written; the follow-up each matched start is
-# left stating). Before a run the design and the criteria are free; after one they stand
-# (a set written over a protocol that held none is stated, not changed), one start is
-# added as a follow-up the comparison allows, and a second is not
+# left stating). Before a run the design is free; after one it stands, one start is added
+# as a follow-up the comparison allows, and a second is not. The criteria set is written
+# whenever it is stated, and the protocol holds the last one written
 FROZEN = [
     (False, [JUDGED], [None], [""]),
-    (True, [JUDGED], [None], [""]),
-    (True, [JUDGED, {"criteria": {**JUDGED["criteria"], "version": 2}}],
-     [None, ("CRITERIA_FROZEN", "criteria_changed")], [""]),
+    (True, [JUDGED, {"criteria": {**JUDGED["criteria"], "version": 2}}], [None, None], [""]),
     (False, [_compared([A], observable="distance")], [None], [""]),
     (True, [_compared([A], contrast="deprot_minus_prot")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
@@ -405,7 +403,7 @@ FROZEN = [
 
 
 @pytest.mark.parametrize("ran,writes,refused,followups", FROZEN)
-def test_a_comparison_and_its_criteria_stand_once_run_and_take_one_followup_start(
+def test_a_comparison_stands_once_run_and_takes_one_followup_start(
         study, ran, writes, refused, followups):
     from myrmidon.core.provenance import ProvenanceEvent
 
@@ -419,11 +417,14 @@ def test_a_comparison_and_its_criteria_stand_once_run_and_take_one_followup_star
                                          knowledge_refs=[f"collects:{submitted}"]))
 
     written = [_write(ctx, call) for call in writes]
+    stated = [call["criteria"]["version"] for call in writes if "criteria" in call]
 
+    held = read_protocol(ws)
     assert ([(obs.error.code, obs.findings[0].details["reason"]) if not obs.ok else None
              for obs in written],
-            [s.followup for s in read_protocol(ws).comparisons["state"].matched_starts]) == (
-        refused, followups)
+            [s.followup for s in held.comparisons["state"].matched_starts],
+            held.criteria.version if held.criteria else None) == (
+        refused, followups, stated[-1] if stated else None)
 
 
 ARMS = ("prot", "deprot")
