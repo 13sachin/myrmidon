@@ -42,19 +42,19 @@ kinetic and potential terms, so its temperature falls to about T₀/2. A rise me
 structure sits above its nearest minimum and the excess potential energy turns into heat. A
 short quench cannot minimise tens of thousands of atoms: velocity scaling damps the fast bond
 and angle vibrations, but water reorientation, side chains and collective modes have hardly
-moved. Once scaling stops they slide downhill and `TEMPP` climbs, to some tens of K over a few
-ps. A small solute in water has little such excess and levels off quickly, which is what the
-tutorial describes. For heating, the size of the excess is what matters: in a solvated
-protein of about 40k atoms a rise from 1 K to 14 K is about 2.5 Ha of kinetic energy
-(1.5 N k_B ΔT), while heating to 300 K adds about 60 Ha under the thermostat's control. A
+moved. Once scaling stops they slide downhill and `TEMPP` climbs over the following ps, more
+the larger and less relaxed the system. A small solute in water has little such excess and levels off quickly, which is what the
+tutorial describes. For heating, the size of the excess is what matters: a rise of ΔT releases
+1.5 N k_B ΔT, and heating to the target T adds 1.5 N k_B T under the thermostat's control, so
+the excess is ΔT/T of what heating adds whatever the system's size. A
 still-rising whole-system temperature after an anneal is therefore not by itself a reason to
 anneal a large system again. Three things are: a rise that keeps speeding up, a QM-region
 temperature well above the whole system's, or a conserved energy that is not conserved.
 
 ### Reading the QM-region temperature
 
-For N atoms the instantaneous temperature fluctuates by about √(2/3N), roughly 20 % for 18
-atoms: judge it by its trend and against the whole-system temperature, not by single values.
+For N atoms the instantaneous temperature fluctuates by about √(2/3N), large for a QM region
+of a few tens of atoms: judge it by its trend and against the whole-system temperature, not by single values.
 It should track the whole system within a small factor; one that climbs to several times the
 whole-system value and keeps rising marks a strained contact.
 
@@ -78,16 +78,6 @@ heating rate, (2/3k_B) × the drift per atom, is a small fraction of a kelvin pe
 change in `ECLASSIC` is at most a few per cent of the kinetic energy gained over the check. A
 short check resolves a drift poorly: where the change over the fit is below about three times
 `eclassic_fluctuation_ha`, the drift is not resolved and its slope is an upper bound.
-
-### Worked example
-
-A solvated protein of 41854 atoms with an 18-atom QM region, 10 a.u. steps: the anneal reaches
-1.2 K after an extension. A 1000-step check takes `TEMPP` from 1.2 K through 9.4 K to 13.8 K,
-still rising; the QM region goes from 0.6 K through 9.0 K to 12.1 K, tracking it. The
-conserved energy drifts 1.0×10⁻² Ha/ps, 2.4×10⁻⁷ Ha/atom/ps (about 0.05 K/ps of equivalent
-heating), while about 2.5 Ha moves from potential to kinetic energy. The drift is inside the
-acceptable band, below the GROMACS tolerance and above the GENESIS range; the QM region shows
-no hot spot. Decision: proceed to heat.
 
 ## Sources and confidence
 
