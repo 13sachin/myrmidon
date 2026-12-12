@@ -177,8 +177,9 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
     """The proposal passes its review and the workflow ends for the researcher's approval.
     Resumed: one paired start; the referee asks for a revision; the lead takes the
     comparison's one follow-up, both arms from a second conformer, where the contrast
-    reverses; the report states the claim as inconclusive and the referee approves it. Of
-    the lead's calls only the first report, which called the claim supported, is refused."""
+    reverses; the report states the claim as inconclusive and the referee approves it. None
+    of the lead's calls is refused: the first report, which calls the claim on one start
+    supported, is written, and the referee reads it against the starts."""
     from tests.conftest import sign
 
     eps = tmp_path / "eps"
@@ -211,7 +212,7 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
                 for v in proposed.critic_verdicts + result.critic_verdicts]
     assert (proposed.status, proposed.awaits_approval, result.status, refused, verdicts,
             [c["status"] for c in record["claims"]]) == (
-        "needs_researcher", True, "completed", ["study_report"],
+        "needs_researcher", True, "completed", [],
         [("pre_spend", "approve"), ("post_analysis", "revise"), ("post_analysis", "approve")],
         ["inconclusive"])
 
@@ -1217,7 +1218,7 @@ def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx)
          record.get("comparisons", []), record["claims"][0]["scope"]),
         [(f["path"].rpartition("/")[2], f["role"], f["event"]) for f in record["figures"]],
     ) == (
-        [[("CLAIM_OVERSTATES_EVIDENCE", "unmeasured"),
+        [[("CLAIM_EVIDENCE_INCOMPLETE", "unmeasured"),
           ("WORKFLOW_FIGURES_MISSING", ["primary", "process", "motif"])],
          [("WORKFLOW_FIGURES_MISSING", ["primary", "process", "motif"])],
          [("CLAIM_UNKNOWN_DELIVERABLE", "not_production"),

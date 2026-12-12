@@ -358,8 +358,8 @@ def _report(ws):
         for name in ("report.md", "report.json")]))
 
 
-def test_changed_pins_stale_review_and_unequal_windows(tmp_path, project, no_backend,
-                                                       monkeypatch):
+def test_changed_pins_stale_review_and_window_ratio(tmp_path, project, no_backend,
+                                                    monkeypatch):
     from myrmidon.core.mandate import why_not_holding
     from myrmidon.orchestration import report
 
@@ -393,8 +393,8 @@ def test_changed_pins_stale_review_and_unequal_windows(tmp_path, project, no_bac
     digest = report.execution_digest
     monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: {
         **digest(ctx, *a, **k), "claim_evidence": {"mutation": {
-            "arms": arms, "unequal_window_starts": ["a"]}}})
+            "arms": arms, "window_ratio": {"a": 0.4}}}})
     compared, _ = _board(ws, root)
-    assert [(c.name, [a["arm"] for a in c.arms], c.unequal_windows) for c in
-            compared.comparisons] == [("mutation", ["wild", "mutant", "mutant"], ["a"])]
+    assert [(c.name, [a["arm"] for a in c.arms], c.window_ratio) for c in
+            compared.comparisons] == [("mutation", ["wild", "mutant", "mutant"], {"a": 0.4})]
     assert len(compared.comparisons[0].missing) == 1

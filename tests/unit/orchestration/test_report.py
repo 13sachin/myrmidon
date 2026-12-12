@@ -528,23 +528,21 @@ CLAIMS = [
     ({"status": "inconclusive", "deliverables": ["rmsf"]}, 42.0, None,
      [("CLAIM_UNKNOWN_DELIVERABLE", "unknown")]),
     ({"status": "supported", "deliverables": ["never"]}, 42.0, None,
-     [("CLAIM_OVERSTATES_EVIDENCE", "unmeasured")]),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "unmeasured")]),
     ({"status": "refuted", "deliverables": []}, 42.0, None,
-     [("CLAIM_OVERSTATES_EVIDENCE", "no_deliverable")]),
-    ({"status": "supported", "deliverables": ["rmsd"]}, 4.2, None,
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")]),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "no_deliverable")]),
+    ({"status": "supported", "deliverables": ["rmsd"]}, 4.2, None, []),
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, "open",
-     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "open_finding")]),
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, "accepted", []),
     ({"status": "under_sampled", "deliverables": ["rmsd"]}, 4.2, "open", []),
     ({"status": "supported", "deliverables": ["proton_delta"]}, 42.0, None, []),
-    ({"status": "supported", "deliverables": ["production:proton_delta"]}, 4.2, None,
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")]),
+    ({"status": "supported", "deliverables": ["production:proton_delta"]}, 4.2, None, []),
     ({"status": "supported", "deliverables": ["proton_delta"]}, 42.0, "open",
-     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "open_finding")]),
     ({"status": "supported", "deliverables": ["stageless"]}, 42.0, None, []),
     ({"status": "supported", "deliverables": ["stageless"]}, 42.0, "open",
-     [("CLAIM_OVERSTATES_EVIDENCE", "open_finding")]),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "open_finding")]),
 ]
 
 
@@ -624,7 +622,7 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
     assert [(f.id, f.severity, f.needs, f.details["reason"]) for f in found] == [
         (code, "block", ["claims"], reason) for code, reason in refused]
     assert all('topic="study-review"' in f.suggestion for f in found
-               if f.id == "CLAIM_OVERSTATES_EVIDENCE")
+               if f.id == "CLAIM_EVIDENCE_INCOMPLETE")
 
 
 NOTED = [("DELIVERABLE_UNMEASURED", "info")]
@@ -803,7 +801,7 @@ AGREEING = [_start("a", 0.6, 0.2), _start("b", 0.5, 0.2), _start("c", 0.7, 0.1)]
 THREE = (3, 3, [], [], [])
 #: the signed summary of AGREEING: each start's prot minus deprot, and their mean
 SIGNED = ([0.4, 0.3, 0.6], 0.433333)
-UNBOUND = [("CLAIM_OVERSTATES_EVIDENCE", "unbound_cross_arm")]
+UNBOUND = [("CLAIM_EVIDENCE_INCOMPLETE", "unbound_cross_arm")]
 
 # (the matched starts with each arm's value, the effective samples each was measured from,
 # the claim on the comparison, what the gate refuses it with: (id, reason); the comparison's
@@ -816,39 +814,25 @@ UNBOUND = [("CLAIM_OVERSTATES_EVIDENCE", "unbound_cross_arm")]
 # stage:name or by the event that recorded both (cited as its start's id); on one arm it
 # is an observation of that arm
 COMPARED = [
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], []),
-     ([0.4], 0.4), False),
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "under_sampled"}, [], (1, 1, [], [], []),
-     ([0.4], 0.4), False),
-    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "single_paired_start")], (1, 1, [], [], []),
+    ([_start("a", 0.6, 0.2)], 42.0, {"status": "supported"}, [], (1, 1, [], [], []),
      ([0.4], 0.4), False),
     ([_start("a", 0.6, 0.2, failed="deprot")], 42.0,
      {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
+     [("CLAIM_EVIDENCE_INCOMPLETE", "incomplete_comparison")],
      (1, 0, ["a"], ["deprot_a"], []), ([], None), False),
-    (SEEDS, 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "shared_or_velocity_starts_only")], THREE,
-     ([0.4, 0.4, 0.4], 0.4), False),
-    (SEEDS, 42.0, {"status": "supported", "evidence": {
-        "kind": "contrast", "comparison": "state", "reading": "start_spread"}},
-     [], THREE, ([0.4, 0.4, 0.4], 0.4), False),
-    ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 42.0, {"status": "refuted"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "start_dependent_direction")], (2, 2, [], [], []),
-     ([0.4, -0.4], 0.0), False),
+    (SEEDS, 42.0, {"status": "supported"}, [], THREE, ([0.4, 0.4, 0.4], 0.4), False),
+    ([_start("a", 0.6, 0.2), _start("b", 0.2, 0.6)], 4.2, {"status": "refuted"}, [],
+     (2, 2, [], [], []), ([0.4, -0.4], 0.0), True),
     ([*AGREEING[:2], _start("c", 0.7, 0.1, failed="deprot")], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
-     (3, 2, ["c"], ["deprot_c"], []), ([0.4, 0.3], 0.35), False),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "incomplete_comparison")],
+     (3, 2, ["c"], ["deprot_c"], []), ([0.4, 0.3], 0.35), True),
     ([*AGREEING, _start("d", 0.7, 10.0, deprot_unit="percent")], 42.0,
-     {"status": "supported"}, [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")],
+     {"status": "supported"}, [("CLAIM_EVIDENCE_INCOMPLETE", "incomplete_comparison")],
      (4, 3, ["d"], [], ["d"]), SIGNED, True),
     ([*AGREEING, _start("d", 0.7, 0.1, unrun="deprot")], 42.0, {"status": "supported"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "incomplete_comparison")], (4, 3, ["d"], [], []),
+     [("CLAIM_EVIDENCE_INCOMPLETE", "incomplete_comparison")], (4, 3, ["d"], [], []),
      SIGNED, True),
     (AGREEING, 42.0, {"status": "supported"}, [], THREE, SIGNED, True),
-    (AGREEING, 4.2, {"status": "supported", "kind": "exploratory"},
-     [("CLAIM_OVERSTATES_EVIDENCE", "under_sampled")] * 6, THREE, SIGNED, True),
     (AGREEING, 42.0, {"status": "inconclusive", "comparison": "pocket"},
      [("CLAIM_UNKNOWN_DELIVERABLE", "unknown_comparison")], THREE, SIGNED, True),
     (AGREEING, 42.0, {"status": "supported", "comparison": "",
@@ -958,7 +942,7 @@ TWO = [{"id": "a", "values": {"thiolate": 2.1, "thiol": 2.6}},
 THIRD = {"id": "c", "values": {"thiolate": 2.2, "thiol": 2.6}}
 CONTRAST = {"status": "supported", "evidence": {"kind": "contrast",
                                                 "comparison": "thiol_state"}}
-OVERSTATED = "CLAIM_OVERSTATES_EVIDENCE"
+INCOMPLETE = "CLAIM_EVIDENCE_INCOMPLETE"
 
 
 def _designed_study(ws, starts, arms=("thiolate", "thiol"),
@@ -1035,12 +1019,13 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
 # (how the study differs from two coupled states measured from the starts given, the starts,
 # the claim, what refuses it: (id, reason); the comparison as its design bears it out: each
 # completed start's signed difference, their mean, its sign, whether it reaches the smallest
-# effect that matters, the starts whose arms sample unequal windows, and why the design does
-# not resolve). The difference follows the declared order and reverses with it; the sign and
-# size are stated beside the ones expected, never read from the claim's words. Missing data,
-# mixed units, a binding on another stage, one shared start and a comparison named two ways
-# give no supported effect. A corrected baseline design subtracts its two bound runs and
-# says their windows differ; one independent start alone is held by the starts' gate. One
+# effect that matters, the starts whose arms sample windows of different lengths, and why the
+# design does not resolve). The difference follows the declared order and reverses with it;
+# the sign and size are stated beside the ones expected, never read from the claim's words.
+# Missing data, mixed units, a binding on another stage and a comparison named two ways give
+# no supported effect; how many starts, and how matched their windows, a claim needs is the
+# approved criteria's, never the gate's. A corrected baseline design subtracts its two bound
+# runs and states their windows. One
 # arm's observation stands beside the comparison, under that arm's own label. A comparison
 # matched on the conditioning stages, with no design, binds nothing measured over the
 # production stages continued from them, and a claim on those two measurements compares the
@@ -1051,14 +1036,13 @@ DESIGNED = [
     ({"arms": ("thiol", "thiolate"), "expected_sign": "negative"}, TWO, CONTRAST, [],
      ([0.5, 0.7], 0.6, "positive", None, [], [])),
     ({}, [*TWO, {**THIRD, "values": {"thiolate": 2.2}}], CONTRAST,
-     [(OVERSTATED, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+     [(INCOMPLETE, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
     ({}, [*TWO, {**THIRD, "units": {"thiol": "nm"}}], CONTRAST,
-     [(OVERSTATED, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
+     [(INCOMPLETE, "incomplete_comparison")], ([-0.5, -0.7], -0.6, "negative", None, [], [])),
     ({}, [*TWO, {**THIRD, "bound": {"thiol": "settle_thiol_c"}}], CONTRAST,
-     [(OVERSTATED, "unresolved_design"), (OVERSTATED, "incomplete_comparison")],
+     [(INCOMPLETE, "unresolved_design"), (INCOMPLETE, "incomplete_comparison")],
      ([-0.5, -0.7], -0.6, "negative", None, [], ["stage_mismatch"])),
-    ({}, [{**TWO[0], "independence": "shared_start"}], CONTRAST,
-     [(OVERSTATED, "shared_or_velocity_starts_only")],
+    ({}, [{**TWO[0], "independence": "shared_start"}], CONTRAST, [],
      ([-0.5], -0.5, "negative", None, [], [])),
     ({}, TWO, {"status": "supported", "comparison": "thiol_state",
                "evidence": {"kind": "contrast", "comparison": "pocket"}},
@@ -1068,11 +1052,8 @@ DESIGNED = [
       "classical": ("classical",)},
      [{"id": "a", "independence": "shared_start",
        "values": {"coupled": 3.41, "classical": 3.05},
-       "windows": {"coupled": 0.3, "classical": 800.0}}], CONTRAST,
-     [(OVERSTATED, "unequal_windows"), (OVERSTATED, "shared_or_velocity_starts_only")],
+       "windows": {"coupled": 0.3, "classical": 800.0}}], CONTRAST, [],
      ([0.36], 0.36, "positive", None, ["a"], [])),
-    ({}, TWO[:1], CONTRAST, [(OVERSTATED, "single_paired_start")],
-     ([-0.5], -0.5, "negative", None, [], [])),
     ({}, TWO, {"status": "supported", "evidence": {
         "kind": "within_state", "state": "thiolate", "stage": "sample_thiolate_a",
         "deliverable": "reach_thiolate_a"}}, [],
@@ -1083,11 +1064,11 @@ DESIGNED = [
      ([-0.5, -0.7], -0.6, "negative", None, [], [])),
     ({"kind": None, "matched_on": "settle"}, TWO[:1],
      {"status": "supported", "comparison": "thiol_state"},
-     [(OVERSTATED, "unresolved_design"), (OVERSTATED, "incomplete_comparison")],
+     [(INCOMPLETE, "unresolved_design"), (INCOMPLETE, "incomplete_comparison")],
      ([], None, None, None, [], ["binding_missing", "binding_missing"])),
     ({"kind": None, "matched_on": "settle"}, TWO[:1],
      {"status": "supported", "deliverables": ["reach_thiolate_a", "reach_thiol_a"]},
-     [(OVERSTATED, "unbound_cross_arm")],
+     [(INCOMPLETE, "unbound_cross_arm")],
      ([], None, None, None, [], ["binding_missing", "binding_missing"])),
 ]
 
@@ -1113,7 +1094,7 @@ def test_a_designed_contrast_is_the_signed_difference_of_the_measurements_it_bin
             ([round(p["contrast"], 6) for p in stated["per_start"]],
              round(stated["mean_contrast"], 6) if stated["per_start"] else None,
              stated["measured_sign"], stated["exceeds_meaningful_effect"],
-             stated["unequal_window_starts"],
+             [start for start, ratio in stated["window_ratio"].items() if ratio != 1],
              [u["reason"] for u in stated["unresolved"]])) == (refused, drawn)
 
 
@@ -1210,7 +1191,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
 # are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
 # evidence of the state, nor is another state's label, a deliverable nothing measured, a
 # measurement of another definition, of an earlier run or of the run before it was extended,
-# too few samples or a finding left open on its provenance
+# or a finding left open on its provenance; how many effective samples a claim needs is the
+# approved criteria's, never the gate's
 WITHIN = [
     ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
     ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
@@ -1220,18 +1202,18 @@ WITHIN = [
      (None, None, (0.0, 4.0), 5, "not_production", [])),
     ({}, {"state": "oxidised"}, [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound")],
      (None, None, (0.0, 4.0), 5, "state_unbound", [])),
-    ({}, {"deliverable": "never"}, [(OVERSTATED, "unmeasured")],
+    ({}, {"deliverable": "never"}, [(INCOMPLETE, "unmeasured")],
      (None, None, None, None, "unmeasured", [])),
     ({"measured_as": {**SHELL, "cutoff_angstrom": 3.4}}, {},
-     [(OVERSTATED, "stale_measurement")],
-     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
-    ({"on_run": "sample@ev-earlier"}, {}, [(OVERSTATED, "stale_measurement")],
-     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
-    ({"extended": True}, {}, [(OVERSTATED, "stale_measurement")],
-     (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
-    ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {},
-     [(OVERSTATED, "under_sampled")], (5.6, None, (0.0, 4.0), 5, "", [])),
-    ({"finding": "LEFT_FOR_A_PERSON"}, {}, [(OVERSTATED, "open_finding")],
+     [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"on_run": "sample@ev-earlier"}, {}, [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"extended": True}, {}, [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {}, [],
+     (5.6, None, (0.0, 4.0), 5, "", [])),
+    ({"finding": "LEFT_FOR_A_PERSON"}, {}, [(INCOMPLETE, "open_finding")],
      (5.6, None, (0.0, 4.0), 5, "",
       [("LEFT_FOR_A_PERSON", "sample", "provenance")])),
 ]
@@ -1241,8 +1223,8 @@ WITHIN = [
 # measurement reads its stage's latest collected run as it stands
 @pytest.mark.parametrize("study,refused", [
     ({}, []),
-    ({"on_run": "sample@ev-earlier"}, [(OVERSTATED, "stale_measurement")]),
-    ({"extended": True}, [(OVERSTATED, "stale_measurement")]),
+    ({"on_run": "sample@ev-earlier"}, [(INCOMPLETE, "other_definition_or_run")]),
+    ({"extended": True}, [(INCOMPLETE, "other_definition_or_run")]),
 ])
 def test_a_claim_on_a_cited_deliverable_rests_on_its_measurement_of_the_run_that_stands(
         ws_ctx, study, refused):
@@ -1282,14 +1264,36 @@ SCOPED = {"name": "scoped", "version": 1, "criteria": {name: {"value": 1, "gover
     ("of_classical", {"stages": {"regime": ["mm"]}}))}}
 
 
-def test_an_observation_is_stated_beside_the_criteria_of_its_evidence_kind_and_stage(ws_ctx):
-    from myrmidon.orchestration.report import ClaimVerdict, claim_results
+# (the study, the claim, the criteria and the measured facts stated beside it): an
+# observation over a thermostatted coupled stage, and a contrast of two independent starts
+BESIDE = [
+    (lambda ctx: _single_state_study(ctx, criteria=SCOPED), PRIMARY,
+     {"of_state": 1, "of_coupled": 1}, {"effective_samples": 30.0}),
+    (lambda ctx: _designed_study(ctx.workspace, TWO),
+     {"claim": "the thiolate is held nearer", **CONTRAST}, {},
+     {"completed_starts": 2, "independent_starts": 2, "consistent_direction": True,
+      "window_ratio": {"a": 1.0, "b": 1.0},
+      "effective_samples": {f"{s}/{arm}": 40.0 for s in "ab" for arm in ("thiolate", "thiol")}}),
+]
 
-    study, observed, _, _ = WITHIN[0]
-    _single_state_study(ws_ctx, criteria=SCOPED, **study)
-    (result,) = claim_results(ws_ctx.workspace, [ClaimVerdict(
-        **{**PRIMARY, "evidence": {**OBSERVED, **observed}})], {})
-    assert result["criteria"] == {"of_state": 1, "of_coupled": 1}
+
+@pytest.mark.parametrize("study,claim,criteria,measured", BESIDE)
+def test_a_claims_evidence_is_stated_beside_the_criteria_of_its_kind_and_stage(
+        ws_ctx, study, claim, criteria, measured):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import (
+        ClaimVerdict,
+        _counted,
+        claim_results,
+        comparison_evidence,
+    )
+
+    ws = ws_ctx.workspace
+    study(ws_ctx)
+    evidence = comparison_evidence(ws, read_protocol(ws), LedgerView.read(ws), *_counted(ws))
+    (result,) = claim_results(ws, [ClaimVerdict(**claim)], evidence)
+    assert (result["criteria"], result["measured"]) == (criteria, measured)
 
 
 def _figure(ws, name: str, evidence: dict | None) -> str:
@@ -1870,10 +1874,9 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     assert comparison["attempted_starts"] == 3
     assert comparison["completed_starts"] == 2
     assert comparison["incomplete_starts"] == ["c"]
-    assert comparison["unequal_window_starts"] == ["a"]
+    assert comparison["window_ratio"] == pytest.approx({"a": 0.15, "b": 1.0})
     assert comparison["independent_starts"] == 0
     assert comparison["across_start_interval"] is None
-    assert comparison["interval_reason"] == "shared_or_velocity_starts_only"
     assert not comparison["consistent_direction"]
     assert [row["contrast"] for row in comparison["per_start"]] == pytest.approx([-0.5, 0.3])
     assert {row["independence"] for row in comparison["per_start"]} == {"velocity_seed"}

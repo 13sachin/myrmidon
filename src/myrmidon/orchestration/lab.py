@@ -413,12 +413,12 @@ class DeliverableRow(BaseModel):
 
 class ComparisonRow(BaseModel):
     """A comparison as the report's record states it: each arm of each matched start, the
-    arms with no value and why, and the starts whose arms sampled unequal windows."""
+    arms with no value and why, and each start's shorter over longer sampled window."""
 
     name: str
     arms: list[dict] = Field(default_factory=list)
     missing: list[str] = Field(default_factory=list)
-    unequal_windows: list[str] = Field(default_factory=list)
+    window_ratio: dict[str, float] = Field(default_factory=dict)
 
 
 class ReportReview(BaseModel):
@@ -545,7 +545,7 @@ def _comparison_row(name: str, rec: dict) -> ComparisonRow:
         name=name, arms=arms,
         missing=[f"{a['start']}/{a['arm']} ({a['stage']}): {a['reason'] or 'no value'}"
                  for a in arms if a["value"] is None],
-        unequal_windows=list(rec.get("unequal_window_starts", [])))
+        window_ratio=dict(rec.get("window_ratio", {})))
 
 
 def _handoff(board: StudyBoard) -> dict[str, Line]:
@@ -691,8 +691,9 @@ def render_board(board: StudyBoard) -> str:
     for c in board.comparisons:
         lines.append(f"  comparison {c.name}: {len(c.arms)} arm(s)"
                      + (f"; missing {', '.join(c.missing)}" if c.missing else "")
-                     + (f"; unequal windows at {', '.join(c.unequal_windows)}"
-                        if c.unequal_windows else ""))
+                     + ("; shorter over longer window " + ", ".join(
+                         f"{s} {r:.3g}" for s, r in c.window_ratio.items())
+                        if any(r != 1 for r in c.window_ratio.values()) else ""))
     lines += ["", "HONESTY", f"  report {board.review.status}"
               + (f" ({board.review.path})" if board.review.path else ""),
               f"  {len(board.deviations)} deviation(s), {len(board.open_findings)} open "

@@ -168,8 +168,9 @@ The comparison a comparison design names:
     "roles": {"kind": "proton_transfer", "donor": {"of": "protein", "residue": "A:57", "name": "NE2"},
               "acceptor": {"of": "ligand", "name": "O1"}}}}
   ```
-- One paired or shared start supports `under_sampled`, never `supported`: the spread
-  between conformers is not sampled, and velocity seeds sample thermal noise alone.
+- One paired or shared start does not sample the spread between conformers, and velocity
+  seeds sample thermal noise alone; how many independent starts a claim needs is the
+  approved `min_independent_starts`, read as `skill_lookup(topic="study-review")` teaches.
 
 ## Measure
 

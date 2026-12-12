@@ -469,47 +469,46 @@ _OWN = "independent_conformer"
 
 #: (the matched starts, attempted, completed, the incomplete starts, independent starts,
 #: each completed contrast, their mean, whether they agree in sign, the across-start
-#: interval, why there is none)
+#: interval, which two independent conformers already give)
 PAIRED_CONTRASTS = {
     "one_paired_start": (
-        _starts((_OWN, 3.0, 1.0)), 1, 1, [], 1, [2.0], 2.0, True, None, "single_paired_start"),
+        _starts((_OWN, 3.0, 1.0)), 1, 1, [], 1, [2.0], 2.0, True, None),
     "velocity_seeds_of_one_conformer": (
         _starts(*[("velocity_seed", a, 1.0) for a in (2.0, 3.0, 4.0)]),
-        3, 3, [], 0, [1.0, 2.0, 3.0], 2.0, True, None, "shared_or_velocity_starts_only"),
+        3, 3, [], 0, [1.0, 2.0, 3.0], 2.0, True, None),
     "two_opposing_conformers": (
         _starts((_OWN, 3.0, 1.0), ("independent_conformer", 1.0, 2.0)),
-        2, 2, [], 2, [2.0, -1.0], 0.5, False, None, "fewer_than_min_independent_starts"),
+        2, 2, [], 2, [2.0, -1.0], 0.5, False,
+        pytest.approx([0.5 - 19.0593, 0.5 + 19.0593], abs=1e-4)),
     # the velocity seed is in neither the mean nor the interval of the three conformers
     "three_agreeing_conformers": (
         _starts((_OWN, 2.0, 1.0), (_OWN, 3.0, 1.0), (_OWN, 4.0, 1.0),
                 ("velocity_seed", 9.0, 1.0)),
         4, 4, [], 3, [1.0, 2.0, 3.0, 8.0], 2.0, True,
-        pytest.approx([2.0 - 2.48414, 2.0 + 2.48414], abs=1e-4), ""),
+        pytest.approx([2.0 - 2.48414, 2.0 + 2.48414], abs=1e-4)),
     "failed_arms_stay_attempted": (
         _starts((_OWN, 3.0, 1.0), (_OWN, 2.0, None), (_OWN, np.nan, 1.0)),
-        3, 1, ["s2", "s3"], 1, [2.0], 2.0, True, None, "single_paired_start"),
+        3, 1, ["s2", "s3"], 1, [2.0], 2.0, True, None),
     "an_unstated_start_is_no_independent_conformer": (
-        _starts((None, 3.0, 1.0)), 1, 1, [], 0, [2.0], 2.0, True, None,
-        "shared_or_velocity_starts_only"),
+        _starts((None, 3.0, 1.0)), 1, 1, [], 0, [2.0], 2.0, True, None),
     "no_completed_pair": (
-        _starts((_OWN, None, 1.0)), 1, 0, ["s1"], 0, [], None, False, None,
-        "no_completed_pairs"),
+        _starts((_OWN, None, 1.0)), 1, 0, ["s1"], 0, [], None, False, None),
 }
 
 
 @pytest.mark.parametrize(
     ("starts", "attempted", "completed", "incomplete", "independent", "contrasts", "mean",
-     "consistent", "interval", "reason"), PAIRED_CONTRASTS.values(), ids=PAIRED_CONTRASTS)
-def test_paired_contrasts_withhold_an_interval_independent_conformers_do_not_support(
+     "consistent", "interval"), PAIRED_CONTRASTS.values(), ids=PAIRED_CONTRASTS)
+def test_paired_contrasts_give_an_interval_from_two_independent_conformers_on(
         starts, attempted, completed, incomplete, independent, contrasts, mean, consistent,
-        interval, reason):
+        interval):
     found = metrics.paired_contrasts(starts, "a", "b")
     assert (found["contrast"], found["attempted_starts"], found["completed_starts"],
             found["incomplete_starts"], found["independent_starts"],
             [p["contrast"] for p in found["per_start"]], found["mean_contrast"],
-            found["consistent_direction"], found["interval_reason"]) == (
+            found["consistent_direction"]) == (
         "a_minus_b", attempted, completed, incomplete, independent, contrasts, mean,
-        consistent, reason)
+        consistent)
     assert found["across_start_interval"] == interval
 
 

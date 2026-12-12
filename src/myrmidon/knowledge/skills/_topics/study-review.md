@@ -41,6 +41,44 @@ what anyone says about it, and changes nothing.
   One that takes an input or a choice only the researcher can give is theirs; one the
   study's own record can correct is a revision.
 
+## Judging evidence against the criteria
+
+The report states each claim's measurements beside the approved criteria that govern its
+evidence kind and stage (`report.json` `claim_results[*].criteria` and `.measured`, the
+Answer's "approved criteria" and "measured" lines; the full set in Methods). Nothing in the
+report says whether a measurement meets a criterion: that reading is the lead's in the claim
+and the referee's in the review, against the criteria the researcher approved, never
+against a number of one's own.
+
+- Effective samples: the frames over the statistical inefficiency (N_eff = n / g). The
+  standard error of a mean is SD / sqrt(N_eff), and that error is itself uncertain by
+  roughly 1 / sqrt(2 N_eff) of its size, so at small N_eff two runs of one state can give
+  standard errors that differ by a large fraction. Compare N_eff with
+  `min_effective_samples`.
+- Independent starts: only starts prepared as separate conformers sample the variation
+  between conformers; velocity seeds from one configuration sample its thermal noise. With
+  k independent starts the confidence interval of their mean is t·s/sqrt(k), t being
+  Student's quantile for k − 1 degrees of freedom; for the same spread it is about 3.6
+  times wider at k = 2 than at k = 3. Compare `independent_starts` with
+  `min_independent_starts`; a claim of the spread across the starts alone states
+  `reading: start_spread`.
+- Sign agreement: `consistent_direction` states whether every completed start's contrast
+  has one strict sign. Under `start_sign_agreement: required` a direction stated across
+  starts rests on it; under `reported` the per-start contrasts are weighed. A contrast near
+  zero against its arms' standard errors can change sign through noise alone, so a
+  disagreement there carries less information than one between contrasts each well beyond
+  their errors.
+- Windows: `window_ratio` is each start's shorter sampled window over the longer. Compare
+  `1 − ratio` with `window_match_fraction`, and the windows themselves with the
+  observable's correlation time: a window short against it samples a different stretch of
+  the process, whatever the ratio.
+- Where a measurement differs from its criterion, the claim names the criterion, the
+  measured value and the difference, and the lead weighs the measurements against the
+  criteria in choosing the status; where no approved
+  criterion governs it, the claim states the measurement and how it was read. A request
+  for revision names the criterion and the measured value, never a threshold the criteria
+  do not hold.
+
 ## Before spend
 
 Would the design, as planned and priced, answer the question asked?
@@ -78,10 +116,10 @@ Does each claim state no more than the evidence of the design supports?
 | thermalisation | a claim over a coupled production does not state how the QM region's tail facts on the constant-temperature stage before it compare with the target, or reads them otherwise than `skill_lookup(topic="qm-region-thermalisation")` teaches; where the approved criteria state a tolerance for the QM temperature, the claim does not say whether it was met |
 | evidence of a claim | a claim names no evidence; a claim about one state rests on another arm's measurement; a claim of an effect rests on single-arm measurements instead of the declared contrast |
 | the stated numbers | the interpretation contradicts the sign, size or window of the quantitative sentence the report states for the claim, or the measured sign contradicts `expected_sign` and the claim does not say so |
-| windows | the arms of a contrast are read over windows that are not comparable, and the claim treats their difference as an effect |
+| windows | the arms' `window_ratio` misses the approved `window_match_fraction`, or the windows are short against the observable's correlation time, and the claim treats the difference as a matched effect without saying so |
 | follow-ups | a matched start was added that names no allowed follow-up or has no recorded decision behind it, or more than one was |
 | the count | an attempted start or a failed run is left out of what a claim rests on |
-| generality | a general claim rests on one start, on starts that are not independent, or on starts that disagree in sign, unless it states `reading: start_spread` and claims only the spread across the starts as the report says they were made; a single state's observation is stated beyond its sampled window |
+| generality | a general claim rests on fewer independent starts than the approved `min_independent_starts`, or on starts whose signs disagree where `start_sign_agreement` requires agreement, unless it states `reading: start_spread` and claims only the spread across the starts as the report says they were made; a mean a claim rests on has fewer effective samples than `min_effective_samples` and the claim does not say so; a single state's observation is stated beyond its sampled window |
 | uncertainty | a number is stated without it and without saying it is unavailable, or a spread is offered as the uncertainty of a mean |
 | figures | the design's three are not all there; one has no evidence file, or its evidence names a run, source or measurement the study does not hold, or axes that are not the measurement's quantity against its own axis |
 | explanations | the evidence does not exclude a competing explanation the claim does not name |

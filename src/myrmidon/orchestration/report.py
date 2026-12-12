@@ -1091,16 +1091,6 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 # --- the report written: the product of a study ---------------------------------------
 
 
-#: the fewest uncorrelated samples a mean rests on for a claim to call it supported or
-#: refuted: below it the statistical inefficiency itself is too poorly estimated to trust
-FEWEST_EFFECTIVE_SAMPLES = 10.0
-#: the fewest independent-conformer starts a claim on a comparison rests on to be
-#: called supported or refuted: one start cannot tell the arms' effect from its conformer's
-FEWEST_INDEPENDENT_STARTS = 2
-#: the largest fraction by which the durations two arms of a matched start sample may differ
-#: for their windows to count as matched: beyond it the two means rest on different
-#: stretches of the process, and their difference describes the runs, not an effect
-MATCHED_WINDOW_TOLERANCE = 0.05
 #: the figures the report of a guided design rests on, in the order shown: the primary
 #: state trace or occupancy (the primary contrast of a comparison), the process the
 #: question follows, and the motif's reporter
@@ -1323,7 +1313,7 @@ def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, 
     ``unit``, ``estimate`` (its ``mean``, else its ``value``), ``uncertainty`` (its
     ``standard_error``; None where the measurement estimated none), ``effective_samples``,
     the ``window`` it covers (``sampled_window``) and its ``frames``. ``reason`` says why it
-    gives no estimate: ``unmeasured``; ``stale_measurement`` for one of another definition
+    gives no estimate: ``unmeasured``; ``other_definition_or_run`` for one of another definition
     than the protocol states of that deliverable, or that does not read the stage's latest
     collected run (``run``) as it stands (``StageRun.read_by``: another run, or that run
     before its last segment was collected); ``quantity_unbound`` where it states no one such
@@ -1349,7 +1339,7 @@ def bound_measurement(spec: SimulationSpec, view: LedgerView, counted, digests, 
               for s in [q.get("statistics", {})]
               if s.get("mean", s.get("value")) is not None]
     q, s = valued[0] if len(valued) == 1 else ({}, {})
-    reason = ("unmeasured" if ev is None else "stale_measurement" if stale
+    reason = ("unmeasured" if ev is None else "other_definition_or_run" if stale
               else "quantity_unbound" if not q else "")
     read = "mean" if "mean" in s else "value"
     return {"deliverable": name, "stage": stage, "quantity": quantity or q.get("name", ""),
@@ -1404,12 +1394,11 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     arms both have a value in one unit (``myrmidon_study.metrics.paired_contrasts``): each
     completed start's two values and their signed difference (``per_start``), their mean
     (``mean_contrast``), how many starts are independent conformers, whether the differences
-    agree in sign, the interval across independent starts and, in ``interval_reason``, what
-    the starts fall short of for one. A start whose arms state different units has no
-    difference and is incomplete (``mixed_unit_starts``); windows are matched by sampled
-    duration, so one whose arms sample durations that differ by more than
-    ``MATCHED_WINDOW_TOLERANCE`` keeps its difference as a description and is named in
-    ``unequal_window_starts``. ``measured_sign`` is the sign of the mean beside the design's
+    agree in sign, and the interval across the independent starts where two or more give
+    one. A start whose arms state different units has no
+    difference and is incomplete (``mixed_unit_starts``); ``window_ratio`` states, per
+    start whose two arms both state a sampled window, the shorter sampled duration over the
+    longer. ``measured_sign`` is the sign of the mean beside the design's
     ``expected_sign``, and ``exceeds_meaningful_effect``
     whether its size reaches the smallest effect that matters, None where none is stated.
     ``statement`` says all of it in one sentence. Every difference is of two recorded
@@ -1460,8 +1449,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
         mixed = [s for s in both if cells[s, pair[0]]["unit"] != cells[s, pair[1]]["unit"]]
         spans = {s: [w["sampled_ps"] for arm in pair if (w := cells[s, arm]["window"])]
                  for s in both if s not in mixed}
-        unequal = [s for s, (*ps,) in spans.items() if len(ps) == 2 and max(ps) > 0
-                   and abs(ps[0] - ps[1]) > MATCHED_WINDOW_TOLERANCE * max(ps)]
+        ratio = {s: min(ps) / max(ps) for s, ps in spans.items() if len(ps) == 2 and max(ps) > 0}
         paired = paired_contrasts(
             [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
         mean, effect = paired["mean_contrast"], design["meaningful_effect"]
@@ -1469,7 +1457,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
             **paired, "arms": arms, "contrast_arms": list(pair),
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
-            "mixed_unit_starts": mixed, "unequal_window_starts": unequal,
+            "mixed_unit_starts": mixed, "window_ratio": ratio,
             # where each start's arms part, and what one ran that the other did not
             "lineage": {start.id: start_lineage(spec, [start.stages[arm] for arm in comp.arms],
                                                 comp.arms) for start in comp.matched_starts},
@@ -1513,7 +1501,7 @@ def _contrast_words(drawn: dict) -> str:
                f"{drawn['completed_starts']} start(s), none an independent conformer"),
             f"95 % interval across the independent conformers {interval[0]:+.4g} to "
             f"{interval[1]:+.4g}{unit}" if interval
-            else f"no interval across independent conformers ({drawn['interval_reason']})"]
+            else f"no interval: {independent} independent start(s)"]
     if drawn["start_spread"]["n"] > 1:
         said.append(f"spread across the starts ({drawn['starts_made']}): "
                     + spread_words(drawn["start_spread"], unit))
@@ -1527,11 +1515,9 @@ def _contrast_words(drawn: dict) -> str:
     if drawn["meaningful_effect"] is not None:
         said.append(f"smallest effect that matters {drawn['meaningful_effect']:g}{unit}, "
                     + ("reached" if drawn["exceeds_meaningful_effect"] else "not reached"))
-    if drawn["unequal_window_starts"]:
-        said.append("the arms sample unequal windows at "
-                    + ", ".join(drawn["unequal_window_starts"])
-                    + ", where the difference describes the two runs and is no matched "
-                    "effect")
+    if any(r != 1 for r in drawn["window_ratio"].values()):
+        said.append("shorter over longer sampled window: " + ", ".join(
+            f"{r:.3g} at {s}" for s, r in drawn["window_ratio"].items()))
     if drawn["incomplete_starts"]:
         said.append("no difference at " + ", ".join(drawn["incomplete_starts"]))
     return "; ".join(said)
@@ -1597,9 +1583,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     supported or refuted, one resting on no deliverable, comparison or observation, on a
     deliverable not measured (under an approved mandate, where one is) or measured as
     another definition than the protocol states or not over its stage's latest collected
-    run as it stands (``off_run``), on a quantity measured from fewer than
-    ``FEWEST_EFFECTIVE_SAMPLES`` uncorrelated samples, or on a stage whose run left a
-    finding no person accepted. A recorded measurement the protocol does not name is held
+    run as it stands (``off_run``), or on a stage whose run left a finding no person
+    accepted. A recorded measurement the protocol does not name is held
     to the same two rules as a deliverable, the second over the stage it states, or over
     every stage of the protocol where it states none; so is each arm's measurement of a
     comparison the claim draws, and the measurement an observation binds
@@ -1609,13 +1594,13 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     (``arms_of``, each cited name, ``stage:name`` and event id read as the stage it was
     measured over) compares them unbound, and is not called supported or refuted.
 
-    A claim on a comparison is called supported or refuted only as far as its matched
-    starts carry it (``comparison_evidence``): never while its design leaves a binding
-    unresolved, a start it attempted is incomplete or none is complete, or the arms of a
-    start sample unequal windows, not on fewer than ``FEWEST_INDEPENDENT_STARTS``
-    independent-conformer starts, and not where the completed starts disagree in sign,
-    whatever kind the claim calls itself. Under a guided design a primary claim so called
-    draws the design's own comparison, and one state's design resolves."""
+    A claim on a comparison is called supported or refuted only while its design binds
+    every arm of every matched start and every start it attempted is complete
+    (``comparison_evidence``), whatever kind the claim calls itself. Under a guided design
+    a primary claim so called draws the design's own comparison, and one state's design
+    resolves. How many samples, independent starts, matched windows or agreeing signs a
+    claim needs is no rule here: the approved criteria state it, beside the measurements,
+    in ``claim_results``."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
@@ -1631,36 +1616,24 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             message=f"claim {at + 1} ({c.claim!r}) {why}", suggestion=suggestion,
             details={"claim": at, "deliverable": name, "reason": reason}))
 
-    def overstates(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
+    def incomplete(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
                    stage: str = "", comparison: str = ""):
         out.append(Precondition(
-            id="CLAIM_OVERSTATES_EVIDENCE", needs=["claims"],
-            message=f"claim {at + 1} ({c.claim!r}) is {c.status}, but "
+            id="CLAIM_EVIDENCE_INCOMPLETE", needs=["claims"],
+            message=f"claim {at + 1} ({c.claim!r}) is stated as {c.status}; "
                     + (f"deliverable {deliverable!r} {why}" if deliverable else why),
-            suggestion=("downgrade status to 'under_sampled' or 'inconclusive' and state the "
-            "limitation in caveats, or extend the run until the deliverable is thermalised "
-            "and adequately sampled" if not comparison else
-            "downgrade status to 'under_sampled' or 'inconclusive', state what the starts "
-            "sampled in scope and what would settle it in next_test, or complete the "
-            "comparison's matched starts") + '; skill_lookup(topic="study-review") says what '
-            "a claim may state",
+            suggestion='skill_lookup(topic="study-review") says how a claim is read against '
+                       "the approved criteria",
             details={"claim": at, "deliverable": deliverable, "reason": reason,
                      **({"stage": stage} if stage else {}),
                      **({"comparison": comparison} if comparison else {})}))
 
-    def held(at: int, c: ClaimVerdict, name: str, quantities: list[dict], over: str):
-        thin = [(q["name"], n) for q in quantities
-                if (n := q.get("statistics", {}).get("effective_samples")) is not None
-                and n < FEWEST_EFFECTIVE_SAMPLES]
-        if thin:
-            overstates(at, c, name, "under_sampled", "rests on " + ", ".join(
-                f"{q} from {n:.3g} uncorrelated samples" for q, n in thin)
-                + f" (fewer than {FEWEST_EFFECTIVE_SAMPLES:g})")
+    def held(at: int, c: ClaimVerdict, name: str, over: str):
         # a measurement that states no stage may rest on any: every stage's findings hold it
         left = (open_findings(view, spec, over) if over else
                 [(s.name, f) for s in spec.stages for f in _stage_findings(view, s.name)])
         if left:
-            overstates(at, c, name, "open_finding", (
+            incomplete(at, c, name, "open_finding", (
                 f"is measured over stage {over}, whose provenance" if over
                 else "states no stage, and the study's stages") + " left " + ", ".join(
                            f"{st}:{f.id}" if st != over else f.id for st, f in left)
@@ -1698,44 +1671,42 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             continue
         drawn = evidence.get(cid)
         if not c.deliverables and drawn is None and observed is None:
-            overstates(at, c, "", "no_deliverable", "it rests on no deliverable")
+            incomplete(at, c, "", "no_deliverable", "it rests on no deliverable")
         stages = {observed["stage"]} if observed else set()
         for name in c.deliverables:
             if name in recorded:
                 for m in recorded[name]:
-                    held(at, c, name, m.get("quantities", []), m.get("stage") or "")
+                    held(at, c, name, m.get("stage") or "")
                 stages |= {m.get("stage") or "" for m in recorded[name]}
                 continue
             d = spec.observables[name]
             stages.add(d.over)
             ev = deliverable_measurement(name, d, view.events, digests, since)
             if ev is None:
-                overstates(at, c, name, "unmeasured", "was not measured")
+                incomplete(at, c, name, "unmeasured", "was not measured")
                 continue
             stated_by = measured_of(ev)
             if d.property and (stated_by.get("observable_digest", d.digest()) != d.digest()
                                or off_run(current.get(d.over), stated_by, ev.event_id,
                                           view.order)):
-                overstates(at, c, name, "stale_measurement", "was measured as another "
+                incomplete(at, c, name, "other_definition_or_run", "was measured as another "
                            "definition, or on another run of its stage, than the ones that "
                            "stand")
-            held(at, c, name, stated_by.get("quantities", []), d.over)
-        if observed and observed["reason"] in ("unmeasured", "stale_measurement",
+            held(at, c, name, d.over)
+        if observed and observed["reason"] in ("unmeasured", "other_definition_or_run",
                                                "quantity_unbound"):
-            overstates(at, c, observed["deliverable"], observed["reason"], {
+            incomplete(at, c, observed["deliverable"], observed["reason"], {
                 "unmeasured": "was not measured over stage " + observed["stage"],
-                "stale_measurement": "was measured as another definition, or on another "
+                "other_definition_or_run": "was measured as another definition, or on another "
                 "run of its stage, than the ones that stand",
                 "quantity_unbound": "states no one number as the quantity observed"}[
                     observed["reason"]], stage=observed["stage"])
         elif observed and not observed["reason"]:
-            held(at, c, observed["deliverable"], [
-                {"name": observed["quantity"], "statistics": {
-                    "effective_samples": observed["effective_samples"]}}], observed["stage"])
+            held(at, c, observed["deliverable"], observed["stage"])
         if guided is not None and c.kind == "primary" and guided["unresolved"] and (
                 observed is not None or (drawn is not None
                                          and guided["comparison"] not in ("", cid))):
-            overstates(at, c, "", "unresolved_design", "the protocol's guided design does "
+            incomplete(at, c, "", "unresolved_design", "the protocol's guided design does "
                        "not resolve (" + ", ".join(dict.fromkeys(
                            u["reason"] for u in guided["unresolved"])) + ")")
         if drawn is None:
@@ -1745,52 +1716,31 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                     arms.setdefault(of, set()).add(arm)
             for of, cited in arms.items():
                 if len(cited) > 1:
-                    overstates(at, c, "", "unbound_cross_arm", "it rests on measurements "
+                    incomplete(at, c, "", "unbound_cross_arm", "it rests on measurements "
                                f"of arms {', '.join(sorted(cited))} of comparison {of!r} "
                                "and draws no comparison between them", comparison=of)
             continue
         if guided is not None and c.kind == "primary" and guided["comparison"] not in (
                 "", cid):
-            overstates(at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
+            incomplete(at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
                        f"and the guided design measures {guided['comparison']!r}",
                        comparison=cid)
         spec_of = spec.comparisons[cid]
         for arm in drawn["arms"]:
             if arm["value"] is not None and arm["arm"] in spec_of.contrast_arms():
-                held(at, c, arm["deliverable"],
-                     [{"name": drawn["observable"],
-                       "statistics": {"effective_samples": arm["effective_samples"]}}],
-                     arm["stage"])
+                held(at, c, arm["deliverable"], arm["stage"])
         of = (f"comparison {cid!r} has {drawn['completed_starts']} of its "
               f"{drawn['attempted_starts']} matched start(s) complete")
         if drawn["unresolved"]:
-            overstates(at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
+            incomplete(at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
                        "measurement to each arm of each matched start ("
                        + ", ".join(dict.fromkeys(u["reason"] for u in drawn["unresolved"]))
                        + ")", comparison=cid)
         if drawn["incomplete_starts"] or not drawn["completed_starts"]:
-            overstates(at, c, "", "incomplete_comparison", of + ": "
+            incomplete(at, c, "", "incomplete_comparison", of + ": "
                        + ", ".join(drawn["incomplete_starts"]) + " lack an arm"
                        + (" (" + ", ".join(drawn["mixed_unit_starts"]) + " state their arms "
-                          "in different units)" if drawn["mixed_unit_starts"] else "")
-                       + ", and every start attempted counts", comparison=cid)
-        if not drawn["completed_starts"]:
-            continue
-        if drawn["unequal_window_starts"]:
-            overstates(at, c, "", "unequal_windows", of + ", and the arms of "
-                       + ", ".join(drawn["unequal_window_starts"]) + " sample windows of "
-                       "different lengths", comparison=cid)
-        spread_only = getattr(c.evidence, "reading", "conformers") == "start_spread"
-        if drawn["independent_starts"] < FEWEST_INDEPENDENT_STARTS and not (
-                spread_only and drawn["completed_starts"] >= FEWEST_INDEPENDENT_STARTS):
-            overstates(at, c, "", drawn["interval_reason"], of
-                       + f", {drawn['independent_starts']} of them an independent conformer: "
-                       "the variation between conformers is not sampled (a claim of the spread "
-                       "across the starts alone says so: evidence reading start_spread)",
-                       comparison=cid)
-        if not drawn["consistent_direction"]:
-            overstates(at, c, "", "start_dependent_direction", of + ", and their "
-                       "contrasts differ in sign: the effect depends on the start",
+                          "in different units)" if drawn["mixed_unit_starts"] else ""),
                        comparison=cid)
     return out
 
@@ -2168,8 +2118,12 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
     the report and its record alike: an observation as its measurement bears it out
     (``observation_evidence``), a contrast by its comparison's sentence (``evidence``, of
     ``comparison_evidence``), each beside the approved criteria that govern its evidence
-    kind and stage (``criteria``, by name); a claim with neither states nothing. The words
-    a model wrote of the claim are no part of it."""
+    kind and stage (``criteria``, by name) and the measured facts those criteria are read
+    against (``measured``): an observation's effective samples; a contrast's completed and
+    independent starts, whether its completed contrasts share one strict sign, each start's
+    shorter over longer sampled window and each contrasted arm's effective samples. A claim
+    with neither states nothing. The words a model wrote of the claim are no part of it,
+    and nothing here says whether a fact meets a criterion."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
@@ -2181,13 +2135,21 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
                                             kind or "contrast") if spec.criteria else {}
         criteria = {name: held.value for name, held in governing.items()}
         if kind == "within_state":
-            out.append({"claim": at, **observation_evidence(ws, spec, view, digests, since,
-                                                            c.evidence), "criteria": criteria})
+            observed = observation_evidence(ws, spec, view, digests, since, c.evidence)
+            out.append({"claim": at, **observed, "criteria": criteria,
+                        "measured": {"effective_samples": observed["effective_samples"]}})
         elif cid in evidence:
+            drawn = evidence[cid]
             out.append({"claim": at, "kind": "contrast", "comparison": cid,
-                        "statement": evidence[cid]["statement"],
+                        "statement": drawn["statement"],
                         "reading": getattr(c.evidence, "reading", "conformers"),
-                        "criteria": criteria})
+                        "criteria": criteria, "measured": {
+                            **{k: drawn[k] for k in ("completed_starts", "independent_starts",
+                                                     "consistent_direction", "window_ratio")},
+                            "effective_samples": {
+                                f"{a['start']}/{a['arm']}": a["effective_samples"]
+                                for a in drawn["arms"] if a["arm"] in drawn["contrast_arms"]
+                                and a["value"] is not None}}})
     return out
 
 
@@ -2196,14 +2158,25 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     """(the Answer lines, their values): each claim as a block of a few lines, the primary
     ones first — the claim and its status, what its comparison's evidence bears out
     (``comparison_rows``, the values of a comparison stated once) or its observation's
-    sentence (``results``, of ``claim_results``) and the approved criteria that govern its
-    evidence, the deliverables it rests on, then its
+    sentence (``results``, of ``claim_results``), the approved criteria that govern its
+    evidence and the measured facts beside them, the deliverables it rests on, then its
     scope, competing explanation, next test and caveats where given."""
     lines, values, seen = [], [], set()
     observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
     judged = {r["claim"]: "; ".join(f"{name} = {criterion_value(value)}" for name, value in
                                     r["criteria"].items()) or "no approved criterion"
               for r in results}
+
+    def fact(value) -> str:
+        if isinstance(value, dict):
+            return ", ".join(f"{key} {fact(v)}" for key, v in value.items()) or "none"
+        if isinstance(value, float):
+            return f"{value:.3g}"
+        return "not estimated" if value is None else criterion_value(value)
+
+    measured = {r["claim"]: "; ".join(f"{name} = {fact(value)}"
+                                      for name, value in r["measured"].items())
+                for r in results}
     for at, c in sorted(enumerate(claims), key=lambda found: found[1].kind != "primary"):
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
@@ -2215,6 +2188,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
             seen.add(cid)
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
             ("observed", observed.get(at, "")), ("approved criteria", judged.get(at, "")),
+            ("measured", measured.get(at, "")),
             ("reading", "the spread across the starts as they were made, not a variation "
              "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
              else ""),
@@ -2260,7 +2234,7 @@ def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> d
         if compact and len(rows) > 24:
             comparison["arm_events"] = {r["stage"]: r["event"] for r in rows}
             comparison["arms"] = [r for r in rows if r["reason"] or r["value"] is None
-                                  or r["start"] in comparison["unequal_window_starts"]]
+                                  or comparison["window_ratio"].get(r["start"], 1) != 1]
             comparison["detail_source"] = "myrmidon.ledger.jsonl"
     return record
 

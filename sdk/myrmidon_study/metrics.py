@@ -298,8 +298,7 @@ def start_spread(values) -> dict[str, object]:
             "min": min(found) if found else None, "max": max(found) if found else None}
 
 
-def paired_contrasts(starts, arm_a: str, arm_b: str, *,
-                     min_starts_for_interval: int = 3) -> dict[str, object]:
+def paired_contrasts(starts, arm_a: str, arm_b: str) -> dict[str, object]:
     """The contrast ``arm_a - arm_b`` of one quantity between two arms run from matched
     starts. Each of ``starts`` is a mapping with its ``start`` name, its ``independence``
     (one that states none is no independent conformer: it counts as ``"shared_start"``)
@@ -319,12 +318,9 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
 
     ``across_start_interval`` is the 95 % Student-t confidence interval ``[lo, hi]`` of
     the mean contrast over the independent-conformer starts, ``mean -+ t(0.975, k - 1) *
-    s / sqrt(k)`` with ``s`` their sample standard deviation. It is None, with the cause in
-    ``interval_reason``, where no start completed (``no_completed_pairs``), none of the
-    completed starts is an independent conformer (``shared_or_velocity_starts_only``),
-    one is (``single_paired_start``), or fewer than ``min_starts_for_interval`` are
-    (``fewer_than_min_independent_starts``): starts that share a conformer sample its
-    thermal noise, not the spread between conformers."""
+    s / sqrt(k)`` with ``s`` their sample standard deviation, for any ``k`` of two or more;
+    None below two, where no standard deviation exists. Starts that share a conformer
+    sample its thermal noise, not the spread between conformers, so they enter neither."""
     def value(row, arm):
         found = row.get(arm)
         return float(found) if found is not None and np.isfinite(float(found)) else None
@@ -342,16 +338,8 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
     independent = [p["contrast"] for p in per_start
                    if p["independence"] == "independent_conformer"]
     k = len(independent)
-    interval, reason = None, ""
-    if not per_start:
-        reason = "no_completed_pairs"
-    elif k == 0:
-        reason = "shared_or_velocity_starts_only"
-    elif k == 1:
-        reason = "single_paired_start"
-    elif k < min_starts_for_interval:
-        reason = "fewer_than_min_independent_starts"
-    else:
+    interval = None
+    if k >= 2:
         from scipy import stats
 
         half = float(stats.t.ppf(0.975, k - 1) * np.std(independent, ddof=1) / np.sqrt(k))
@@ -364,7 +352,7 @@ def paired_contrasts(starts, arm_a: str, arm_b: str, *,
                 all(c > 0 for c in contrasts) or all(c < 0 for c in contrasts)),
             "start_spread": start_spread(contrasts),
             "start_independence": sorted({p["independence"] for p in per_start}),
-            "across_start_interval": interval, "interval_reason": reason}
+            "across_start_interval": interval}
 
 
 def qmmm_solvent_margin(u, center, qm_solvent, mm_solvent):
