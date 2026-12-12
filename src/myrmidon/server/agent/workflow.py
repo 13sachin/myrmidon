@@ -55,8 +55,22 @@ MAX_REVISIONS = 1
 #: times the lead is asked at one NVE check of an annealing (``pipeline._undecided``) before
 #: the next stops the study for the researcher
 MAX_ASKS = 3
+#: the most of the lead's closing words at a check a blocker carries
+SAID_CHARS = 400
+#: what answers a request at a check: a call that runs a stage or writes the protocol, or
+#: a decision on the check (``pipeline._undecided``)
+ACTS = ("stage_run", "protocol_write")
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
+
+
+def acted(stage: str, events) -> bool:
+    """Whether the calls ``events`` of a lead's turn at the check ``stage`` answer it: one
+    that runs a stage or writes the protocol (``ACTS``), or a decision on the check."""
+    return any(ev.kind == "call" and ev.ok and (
+        ev.tool in ACTS or ev.tool == "decision_record" and ev.params.get("subject") == stage)
+        for ev in events)
+
 
 _CRITIC = """\
 You are the {role} of a simulation study: an independent, adversarial reviewer in a \
@@ -114,8 +128,9 @@ annealing's and the check's measurements (stage_inspect on each) and the anneali
 of the qmmm-simulation skill (skill_lookup). Then decide once: decision_record with \
 subject={stage} and its basis goes on to the stage after the check; a continued annealing \
 or a new annealing and check, as the skill states them, is run before the walk asks at a \
-check again. This is request {n} of {limit} at this check; the next after it waits for the \
-researcher. {blocker}
+check again. To leave the decision to the researcher, end your turn without acting and say \
+why: the study then waits for the researcher. This is request {n} of {limit} at this check; \
+the next after it waits for the researcher. {blocker}
 End your turn after acting: the approved work goes on from it."""
 #: what each request to the lead is for, said in the situation block that heads it, with
 #: what it is not to redo
@@ -483,6 +498,12 @@ class WorkflowRunner:
             return [e for e in transcript.events() if e.get("kind") == "phase"
                     and e.get("phase") == "decision" and e.get("stage") == stage]
 
+        def said_at(stage: str) -> list[str]:
+            """What the lead said, closing each of its turns at one check, oldest first."""
+            return [f"the lead: {e['said']}" for e in transcript.events()
+                    if e.get("kind") == "decision_said" and e.get("stage") == stage
+                    and e.get("said")]
+
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
@@ -501,10 +522,12 @@ class WorkflowRunner:
                     given = asked_at(work.stage)
                     if len(given) >= MAX_ASKS:  # the lead has had its turns at this check
                         blocked("; ".join(dict.fromkeys(
-                            [*(e["blocker"] for e in given if e.get("blocker")), work.blocker])))
+                            [*(e["blocker"] for e in given if e.get("blocker")), work.blocker,
+                             *said_at(work.stage)[-1:]])))
                         return False
                     phase("decision", stage=work.stage, blocker=work.blocker)
                     kept, lead._schemas = lead._schemas, None  # the response may run a stage
+                    before = len(list(self.ctx.workspace.ledger.events()))
                     asked = ask(situation(self.ctx, PURPOSES["decision"])
                                 + _DECISION.format(
                                     stage=work.stage, blocker=work.blocker,
@@ -513,6 +536,12 @@ class WorkflowRunner:
                         lead._schemas = kept
                     if not asked:
                         blocked(result.blocker or work.blocker)
+                        return False
+                    said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
+                    transcript.emit("decision_said", stage=work.stage, said=said)
+                    if not acted(work.stage, list(self.ctx.workspace.ledger.events())[before:]):
+                        blocked(f"the lead left the decision at {work.stage} to the "
+                                f"researcher: {said or 'it stated no reason'}")
                         return False
                     continue
                 incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])

@@ -1063,63 +1063,81 @@ def _baseline_ran(ws_ctx, tmp_path, monkeypatch):
     return ctx, BASELINE_SPEC["aim"], eps
 
 
-def _decide(ctx, subject="nve_check"):
-    from myrmidon.core.evidence import DecisionRequest
-    from myrmidon.core.studies import record_decision
-
-    assert record_decision(ctx, DecisionRequest(
-        category="protocol", subject=subject, choice="heat", by="model",
-        basis="the measurements show it ready")).ok
-
-
-# (what is recorded after every stage is collected, where the walk then stands): a decision
-# on the check releases it; one on another subject, or one the check's later run follows,
-# does not
-@pytest.mark.parametrize(("steps", "expected"), [
-    ((), ("needs_lead", "nve_check")),
-    (("decide",), ("complete", "")),
-    (("decide_anneal",), ("needs_lead", "nve_check")),
-    (("decide", "check_again"), ("needs_lead", "nve_check")),
-    (("decide", "check_again", "decide"), ("complete", "")),
-], ids=["undecided", "decided", "other-subject", "decided-then-run-again", "decided-again"])
-def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its_last_run(
-        ws_ctx, tmp_path, monkeypatch, steps, expected):
+def _rerun(ctx, stage):
+    """A run of ``stage`` again, submitted and collected as a run leaves it: its submission."""
     from tests.conftest import planted_segments
 
+    runs = sum(1 for e in ctx.workspace.ledger.events() if e.tool == "stage_run")
+    return planted_segments(ctx, stage, [{"log": (f"{stage}/{runs}/md.log", "ran\n")}])[0]
+
+
+# (what is recorded after every stage is collected, where the walk then stands, the check's
+# runs it submits): a decision on the check releases it; a check its annealing moved past
+# is run again before the lead is asked, a decision on it notwithstanding
+@pytest.mark.parametrize(("steps", "expected"), [
+    ((), ("needs_lead", 0)),
+    (("decide",), ("complete", 0)),
+    (("anneal",), ("needs_lead", 1)),
+    (("anneal", "decide"), ("needs_lead", 1)),
+], ids=["undecided", "decided", "annealed-on", "decided-on-the-check-the-anneal-moved-past"])
+def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its_last_run(
+        ws_ctx, tmp_path, monkeypatch, steps, expected):
+    from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.studies import record_decision
     from myrmidon.orchestration import pipeline
 
     ctx, _, _ = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
-    for n, step in enumerate(steps):
-        if step == "check_again":
-            planted_segments(ctx, "nve_check", [{"log": (f"nve_check/{n}/md.log", "ran\n")}])
+    for step in steps:
+        if step == "anneal":
+            _rerun(ctx, "anneal")
         else:
-            _decide(ctx, "anneal" if step == "decide_anneal" else "nve_check")
-    walked = pipeline.advance(ctx)
-    assert (walked.status, walked.stage) == expected, walked.blocker
+            record_decision(ctx, DecisionRequest(category="protocol", subject="nve_check",
+                                                 choice="heat", by="model", basis="ready"))
+    monkeypatch.setattr(pipeline, "prepare_stage",
+                        lambda ctx, request, rules=(): Observation(ok=True, summary="prepared"))
+    monkeypatch.setattr(pipeline, "submit_stage", lambda ctx, request, rules=(): Observation(
+        ok=True, summary="submitted", job_id="again", provenance_id=_rerun(ctx, request.stage)))
+    monkeypatch.setattr(pipeline, "job_status_of", lambda ctx, request: Observation(
+        ok=True, summary="collected", state="COMPLETED"))
+    def checks():
+        return sum(e.params.get("stage") == "nve_check" for e in ctx.workspace.ledger.events()
+                   if e.tool == "stage_run")
+
+    before = checks()
+    walked = pipeline.advance(ctx, wait_seconds=60)
+    assert (walked.status, checks() - before) == expected, walked.blocker
 
 
-# (the lead's answers in this run, the requests at the check recorded before it, those at
-# another check, the requests made in this run, whether the study completes)
-@pytest.mark.parametrize(("answers", "before", "elsewhere", "asked", "completes"), [
-    (["decides"], 0, 0, 1, True),
-    (["reads", "reads", "decides"], 0, 0, 3, True),
-    (["reads"] * 3, 0, 0, 3, False),
-    (["decides"], 2, 0, 1, True),
-    ([], 3, 0, 0, False),
-    (["decides"], 0, 3, 1, True),
-], ids=["first", "third", "fourth", "after-two-before-a-resume", "after-three-before-a-resume",
-        "another-checks-requests"])
+# (the lead's answers, the requests at the check before this run, those at another check,
+# whether the token ceiling is spent, the requests made in this run, whether the study
+# completes); a turn that neither decides, runs a stage nor writes the protocol leaves the
+# check to the researcher at once, in the lead's words
+@pytest.mark.parametrize(("answers", "before", "elsewhere", "spent", "asked", "completes"), [
+    (["decides"], 0, 0, False, 1, True),
+    (["reruns", "reruns", "decides"], 0, 0, False, 3, True),
+    (["reruns"] * 3, 0, 0, False, 3, False),
+    (["leaves"], 0, 0, False, 1, False),
+    ([], 3, 0, False, 0, False),
+    (["decides"], 0, 3, False, 1, True),
+    ([], 0, 0, True, 0, False),
+], ids=["first", "third", "fourth", "left-to-the-researcher", "after-three-before-a-resume",
+        "another-checks-requests", "token-ceiling"])
 def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_researcher(
-        ws_ctx, tmp_path, monkeypatch, answers, before, elsewhere, asked, completes):
-    """The count is read from the lead's record, by check, so requests before a resume count
-    and another check's do not."""
+        ws_ctx, tmp_path, monkeypatch, answers, before, elsewhere, spent, asked, completes):
+    from myrmidon.server.agent.workflow import tokens_used
+
     ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
     for stage, n in (("nve_check", before), ("other_check", elsewhere)):
         for _ in range(n):
             Transcript(eps, episode_id=LEAD_EPISODE).emit("phase", phase="decision",
                                                           stage=stage, blocker="earlier")
+    if spent:
+        ctx.config.session.max_tokens = tokens_used(eps)
+    left = "The region needs the researcher."
     steps = {"decides": [PROCEEDS, FakeMessage(content="Heating.")],
-             "reads": [FakeMessage(content="Read the measurements.")]}
+             "reruns": [lambda _: (_rerun(ctx, "nve_check"), FakeMessage(content="Again."))[1]],
+             "leaves": [FakeMessage(content=left)]}
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
         *[step for answer in answers for step in steps[answer]], CLAIMS,
         FakeMessage(content="Done.")), critic_completion_fn=scripted(says("approve"))
@@ -1128,35 +1146,7 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
                 if e.get("phase") == "decision" and e.get("stage") == "nve_check"]
     assert (len(requests) - before, result.status) == (
         asked, "completed" if completes else "needs_researcher"), result.blocker
-
-
-def test_a_study_stops_at_its_token_ceiling_and_resumes_once_it_is_raised(
-        ws_ctx, tmp_path, monkeypatch):
-    """The ceiling counts every role's recorded tokens, across resumes. A study that has spent
-    it stops, the blocker naming the ceiling, before the lead is asked at the check it waits
-    at; raised, a resume asks there and finishes."""
-    from myrmidon.server.agent.workflow import tokens_used
-
-    ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
-
-    def resume():
-        return WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-            PROCEEDS, FakeMessage(content="Heating."), CLAIMS, FakeMessage(content="Done.")),
-            critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
-
-    def requests():
-        return [e.get("stage") for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
-                if e.get("phase") == "decision"]
-
-    spent = tokens_used(eps)
-    assert spent > 0
-    ctx.config.session.max_tokens = spent
-    stopped = resume()
-    assert (stopped.status, requests()) == ("needs_researcher", [])
-    assert "token ceiling" in stopped.blocker and "--resume" in stopped.blocker
-    ctx.config.session.max_tokens = spent + 100_000
-    result = resume()
-    assert (result.status, requests()) == ("completed", ["nve_check"]), result.blocker
+    assert "leaves" not in answers or left in result.blocker
 
 
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):

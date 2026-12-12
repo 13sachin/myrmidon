@@ -245,19 +245,41 @@ def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
     return Advance("needs_researcher", stage, "; ".join(f"{f.id}: {f.message}" for f in found))
 
 
+def _stale_check(ws, spec, stage) -> bool:
+    """Whether an NVE check of an annealing ran from an earlier state of it: its annealing's
+    latest run, a continuation say, was collected after the check's latest run was
+    submitted. Such a check is run again before anyone decides on it."""
+    from myrmidon.orchestration.position import LedgerView
+
+    annealing = spec.checks_annealing(stage)
+    if annealing is None:
+        return False
+    held = {s.name: s for s in position(ws).stages}
+    check, anneal = held[stage.name].present, held[annealing.name].present
+    if check is None or anneal is None or anneal.state in LIVE or check.state in LIVE:
+        return False
+    view = LedgerView.read(ws)
+    collection = view.collections.get(anneal.submission)
+    return (collection is not None
+            and view.order[collection.event_id] > view.order[check.submission])
+
+
 def _undecided(ws, spec, stage) -> Advance | None:
     """The lead's decision a collected NVE check of an annealing waits on (``needs_lead``):
     whether the structure the annealing left goes on to the stage after the check. A
     ``decision_record`` whose subject is the check, recorded after the check's latest
     collection, answers it; a check run again asks again. None for any other stage, a check
-    whose run is not collected or failed, and one decided on."""
+    whose run is not collected, failed or ran from an earlier state of its annealing
+    (``_stale_check``), and one decided on."""
     from myrmidon.core.evidence import study_decisions
     from myrmidon.orchestration.position import LedgerView
 
     annealing = spec.checks_annealing(stage)
+    if annealing is None:
+        return None
     at = next(s for s in position(ws).stages if s.name == stage.name)
-    if (annealing is None or at.present is None or at.present.state in LIVE
-            or at.present.state == "collected, failed"):
+    if (at.present is None or at.present.state in LIVE
+            or at.present.state == "collected, failed" or _stale_check(ws, spec, stage)):
         return None
     view = LedgerView.read(ws)
     collection = view.collections.get(at.present.submission)
@@ -629,7 +651,10 @@ def _advance_once(ctx, mandate_digest):
                 if pending:
                     blocker = _held_by(stage.name, pending)
                     continue
-            _, stopped, _, _ = _walk_stage(ctx, spec, stage, time.monotonic(), held.locks)
+            # a check its annealing moved past is run again from where the annealing ended
+            again = StageRunRequest(stage=stage.name) if _stale_check(ws, spec, stage) else None
+            _, stopped, _, _ = _walk_stage(ctx, spec, stage, time.monotonic(), held.locks,
+                                           own=again)
             if stopped:
                 if blocker:
                     continue  # only collect a sibling already in flight after a blocker
