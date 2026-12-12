@@ -1937,7 +1937,7 @@ def _cited(ws, runs, step):
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
                             size_bytes=1)] if declared else [],
         measured={"measurements": [{
-            "name": "pose_frame_scores", "stage": stage, "statistics": {"correlation": [0.8]},
+            "name": "pose_frame_scores", "stage": stage, "statistics": {"frame_0": 0.8},
             "sources": reserved, "context": {"run_id": runs.get(stage, f"{stage}@old")}}]}
         if act == "score" else {},
         findings=[Finding(id="SCRIPT_NOT_OF_THIS_STUDY", message="not kept",

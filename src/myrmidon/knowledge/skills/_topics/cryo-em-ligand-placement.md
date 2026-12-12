@@ -48,7 +48,8 @@ of every release on both maps over the same mask, in the map's frame
 scores once per map:
 
 ```python
-study.record_measurement("pose_frame_scores", {"correlation": per_frame},
+study.record_measurement("pose_frame_scores",
+                         {f"frame_{n}": score for n, score in enumerate(per_frame)},
                          stage=release, sources=[reserved_map])
 ```
 

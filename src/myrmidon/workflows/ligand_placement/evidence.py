@@ -18,9 +18,21 @@ import math
 from statistics import fmean
 
 #: what a script records of each release stage, once per map it read: the map correlation of
-#: every frame of the release over the site mask (``correlation``, a list in frame order),
-#: citing that map among its sources
+#: every frame of the release over the site mask, one statistic per frame (``frame_<n>``,
+#: n from 0 in frame order), citing that map among its sources
 FRAME_SCORES = "pose_frame_scores"
+
+
+def frame_values(statistics: dict) -> list[float]:
+    """The per-frame scores of a ``FRAME_SCORES`` measurement, in frame order; empty where
+    a statistic is not a number named ``frame_<n>``."""
+    held = {}
+    for name, value in statistics.items():
+        prefix, _, n = name.partition("_")
+        if prefix != "frame" or not n.isdigit() or not isinstance(value, int | float):
+            return []
+        held[int(n)] = float(value)
+    return [held[n] for n in sorted(held)]
 #: the release statuses that count as completed: the run is collected and its run input
 #: states it applied neither density forces nor restraints
 RELEASED = "released"
@@ -125,13 +137,16 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
     the per-frame scores of that run by the map its sources cite. ``frozen_at``: the ledger
     order from which every candidate stands at a terminal status (None while one runs or
     waits). ``reserved_opened_at``: where the reserved map was first cited: a measurement's
-    source, kept or refused, or an input of a call other than the protocol write, by path or
-    by its bytes, a script's declared input and the map the study context hands it alike.
-    ``exploratory``: the measurements of a candidate's stages the findings do not read."""
+    source, kept or refused, or an input of a call other than those pinning it by its hash
+    (the protocol and mandate writes, the approval), by path or by its bytes, a script's
+    declared input and the map the study context hands it alike. ``exploratory``: the
+    measurements of a candidate's stages the findings do not read."""
     from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
     from myrmidon.core.stage_run import StageRun
     from myrmidon.execution.study_context import pose_states
+    from myrmidon.orchestration.mandate import write_mandate
     from myrmidon.orchestration.protocol import write_study_protocol
     from myrmidon.orchestration.report import measured_of, recorded_measurements
 
@@ -148,15 +163,14 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
             stage = m.get("stage", "")
             if stage not in runs:
                 continue
-            values = (m.get("statistics") or {}).get("correlation")
-            if (m.get("name") != FRAME_SCORES or stage not in released
-                    or not isinstance(values, list)):
+            values = frame_values(m.get("statistics") or {})
+            if m.get("name") != FRAME_SCORES or stage not in released or not values:
                 extra.append(m.get("name", ""))
                 continue
             if (m.get("context") or {}).get("run_id") != latest.get(stage):
                 continue
             for role in {maps[s] for s in map(posix_path, m.get("sources") or []) if s in maps}:
-                frames.setdefault(stage, {})[role] = [float(v) for v in values]
+                frames.setdefault(stage, {})[role] = values
     found = {}
     for stage in released:
         run = runs[stage][-1] if runs[stage] else None
@@ -175,12 +189,14 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
               else max(settled, default=None))
     reserved = design.reserved_map
     reserved_sha = file_hash(ws, reserved) if reserved else None
+    # the calls that pin the map by its hash, writing or approving the study, read nothing of it
+    pinning = (write_study_protocol.step.name, write_mandate.step.name, APPROVE_EVENT)
 
     def cites(ev) -> bool:
         cited = [*(m.get("sources") or [] for m in measured_of(ev).get("measurements", [])),
                  *((f.details or {}).get("sources") or [] for f in ev.findings)]
         return (any(posix_path(s) == reserved for sources in cited for s in sources)
-                or ev.tool != write_study_protocol.step.name
+                or ev.tool not in pinning
                 and any(posix_path(a.path) == reserved or a.sha256 == reserved_sha
                         for a in ev.inputs))
 
