@@ -45,7 +45,8 @@ def test_the_approval_shows_the_reason_beside_each_choice():
     reasons = {"method.region": "the metal and its first shell",
                "sampling.coupled.production_ps": "the shell exchanges within it",
                "measure.shell.identity": "no row holds it",
-               "method.nonesuch": "no field holds it"}
+               "method.nonesuch": "no field holds it",
+               "sampling.protocol": "a field the spec leaves unset"}
     data = {**SITE, "reasons": reasons}
     rows = spec_rows(None, spec_model(data).model_validate(data))
     assert {r["field"]: (r["origin"], r["reason"]) for r in rows if r["reason"]} == {
@@ -53,7 +54,8 @@ def test_the_approval_shows_the_reason_beside_each_choice():
         "sampling.coupled.production_ps": ("researcher",
                                            reasons["sampling.coupled.production_ps"]),
         "measure.shell.identity": ("researcher", reasons["measure.shell.identity"]),
-        "method.nonesuch": ("no such field in the spec", reasons["method.nonesuch"])}
+        "method.nonesuch": ("no such field in the spec", reasons["method.nonesuch"]),
+        "sampling.protocol": ("researcher", reasons["sampling.protocol"])}
     assert "reason: the shell exchanges within it" in render_rows(rows)
 
 

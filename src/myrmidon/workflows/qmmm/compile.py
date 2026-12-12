@@ -74,18 +74,20 @@ def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
     nobody decided, a sequence it cannot start from, a design or measurement this harness
     cannot bind yet, a name that is no stage of the sequence, a lock nothing can hold, and,
     given the context that knows the engines' keys, an override key no stage reads."""
-    from myrmidon.knowledge.methods import MethodStore
+    from myrmidon.knowledge.methods import MethodStore, ProtocolStore
 
     out = [f"{name}: undecided" for name in undecided(spec)]
     template = sampled_protocol(spec)
     published = published_stages(template)
-    if not published:
-        return [*out, f"sampling.protocol: no protocol is published as {template}"]
-    if getattr(published.get(ROLES["classical_equilibration"]), "regime", "") != "mm" \
-            or getattr(published.get(ROLES["coupled_production"]), "regime", "") != "qmmm":
-        return [*out, f"sampling.protocol: {template} has no classical stage named "
-                f"{ROLES['classical_equilibration']} and coupled stage named "
-                f"{ROLES['coupled_production']} for the spec's lengths to set"]
+    if not _sets_lengths(published):
+        sequences = ", ".join(p.id for p in ProtocolStore.default().all()
+                              if _sets_lengths(published_stages(p.id)))
+        return [*out, f"sampling.protocol: no protocol is published as {template}; the "
+                f"published QM/MM protocols: {sequences}" if not published else
+                f"sampling.protocol: the spec's lengths need both a classical stage "
+                f"{ROLES['classical_equilibration']} and a coupled stage "
+                f"{ROLES['coupled_production']}, which {template} lacks; the published "
+                f"protocols that have both: {sequences}"]
     stages = stage_words(spec)
     methods = {m.id: m for m in MethodStore.default().all()}
     if spec.method is not None and getattr(methods.get(spec.method.preset), "kind", "") != "qm":
@@ -162,6 +164,13 @@ def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
             or lock.field.startswith(COUPLED_STAGES + ".")
             and lock.field.split(".")[3] not in stated]
     return out
+
+
+def _sets_lengths(published: dict[str, Stage]) -> bool:
+    """Whether a published sequence has the classical stage and the coupled production whose
+    lengths a QM/MM spec sets."""
+    return getattr(published.get(ROLES["classical_equilibration"]), "regime", "") == "mm" \
+        and getattr(published.get(ROLES["coupled_production"]), "regime", "") == "qmmm"
 
 
 def _proton_problems(spec: QMMMSpec) -> list[str]:

@@ -413,13 +413,39 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
         held = (next((r for r in rows if r["field"] == path), None)
                 or next((r for r in rows if r["field"].startswith(path + ".")), None))
         if held is None:
-            node, parts = spec.model_dump(mode="json", by_alias=True), path.split(".")
-            while parts and isinstance(node, dict) and parts[0] in node:
-                node = node[parts.pop(0)]
-            row(path, value_at(spec, path), "no such field in the spec" if parts else "researcher")
+            row(path, value_at(spec, path),
+                "researcher" if _holds_field(spec, path) else "no such field in the spec")
             held = rows[-1]
         held["reason"] = "; ".join(filter(None, [held["reason"], reason]))
     return rows
+
+
+def _holds_field(spec: StudySpec, path: str) -> bool:
+    """Whether a dotted path names a field of the spec's models, stated or not (a key of a
+    mapping only where the spec states it)."""
+    from typing import get_args
+
+    from pydantic import BaseModel
+
+    def model_of(annotation) -> type[BaseModel] | None:
+        if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+            return annotation
+        return next(filter(None, map(model_of, get_args(annotation))), None)
+
+    node, kind = spec, type(spec)
+    for part in path.split("."):
+        if isinstance(node, dict):
+            if part not in node:
+                return False
+            node, kind = node[part], type(node[part])
+            continue
+        cls = type(node) if isinstance(node, BaseModel) else model_of(kind)
+        name = next((n for n, f in (cls.model_fields if cls else {}).items()
+                     if part in (n, f.alias)), None)
+        if name is None:
+            return False
+        node, kind = getattr(node, name, None), cls.model_fields[name].annotation
+    return True
 
 
 def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
