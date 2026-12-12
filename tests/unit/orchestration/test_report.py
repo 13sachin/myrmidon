@@ -463,9 +463,9 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     stage: one measured from ``effective_samples`` uncorrelated samples, one never measured
     and one stated as a script's call, which ran and recorded a measurement of its own over
     production from as many samples; its production run inspected
-    with an unthermalised QM subsystem (``finding`` 'open'), the same accepted by the
-    researcher's decision citing that inspection ('accepted'), with a note that holds no
-    claim ('note'), or with nothing found; ``stages`` replaces the protocol's one stage and
+    with a finding left for a person (``finding`` 'open'), the same accepted by the
+    researcher's decision citing that inspection ('accepted'), with a note
+    ('note'), or with nothing found; ``stages`` replaces the protocol's one stage and
     ``on`` names the stage inspected and each stage of ``clean_inspected`` is
     inspected with nothing found."""
     from myrmidon.core.artifacts import ArtifactRef
@@ -478,7 +478,7 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     )
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
-    from myrmidon.core.validation import Finding
+    from myrmidon.core.validation import Finding, Theirs
 
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": stages or [PRODUCTION],
@@ -504,19 +504,18 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
     if finding is None:
         return
     (ws.root / f"{on}.inspect.json").write_text("{}")
-    noted = Finding(id="NOTE", message="a note that holds no claim", holds_claims=False)
-    unthermalised = Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="T(QM) below its target",
-                            holds_claims=True)
+    noted = Finding(id="NOTE", message="a note")
+    left = Theirs(id="LEFT_FOR_A_PERSON", message="a finding a person decides on")
     inspected = ProvenanceEvent(tool="stage_inspect", params={"stage": on},
                                 outputs=[ArtifactRef.from_path(ws.root / f"{on}.inspect.json",
                                                                "inspection", ws.root)],
-                                findings=[noted if finding == "note" else unthermalised])
+                                findings=[noted if finding == "note" else left])
     ws.ledger.append(inspected)
     if finding == "accepted":
         ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
             category="protocol", subject="production", choice="sample as it stands",
-            by="researcher", said="the QM temperature is close enough",
-            basis=Basis(says="T(QM) within the spread we accept", references=[
+            by="researcher", said="go on as it stands",
+            basis=Basis(says="the finding does not bear on the claim", references=[
                 Reference(kind="event", ref=inspected.event_id, claim="the inspection")]))))
 
 
@@ -560,25 +559,25 @@ QM_REGION = {"components": ["ligand"]}
 # found, the findings open over the production stage: (stage, id, severity))
 PROVENANCE = [
     ([_stage("production", "NVT")], "production", "open", (),
-     [("production", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     [("production", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("nvt_equil", "NVT"), _stage("production", "NVE", starts_from="nvt_equil")],
-     "nvt_equil", "open", (), [("nvt_equil", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     "nvt_equil", "open", (), [("nvt_equil", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("nvt_equil", "NVT"), _stage("production", "NVT", starts_from="nvt_equil")],
-     "nvt_equil", "open", (), [("nvt_equil", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     "nvt_equil", "open", (), [("nvt_equil", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
       _stage("production", "NVE", starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",), []),
     ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
       _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",), []),
     ([_stage("nvt_1", "NVT"), _stage("nvt_2", "NVT"),
       _stage("production", "NVT", starts_from="nvt_2")], "nvt_1", "open", (),
-     [("nvt_1", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     [("nvt_1", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("nvt_1", "NVT", regime="qmmm", qm_region=QM_REGION),
       _stage("nvt_2", "NVT", regime="mm", starts_from="nvt_1"),
       _stage("production", "NVT", regime="qmmm", qm_region=QM_REGION,
              starts_from="nvt_2")], "nvt_1", "open", ("nvt_2",),
-     [("nvt_1", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     [("nvt_1", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("production", "NVE", starts_from="production")], "production", "open", (),
-     [("production", "QM_SUBSYSTEM_UNTHERMALISED", "info")]),
+     [("production", "LEFT_FOR_A_PERSON", "warn")]),
     ([_stage("production", "NVT")], "production", "accepted", (), []),
     ([_stage("production", "NVT")], "production", "note", (), []),
 ]
@@ -1155,7 +1154,7 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.stage_run import StageRun
-    from myrmidon.core.validation import Finding
+    from myrmidon.core.validation import Theirs
 
     ws = ctx.workspace
     write_protocol(ws, SimulationSpec.model_validate({
@@ -1196,8 +1195,7 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
             tool="stage_inspect", params={"stage": "sample"},
             outputs=[ArtifactRef.from_path(ws.root / "sample.inspect.json", "inspection",
                                            ws.root)],
-            findings=[Finding(id=finding, message="T(QM) below its target",
-                              holds_claims=True)]))
+            findings=[Theirs(id=finding, message="a finding a person decides on")]))
     if extended:
         planted_segments(ctx, "sample", [{"trajectory": ("sample/sample.part0002.trr", "")}],
                          [{"continue_run": True}])
@@ -1211,7 +1209,7 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
 # are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
 # evidence of the state, nor is another state's label, a deliverable nothing measured, a
 # measurement of another definition, of an earlier run or of the run before it was extended,
-# too few samples or an unthermalised QM subsystem
+# too few samples or a finding left open on its provenance
 WITHIN = [
     ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
     ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
@@ -1232,9 +1230,9 @@ WITHIN = [
      (None, None, (0.0, 4.0), 5, "stale_measurement", [])),
     ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {},
      [(OVERSTATED, "under_sampled")], (5.6, None, (0.0, 4.0), 5, "", [])),
-    ({"finding": "QM_SUBSYSTEM_UNTHERMALISED"}, {}, [(OVERSTATED, "open_finding")],
+    ({"finding": "LEFT_FOR_A_PERSON"}, {}, [(OVERSTATED, "open_finding")],
      (5.6, None, (0.0, 4.0), 5, "",
-      [("QM_SUBSYSTEM_UNTHERMALISED", "sample", "provenance")])),
+      [("LEFT_FOR_A_PERSON", "sample", "provenance")])),
 ]
 
 
@@ -1784,7 +1782,7 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.observation import JobState
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.validation import Finding
+    from myrmidon.core.validation import Theirs
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration import report
@@ -1814,8 +1812,7 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     inspection.write_text("{}")
     inspected = ws.ledger.append(ProvenanceEvent(tool="stage_inspect", params={"stage": stage},
         outputs=[ArtifactRef.from_path(inspection, "inspection", ws.root)],
-        findings=[Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="QM below its target",
-                          holds_claims=True)]))
+        findings=[Theirs(id="LEFT_FOR_A_PERSON", message="a finding a person decides on")]))
     decision = REGISTRY.call("decision_record", ws_ctx, {
         "category": "protocol", "subject": stage, "choice": "Keep the limited sampling",
         "basis": {"says": "The inspection describes the sampling limit",
@@ -1845,7 +1842,7 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     assert digest["operator_events"] == [decision.provenance_id]
     assert any(d["event"] == decision.provenance_id and d["subject"] == stage
                for d in digest["decisions"])
-    assert any(f["stage"] == stage and f["id"] == "QM_SUBSYSTEM_UNTHERMALISED"
+    assert any(f["stage"] == stage and f["id"] == "LEFT_FOR_A_PERSON"
                for f in digest["open_findings"])
     assert any(f["path"] == figure and f["event"] == event for f in digest["figures"])
 

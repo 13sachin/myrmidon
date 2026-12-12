@@ -196,28 +196,25 @@ def test_attention_lists_only_human_blocking_items(tmp_path, project, no_backend
                  ("f-draft", project, "none"), ("foreign", tmp_path / "elsewhere", "ready")]}
     planted_run(study["b-question"], "production", job=RUNNING, collected=False)
     question = _ask(study["b-question"]).entry_id
-    holds = Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)
-    warns = Finding(id="SHORT_RUN", message="short")
-    finding = planted_run(study["c-finding"], "production", findings=[holds, warns])
+    noted = Finding(id="SHORT_RUN", message="short")
+    planted_run(study["c-finding"], "production", findings=[noted])
     planted_run(study["d-running"], "production", job=RUNNING, collected=False)
     _pin_changed(study["e-pinned"])
 
     items = attention_items(root, origin=str(project))
     cards = study_cards(root, origin=str(project))
 
-    collection = list(study["c-finding"].ledger.events())[-1].event_id
     assert [(i.study, i.kind, i.source) for i in items] == [
         ("_scratch/approval", "approval", "mandate.yaml"),
         ("a-approval", "approval", "mandate.yaml"),
-        ("b-question", "inbox", question),
-        ("c-finding", "finding", collection)]
-    assert finding != collection and all(i.owner == "researcher" and i.hint for i in items)
+        ("b-question", "inbox", question)]
+    assert all(i.owner == "researcher" and i.hint for i in items)
     assert [(c.path, c.state) for c in cards] == [
         ("_scratch/approval", "needs_you"), ("a-approval", "needs_you"),
-        ("b-question", "needs_you"), ("c-finding", "needs_you"), ("d-running", "running"),
-        ("e-pinned", "blocked"), ("f-draft", "draft")]
+        ("b-question", "needs_you"), ("d-running", "running"), ("e-pinned", "blocked"),
+        ("c-finding", "ready"), ("f-draft", "draft")]
     assert [i.study for i in attention_items(root, origin=str(project), scratch=False)] == [
-        "a-approval", "b-question", "c-finding"]
+        "a-approval", "b-question"]
     assert "foreign" in [i.study for i in attention_items(root, origin=None)]
 
 
@@ -252,14 +249,14 @@ def _board(ws, root):
 def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_backend):
     from dataclasses import replace
 
-    from myrmidon.core.validation import Finding
+    from myrmidon.core.validation import Theirs
     from myrmidon.orchestration.report import execution_digest
 
     root = tmp_path / "studies"
     ws = planted_study(root, "motion", origin=project, stages=["equilibrate", "production"],
                        observables={"rmsd": RMSD})
     planted_run(ws, "equilibrate", job=ENDED)
-    drift = Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)
+    drift = Theirs(id="DRIFT_UNEXPLAINED", message="energy drifts")
     planted_run(ws, "production", job=ENDED, findings=[drift])
     measured = planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0,
                                    end_ps=200.0)
@@ -275,7 +272,7 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
     assert (row.measured, row.source, row.quantities, row.window, row.uncertainty) == (
         True, measured, recorded["quantities"], recorded["window"], None)
     assert [f["id"] for f in board.open_findings] == ["DRIFT_UNEXPLAINED"]
-    assert [i.kind for i in board.attention] == ["finding"]
+    assert board.attention == []
     assert board.review.status == "absent"
     assert (board.spend.used, board.spend.in_flight, board.spend.ceiling) == (
         digest["core_h_used"], digest["core_h_in_flight"], 10.0)
@@ -285,7 +282,7 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
 
 def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, project,
                                                                       no_backend):
-    from myrmidon.core.validation import Finding
+    from myrmidon.core.validation import Theirs
     from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger, situation
 
     root = tmp_path / "studies"
@@ -293,7 +290,7 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
                        observables={"rmsd": RMSD})
     planted_run(ws, "equilibrate", job=ENDED)
     planted_run(ws, "production", job=ENDED, findings=[
-        Finding(id="DRIFT_UNEXPLAINED", message="energy drifts", holds_claims=True)])
+        Theirs(id="DRIFT_UNEXPLAINED", message="energy drifts")])
     planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0, end_ps=200.0)
     _, ctx = _board(ws, root)
 

@@ -58,9 +58,8 @@ def test_a_tools_own_check_stops_or_informs(ws_ctx, severity, person, runs):
                                   else obs.error.hint)
 
 
-@pytest.mark.parametrize("holds,dumped", [(False, {}), (True, {"holds_claims": True})])
-def test_a_finding_that_holds_claims_says_so_in_its_record_and_reads_back(holds, dumped):
-    record = Finding(id="SOMETHING", message="seen", holds_claims=holds).model_dump()
-    assert {k: v for k, v in record.items() if k == "holds_claims"} == dumped
-    read = Finding.read(record)
-    assert (read.severity, read.holds_claims) == ("info", holds)
+def test_a_record_carrying_the_holds_claims_mark_older_records_hold_reads_back_as_information():
+    read = Finding.read({"id": "SOMETHING", "message": "seen", "severity": "info",
+                         "holds_claims": True})
+    assert (type(read), read.model_dump()) == (Finding, Finding(id="SOMETHING",
+                                                                message="seen").model_dump())

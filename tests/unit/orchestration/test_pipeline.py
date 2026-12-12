@@ -15,7 +15,6 @@ from myrmidon.config import PartitionCompute
 from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
-from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.backend import JobStatus
 from myrmidon.execution.jobs import (
@@ -151,22 +150,6 @@ def test_a_walk_prepares_runs_collects_and_measures_each_stage_in_order(two_stag
         ("stage_prepare", "nvt"), ("stage_run", "nvt"), ("observable_measure", "T nvt"),
         ("stage_prepare", "longer"), ("stage_run", "longer"),
         ("observable_measure", "T longer")])
-
-
-def test_a_finding_that_holds_claims_is_reported_and_the_walk_goes_on(two_stages, monkeypatch):
-    inspect = pipeline.inspect_run
-
-    def inspected_cold(ctx, params):
-        result = inspect(ctx, params)
-        result.findings += [Finding(id="QM_SUBSYSTEM_UNTHERMALISED", message="cold QM",
-                                    holds_claims=True)] * (params.stage == "nvt")
-        return result
-
-    monkeypatch.setattr(pipeline, "inspect_run", inspected_cold)
-    walked = _walk(two_stages, "nvt", "longer")
-    assert (walked.ok, len(walked.walked),
-            [(f.id, f.severity, f.holds_claims) for f in walked.findings]) == (
-        True, 2, [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)])
 
 
 def test_a_collected_scientific_warning_holds_the_next_stage_on_reopen(two_stages, monkeypatch):

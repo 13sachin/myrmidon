@@ -16,7 +16,6 @@ from myrmidon.analysis import inspection
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import PreparedForm
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.simulation import Ramp
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.validation import Finding
 from myrmidon.execution.jobs import JobStatusRequest, job_status_of
@@ -228,38 +227,4 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
     trajectory = next(f for f in brief.stage_files if f["path"].endswith(".xtc"))
     assert (trajectory["frames"], trajectory["time_span_ps"],
             "Density" in brief.available_energy_terms) == (1, [0.0, 0.0], True)
-
-
-# (the stage; the inspected stage's subsystem temperatures; what is found): a finished
-# constant-temperature coupled stage whose QM atoms miss its target holds claims; a ramp, an
-# NVE stage, an unfinished run and a classical stage have none
-@pytest.mark.parametrize("stage_dict,facts,expected", [
-    ({"ensemble": "NVT", "temperature_k": 300.0},
-     {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
-     [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)]),
-    ({"ensemble": "NPT", "temperature_k": 300.0, "pressure_bar": 1.0},
-     {"t_qm_tail_mean": 40.0, "qm_atoms": 20},
-     [("QM_SUBSYSTEM_UNTHERMALISED", "info", True)]),
-    ({"ensemble": "NVT", "temperature_k": 300.0},
-     {"t_qm_tail_mean": 290.0, "qm_atoms": 20}, []),
-    ({"ensemble": "NVT", "temperature_k": 300.0},
-     {"t_qm_tail_mean": 200.0, "finished_normally": False}, []),
-    ({"ensemble": "NVT", "temperature_k": Ramp(start_k=10.0, to_k=300.0)},
-     {"t_qm_tail_mean": 100.0}, []),
-    ({"ensemble": "NVE", "temperature_k": 300.0},
-     {"t_qm_tail_mean": 40.0, "qm_atoms": 20}, []),
-    ({"ensemble": "NVT", "temperature_k": 300.0, "regime": "mm"},
-     {"t_qm_tail_mean": 40.0, "qm_atoms": 20}, []),
-])
-def test_a_finished_constant_temperature_coupled_stage_whose_qm_subsystem_missed_its_target(
-        stage_dict, facts, expected):
-    from myrmidon.core.observation import Observation
-    from myrmidon.core.simulation import SimulationSpec
-
-    spec = SimulationSpec.model_validate({"stages": [
-        {"name": "md", "regime": "qmmm", "qm_region": {"components": ["solute"]},
-         "kind": "molecular_dynamics", "steps": 10, **stage_dict}]})
-    obs = Observation(ok=True, summary="", **{"finished_normally": True, **facts})
-    found = inspection.subsystem_findings(spec, "md", obs)
-    assert [(f.id, f.severity, f.holds_claims) for f in found] == expected
 

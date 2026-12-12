@@ -1180,8 +1180,8 @@ def _has_inspection(view: LedgerView, stage: str) -> bool:
 def open_findings(view: LedgerView, spec: SimulationSpec,
                   stage: str) -> list[tuple[str, Finding]]:
     """The findings that no person has accepted on the runs ``stage`` descends from, each
-    with the stage that raised it: the warn and block findings, and those that hold claims,
-    the latest collection and the latest inspection of each stage left. The walk goes back
+    with the stage that raised it: the warn and block findings the latest collection and the
+    latest inspection of each stage left. The walk goes back
     through the stages each one starts from and stops after the nearest inspected stage
     before ``stage`` that holds a constant temperature in the same regime as ``stage``,
     which supersedes the thermal state of any stage before it: ``stage``'s own thermostat
@@ -1232,16 +1232,15 @@ def _stage_findings(view: LedgerView, stage: str) -> list[Finding]:
         later = {w for e in view.events[view.order[latest.event_id] + 1:]
                  for w in e.warnings_acknowledged}
         found += [f for f in latest.findings
-                  if (f.severity in ("warn", "block") or f.holds_claims)
-                  and f.id not in later]
+                  if f.severity in ("warn", "block") and f.id not in later]
     return found
 
 
 def finding_rows(view: LedgerView, spec: SimulationSpec) -> list[dict]:
-    """Every warn or block finding, and every one that holds a claim, that a collection or
-    an inspection of a stage recorded: its stage, ``event`` and ``message``, and whether it
-    is ``open`` (:func:`open_findings` states it) or ``resolved`` (accepted, acknowledged by
-    a later call, or left by a collection that a later one replaced)."""
+    """Every warn or block finding that a collection or an inspection of a stage recorded:
+    its stage, ``event`` and ``message``, and whether it is ``open`` (:func:`open_findings`
+    states it) or ``resolved`` (accepted, acknowledged by a later call, or left by a
+    collection that a later one replaced)."""
     still = {(source, f.id, f.message) for stage in spec.stages
              for source, f in open_findings(view, spec, stage.name)}
     latest, rows = {}, []
@@ -1249,7 +1248,7 @@ def finding_rows(view: LedgerView, spec: SimulationSpec) -> list[dict]:
         for event in sorted((e for group in _stage_events(view, stage.name) for e in group),
                             key=lambda e: view.order[e.event_id]):
             for f in event.findings:
-                if f.severity in ("warn", "block") or f.holds_claims:
+                if f.severity in ("warn", "block"):
                     latest[stage.name, f.id, f.message] = event.event_id
                     rows.append({"stage": stage.name, "id": f.id, "severity": f.severity,
                                  "message": f.message, "event": event.event_id})
@@ -1547,7 +1546,7 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
                  for stage, f in open_findings(view, spec, ref.stage)),
                *({"id": f.id, "stage": ref.stage, "source": "measurement"}
                  for f in (measuring.findings if measuring is not None else [])
-                 if f.severity in ("warn", "block") or f.holds_claims)]}
+                 if f.severity in ("warn", "block"))]}
     unit = f" {out['unit']}" if out["unit"] else ""
     window = out["window"]
     of = (out["deliverable"] + (f" ({out['quantity']})" if out["quantity"]

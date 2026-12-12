@@ -57,6 +57,8 @@ For N atoms the instantaneous temperature fluctuates by about √(2/3N), large f
 of a few tens of atoms: judge it by its trend and against the whole-system temperature, not by single values.
 It should track the whole system within a small factor (judgement); one that climbs to several times the
 whole-system value and keeps rising marks a strained contact.
+Whether the QM region reaches its target on the constant-temperature stage after heating is
+read by `skill_lookup(topic="qm-region-thermalisation")`.
 
 ### Reading the drift (judgement, from published scales)
 

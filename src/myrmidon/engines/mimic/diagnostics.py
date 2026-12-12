@@ -47,6 +47,24 @@ REGION_TRENDS = {
     "eclassic_drift_ha_per_qm_atom_ps": ("conserved-energy drift per QM atom", "Ha/ps"),
     "eclassic_drift_per_atom_unread": ("conserved-energy drift per atom not stated", ""),
 }
+#: the closing fraction of a coupled run's steps its subsystem temperatures' tail is read over
+TAIL_FRACTION = 0.25
+#: what a coupled run's log states of each subsystem's temperature over the closing
+#: ``TAIL_FRACTION`` of its steps: T(QM)'s mean, standard deviation, statistical inefficiency,
+#: the standard error of its mean counting that inefficiency, and its drift; the standard
+#: deviation equipartition gives the kinetic temperature of n QM atoms at that mean,
+#: T·sqrt(2/(3n−3)); and T(MM)'s mean
+SUBSYSTEM_TAIL = {
+    "tail_fraction": ("fraction of the steps the subsystem temperatures' tail spans", ""),
+    "t_qm_tail_mean": ("mean QM-subsystem temperature over the tail", "K"),
+    "t_qm_tail_sd": ("its standard deviation", "K"),
+    "t_qm_tail_statistical_inefficiency": ("its statistical inefficiency", ""),
+    "t_qm_tail_se": ("the standard error of its mean", "K"),
+    "t_qm_tail_drift": ("its drift over the tail", "K/ps"),
+    "t_qm_equipartition_sd": ("the standard deviation equipartition gives T(QM) at that mean",
+                              "K"),
+    "t_mm_tail_mean": ("mean MM-subsystem temperature over the tail", "K"),
+}
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
     "ion_temperature_control": ("ionic temperature control", ""),
@@ -59,12 +77,11 @@ RUN_FACTS = {
     "sd_temperature_k": ("its standard deviation", "K"),
     "t_qm_mean": ("mean QM-subsystem temperature", "K"),
     "t_qm_sd": ("its standard deviation", "K"),
-    "t_qm_tail_mean": ("mean QM-subsystem temperature over the last quarter of steps", "K"),
     "t_qm_last": ("last QM-subsystem temperature", "K"),
     "t_mm_mean": ("mean MM-subsystem temperature", "K"),
     "t_mm_sd": ("its standard deviation", "K"),
-    "t_mm_tail_mean": ("mean MM-subsystem temperature over the last quarter of steps", "K"),
     "t_mm_last": ("last MM-subsystem temperature", "K"),
+    **SUBSYSTEM_TAIL,
     "eclassic_drift_ha_per_ps": ("conserved-energy drift", "Ha/ps"),
     "eclassic_fluctuation_ha": ("fluctuation about the fit", "Ha"),
     **NVE_TRENDS,
@@ -76,12 +93,15 @@ RUN_FACTS = {
 #: what says a coupled run of each stage kind did what it asks: an annealing's final ionic
 #: temperature; an NVE run's conserved-energy drift and fluctuation, and how its temperature
 #: trend over its last third and the energy's over its second half; for both, each
-#: subsystem's temperature and the drift per atom (REGION_TRENDS); any other run's mean
-#: ionic temperature
+#: subsystem's temperature and the drift per atom (REGION_TRENDS); a thermostatted run's mean
+#: ionic temperature and each subsystem's over the tail (SUBSYSTEM_TAIL); any other run's
+#: mean ionic temperature
 HEADLINE = {
     "molecular_dynamics annealing": ("final_temperature_k", *REGION_TRENDS),
     "molecular_dynamics NVE": ("eclassic_drift_ha_per_ps", "eclassic_fluctuation_ha",
                                *NVE_TRENDS, *REGION_TRENDS),
+    "molecular_dynamics NVT": ("mean_temperature_k", *SUBSYSTEM_TAIL),
+    "molecular_dynamics NPT": ("mean_temperature_k", *SUBSYSTEM_TAIL),
     "molecular_dynamics": ("mean_temperature_k",),
 }
 #: how far a coupled run got: the span its log covers, else its steps
@@ -642,15 +662,46 @@ def dipole_values(log: Path) -> tuple[Reading[list[tuple[str, object, str]]], Pa
 
 
 def _subsystem_temperatures(prefix: str, values: list[float]) -> dict:
-    """``<prefix>_mean``, ``_sd`` (from two values), ``_tail_mean`` (the last quarter of the
-    values, at least one) and ``_last`` of a subsystem's printed temperatures; none without."""
+    """``<prefix>_mean``, ``_sd`` (from two values) and ``_last`` of a subsystem's printed
+    temperatures; none without."""
     if not values:
         return {}
-    facts = {f"{prefix}_mean": statistics.fmean(values),
-             f"{prefix}_tail_mean": statistics.fmean(values[-max(1, len(values) // 4):]),
-             f"{prefix}_last": values[-1]}
+    facts = {f"{prefix}_mean": statistics.fmean(values), f"{prefix}_last": values[-1]}
     if len(values) >= 2:
         facts[f"{prefix}_sd"] = statistics.stdev(values)
+    return facts
+
+
+def subsystem_tail(series: dict[str, Series], qm_atoms: int | None = None) -> dict:
+    """``SUBSYSTEM_TAIL`` of a coupled run's subsystem temperature series (``log_series``),
+    each over the closing ``TAIL_FRACTION`` of its values, at least one, by the shared series
+    reducer; the statistical inefficiency is the tail's values over its effective samples,
+    and the equipartition standard deviation is stated for two or more QM atoms."""
+    from myrmidon.analysis.series import summarize_series
+
+    facts: dict = {}
+    for prefix, name in (("t_qm", "qm_temperature"), ("t_mm", "mm_temperature")):
+        held = series.get(name)
+        if held is None or not held.values:
+            continue
+        count = max(1, int(len(held.values) * TAIL_FRACTION))
+        tail = Window(from_ps=held.time_ps[-count])
+        if prefix == "t_mm":
+            facts["t_mm_tail_mean"] = summarize_series(held, ("mean",), "ps", tail)[0]["mean"]
+            continue
+        stated, _ = summarize_series(held, ("mean", "sd", "standard_error",
+                                            "effective_samples", "drift"), "ps", tail)
+        facts["t_qm_tail_mean"] = stated["mean"]
+        for key, stat in (("t_qm_tail_sd", "sd"), ("t_qm_tail_se", "standard_error"),
+                          ("t_qm_tail_drift", "drift")):
+            if stat in stated:
+                facts[key] = stated[stat]
+        if "effective_samples" in stated:
+            facts["t_qm_tail_statistical_inefficiency"] = count / stated["effective_samples"]
+        if qm_atoms and qm_atoms > 1:
+            facts["t_qm_equipartition_sd"] = stated["mean"] * math.sqrt(2 / (3 * qm_atoms - 3))
+    if facts:
+        facts["tail_fraction"] = TAIL_FRACTION
     return facts
 
 
@@ -720,7 +771,8 @@ def is_cpmd_text(text: str) -> bool:
 def cpmd_facts(text: str, atoms: int | None = None) -> dict:
     """What a coupled run's CPMD log states, by RUN_FACTS key: how the ionic temperature
     was controlled, how far the dynamics got, the temperature it ran at, each subsystem's
-    temperature (``region_trends``, the drift per atom over ``atoms``, the system's), an
+    temperature (``region_trends``, the drift per atom over ``atoms``, the system's; and over
+    the tail, ``subsystem_tail``), an
     open-shell run's integrated spin density, and — only for a run whose header says the
     ions were not thermostatted — the drift of the conserved energy."""
     parsed = parse_cpmd_output(text)
@@ -733,12 +785,13 @@ def cpmd_facts(text: str, atoms: int | None = None) -> dict:
                 "eclassic_fluctuation_ha", *NVE_TRENDS, "total_spin_density",
                 "total_abs_spin_density",
                 *(f"{sub}_{stat}" for sub in ("t_qm", "t_mm")
-                                             for stat in ("mean", "sd", "tail_mean", "last"))):
+                                             for stat in ("mean", "sd", "last"))):
         if parsed.get(key) is not None:
             facts[key] = parsed[key]
     from myrmidon.analysis.series import summarize_series
 
-    temperature = log_series(text).get("temperature")
+    logged = log_series(text)
+    temperature = logged.get("temperature")
     if temperature is not None:
         n = len(temperature.values)
         facts["temperature_steps"] = n
@@ -752,6 +805,7 @@ def cpmd_facts(text: str, atoms: int | None = None) -> dict:
             facts["mean_temperature_k"] = stated["mean"]
             facts["sd_temperature_k"] = stated["sd"]
     facts.update(region_trends(text, atoms, parsed.get("eclassic_drift_ha_per_ps")))
+    facts.update(subsystem_tail(logged, facts.get("qm_atoms")))
     facts["finished_normally"] = bool(parsed.get("finished_normally"))
     return facts
 

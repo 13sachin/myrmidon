@@ -75,7 +75,7 @@ Does each claim state no more than the evidence of the design supports?
 | Look at | Blocks when |
 |---|---|
 | the design | the design, its primary bindings, or a comparison's observable, arms, contrast or expected sign differ from the one approved before the runs |
-| thermalisation | a production started on a QM subsystem the conditioning did not bring to temperature, and the claim does not carry that finding |
+| thermalisation | a claim over a coupled production does not state how the QM region's tail facts on the constant-temperature stage before it compare with the target, or reads them otherwise than `skill_lookup(topic="qm-region-thermalisation")` teaches; where the approved criteria state a tolerance for the QM temperature, the claim does not say whether it was met |
 | evidence of a claim | a claim names no evidence; a claim about one state rests on another arm's measurement; a claim of an effect rests on single-arm measurements instead of the declared contrast |
 | the stated numbers | the interpretation contradicts the sign, size or window of the quantitative sentence the report states for the claim, or the measured sign contradicts `expected_sign` and the claim does not say so |
 | windows | the arms of a contrast are read over windows that are not comparable, and the claim treats their difference as an effect |

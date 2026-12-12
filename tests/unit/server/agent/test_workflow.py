@@ -332,7 +332,7 @@ def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_pa
     _drafted(ws_ctx, monkeypatch)
     ws = ws_ctx.workspace
     store = open_jobstore(ws)
-    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None))
 
     def finish_script(spec, outcome):
         (spec.cwd / "checks.json").write_text('{"check": 1}')
@@ -492,7 +492,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
         critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     assert (first.status, first.awaits_approval) == ("needs_researcher", True)
     _approved(ws_ctx)
-    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None))
 
     def rescore(*args, **kwargs):
         pytest.fail("the sealed evaluation is already recorded")
@@ -670,7 +670,7 @@ def test_workflow_returns_a_replacement_mandate_to_the_researcher(
 
     eps = tmp_path / "eps"
     _drafted(ws_ctx, monkeypatch, reported=reported)
-    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None))
     first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=_lead(2, lambda: _mandate_revised(ws_ctx)),
@@ -758,7 +758,7 @@ def test_an_workflow_completes_on_a_current_report_of_its_design_whose_figures_w
         ws_ctx, tmp_path, monkeypatch, study, revised, during, images, status, guided,
         report, phases, reviews, seen):
     paths = study(ws_ctx, monkeypatch)
-    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None, []))
+    monkeypatch.setattr(pipeline, "_walk_stage", lambda *args, **kwargs: ("", None, None))
     root = ws_ctx.workspace.root
     held = [((root / paths[kind]).read_bytes(), "image/png") for kind in seen]
     referee = Referee(during and (lambda: during(ws_ctx, paths)))

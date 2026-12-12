@@ -132,16 +132,41 @@ def test_the_conserved_energys_drift_is_read_only_where_energy_is_conserved(log,
 
 
 @pytest.mark.parametrize("temps,expected", [
-    ([300.0], {"t_qm_mean": 300.0, "t_qm_tail_mean": 300.0, "t_qm_last": 300.0}),
+    ([300.0], {"t_qm_mean": 300.0, "t_qm_last": 300.0}),
     ([10.0, 20.0, 30.0, 40.0, 50.0, 60.0, 70.0, 80.0],
-     {"t_qm_mean": 45.0, "t_qm_sd": 24.4949,
-      "t_qm_tail_mean": 75.0, "t_qm_last": 80.0}),
+     {"t_qm_mean": 45.0, "t_qm_sd": 24.4949, "t_qm_last": 80.0}),
 ])
 def test_subsystem_temperatures_are_summarised_over_the_steps_that_state_them(temps, expected):
     from myrmidon.engines.mimic.diagnostics import _subsystem_temperatures
 
     got = _subsystem_temperatures("t_qm", temps)
     assert got == pytest.approx(expected, abs=1e-3) and ("t_qm_sd" in got) == (len(temps) > 1)
+
+
+_PS = [float(t) for t in range(1, 41)]
+# (each subsystem temperature series, the QM atoms, the tail facts, by hand): over the closing
+# quarter of the steps, a QM region alternating about 300 K holds a mean of 300, a sample SD of
+# sqrt(10/9), no correlation (inefficiency 1, so SE = SD/sqrt(10)), a slope of 5/82.5 K/ps and
+# an equipartition SD of 300 sqrt(2/27) for ten atoms; one value gives a mean and nothing else,
+# one QM atom no equipartition SD; no series, no facts
+@pytest.mark.parametrize("series,qm_atoms,expected", [
+    ({"qm_temperature": ([200.0] * 30 + [299.0, 301.0] * 5),
+      "mm_temperature": [300.0] * 40}, 10,
+     {"tail_fraction": 0.25, "t_qm_tail_mean": 300.0, "t_qm_tail_sd": (10 / 9) ** 0.5,
+      "t_qm_tail_statistical_inefficiency": 1.0, "t_qm_tail_se": 1 / 3,
+      "t_qm_tail_drift": 5 / 82.5, "t_qm_equipartition_sd": 300 * (2 / 27) ** 0.5,
+      "t_mm_tail_mean": 300.0}),
+    ({"qm_temperature": [250.0]}, 1, {"tail_fraction": 0.25, "t_qm_tail_mean": 250.0}),
+    ({}, 10, {}),
+])
+def test_a_coupled_runs_qm_region_is_stated_over_its_tail_as_measurements(series, qm_atoms,
+                                                                          expected):
+    from myrmidon.core.observable import Series
+    from myrmidon.engines.mimic.diagnostics import subsystem_tail
+
+    got = subsystem_tail({name: Series(time_ps=_PS[:len(v)], values=v)
+                          for name, v in series.items()}, qm_atoms)
+    assert got == pytest.approx(expected)
 
 
 # The population analysis of a projected wavefunction as CPMD 4.3 lays it out

@@ -40,7 +40,7 @@ COLLECTED = "collected, unmeasured"
 #: the inbox (``orchestration/continuation.py``), and is listed as that ``inbox`` entry: no
 #: other record of the study names both a current stop and the person it waits on, so a
 #: workflow's result, a transcript or a chat cannot put one here.
-AttentionKind = Literal["approval", "inbox", "finding"]
+AttentionKind = Literal["approval", "inbox"]
 KINDS = get_args(AttentionKind)
 
 
@@ -222,7 +222,7 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
         card.deliverables_measured = len(measured)
         card.deliverables_owed = len(card.evidence.owed)
     try:
-        card.attention = _attention(ws, card, view, spec, latest)
+        card.attention = _attention(ws, card)
         blocker = _blocker(ws, view, spec, latest, approval_owed=any(
             i.kind == "approval" for i in card.attention))
     except (OSError, ValueError, ValidationError) as exc:
@@ -238,12 +238,10 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
     return card
 
 
-def _attention(ws: Workspace, card: StudyCard, view: LedgerView, spec, latest: dict
-               ) -> list[AttentionItem]:
-    """What the study waits on a person for now, each once, by kind then source: the
-    researcher's signature on a ready mandate whose pinned files and digest stand; each open
-    inbox question; each open finding of a run that holds a claim until a person accepts or
-    resolves it."""
+def _attention(ws: Workspace, card: StudyCard) -> list[AttentionItem]:
+    """What the study waits on a person for now, by kind then source: the researcher's
+    signature on a ready mandate whose pinned files and digest stand, and each open inbox
+    question."""
     from myrmidon.core.mandate import (
         approved_digests,
         compute_digest,
@@ -251,7 +249,6 @@ def _attention(ws: Workspace, card: StudyCard, view: LedgerView, spec, latest: d
         read_mandate,
     )
     from myrmidon.orchestration.continuation import Inbox
-    from myrmidon.orchestration.report import open_findings
 
     where = str(ws.root)
     items = []
@@ -272,16 +269,6 @@ def _attention(ws: Workspace, card: StudyCard, view: LedgerView, spec, latest: d
         item("inbox", f"{q.subject}: {q.question}", q.entry_id, q.ts,
              f"myrmidon answer {q.entry_id} {'|'.join(o.id for o in q.options) or 'OPTION'}"
              f" --study {where}")
-    seen = set()
-    for stage in spec.stages if spec is not None else []:
-        for source, finding in open_findings(view, spec, stage.name):
-            if not finding.holds_claims or (source, finding.id) in seen:
-                continue
-            seen.add((source, finding.id))
-            run = latest.get(source)
-            item("finding", f"{source}: {finding.id}: {finding.message}",
-                 run.source_event if run is not None else source, None,
-                 f"myrmidon status --study {where}")
     return sorted(items, key=lambda i: (KINDS.index(i.kind), i.source))
 
 

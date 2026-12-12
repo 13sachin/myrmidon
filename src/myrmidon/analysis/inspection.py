@@ -270,8 +270,6 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
         _stage_files(ctx, stage, chosen, obs, spans=full)
         if chosen is not None:
             _bound(ctx, chosen, obs, full)
-            spec = read_protocol(ctx.workspace)
-            obs.findings = [*obs.findings, *subsystem_findings(spec, chosen.stage, obs)]
         terms = list(getattr(obs, "available_energy_terms", None) or [])
         view = ctx.workspace.stage(stage) / f"{stage}.inspect.json"
         _write_view(ctx, obs, view, series, terms, streams)
@@ -306,36 +304,6 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
         obs.available_log_series = series
     obs.headline = headline(obs, engine)
     return obs
-
-
-def subsystem_findings(spec, name: str, obs: Observation) -> list[Finding]:
-    """What a finished constant-temperature coupled MD stage's subsystem temperature says of
-    its readiness: a stage whose QM atoms did not reach its target holds claims, since a
-    stage that continues from it starts them cold or hot. The finding informs; it reads
-    nothing of the other stages. A ramp or an NVE stage has no temperature to hold and
-    yields none."""
-    stage = spec.stage(name) if spec is not None else None
-    facts = obs.model_extra or {}
-    if (stage is None or stage.regime != "qmmm" or not stage.holds_temperature
-            or not facts.get("finished_normally") or facts.get("t_qm_tail_mean") is None):
-        return []
-    target, tail = float(stage.temperature_k), facts["t_qm_tail_mean"]
-    n = facts.get("qm_atoms")
-    sd = target * math.sqrt(2 / max(3, 3 * n - 3)) if n else 50.0
-    if abs(tail - target) <= max(50.0, 3.0 * sd):
-        return []
-    return [Finding(
-        id="QM_SUBSYSTEM_UNTHERMALISED", holds_claims=True,
-        message=f"stage {name} asks {target:g} K but its QM atoms ended at a mean of "
-        f"{tail:.4g} K over the last quarter of its steps (T(MM) "
-        f"{facts.get('t_mm_tail_mean', float('nan')):.4g} K)",
-        means="the QM subsystem has not reached the thermostat's target, so a stage "
-        "that continues from it starts cold or hot and its sampling is not that "
-        "of the target temperature",
-        suggestion="equilibrate in a constant-temperature coupled NVT stage whose "
-        "thermostat is local to the QM subsystem until T(QM) holds its target before "
-        "production, rather than extending a ramp over every atom",
-        details={"target_k": target, "t_qm_tail_mean": tail, "qm_atoms": n})]
 
 
 def _run_of(ctx: ToolContext, stage: str) -> StageRun | None:

@@ -105,11 +105,13 @@ convergence elsewhere.
 7. A global temperature ramp warms the classical bath but leaves the small QM subsystem
    cold; `equilibrate_qmmm` (`NOSE IONS LOCAL`) couples a dedicated thermostat chain to the
    QM atoms. Walk `stage_run stage=<heat> through=<equilibrate_qmmm>` so the walk stops
-   before `production`. Read `qm_temperature` and any `QM_SUBSYSTEM_UNTHERMALISED` finding
-   on `equilibrate_qmmm`. If `qm_temperature` has not reached its target, extend
-   `equilibrate_qmmm` before submitting `production`: `stage_run` with `continue_run=true`,
-   or, once the pace per step is measured, update an unlocked length with `protocol_write`
-   under the existing approval. A locked length requires a mandate revision.
+   before `production`. Read the QM region's tail facts `stage_inspect` states for
+   `equilibrate_qmmm` (`t_qm_tail_mean`, `t_qm_equipartition_sd`, `t_qm_tail_se`,
+   `t_qm_tail_drift`, `t_mm_tail_mean`) and judge them with
+   `skill_lookup(topic="qm-region-thermalisation")`, which names the actions: proceed, extend
+   `equilibrate_qmmm` (`stage_run` with `continue_run=true`, or an unlocked length updated with
+   `protocol_write` under the existing approval), change the thermostat, or leave it to the
+   researcher. A locked length requires a mandate revision.
 
 Stop when:
 
@@ -132,6 +134,7 @@ Stop when:
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
 | what the region must hold for the pocket's chemistry, and the coordinate that follows it | `skill_lookup(topic="pocket-and-process-metrics")` |
 | what the anneal and the NVE check measure, and how to read them | `skill_lookup(topic="annealing-and-nve-check")` |
+| whether the QM region reached its target after heating | `skill_lookup(topic="qm-region-thermalisation")` |
 | how a study, its ledger, findings and report fit together, and who acts when | `skill_lookup(topic="how-the-harness-works")` |
 
 ## Reporting
