@@ -8,8 +8,9 @@ settings that differ from the stage it continues, the measurements made of it, a
 streams it left with the call that reads each. It reads the run's records and its logs
 only: no trajectory is read for it. The full view adds every file with each trajectory's
 frames and span, every energy term, the whole system view and every setting. Each call
-writes what it read beside the stage as ``<stage>.inspect.json`` (a brief call's holds every
-energy term and file, without the trajectories' spans).
+writes what it read beside the stage as ``<run>.inspect.json`` (``<stage>.inspect.json``
+where no run is recorded; a brief call's holds every energy term and file, without the
+trajectories' spans).
 """
 
 from __future__ import annotations
@@ -231,7 +232,7 @@ class RunInspectRequest(BaseModel):
 def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
     """The brief of a stage's run (``run`` names one, else the latest however it ended), or
     of the log ``log``; with ``detail="full"``, the full view. What the call read is written
-    as the stage's ``<stage>.inspect.json`` and returned as an artifact."""
+    beside the stage as the run's ``<run>.inspect.json`` and returned as an artifact."""
     stage, run, log, detail = params.stage, params.run, params.log, params.detail
     if stage and not log and not run:
         pending = _uncollected(ctx, stage)
@@ -269,13 +270,15 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
     if stage and not log:
         _over_segments(ctx, chosen, obs)
         if chosen is not None:
-            _over_requested_windows(ctx, chosen, engine, obs)
+            _over_requested_windows(ctx, chosen, engine, obs, path)
         full = detail == "full"
         _stage_files(ctx, stage, chosen, obs, spans=full)
         if chosen is not None:
             _bound(ctx, chosen, obs, full)
         terms = list(getattr(obs, "available_energy_terms", None) or [])
-        view = ctx.workspace.stage(stage) / f"{stage}.inspect.json"
+        # each run's record its own: a later run inspected leaves an earlier one's as it was
+        view = ctx.workspace.stage(stage) / (f"{chosen.run_id}.inspect.json" if chosen
+                                             else f"{stage}.inspect.json")
         _write_view(ctx, obs, view, series, terms, streams)
         if full:
             obs.available_log_series = series
@@ -610,24 +613,27 @@ def over_requested_window(name: str, fraction, series: Series | None, unit: str)
             **({"not_given": absent} if absent else {})}
 
 
-def _over_requested_windows(ctx: ToolContext, run: StageRun, engine, obs: Observation
-                            ) -> None:
+def _over_requested_windows(ctx: ToolContext, run: StageRun, engine, obs: Observation,
+                            read: Path) -> None:
     """Each quantity a criterion of the study governing the run's stage asks over a closing
-    fraction of the run (a criterion named for an observable whose value states
-    ``tail_fraction``), measured over that window of the run's log, every segment of it
-    joined, as ``over_requested_window`` states it, with the run and the log it was read
-    from. The engine's own facts over its fixed tail stand beside it, each labelled with its
-    own fraction."""
+    fraction of the run (a criterion whose value states ``tail_fraction`` names the
+    observable it measures), measured over that window of the run's log, every segment of
+    it joined, as ``over_requested_window`` states it, with the run, the log it was read
+    from and how many segments that log joins. A criterion named for no observable is stated
+    as not measured, with why. The engine's own facts, read from the one log ``read`` over
+    the engine's fixed fraction, stand beside it: ``tail_log`` names that log, so two
+    windows of one fraction are told apart by what each covers."""
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(run.stage) if spec is not None else None
     if stage is None or spec.criteria is None or engine.log_series is None:
         return
     asked = {name: c.value["tail_fraction"]
              for name, c in spec.criteria.governing(stage).items()
-             if name in OBSERVABLES and isinstance(c.value, dict) and "tail_fraction" in c.value}
+             if isinstance(c.value, dict) and "tail_fraction" in c.value}
     log = run.file("log")
     if not asked or log is None:
         return
+    obs.tail_log = ctx.workspace.relpath(read)
     found = joined(ctx, run, log.role)
     if found.error:
         obs.over_requested_window = [{"quantity": name, "tail_fraction": fraction,
@@ -636,6 +642,8 @@ def _over_requested_windows(ctx: ToolContext, run: StageRun, engine, obs: Observ
         return
     series = engine.log_series(ctx.workspace.resolve(found.path))
     obs.over_requested_window = [
-        {**over_requested_window(name, fraction, *series.get(name, (None, ""))),
-         "run": run.run_id, "log": found.path}
+        {**(over_requested_window(name, fraction, *series.get(name, (None, "")))
+            if name in OBSERVABLES else {"quantity": name, "tail_fraction": fraction,
+                                         "not_measured": f"no observable is named {name}"}),
+         "run": run.run_id, "log": found.path, "segments": len(found.parts)}
         for name, fraction in asked.items()]

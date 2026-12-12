@@ -413,19 +413,31 @@ def _step_ps(text: str) -> float | None:
     return float(dt.group(1)) * _AU_TIME_PS if dt else None
 
 
-def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int]]:
-    """(the time of each step, the index where each segment begins) of steps numbered as
-    one log or several joined count them: a step numbered no higher than the one before
-    begins a segment, whose times run on from the last one's."""
+def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int], list[int]]:
+    """(the time of each step kept, the index among them where each segment begins, the
+    index in ``steps`` of each step kept) of steps numbered as one log or several joined
+    count them. A step numbered no higher than the one before begins a segment: one counted
+    again from the start runs on from the last one's time; one whose count carries on the
+    current count (a restart that kept the step counter) is on that clock, and each earlier
+    step at or after its time, which it runs again, gives way to the later segment's."""
     times: list[float] = []
     starts: list[int] = []
+    kept: list[int] = []
     origin, first = 0.0, 0
     for i, nfi in enumerate(steps):
         if not i or nfi <= steps[i - 1]:
-            starts.append(i)
-            origin, first = (times[-1], nfi - 1) if i else (0.0, 0)
+            if i and nfi - 1 > first:  # the count carries on: the same clock
+                at = origin + (nfi - first) * dt_ps
+                while times and times[-1] > at - dt_ps / 2:
+                    times.pop()
+                    kept.pop()
+                starts = [s for s in starts if s < len(times)]
+            elif i:
+                origin, first = times[-1], nfi - 1
+            starts.append(len(times))
         times.append(origin + (nfi - first) * dt_ps)
-    return times, starts
+        kept.append(i)
+    return times, starts, kept
 
 
 #: each per-step series a BO-MD log states: its column (parse_cpmd_series) and its unit
@@ -439,13 +451,15 @@ def log_series(text: str) -> dict[str, Series]:
     ``potential_energy`` (EKS, the Kohn-Sham energy, Ha), ``conserved_energy`` (ECLASSIC,
     Ha), and the subsystem temperatures ``qm_temperature`` and ``mm_temperature`` (T(QM),
     T(MM), K) where the build prints them for every step; each over the ions' time (ps) from
-    the header's time step, with the start of each segment of logs joined; none without a
+    the header's time step, with the start of each segment of logs joined, a step a later
+    segment runs again stated once, as the later one states it (``_times``); none without a
     time step."""
     dt_ps = _step_ps(text)
     steps = parse_cpmd_series(text)
     if dt_ps is None or not steps:
         return {}
-    times, starts = _times([s["nfi"] for s in steps], dt_ps)
+    times, starts, kept = _times([s["nfi"] for s in steps], dt_ps)
+    steps = [steps[i] for i in kept]
     return {name: Series(time_ps=times, values=[s[column] for s in steps], segments=starts)
             for name, (column, _unit) in LOG_SERIES.items()
             if all(s.get(column) is not None for s in steps)}
@@ -623,8 +637,8 @@ def dipole_series(text: str, dipole: str, *, source: str | None = None,
         reading.skip("time step", "", "the log states no time step for ions", file=log_source)
         return reading
     steps, debye = moments.value
-    times, starts = _times(steps, dt_ps)
-    reading.value = Series(time_ps=times, values=debye, segments=starts)
+    times, starts, kept = _times(steps, dt_ps)
+    reading.value = Series(time_ps=times, values=[debye[i] for i in kept], segments=starts)
     return reading
 
 

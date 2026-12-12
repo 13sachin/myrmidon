@@ -464,3 +464,76 @@ def test_scientific_identity_follows_the_effective_contrast():
         ("ash_minus_asp", "ash_minus_asp", "default")]
     assert implicit[0] == stated[0] == read("asp_minus_ash", reverse=True)[0] != read(
         reverse=True)[0]
+
+
+#: a coupled run's log of the recorded excerpt (tests/fixtures/mimic_stage/) up to its first
+#: subsystem temperatures, and its closing lines
+_EXCERPT = Path(__file__).parents[2] / "fixtures" / "mimic_stage" / "coupled_excerpt" / "cpmd.out"
+
+
+def _coupled_log(steps: list[tuple[int, float]]) -> str:
+    """The excerpt's log with these (step, T(QM) in K) as its steps, each after its
+    subsystem temperatures as CPMD prints them."""
+    text = _EXCERPT.read_text()
+    head, tail = text[:text.index("        SUBSYSTEM TEMPERATURES:")], text[text.index(" ortho"):]
+    rows = "".join(f"        SUBSYSTEM TEMPERATURES:\n        T(QM) = {t:20.2f}\n"
+                   f"        T(MM) = {300.0:20.2f}\n"
+                   f"{n:>10}   300.0    -248.39600    -212.41600   0.411E-04    1.69\n"
+                   for n, t in steps)
+    return head + rows + tail
+
+
+EIGHT = [100.0, 100.0, 100.0, 100.0, 200.0, 200.0, 300.0, 300.0]
+# each segment's logged steps: a continuation that keeps the step count, one that runs the
+# boundary step again (the first segment's own value of it is displaced), one counted afresh
+SEGMENTS = {
+    "count_kept": [list(zip(range(1, 5), EIGHT[:4], strict=True)),
+                   list(zip(range(5, 9), EIGHT[4:], strict=True))],
+    "boundary_repeated": [[*zip(range(1, 5), EIGHT[:4], strict=True), (5, 999.0)],
+                          list(zip(range(5, 9), EIGHT[4:], strict=True))],
+    "counted_afresh": [list(zip(range(1, 5), EIGHT[:4], strict=True)),
+                       list(zip(range(1, 5), EIGHT[4:], strict=True))],
+}
+
+
+@pytest.mark.parametrize("segments", SEGMENTS.values(), ids=SEGMENTS)
+def test_temperature_evidence_uses_the_resolved_window(ws_ctx, segments):
+    """A study that asks T(QM) over the closing half of a constant-temperature coupled stage
+    is shown, by the stage's inspection, the last four of the run's eight values over both
+    segments joined (250 K), with the run and the segments it covers; the engine's own facts
+    over their fixed fraction cover the last segment's log alone (300 K) and say so."""
+    from tests.conftest import _qmmm, coupled_study
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol, write_protocol
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration.spec import resolved_criteria
+
+    data = {**SITE, "criteria": {"set": "qmmm-reporting@1", "overrides": {
+        "qm_temperature": {"tolerance_sd": 3, "tail_fraction": 0.5}}}}
+    criteria, _, problems = resolved_criteria(spec_model(data).model_validate(data))
+    assert not [p for p in problems if "qm_temperature" in p]
+    coupled_study(ws_ctx, [_qmmm("equil", ensemble="NVT", temperature_k=300)])
+    ws = ws_ctx.workspace
+    write_protocol(ws, read_protocol(ws).model_copy(update={"criteria": criteria}))
+    for n, steps in enumerate(segments, start=1):
+        where = ws.stage("equil") / f"{n:02d}_equil"
+        where.mkdir(parents=True)
+        (where / "cpmd.out").write_text(_coupled_log(steps))
+        submitted = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", knowledge_refs=["stage:equil"],
+            params={"stage": "equil", **({"continue_run": True} if n > 1 else {})}))
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+            outputs=[ArtifactRef.from_path(where / "cpmd.out", "qm_log", root=ws.root)]))
+    run = StageRun.of(ws, "equil")
+    obs = REGISTRY.call("stage_inspect", ws_ctx, {"stage": "equil"})
+    (window,) = obs.over_requested_window
+    assert (window["run"], window["segments"], window["tail_fraction"], window["values"],
+            window["values_used"], window["mean"], window["units"]["mean"]) == (
+        run.run_id, 2, 0.5, 8, 4, pytest.approx(250.0), "K")
+    assert (obs.tail_fraction, obs.t_qm_tail_mean, obs.tail_log) == (
+        0.25, pytest.approx(300.0), run.file("log").path)

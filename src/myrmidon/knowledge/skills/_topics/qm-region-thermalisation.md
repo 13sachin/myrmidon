@@ -12,15 +12,23 @@ they got there is the lead's judgement, made from the measurements below; no cod
 ## What to read
 
 `stage_inspect` on a constant-temperature coupled stage states these facts (the report's stage
-headline states the same). Each `t_*_tail_*` fact is read from one log over the closing
-`tail_fraction` that the facts state, the engine's own fixed fraction.
+headline states the same). Each `t_*_tail_*` fact is read from one log, the one `tail_log`
+names, over the closing `tail_fraction` that the facts state, the engine's own fixed fraction.
 
 Where the study's approved criterion for the QM temperature states a `tail_fraction`,
 `stage_inspect` also states `over_requested_window`: T(QM) over that closing fraction of the
-run with every segment joined. It gives the fraction, the values held and used, the first and
-last time, the mean, SD, standard error, effective samples and drift with their units, and the
-run and log it was read from. A claim against that criterion reads this window. Where the two
-fractions differ, the two results describe different parts of the run.
+run with every segment joined, a step a continuation ran again counted once. It gives the
+fraction, the values held and used, the first and last time, the mean, SD, standard error,
+effective samples and drift with their units, the run, the log it was read from and how many
+segments that log joins. A claim's controls in the report state, for the nearest earlier
+stage of the arm's regime at a held temperature, this window's values as the latest
+inspection of the run that arm continued from recorded them.
+
+The two results cover the same steps only when the fractions are equal and the run is one
+segment (`segments` 1, `log` the same file as `tail_log`); their values are then the same.
+For a run of several segments the `t_*_tail_*` facts cover the closing fraction of the last
+segment's log alone, so with an equal fraction the two means can still differ: they describe
+different parts of the run. Where the fractions differ, so do the windows.
 
 | Fact | What it tells you |
 |---|---|
