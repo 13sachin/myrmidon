@@ -1098,6 +1098,65 @@ def test_a_designed_contrast_is_the_signed_difference_of_the_measurements_it_bin
              [u["reason"] for u in stated["unresolved"]])) == (refused, drawn)
 
 
+def _pair(a: dict, b: dict, **start) -> list[dict]:
+    """Two starts ``a`` and ``b`` of the thiol-state comparison with the arm values given."""
+    return [{"id": "a", "values": a, **start}, {"id": "b", "values": b, **start}]
+
+
+PLUS, ZERO, MINUS = {"thiolate": 3.0, "thiol": 2.0}, {"thiolate": 2.0, "thiol": 2.0}, {
+    "thiolate": 2.0, "thiol": 3.0}
+
+
+# (the starts, the arms; the comparison: completed of attempted starts, the positive, negative
+# and zero differences, the mean, whether an interval is given, the unit, and per start
+# without a difference the arms that lack a value, "" where its arms state different units).
+# A missing arm is no zero and a zero no reversal; differences in several units have no mean,
+# and a third arm's unit is no part of the two it does not enter
+COUNTED = {
+    "all missing": (_pair({}, {}), ("thiolate", "thiol"),
+                    (0, 2, (0, 0, 0), None, False, "",
+                     {"a": ["thiolate", "thiol"], "b": ["thiolate", "thiol"]})),
+    "+1 and missing": (_pair(PLUS, {"thiolate": 3.0}), ("thiolate", "thiol"),
+                       (1, 2, (1, 0, 0), 1.0, False, "Å", {"b": ["thiol"]})),
+    "all zero": (_pair(ZERO, ZERO), ("thiolate", "thiol"),
+                 (2, 2, (0, 0, 2), 0.0, True, "Å", {})),
+    "+1 and zero": (_pair(PLUS, ZERO), ("thiolate", "thiol"),
+                    (2, 2, (1, 0, 1), 0.5, True, "Å", {})),
+    "-1 and zero": (_pair(MINUS, ZERO), ("thiolate", "thiol"),
+                    (2, 2, (0, 1, 1), -0.5, True, "Å", {})),
+    "+1 and -1": (_pair(PLUS, MINUS), ("thiolate", "thiol"),
+                  (2, 2, (1, 1, 0), 0.0, True, "Å", {})),
+    "units within a start": ([{"id": "a", "values": PLUS},
+                              {"id": "b", "values": PLUS, "units": {"thiol": "nm"}}],
+                             ("thiolate", "thiol"), (1, 2, (1, 0, 0), 1.0, False, "", {"b": [""]})),
+    "units across starts": ([{"id": "a", "values": PLUS},
+                             {"id": "b", "values": PLUS, "units": {"thiolate": "nm",
+                                                                   "thiol": "nm"}}],
+                            ("thiolate", "thiol"), (2, 2, (2, 0, 0), None, False, "", {})),
+    "third arm": (_pair({**PLUS, "other": 0.1}, {**PLUS, "other": 0.1},
+                        units={"other": "nm"}), ("thiolate", "thiol", "other"),
+                  (2, 2, (2, 0, 0), 1.0, True, "Å", {})),
+}
+
+
+@pytest.mark.parametrize(("starts", "arms", "drawn"), COUNTED.values(), ids=COUNTED)
+def test_comparisons_distinguish_missing_zero_and_reversal(ws_ctx, starts, arms, drawn):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import _counted, comparison_evidence
+
+    ws = ws_ctx.workspace
+    _designed_study(ws, starts, arms=arms)
+    found = comparison_evidence(ws, read_protocol(ws), LedgerView.read(ws),
+                                *_counted(ws))["thiol_state"]
+    assert (found["completed_starts"], found["attempted_starts"],
+            (found["positive_starts"], found["negative_starts"], found["zero_starts"]),
+            found["mean_contrast"], found["across_start_interval"] is not None, found["unit"],
+            {s: [m["arm"] for m in missing] for s, missing in found["unavailable"].items()}
+            ) == drawn
+    assert all(m["reason"] for missing in found["unavailable"].values() for m in missing)
+
+
 #: one state's shell, counted as the protocol states it, and the frames a run of it sampled
 SHELL = {"property": "coordination_number", "target": "ion", "reference": "site",
          "cutoff_angstrom": 2.6}
@@ -1271,7 +1330,9 @@ BESIDE = [
      {"of_state": 1, "of_coupled": 1}, {"effective_samples": 30.0}),
     (lambda ctx: _designed_study(ctx.workspace, TWO),
      {"claim": "the thiolate is held nearer", **CONTRAST}, {},
-     {"completed_starts": 2, "independent_starts": 2, "consistent_direction": True,
+     {"completed_starts": 2, "independent_starts": 2, "positive_starts": 0,
+      "negative_starts": 2, "zero_starts": 0, "incomplete_starts": 0,
+      "consistent_direction": True,
       "window_ratio": {"a": 1.0, "b": 1.0},
       "effective_samples": {f"{s}/{arm}": 40.0 for s in "ab" for arm in ("thiolate", "thiol")}}),
 ]
@@ -1878,6 +1939,9 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     assert comparison["independent_starts"] == 0
     assert comparison["across_start_interval"] is None
     assert not comparison["consistent_direction"]
+    assert (comparison["positive_starts"], comparison["negative_starts"],
+            comparison["zero_starts"]) == (1, 1, 0)
+    assert [m["arm"] for m in comparison["unavailable"]["c"]] == ["thiol"]
     assert [row["contrast"] for row in comparison["per_start"]] == pytest.approx([-0.5, 0.3])
     assert {row["independence"] for row in comparison["per_start"]} == {"velocity_seed"}
     assert comparison["unit"] == "Å"

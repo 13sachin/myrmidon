@@ -310,8 +310,10 @@ def paired_contrasts(starts, arm_a: str, arm_b: str) -> dict[str, object]:
     (``completed_starts``), and any other is named in ``incomplete_starts``.
     ``mean_contrast`` is the mean over the independent-conformer starts
     (``independent_starts``), over every completed start where there is none, and None
-    where no start completed. ``consistent_direction`` is whether every completed contrast
-    has the same strict sign.
+    where no start completed. ``positive_starts``, ``negative_starts`` and ``zero_starts``
+    count the completed contrasts above, below and exactly at zero, unrounded; with
+    ``incomplete_starts`` they account for every start attempted. ``consistent_direction``
+    is whether every completed contrast has the same strict sign: a zero has none.
 
     ``start_spread`` is the spread of the completed contrasts over every completed start
     (``start_spread``), and ``start_independence`` the kinds of start they are.
@@ -347,6 +349,9 @@ def paired_contrasts(starts, arm_a: str, arm_b: str) -> dict[str, object]:
     return {"contrast": f"{arm_a}_minus_{arm_b}", "attempted_starts": len(starts),
             "completed_starts": len(per_start), "incomplete_starts": incomplete,
             "independent_starts": k, "per_start": per_start,
+            "positive_starts": sum(c > 0 for c in contrasts),
+            "negative_starts": sum(c < 0 for c in contrasts),
+            "zero_starts": sum(c == 0 for c in contrasts),
             "mean_contrast": float(np.mean(independent or contrasts)) if contrasts else None,
             "consistent_direction": bool(contrasts) and (
                 all(c > 0 for c in contrasts) or all(c < 0 for c in contrasts)),

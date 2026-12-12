@@ -1388,15 +1388,19 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     value. An arm whose stage no run was submitted of or whose latest run failed, or that
     nothing current measured as one number, has no value, so its start is incomplete; the
     stages whose latest run failed are ``failed_runs``. ``unit`` is the one unit every
-    valued arm states, "" where they state several.
+    valued contrasted arm states, "" where they state several.
 
     The contrast is taken between the two contrasted arms at every matched start whose
     arms both have a value in one unit (``myrmidon_study.metrics.paired_contrasts``): each
-    completed start's two values and their signed difference (``per_start``), their mean
-    (``mean_contrast``), how many starts are independent conformers, whether the differences
-    agree in sign, and the interval across the independent starts where two or more give
-    one. A start whose arms state different units has no
-    difference and is incomplete (``mixed_unit_starts``); ``window_ratio`` states, per
+    completed start's two values, their signed difference and its unit (``per_start``),
+    their mean (``mean_contrast``), how many starts are independent conformers, how many
+    differences are positive, negative and zero, and the interval across the independent
+    starts where two or more give one. A start whose arms state different units has no
+    difference and is incomplete (``mixed_unit_starts``); ``unavailable`` names, per
+    incomplete start, each contrasted arm without a value and its reason, or
+    ``mixed_units``. Where the completed differences state several units there is no mean,
+    spread or interval, and an arm's values in several units have no spread
+    (``arm_spread``). ``window_ratio`` states, per
     start whose two arms both state a sampled window, the shorter sampled duration over the
     longer. ``measured_sign`` is the sign of the mean beside the design's
     ``expected_sign``, and ``exceeds_meaningful_effect``
@@ -1442,8 +1446,8 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                              "reason": cell["reason"] or ("" if ran else "run_" + run.replace(
                                  " ", "_"))})
             rows.append(row)
-        units = {a["unit"] for a in arms if a["value"] is not None}
         pair = comp.contrast_arms()
+        units = {a["unit"] for a in arms if a["value"] is not None and a["arm"] in pair}
         cells = {(a["start"], a["arm"]): a for a in arms}
         both = [row["start"] for row in rows if None not in (row[pair[0]], row[pair[1]])]
         mixed = [s for s in both if cells[s, pair[0]]["unit"] != cells[s, pair[1]]["unit"]]
@@ -1452,20 +1456,33 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
         ratio = {s: min(ps) / max(ps) for s, ps in spans.items() if len(ps) == 2 and max(ps) > 0}
         paired = paired_contrasts(
             [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
+        for p in paired["per_start"]:
+            p["unit"] = cells[p["start"], pair[0]]["unit"]
+        if len({p["unit"] for p in paired["per_start"]}) > 1:
+            # differences in several units are no one population: each start's stands alone
+            paired.update(mean_contrast=None, across_start_interval=None,
+                          start_spread=start_spread([]))
+        unavailable = {row["start"]: (
+            [{"arm": "", "reason": "mixed_units"}] if row["start"] in mixed else
+            [{"arm": arm, "reason": cells[row["start"], arm]["reason"] or "no_value"}
+             for arm in pair if row[arm] is None]) for row in rows
+            if row["start"] in paired["incomplete_starts"]}
         mean, effect = paired["mean_contrast"], design["meaningful_effect"]
         out[cid] = {
             **paired, "arms": arms, "contrast_arms": list(pair),
             "unit": units.pop() if len(units) == 1 else "",
             "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
-            "mixed_unit_starts": mixed, "window_ratio": ratio,
+            "mixed_unit_starts": mixed, "unavailable": unavailable, "window_ratio": ratio,
             # where each start's arms part, and what one ran that the other did not
             "lineage": {start.id: start_lineage(spec, [start.stages[arm] for arm in comp.arms],
                                                 comp.arms) for start in comp.matched_starts},
             "design": design["kind"], "guided": design["guided"],
             "unresolved": design["unresolved"],
             "starts_made": starts_made(spec, comp, comp.matched_starts),
-            "arm_spread": {arm: start_spread([a["value"] for a in arms if a["arm"] == arm])
-                           for arm in comp.arms},
+            "arm_spread": {arm: start_spread(
+                [a["value"] for a in arms if a["arm"] == arm]
+                if len({a["unit"] for a in arms if a["arm"] == arm and a["value"] is not None})
+                < 2 else []) for arm in comp.arms},
             "observable": comp.observable,
             "competing_explanation": comp.competing_explanation,
             "expected_sign": design["expected_sign"],
@@ -1480,46 +1497,57 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
 
 def _contrast_words(drawn: dict) -> str:
     """The sentence of a comparison's evidence (``comparison_evidence``): the signed
-    difference at each completed start, their mean over the independent starts and the
-    interval across them or why there is none, the sign beside the one expected and the
-    size beside the smallest effect that matters; the recorded arm values alone where no
-    difference is taken."""
+    difference at each completed start, the starts their mean is over and the interval
+    across the independent ones or why there is none, how many differences are positive,
+    negative and zero, the sign beside the one expected, the size beside the smallest
+    effect that matters, and each start without a difference with the reason; the recorded
+    arm values alone where no difference is taken."""
     unit = f" {drawn['unit']}" if drawn["unit"] else ""
     first, second = drawn["contrast_arms"]
     head = f"{first} minus {second} of {drawn['observable']}"
     if not drawn["per_start"]:
-        return f"{head}: no difference is taken; recorded: " + "; ".join(
+        return f"{head}: difference unavailable at every start; recorded: " + "; ".join(
             f"{a['start']} {a['arm']} "
             + (f"{a['value']:.4g}" + (f" {a['unit']}" if a["unit"] else "")
                if a["value"] is not None else f"no value ({a['reason']})")
             for a in drawn["arms"] if a["arm"] in (first, second))
     independent, interval = drawn["independent_starts"], drawn["across_start_interval"]
-    said = [f"{head}: " + ", ".join(f"{p['contrast']:+.4g}{unit} at {p['start']}"
-                                    for p in drawn["per_start"]),
-            f"mean {drawn['mean_contrast']:+.4g}{unit} over "
-            + (f"{independent} independent start(s)" if independent else
-               f"{drawn['completed_starts']} start(s), none an independent conformer"),
-            f"95 % interval across the independent conformers {interval[0]:+.4g} to "
-            f"{interval[1]:+.4g}{unit}" if interval
-            else f"no interval: {independent} independent start(s)"]
+    per_start = drawn["per_start"]
+    differenced = {p.get("unit", "") for p in per_start}
+    unit = f" {differenced.pop()}" if len(differenced) == 1 and "" not in differenced else unit
+    said = [f"{head}: " + ", ".join(
+                f"{p['contrast']:+.4g}" + (f" {p['unit']}" if p.get("unit") else "")
+                + f" at {p['start']}" for p in per_start),
+            f"{drawn['completed_starts']} of {drawn['attempted_starts']} start(s) complete: "
+            f"{drawn['positive_starts']} positive, {drawn['negative_starts']} negative, "
+            f"{drawn['zero_starts']} zero"]
+    if drawn["mean_contrast"] is None:
+        said.append("no mean, spread or interval: the differences state different units")
+    else:
+        meaned = [p["start"] for p in per_start
+                  if not independent or p["independence"] == "independent_conformer"]
+        said += [f"mean {drawn['mean_contrast']:+.4g}{unit} over {', '.join(meaned)} "
+                 + (f"({independent} independent conformer(s))" if independent else
+                    "(none an independent conformer)"),
+                 f"95 % interval across the independent conformers {interval[0]:+.4g} to "
+                 f"{interval[1]:+.4g}{unit}" if interval
+                 else f"no interval: {independent} independent start(s)"]
     if drawn["start_spread"]["n"] > 1:
         said.append(f"spread across the starts ({drawn['starts_made']}): "
                     + spread_words(drawn["start_spread"], unit))
-    if drawn["completed_starts"] > 1:
-        said.append("no difference at any start" if not any(p["contrast"]
-                                                            for p in drawn["per_start"])
-                    else "same sign at every start" if drawn["consistent_direction"]
-                    else "the sign differs between starts")
     if drawn["expected_sign"]:
-        said.append(f"expected {drawn['expected_sign']}, measured {drawn['measured_sign']}")
-    if drawn["meaningful_effect"] is not None:
+        said.append(f"expected {drawn['expected_sign']}, measured "
+                    f"{drawn['measured_sign'] or 'no mean'}")
+    if drawn["meaningful_effect"] is not None and drawn["mean_contrast"] is not None:
         said.append(f"smallest effect that matters {drawn['meaningful_effect']:g}{unit}, "
                     + ("reached" if drawn["exceeds_meaningful_effect"] else "not reached"))
     if any(r != 1 for r in drawn["window_ratio"].values()):
         said.append("shorter over longer sampled window: " + ", ".join(
             f"{r:.3g} at {s}" for s, r in drawn["window_ratio"].items()))
-    if drawn["incomplete_starts"]:
-        said.append("no difference at " + ", ".join(drawn["incomplete_starts"]))
+    for start, missing in drawn.get("unavailable", {}).items():
+        said.append(f"difference unavailable at {start}: " + ", ".join(
+            "its arms state different units" if m["reason"] == "mixed_units"
+            else f"{m['arm']} has no value ({m['reason']})" for m in missing))
     return "; ".join(said)
 
 
@@ -2090,7 +2118,8 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
         starts.append(f"{p['start']}" + (f" ({kind})" if kind != "independent conformer" else "")
                       + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}"
                                         for arm in drawn["contrast_arms"]))
-        values.append(ReportValue(step=f"contrast:{cid}", label="contrast", unit=unit,
+        values.append(ReportValue(step=f"contrast:{cid}", label="contrast",
+                                  unit=p.get("unit", unit),
                                   value=p["contrast"], quantity=p["start"], event="", file=""))
     if drawn["mean_contrast"] is not None:
         values.append(ReportValue(step=f"contrast:{cid}", label="mean_contrast", unit=unit,
@@ -2120,7 +2149,8 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
     ``comparison_evidence``), each beside the approved criteria that govern its evidence
     kind and stage (``criteria``, by name) and the measured facts those criteria are read
     against (``measured``): an observation's effective samples; a contrast's completed and
-    independent starts, whether its completed contrasts share one strict sign, each start's
+    independent starts, how many of its completed contrasts are positive, negative and
+    zero and how many starts are incomplete, whether they share one strict sign, each start's
     shorter over longer sampled window and each contrasted arm's effective samples. A claim
     with neither states nothing. The words a model wrote of the claim are no part of it,
     and nothing here says whether a fact meets a criterion."""
@@ -2145,7 +2175,10 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
                         "reading": getattr(c.evidence, "reading", "conformers"),
                         "criteria": criteria, "measured": {
                             **{k: drawn[k] for k in ("completed_starts", "independent_starts",
-                                                     "consistent_direction", "window_ratio")},
+                                                     "positive_starts", "negative_starts",
+                                                     "zero_starts", "consistent_direction",
+                                                     "window_ratio")},
+                            "incomplete_starts": len(drawn["incomplete_starts"]),
                             "effective_samples": {
                                 f"{a['start']}/{a['arm']}": a["effective_samples"]
                                 for a in drawn["arms"] if a["arm"] in drawn["contrast_arms"]
