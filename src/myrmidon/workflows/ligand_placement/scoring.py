@@ -82,7 +82,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     mask (every candidate's supplied atoms, ``site.mask_padding_nm``, as the assessment
     hashed them) at the resolution the assessment recorded. Refused for the reserved map
     until every candidate stands at a terminal status, for a run already scored on the map,
-    and without an assessment record. Written to ``<release>_<role>_<submission>.json``."""
+    and without an assessment record the approved spec made (``evidence.agreed``). Written
+    to ``<release>_<role>_<submission>.json``."""
     from myrmidon.analysis.trajectory import universe
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.simulation import read_protocol
@@ -106,6 +107,14 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     if params.role == "reserved" and not settled(ws, design):
         return failed("RESERVED_MAP_SEALED", "a candidate has no terminal status yet: the "
                       "reserved map stays sealed")
+    from myrmidon.workflows.ligand_placement.evidence import agreed
+
+    record = agreed(ws, spec)
+    if record is None or "resolution" not in record or "mask_sha256" not in record:
+        return failed("ASSESSMENT_UNRECORDED", "the study holds no assessment record the "
+                      "approved spec made: its resolution and site mask are what every score "
+                      "is computed by", "build the approved spec again so its assessment runs")
+    resolution = record["resolution"]
     runs = StageRun.all(ws, params.release)
     run = runs[-1] if runs else None
     trajectory = run.file("trajectory") if run is not None else None
@@ -117,12 +126,6 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
             ws, ws.ledger.events()):
         return failed("RELEASE_ALREADY_SCORED", f"{run.run_id} is already scored on the "
                       f"{params.role} map: each run is scored once on each map")
-    record = assessed(ws)
-    if record is None or "resolution" not in record or "mask_sha256" not in record:
-        return failed("ASSESSMENT_UNRECORDED", "the study holds no assessment record: its "
-                      "resolution and site mask are what every score is computed by",
-                      "build the spec again so the assessment runs")
-    resolution = record["resolution"]
     placements = [_atoms(ws.resolve(p))[1] for p in spec.design.candidates.values()]
     if mask_sha256(placements) != record["mask_sha256"]:
         return failed("SITE_MASK_CHANGED", "the candidates' atoms are not the ones the "

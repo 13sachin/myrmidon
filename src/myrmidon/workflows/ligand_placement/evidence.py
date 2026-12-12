@@ -109,7 +109,10 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
     label = "held_out" if held_out else "in_sample"
     window = {stage: r.get(judged) or [] for stage, r in releases.items()}
     lacking = [f"{stage}: {releases.get(stage, {}).get('status', 'missing')}"
-               + ("" if window.get(stage) else ", unscored")
+               + ("" if window.get(stage) else
+                  ", scored under settings other than the approved ones"
+                  if judged in releases.get(stage, {}).get("other_settings", ()) else
+                  ", unscored")
                for stages in candidates.values() for stage in stages
                if releases.get(stage, {}).get("status") != RELEASED or not window.get(stage)]
     pooled = {n: [v for s in stages for v in window.get(s, [])]
@@ -147,15 +150,26 @@ def expected(ws, spec) -> dict:
 
 
 def agreed(ws, spec) -> dict | None:
-    """The assessment's record (``scoring.assessed``) where the pinned spec made it: its
-    resolution by the rule or the number ``evaluation.resolution_a`` states and its mask
-    padding ``site.mask_padding_nm``; None otherwise."""
-    from myrmidon.workflows.ligand_placement.assessment import RESOLUTION_BASIS
+    """The assessment's record (``scoring.assessed``) where the pinned spec made it: on the
+    work map whose bytes the mandate pins, over the site mask of the spec's candidates'
+    atoms, at the resolution by the rule or the number ``evaluation.resolution_a`` states
+    and the mask padding ``site.mask_padding_nm``; None otherwise, as for a draft's."""
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.workflows.ligand_placement.assessment import RESOLUTION_BASIS, _atoms, mask_sha256
     from myrmidon.workflows.ligand_placement.scoring import assessed
 
-    record, stated = assessed(ws), spec.evaluation.resolution_a
+    record, stated, held = assessed(ws), spec.evaluation.resolution_a, read_mandate(ws)
     resolution = (record or {}).get("resolution") or {}
-    if (record is None
+    pinned = next((pin.sha256 for pin in (held.system_pins if held else [])
+                   if pin.path == spec.maps.work), None)
+    try:
+        mask = mask_sha256(_atoms(ws.resolve(path))[1]
+                           for path in spec.design.candidates.values())
+    except (OSError, ValueError):
+        mask = None
+    if (record is None or pinned is None or mask is None
+            or ((record.get("maps") or {}).get("work") or {}).get("sha256") != pinned
+            or record.get("mask_sha256") != mask
             or (record.get("mask") or {}).get("padding_nm") != spec.site.mask_padding_nm
             or (resolution.get("basis") != RESOLUTION_BASIS["nyquist"] if stated == "nyquist"
                 else resolution.get("a") != stated)):
@@ -196,15 +210,18 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     released = {r for c in design.candidates.values() for r in c.release}
     from myrmidon.workflows.ligand_placement.scoring import records
 
-    frames = {}
+    frames, other = {}, {}
     for _, held in records(ws, events):
         values = held.get("correlation") or []
         agrees = computed_by is None or (
             all(held.get(k) == v for k, v in computed_by.items() if k != "maps")
             and (held.get("map") or {}).get("sha256")
             == (computed_by.get("maps") or {}).get(held.get("role")))
-        if (held.get("run_id") == latest.get(held.get("release")) and values and agrees
-                and all(isinstance(v, int | float) for v in values)):
+        if held.get("run_id") != latest.get(held.get("release")):
+            continue
+        if not agrees:
+            other.setdefault(held["release"], set()).add(held["role"])
+        elif values and all(isinstance(v, int | float) for v in values):
             frames.setdefault(held["release"], {})[held["role"]] = [float(v) for v in values]
     extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
              for m in measured_of(ev).get("measurements", []) if m.get("stage") in runs]
@@ -218,7 +235,8 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                   else RELEASED if not record["density_guided"]
                   and record["restrained_atoms"] == 0 else "held")
         found[stage] = {"status": status, "work": frames.get(stage, {}).get("work"),
-                        "reserved": frames.get(stage, {}).get("reserved")}
+                        "reserved": frames.get(stage, {}).get("reserved"),
+                        "other_settings": sorted(other.get(stage, ()))}
     terminal = design.terminal(pose_states(ws, design))
     settled = [order.get(seg.collection, -1) for held in runs.values() if held
                for seg in held[-1].segments]

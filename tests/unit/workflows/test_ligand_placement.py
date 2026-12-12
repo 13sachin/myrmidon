@@ -117,14 +117,21 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     assert ("cryoem_pose" in out.protocol) == bool(stages)
     assert out.mandate.get("questions", []) == []
     if regime == "R3":  # site evidence from the assessment record the spec made, unedited
-        from myrmidon.core.artifacts import ArtifactRef
+        from myrmidon.core.artifacts import ArtifactRef, sha256_file
+        from myrmidon.core.mandate import Mandate, Pin, write_mandate
         from myrmidon.core.provenance import ProvenanceEvent
+        from myrmidon.workflows.ligand_placement import assessment
         from myrmidon.workflows.ligand_placement.evidence import _site_only
 
+        write_mandate(ws, Mandate(question="q",
+                                  system_pins=[Pin(path="maps/half_1.mrc", sha256="")]))
         held = ws.stage("ligand_placement_assessment") / "assessment.json"
         held.write_text(json.dumps({
-            "resolution": {"a": 1.0, "basis": "nyquist: twice the work map's largest voxel "
-                           "spacing"}, "mask": {"padding_nm": spec.site.mask_padding_nm},
+            "resolution": {"a": 1.0, "basis": assessment.RESOLUTION_BASIS["nyquist"]},
+            "mask": {"padding_nm": spec.site.mask_padding_nm},
+            "maps": {"work": {"sha256": sha256_file(ws.root / "maps/half_1.mrc")}},
+            "mask_sha256": assessment.mask_sha256(
+                assessment._atoms(ws.root / "in" / f"{c}.pdb")[1] for c in candidates),
             "scores": {c: {"correlation": 0.5} for c in candidates}}))
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
             ArtifactRef.from_path(held, "measurement_data", root=ws.root)]))

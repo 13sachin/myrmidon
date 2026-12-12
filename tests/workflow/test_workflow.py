@@ -1586,7 +1586,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
                   "mask_sha256": assessment.mask_sha256(
                       assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
-                  "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {}}
+                  "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {},
+                  "maps": {"work": work.provenance()}}
         where = ws.stage("ligand_placement_assessment") / "assessment.json"
         where.write_text(json.dumps(record))
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
@@ -1633,6 +1634,20 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         {c: ["released", "released"] for c in ("placement_a", "placement_b")},
         "maps/half_2.mrc")
     assert orientation["outcome"] in ("preferred", "indistinguishable")
+    # a later assessment of another work map (a draft's) is not the approved one: no release
+    # is scored by it
+    from myrmidon.workflows.ligand_placement.evidence import agreed
+    from myrmidon.workflows.ligand_placement.scoring import ScoreRequest, score_release
+
+    where = ws.stage("ligand_placement_assessment") / "assessment.json"
+    draft = json.loads(where.read_text())
+    draft["maps"]["work"]["sha256"] = "d" * 64
+    where.write_text(json.dumps(draft))
+    ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
+        ArtifactRef.from_path(where, "measurement_data", root=ws.root)]))
+    refused = score_release(ctx, ScoreRequest(release=releases[0], role="work"))
+    assert (agreed(ws, ligand_placement.SPEC.model_validate(held["spec"])),
+            refused.error.code) == (None, "ASSESSMENT_UNRECORDED")
     assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]
