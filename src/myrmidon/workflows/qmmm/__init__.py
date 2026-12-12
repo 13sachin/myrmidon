@@ -1,0 +1,8 @@
+"""The QM/MM study: one chemical state of a site, or a contrast between arms (the coupled
+Hamiltonian against the classical one, or two chemical states of the system), each run
+through the published coupled sequence on a system built from a deposit or supplied."""
+
+from myrmidon.workflows.qmmm.compile import build, compile_spec, problems
+from myrmidon.workflows.qmmm.spec import SPEC, undecided
+
+__all__ = ["SPEC", "build", "compile_spec", "problems", "undecided"]

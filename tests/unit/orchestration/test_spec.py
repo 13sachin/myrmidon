@@ -2,206 +2,9 @@
 by its field."""
 
 import copy
-from functools import cache
 
 import pytest
-
-#: a coupled study of a metal site, as a researcher writes its spec
-SITE = {
-    "schema": 1, "aim": "Which oxygens coordinate the resting-state metal?",
-    "system": {
-        "source": {"pdb": "2CHE"},
-        "keep": {"chains": ["A"], "hetero": ["A:MG130"], "waters": ["A:HOH131"]},
-        "states": {"A:ASP57": {"form": "ASP"}, "A:MG130": {"charge": 2}},
-        "model": {"force_field": "amber99sb-ildn", "water": "tip3p",
-                  "box": {"shape": "cubic", "clearance_nm": 1.2}},
-        "conditions": {"temperature_k": 300, "pressure_bar": 1}},
-    "design": {"kind": "site", "state": "resting", "primary": "shell",
-               "site": {"metal": "A:MG130", "residues": ["A:ASP57"]}},
-    "method": {"preset": "blyp_mt", "region": {"residues": ["A:ASP57"], "waters": ["A:HOH131"],
-                                               "hetero": ["A:MG130"], "cuts": "sidechain"}},
-    "sampling": {"classical": {"equilibration_ps": 200}, "coupled": {"production_ps": 0.12}},
-    "measure": {"shell": {"quantity": "coordination_number", "of": "A:MG130",
-                          "candidates": {"groups": ["protein"]}, "over": "coupled_production",
-                          "distance": {"cutoff_angstrom": 2.8}}},
-    "budget": {"ceiling_core_h": 1000}}
-
-#: a ligand's salt bridge under the coupled and the classical Hamiltonian
-BASELINE = {
-    "schema": 1, "aim": "Does polarisation shorten the salt bridge?",
-    "system": {
-        "source": {"pdb": "3PTB"},
-        "keep": {"chains": ["A"], "ligands": ["A:BEN1"], "hetero": ["A:CA480"]},
-        "states": {"A:BEN1": {"smiles": "NC(=[NH2+])c1ccccc1", "net_charge": 1,
-                              "atom_types": "gaff2", "charge_method": "bcc"},
-                   "A:CA480": {"charge": 2}},
-        "model": {"force_field": "amber99sb-ildn", "water": "tip3p",
-                  "box": {"shape": "cubic", "clearance_nm": 1.2}},
-        "conditions": {"temperature_k": 300, "pressure_bar": 1}},
-    "design": {"kind": "comparison", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
-               "primary": "salt_bridge", "hypothesis": "polarisation shortens it",
-               "competing_explanation": "one conformer's fluctuation spans it"},
-    "method": {"preset": "blyp_mt", "region": {"residues": ["A:ASP189"], "ligands": ["A:BEN1"],
-                                               "cuts": "sidechain", "charge": 0}},
-    "sampling": {"classical": {"equilibration_ps": 100, "production_ps": 100},
-                 "coupled": {"production_ps": 0.25, "reference_frames": 30}},
-    "measure": {"salt_bridge": {"quantity": "pair_distance", "over": "each_arm",
-                                "pairs": {"n1_od1": ["BEN:N1", "A:ASP189:OD1"]}}},
-    "budget": {"ceiling_core_h": 300}}
-
-#: two protonation states of one residue, compared under the coupled Hamiltonian
-STATES = {**copy.deepcopy(SITE), "design": {
-    "kind": "comparison", "mode": "chemical_state", "primary": "shell",
-    "arms": {"asp": {"states": {"A:ASP57": {"form": "ASP"}}},
-             "ash": {"states": {"A:ASP57": {"form": "ASH"}}}},
-    "hypothesis": "a neutral aspartate releases the metal",
-    "competing_explanation": "the shell exchanges water either way"}}
-STATES["measure"]["shell"]["over"] = "each_arm"
-#: the comparison whose arms set the ion's charge, not a residue's form
-IONS = {**copy.deepcopy(STATES), "design": {**STATES["design"], "arms": {
-    "dication": {"states": {"A:MG130": {"charge": 2}}},
-    "cation": {"states": {"A:MG130": {"charge": 1}}}}}}
-
-
-def _with(path: str, value, base=SITE):
-    data = copy.deepcopy(base)
-    *parents, last = path.split(".")
-    node = data
-    for part in parents:
-        node = node[part]
-    if value is None:
-        node.pop(last)
-    else:
-        node[last] = value
-    return data
-
-
-# (where the spec differs from the site's, the fields named as keeping it from compiling)
-CHECKS = [
-    ("aim", "another question", set()),
-    ("measure.shell.identity", "atom", {"measure.shell.identity"}),
-    ("measure.shell.candidates", {"groups": ["protein", "water"]},
-     {"measure.shell.candidates.groups"}),
-    ("budget", None, {"budget.ceiling_core_h"}),
-    ("system.model.water", None, {"system.model.water"}),
-    ("method.preset", "b3lyp_nonesuch", {"method.preset"}),
-    ("method.region.waters", ["A:HOH999"], {"method.region"}),
-    ("measure.shell.over", "nowhere", {"measure.shell.over"}),
-    ("design.kind", "calibration", {"design.kind"}),
-    ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
-    ("locks", [{"field": "measure.shell.distance", "said": "this cutoff"}], {"locks"}),
-    ("locks", [{"field": "system.conditions.temperature_k", "said": "body heat"}], set()),
-    ("locks", [{"field": "design.site", "said": "this site"}], {"locks"}),
-    ("locks", [{"field": "system.states.A:MG130", "said": "this ion"}], set()),
-    ("system.states.A:MG130", {"charge": 2, "multiplicity": 3}, {"system.states.A:MG130"}),
-    ("system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
-     {"system.states.A:ASP57.form"}),
-    ("design.primary", "elsewhere", {"spec"}),
-    ("measure.shell.quantity", "donor_occupancy", {"measure.shell.of"}),
-    ("measure.shell.of", "A:MG130:MG", {"measure.shell.of"}),
-    ("measure.shell", {**SITE["measure"]["shell"], "quantity": "donor_occupancy", "of": "MG"},
-     {"measure.shell.of"}),
-    ("system.states.A:ASP57", {"form": "ASH", "charge": 0}, {"system.states.A:ASP57"}),
-    ("system.keep.waters", ["A:HOH131", "A:MG130"], {"system.keep"}),
-    ("design.hypothesis", "stated where nothing is compared", {"design"}),
-    ("criteria", {"set": "qmmm-reporting@1", "overrides": {"min_effective_samples": 20}}, set()),
-    ("criteria", {"set": "nonesuch@1"}, {"criteria.set"}),
-    ("criteria", {"overrides": {"nonesuch": 1}}, {"criteria.overrides.nonesuch"}),
-    ("criteria", {"overrides": {"window_match_fraction": None}},
-     {"criteria.window_match_fraction"}),
-]
-
-#: (the comparison, where it differs, the fields named as keeping it from compiling)
-COMPARISONS = [
-    (BASELINE, "aim", "another question", set()),
-    (STATES, "aim", "another question", set()),
-    (BASELINE, "design.arms", ["qmmm", "qmmm"], {"design"}),
-    (BASELINE, "design.arms", ["qmmm", "mm", "qm"], {"design"}),
-    (BASELINE, "design.contrast", "qmmm_minus_qmmm", {"design"}),
-    (BASELINE, "design.hypothesis", None, {"design"}),
-    (BASELINE, "sampling.classical.production_ps", None, {"sampling.classical.production_ps"}),
-    (BASELINE, "system.keep.ligands", [], {"spec"}),
-    (BASELINE, "system.states.A:BEN1.charge_method", None, {"system.states.A:BEN1"}),
-    (BASELINE, "measure.salt_bridge.over", "coupled_production", set()),
-    (BASELINE, "measure.salt_bridge.over", "equilibrate", {"measure.salt_bridge.over"}),
-    (BASELINE, "method.region.ligands", ["A:BEN2"], {"method.region"}),
-    (STATES, "design.arms.ash.states.A:ASP57.form", "ASP", {"design"}),
-    (STATES, "design.arms", ["asp", "ash"], {"design"}),
-    (STATES, "overrides", {"each_arm": {"emtol": 500}}, set()),
-    (STATES, "overrides", {"each_arm": {"emtl": 500}}, {"overrides.each_arm"}),
-    (BASELINE, "overrides", {"mm_production": {"tau_tt": 1}}, {"overrides.mm_production"}),
-    (STATES, "overrides", {"each_arm": {"nsteps": 1000, "&CPMD/MAXSTEP": 10}},
-     {"overrides.each_arm.nsteps", "overrides.each_arm.&CPMD/MAXSTEP"}),
-    (STATES, "system.source", {"files": {"structure": "a.gro", "topology": "a.top"}},
-     {"system.source", "system.states.A:ASP57.form"}),
-    (STATES, "locks", [{"field": "design.arms", "said": "these arms"}], set()),
-    (BASELINE, "measure.salt_bridge.pairs.second", ["A:ASP189:OD2", "BEN:N2"],
-     {"measure.salt_bridge.pairs"}),
-    (BASELINE, "measure.salt_bridge", {**BASELINE["measure"]["salt_bridge"],
-                                       "quantity": "pair_minimum", "pairs": {
-        "n1_od1": ["BEN:N1", "A:ASP189:OD1"], "n2_od2": ["BEN:N2", "A:ASP189:OD2"]}}, set()),
-    (BASELINE, "measure.salt_bridge.quantity", "pair_difference", {"measure.salt_bridge"}),
-    (BASELINE, "measure.salt_bridge", {**BASELINE["measure"]["salt_bridge"],
-                                       "quantity": "pair_minimum"}, {"measure.salt_bridge"}),
-    (STATES, "measure.shell", {"quantity": "pair_difference", "over": "each_arm", "arm_pairs": {
-        arm: {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"], "ho": ["A:ASP57:HD2", "A:MG130:MG"]}
-        for arm in ("asp", "ash")}}, set()),
-    (STATES, "measure.shell", {"quantity": "pair_distance", "over": "each_arm", "arm_pairs": {
-        "ash": {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]}}}, {"spec"}),
-    (STATES, "measure.shell", {"quantity": "pair_distance", "over": "each_arm", "arm_pairs": {
-        arm: {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]} for arm in ("asp", "ash")},
-        "pairs": {"oh": ["A:ASP57:OD1", "A:ASP57:HD2"]}}, set()),
-    (BASELINE, "measure.salt_bridge.arm_pairs", {"qmmm": {
-        "n1_od1": ["BEN:N1", "A:ASP189:OD1"]}}, {"spec"}),
-    (STATES, "method.region.charge", 2, {"method.region.charge"}),
-    (BASELINE, "method.region.charge", 2, set()),
-    (IONS, "method.region.charge", 2, {"method.region.charge"}),
-    (IONS, "aim", "another question", set()),
-    (STATES, "locks", [{"field": "budget", "said": "this budget"}], set()),
-    (STATES, "overrides", {"mm_production": {"emtol": 500}}, {"overrides.mm_production"}),
-    (STATES, "sampling.coupled.stages", {"anneal": {"annealing_factor": 0.99}}, set()),
-    (STATES, "sampling.classical", {"equilibration_ps": 200, "restrained_npt_ps": 50}, set()),
-    (STATES, "sampling.classical", {"equilibration_ps": 200, "restrained_npt_ps": 0},
-     {"sampling.classical.restrained_npt_ps"}),
-    (STATES, "sampling.coupled.stages", {"nve_check": {"annealing_factor": 0.99}},
-     {"sampling.coupled.stages.nve_check.annealing_factor"}),
-    (STATES, "design.arms.ash.states.A:ASP57", {"form": "ASH", "proton_on": "OD1"}, set()),
-    (STATES, "design.arms.ash.states.A:ASP57", {"form": "ASH", "proton_on": "CG"},
-     {"design.arms.ash.states.A:ASP57.proton_on"}),
-    (STATES, "design.arms.asp.states.A:ASP57", {"form": "ASP", "proton_on": "OD1"},
-     {"design.arms.asp.states.A:ASP57.proton_on"}),
-]
-
-#: (the state's proton, the deposited atom measured, the atom the built system names it)
-EXCHANGED = [("OD1", "OD1", "OD2"), ("OD1", "OD2", "OD1"), ("OD2", "OD1", "OD1"),
-             (None, "OD2", "OD2")]
-
-
-@pytest.mark.parametrize("path,value,fields", CHECKS)
-def test_a_spec_is_held_from_approval_by_each_field_it_cannot_compile(path, value, fields):
-    _held_by(_with(path, value), fields)
-
-
-@pytest.mark.parametrize("base,path,value,fields", COMPARISONS)
-def test_a_comparison_is_held_from_approval_by_each_field_it_cannot_compile(
-        base, path, value, fields):
-    _held_by(_with(path, value, base), fields)
-
-
-@cache
-def _context():
-    from myrmidon.server.mcp_server import build_context
-
-    return build_context()
-
-
-def _held_by(data, fields):
-    from myrmidon.core.study_spec import StudySpec, spec_errors
-    from myrmidon.orchestration.spec import spec_problems
-
-    problems = spec_errors(data) or spec_problems(StudySpec.model_validate(data), _context())
-    assert {p.split(": ")[0] for p in problems} == fields, problems
-
+from tests.unit.workflows.test_qmmm import BASELINE, SITE, _with
 
 SET = ("criteria.set", "qmmm-reporting@1")
 
@@ -225,10 +28,11 @@ def test_the_approval_shows_the_criteria_set_in_one_row_and_each_criterion_the_s
         criteria, preferred, rows):
     from types import SimpleNamespace
 
-    from myrmidon.core.study_spec import StudySpec
+    from myrmidon.core.study_spec import spec_model
     from myrmidon.orchestration.spec import spec_rows
 
-    spec = StudySpec.model_validate({**SITE, **({"criteria": criteria} if criteria else {})})
+    data = {**SITE, **({"criteria": criteria} if criteria else {})}
+    spec = spec_model(data).model_validate(data)
     ctx = SimpleNamespace(workspace=None, config=SimpleNamespace(criteria_set=preferred))
     assert [(r["field"], r["value"], r["origin"]) for r in spec_rows(ctx, spec)
             if r["field"].startswith("criteria.")] == rows
@@ -251,45 +55,11 @@ REWORDED = [
 
 @pytest.mark.parametrize("path,value,decided", REWORDED)
 def test_a_revision_is_built_again_only_where_it_decides_something_else(path, value, decided):
-    from myrmidon.core.study_spec import StudySpec, scientific_digest
+    from myrmidon.core.study_spec import scientific_digest, spec_model
 
     base = {**copy.deepcopy(BASELINE), "locks": [{"field": "budget", "said": "my words"}]}
-    first, revised = (StudySpec.model_validate(d) for d in (base, _with(path, value, base)))
+    first, revised = (spec_model(d).model_validate(d) for d in (base, _with(path, value, base)))
     assert (scientific_digest(first) != scientific_digest(revised)) == decided
-
-
-@pytest.mark.parametrize("proton_on,measured,built", EXCHANGED)
-def test_a_measurement_keeps_the_deposited_atom_the_build_renamed_to_place_the_proton(
-        proton_on, measured, built):
-    from myrmidon.core.manifest import SelectionDefinition
-    from myrmidon.core.study_spec import State
-    from myrmidon.orchestration.spec import _atom, _System, proton_exchanges
-
-    state = State(form="ASH", **({"proton_on": proton_on} if proton_on else {}))
-    held = _System(files={}, manifest=None, kept=[], region={},
-                   labelled=lambda label: SelectionDefinition(of="protein", residues=[label]),
-                   renamed=proton_exchanges({"A:ASP25": state}))
-    assert _atom(f"A:ASP25:{measured}", held)["name"] == built
-
-
-@pytest.mark.parametrize("arm,expected", [
-    ("ash", []),
-    ("asp", ["measure.shell.pairs.a: A:ASP57:HD2 is no atom of the built system of arm asp"])])
-def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm_and_atom(
-        arm, expected):
-    from myrmidon.core.manifest import SelectionDefinition
-    from myrmidon.core.study_spec import Measure
-    from myrmidon.orchestration.spec import _observable, _System
-
-    absent = {"ash": set(), "asp": {"HD2"}}[arm]
-    held = _System(files={}, manifest=None, kept=[], region={}, holds=lambda a: a["name"] not in
-                   absent, labelled=lambda label: SelectionDefinition(of="protein",
-                                                                      residues=[label]))
-    measure = Measure(quantity="pair_distance", over="each_arm",
-                      pairs={"a": ("A:ASP57:HD2", "A:ASP57:OD1")})
-    problems = []
-    _observable("shell", measure, held, {}, problems, arm)
-    assert problems == expected
 
 
 def test_the_approval_pins_every_arms_structure_and_index_beyond_the_first_system():

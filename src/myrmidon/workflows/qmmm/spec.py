@@ -1,0 +1,168 @@
+"""The QM/MM study's spec: the framework's fields with its design, one schema whose two shapes
+are a single-state study and a comparison. Its design names the arms it compares, the
+contrast between them and the measurement the answer is read from; with no arms, it names the
+one chemical state studied and the site.
+
+A spec stating ``kind: qmmm`` takes its shape from the arms it states; one stating the older
+names ``site`` (a single state) or ``comparison`` (several arms) must have the shape its name
+gives."""
+
+from __future__ import annotations
+
+import json
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from myrmidon.core.study_spec import ArmName, Atom, Label, State, Stated, StudySpec
+
+
+class _Spec(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Site(_Spec):
+    metal: Label | None = None
+    ligand: Label | None = None
+    residues: list[Label] = Field(min_length=1)
+
+
+class Roles(_Spec):
+    """The atoms a reaction at the site moves between: its donor and acceptor, and for a
+    proton or hydride transfer the atom transferred."""
+
+    kind: Literal["hydride_transfer", "proton_transfer", "nucleophilic_attack"]
+    donor: Atom
+    acceptor: Atom
+    proton: Atom | None = None
+
+
+class Arm(_Spec):
+    """One chemical state of a comparison: the states it sets over the system's."""
+
+    states: dict[Stated, State] = Field(min_length=1)
+
+
+#: the arms a classical baseline compares: the coupled Hamiltonian and the classical one
+BASELINE_ARMS = ("qmmm", "mm")
+
+
+class QMMMDesign(_Spec):
+    """What the study is designed to answer, read from the measurement ``primary`` (a name
+    under ``measure``): with no arms, one chemical state of a site; with arms, the contrast
+    between two of them (``mode``): the coupled Hamiltonian against the classical one on the
+    same system (``classical_baseline``), or two chemical states of the system
+    (``chemical_state``), each sampled from ``starts`` independent starts, a further start
+    left to the agent to add when the first leaves the contrast unclear
+    (``allow_followup_start``)."""
+
+    kind: Literal["qmmm", "site", "comparison"]
+    primary: str
+    state: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
+    site: Site | None = None
+    roles: Roles | None = None
+    mode: Literal["classical_baseline", "chemical_state"] | None = None
+    arms: list[ArmName] | dict[ArmName, Arm] | None = None
+    contrast: str = ""
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+    starts: int = Field(default=1, ge=1)
+    allow_followup_start: bool = True
+    hypothesis: str = ""
+    competing_explanation: str = ""
+
+    @property
+    def compares(self) -> bool:
+        """Whether the design compares arms (a comparison) rather than studying one state."""
+        return self.arms is not None
+
+    @model_validator(mode="after")
+    def _of_shape(self) -> QMMMDesign:
+        compared = {"mode", "arms", "contrast", "expected_sign", "meaningful_effect", "starts",
+                    "allow_followup_start", "hypothesis",
+                    "competing_explanation"} & self.model_fields_set
+        several = self.arms is not None if self.kind == "qmmm" else self.kind == "comparison"
+        if not several:
+            if self.state is None or self.site is None:
+                raise ValueError("a site design names its state and its site")
+            if compared:
+                raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
+            return self
+        if self.mode is None or self.arms is None:
+            raise ValueError("a comparison states its mode and its arms")
+        if not (self.hypothesis.strip() and self.competing_explanation.strip()):
+            raise ValueError("a comparison states its hypothesis and the competing explanation")
+        names = list(self.arms)
+        if self.mode == "classical_baseline" and (
+                not isinstance(self.arms, list) or sorted(names) != sorted(BASELINE_ARMS)
+                or len(names) != 2):
+            raise ValueError("a classical baseline's arms are qmmm and mm")
+        if self.mode == "chemical_state" and (not isinstance(self.arms, dict) or len(names) < 2):
+            raise ValueError("a chemical-state comparison states two or more arms, each by "
+                             "its states")
+        if self.mode == "chemical_state" and len({json.dumps(arm.model_dump(
+                mode="json", exclude_unset=True), sort_keys=True)
+                for arm in self.arms.values()}) < len(names):
+            raise ValueError("two arms state the same chemical state")
+        if self.contrast and self.contrast_arms() is None:
+            raise ValueError(f"contrast {self.contrast!r} is no '<arm>_minus_<arm>' of two "
+                             f"arms of {', '.join(names)}")
+        return self
+
+    def contrast_arms(self) -> tuple[str, str] | None:
+        """The two arms the contrast takes, minuend first: the first arm minus the second
+        where none is stated."""
+        names = list(self.arms or [])
+        if not self.contrast:
+            return (names[0], names[1]) if len(names) >= 2 else None
+        for first in names:
+            second = self.contrast.removeprefix(f"{first}_minus_")
+            if second != self.contrast and second in names and second != first:
+                return first, second
+        return None
+
+
+class QMMMSpec(StudySpec):
+    """A QM/MM study's spec: the framework's fields with the QM/MM design."""
+
+    design: QMMMDesign
+
+    @model_validator(mode="after")
+    def _measured(self) -> QMMMSpec:
+        """What the design asks of the measurements: its primary one defined, and pairs per
+        arm only of the arms of a chemical-state comparison, for each of them."""
+        if self.design.primary not in self.measure:
+            raise ValueError(f"design.primary: {self.design.primary!r} is no measure the "
+                             "spec defines")
+        arms = list(self.design.arms or [])
+        for name, measure in self.measure.items():
+            stray = sorted(set(measure.arm_pairs) - set(arms))
+            if measure.arm_pairs and (self.design.mode != "chemical_state" or stray):
+                raise ValueError(f"measure.{name}.arm_pairs: pairs per arm are of the arms of a "
+                                 "chemical-state comparison"
+                                 + (f"; {', '.join(stray)} is none" if stray else ""))
+            if measure.arm_pairs and not measure.pairs and set(measure.arm_pairs) != set(arms):
+                raise ValueError(f"measure.{name}: states no pairs for arm "
+                                 f"{', '.join(sorted(set(arms) - set(measure.arm_pairs)))}")
+        return self
+
+
+SPEC = QMMMSpec
+
+
+def undecided(spec: QMMMSpec) -> list[str]:
+    """The QM/MM fields nobody has chosen that the design needs before it can be approved:
+    the classical and the coupled sampling, the method, and a classical baseline's classical
+    production."""
+    out = []
+    if spec.sampling is None or spec.sampling.classical is None:
+        out.append("sampling.classical")
+    if spec.method is None:
+        out.append("method")
+    if spec.sampling is None or spec.sampling.coupled is None:
+        out.append("sampling.coupled")
+    if spec.design.mode == "classical_baseline" and (
+            spec.sampling is None or spec.sampling.classical is None
+            or spec.sampling.classical.production_ps is None):
+        out.append("sampling.classical.production_ps")
+    return out

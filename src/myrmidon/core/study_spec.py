@@ -162,103 +162,17 @@ class SystemPart(_Spec):
     conditions: Conditions
 
 
-class Site(_Spec):
-    metal: Label | None = None
-    ligand: Label | None = None
-    residues: list[Label] = Field(min_length=1)
-
-
-class Roles(_Spec):
-    """The atoms a reaction at the site moves between: its donor and acceptor, and for a
-    proton or hydride transfer the atom transferred."""
-
-    kind: Literal["hydride_transfer", "proton_transfer", "nucleophilic_attack"]
-    donor: Atom
-    acceptor: Atom
-    proton: Atom | None = None
-
-
-class Arm(_Spec):
-    """One chemical state of a comparison: the states it sets over the system's."""
-
-    states: dict[Stated, State] = Field(min_length=1)
-
-
 #: an arm's name, as it names the arm's stages
 ArmName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*$")]
-#: the arms a classical baseline compares: the coupled Hamiltonian and the classical one
-BASELINE_ARMS = ("qmmm", "mm")
 
 
 class Design(_Spec):
-    """What the study is designed to answer, read from the measurement ``primary`` (a name
-    under ``measure``): for a ``site``, one chemical state of a site; for a ``comparison``,
-    the contrast between two arms (``mode``): the coupled Hamiltonian against the classical
-    one on the same system (``classical_baseline``), or two chemical states of the system
-    (``chemical_state``), each sampled from ``starts`` independent starts, a further start
-    left to the agent to add when the first leaves the contrast unclear
-    (``allow_followup_start``). A kind a workflow package answers is validated by that
-    workflow's own spec (``workflow``), not by this design."""
+    """What the study is designed to answer: its kind, the name of the workflow package that
+    answers it (``workflow``), and the measurement the answer is read from (``primary``, a
+    name under ``measure``). A kind's own design is validated by that workflow's spec."""
 
-    kind: Literal["site", "comparison", "calibration", "ligand_placement"]
+    kind: str = Field(pattern=r"^[a-z][a-z0-9_]*$")
     primary: str
-    state: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    site: Site | None = None
-    roles: Roles | None = None
-    mode: Literal["classical_baseline", "chemical_state"] | None = None
-    arms: list[ArmName] | dict[ArmName, Arm] | None = None
-    contrast: str = ""
-    expected_sign: Literal["positive", "negative"] | None = None
-    meaningful_effect: float | None = Field(default=None, gt=0)
-    starts: int = Field(default=1, ge=1)
-    allow_followup_start: bool = True
-    hypothesis: str = ""
-    competing_explanation: str = ""
-
-    @model_validator(mode="after")
-    def _of_kind(self) -> Design:
-        compared = {"mode", "arms", "contrast", "expected_sign", "meaningful_effect", "starts",
-                    "allow_followup_start", "hypothesis",
-                    "competing_explanation"} & self.model_fields_set
-        if self.kind == "site":
-            if self.state is None or self.site is None:
-                raise ValueError("a site design names its state and its site")
-            if compared:
-                raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
-        if self.kind != "comparison":
-            return self
-        if self.mode is None or self.arms is None:
-            raise ValueError("a comparison states its mode and its arms")
-        if not (self.hypothesis.strip() and self.competing_explanation.strip()):
-            raise ValueError("a comparison states its hypothesis and the competing explanation")
-        names = list(self.arms)
-        if self.mode == "classical_baseline" and (
-                not isinstance(self.arms, list) or sorted(names) != sorted(BASELINE_ARMS)
-                or len(names) != 2):
-            raise ValueError("a classical baseline's arms are qmmm and mm")
-        if self.mode == "chemical_state" and (not isinstance(self.arms, dict) or len(names) < 2):
-            raise ValueError("a chemical-state comparison states two or more arms, each by "
-                             "its states")
-        if self.mode == "chemical_state" and len({json.dumps(arm.model_dump(
-                mode="json", exclude_unset=True), sort_keys=True)
-                for arm in self.arms.values()}) < len(names):
-            raise ValueError("two arms state the same chemical state")
-        if self.contrast and self.contrast_arms() is None:
-            raise ValueError(f"contrast {self.contrast!r} is no '<arm>_minus_<arm>' of two "
-                             f"arms of {', '.join(names)}")
-        return self
-
-    def contrast_arms(self) -> tuple[str, str] | None:
-        """The two arms the contrast takes, minuend first: the first arm minus the second
-        where none is stated."""
-        names = list(self.arms or [])
-        if not self.contrast:
-            return (names[0], names[1]) if len(names) >= 2 else None
-        for first in names:
-            second = self.contrast.removeprefix(f"{first}_minus_")
-            if second != self.contrast and second in names and second != first:
-                return first, second
-        return None
 
 
 class Region(_Spec):
@@ -477,8 +391,6 @@ class StudySpec(_Spec):
 
     @model_validator(mode="after")
     def _bound(self) -> StudySpec:
-        if isinstance(self.design, Design):
-            self._measured()
         keep, states = self.system.keep, self.system.states
         ligands = [label for label, state in states.items() if state.ligand]
         if keep is not None:
@@ -495,23 +407,6 @@ class StudySpec(_Spec):
             raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
         return self
 
-    def _measured(self) -> None:
-        """What a framework design asks of the measurements: its primary one defined, and
-        pairs per arm only of the arms of a chemical-state comparison, for each of them."""
-        if self.design.primary not in self.measure:
-            raise ValueError(f"design.primary: {self.design.primary!r} is no measure the "
-                             "spec defines")
-        arms = list(self.design.arms or [])
-        for name, measure in self.measure.items():
-            stray = sorted(set(measure.arm_pairs) - set(arms))
-            if measure.arm_pairs and (self.design.mode != "chemical_state" or stray):
-                raise ValueError(f"measure.{name}.arm_pairs: pairs per arm are of the arms of a "
-                                 "chemical-state comparison"
-                                 + (f"; {', '.join(stray)} is none" if stray else ""))
-            if measure.arm_pairs and not measure.pairs and set(measure.arm_pairs) != set(arms):
-                raise ValueError(f"measure.{name}: states no pairs for arm "
-                                 f"{', '.join(sorted(set(arms) - set(measure.arm_pairs)))}")
-
 
 #: the package whose subpackages are the workflows, each named by the design kind it answers
 WORKFLOWS = "myrmidon.workflows"
@@ -519,12 +414,14 @@ WORKFLOWS = "myrmidon.workflows"
 
 @cache
 def workflow(kind: str) -> ModuleType | None:
-    """The workflow package that answers a design kind (``myrmidon.workflows.<kind>``),
-    loaded by its name as the engine registry loads an engine, so no framework module
-    imports a workflow; None for a kind the framework answers itself. The package provides
-    what ``myrmidon/workflows/__init__.py`` lists."""
+    """The workflow package that answers a design kind (``myrmidon.workflows.<kind>``, or
+    the package an older kind name is read by, ``myrmidon.workflows.KINDS``), loaded by its
+    name as the engine registry loads an engine, so no framework module imports a workflow;
+    None for a kind no package answers. The package provides what
+    ``myrmidon/workflows/__init__.py`` lists."""
     if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
         return None
+    kind = getattr(importlib.import_module(WORKFLOWS), "KINDS", {}).get(kind, kind)
     name = f"{WORKFLOWS}.{kind}"
     try:
         return importlib.import_module(name)
@@ -573,20 +470,7 @@ def undecided(spec: StudySpec) -> list[str]:
         out += [f"system.model.{name}" for name in ("force_field", "water", "box")
                 if model is None or getattr(model, name) is None]
     held = workflow(spec.design.kind)
-    if held is not None:
-        return out + held.undecided(spec)
-    if spec.sampling is None or spec.sampling.classical is None:
-        out.append("sampling.classical")
-    if spec.design.kind in ("site", "comparison"):
-        if spec.method is None:
-            out.append("method")
-        if spec.sampling is None or spec.sampling.coupled is None:
-            out.append("sampling.coupled")
-    if spec.design.mode == "classical_baseline" and (
-            spec.sampling is None or spec.sampling.classical is None
-            or spec.sampling.classical.production_ps is None):
-        out.append("sampling.classical.production_ps")
-    return out
+    return out + (held.undecided(spec) if held is not None else [])
 
 
 def spec_errors(data: Any) -> list[str]:

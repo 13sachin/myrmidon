@@ -710,7 +710,6 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
 
     from myrmidon.core import mandate as mandates
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.core.study_spec import StudySpec
     from myrmidon.execution.stage import compile_stage
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for, templates_for
     from myrmidon.orchestration.spec import (
@@ -719,6 +718,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
         pinned_spec,
         spec_problems,
     )
+    from myrmidon.workflows.qmmm import SPEC
 
     ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
     path.write_text(yaml.safe_dump(SITE_SPEC))
@@ -727,7 +727,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
                             critic_completion_fn=scripted(says("approve")),
                             spec=path).run(SITE_SPEC["aim"])
     ws = ctx.workspace
-    mandate, spec = mandates.read_mandate(ws), StudySpec.model_validate(SITE_SPEC)
+    mandate, spec = mandates.read_mandate(ws), SPEC.model_validate(SITE_SPEC)
     archived, pinned = pinned_spec(ws)
     held = {(rule.target, json.dumps(rule.locks), json.dumps(rule.keys)): rule.said
             for rule in mandate.locks}
@@ -739,7 +739,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
                              rules=mandate.locks)
     built = {k: v for k, v in yaml.safe_load(path.read_text()).items()}
     files = {f.kind: f.path for f in protocol.system.files}
-    reworded = StudySpec.model_validate({**built, "aim": "another question", "locks": [
+    reworded = SPEC.model_validate({**built, "aim": "another question", "locks": [
         {**SITE_SPEC["locks"][0], "said": "other words"}, *SITE_SPEC["locks"][1:]]})
 
     def decided(spec):
@@ -767,7 +767,7 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
                    **built["sampling"]["classical"], "restrained_nvt_ps": 7}, "coupled": {
                    **built["sampling"]["coupled"],
                    "stages": {"anneal": {"steps": 30, "annealing_factor": 0.99}}}}}
-    stated, stated_locks, _ = decided(StudySpec.model_validate(lengths))
+    stated, stated_locks, _ = decided(SPEC.model_validate(lengths))
     steps = {stage["name"]: stage.get("steps") for stage in stated["stages"]}
     held = {stage["name"]: [stage.get("duration_ps"), bool(stage.get("restraints"))]
             for stage in stated["stages"] if stage["name"].startswith("equilibrate")}
@@ -777,12 +777,12 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert held["equilibrate_npt"] == [100, True]
     assert (steps["anneal"], factor, steps["nve_check"],
             {"locks": {"anneal.steps": 30, "anneal.annealing_factor": 0.99}} in stated_locks,
-            [p.split(": ")[0] for p in spec_problems(StudySpec.model_validate(lengths))]) == (
+            [p.split(": ")[0] for p in spec_problems(SPEC.model_validate(lengths))]) == (
         30, 0.99, coupled_stages()["nve_check"].steps, True, ["sampling.coupled.stages.annealing"])
     assert {key for rule in mandate.locks for key in rule.locks
             if key.endswith(".temperature_k")} == {f"{s.name}.temperature_k"
                                                    for s in protocol.stages if s.temperature_k}
-    valued = decided(StudySpec.model_validate(
+    valued = decided(SPEC.model_validate(
         {**built, "criteria": {"overrides": {"min_effective_samples": 20}}}))[0]["criteria"]
     assert (protocol.criteria.name, protocol.criteria.digest,
             valued["criteria"]["min_effective_samples"]["value"],
@@ -851,12 +851,12 @@ def test_a_deposit_spec_is_built_through_its_recorded_steps_and_rebuilt_only_whe
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.manifest import manifest_location, read_manifest, write_atomically
     from myrmidon.core.observation import Observation
-    from myrmidon.core.study_spec import StudySpec
     from myrmidon.engines.facts import data_dir_of
     from myrmidon.engines.gromacs.manifest import stamped
     from myrmidon.engines.structure.prepare import residue_map_file
     from myrmidon.execution import jobs
     from myrmidon.orchestration.spec import build_spec
+    from myrmidon.workflows.qmmm import SPEC
 
     ctx = deposited_site_ctx
     ws = ctx.workspace
@@ -903,7 +903,7 @@ def test_a_deposit_spec_is_built_through_its_recorded_steps_and_rebuilt_only_whe
 
     def built(data):
         before = len(list(ws.ledger.events()))
-        result = build_spec(ctx, StudySpec.model_validate(data), yaml.safe_dump(data))
+        result = build_spec(ctx, SPEC.model_validate(data), yaml.safe_dump(data))
         ran = [e.tool for e in list(ws.ledger.events())[before:] if e.tool in BUILD_STEPS]
         return (result.step, result.reused, ran, {p.split(": ")[0] for p in result.problems})
 
