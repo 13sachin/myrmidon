@@ -56,8 +56,10 @@ def stage_words() -> list[str]:
 def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps a ligand placement from compiling, each as ``field: cause``: a QM method, a
     measurement or a sampling block it does not run, retries stated outside the evaluation
-    block, no pressure for the equilibration, and an override on no stage word or setting a
-    length or a key the refinement or the releases set."""
+    block, and an override on no stage word or setting a length or a key the refinement or
+    the releases set. A regime that simulates the candidates also needs the refinement and
+    releases sections and a pressure for the equilibration; one still undecided or stopping
+    at assessment needs neither."""
     from myrmidon.orchestration.spec import bare_key, length_keys
 
     out = []
@@ -72,11 +74,17 @@ def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[
     if spec.budget is not None and "reruns" in spec.budget.model_fields_set:
         out.append("budget.reruns: a ligand placement's retries are "
                    "evaluation.retry_allowance")
-    if spec.system.conditions.pressure_bar is None:
-        out.append("system.conditions.pressure_bar: each candidate is equilibrated at "
-                   "constant pressure")
-    if spec.design.regime in SITE_ONLY:
-        out += [f"overrides.{word}: regime {spec.design.regime} stops at assessment, so no "
+    regime = spec.design.regime
+    if regime is not None and regime not in SITE_ONLY:  # each candidate is simulated
+        if spec.system.conditions.pressure_bar is None:
+            out.append("system.conditions.pressure_bar: each candidate is equilibrated at "
+                       "constant pressure")
+        out += [f"{section}: regime {regime} {does}; state the section"
+                for section, does in (("refinement", "refines each candidate on the work map"),
+                                      ("releases", "releases each refined candidate"))
+                if getattr(spec, section) is None]
+    if regime in SITE_ONLY:
+        out += [f"overrides.{word}: regime {regime} stops at assessment, so no "
                 "candidate stage runs" for word in spec.overrides]
     words, lengths = stage_words(), length_keys()
     set_here = {bare_key(key) for key in (*REFINE_KEYS, *RELEASE_KEYS)}
@@ -204,20 +212,28 @@ def _refine_keys(spec: LigandPlacementSpec, shift: tuple[float, float, float]) -
         strict=True) if value is not None}
 
 
+def stops_at_assessment(spec: LigandPlacementSpec) -> bool:
+    """Whether the study runs no candidate stage: its regime still undecided, which the
+    researcher chooses from the assessment, or one that stops at assessment
+    (``SITE_ONLY``)."""
+    return spec.design.regime is None or spec.design.regime in SITE_ONLY
+
+
 #: the role of the assessment record among the files a placement's build hands its compiler
 ASSESSMENT_ROLE = "placement_assessment"
 
 
 def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
     """The receptor selected, the placement assessed on the work map
-    (``assessment.assess``), and then, unless the regime stops the study at assessment
-    (``SITE_ONLY``), each candidate built into the receptor: the receptor's chains, hetero
-    groups and waters kept with the residue forms renamed (one selection); the ligand
-    parametrised once, from the first candidate, or taken as the researcher's parameters,
-    so every candidate runs on the same atom types and charges; and each candidate built
-    with the receptor in a run directory of its own. A ``WorkflowBuild``: each candidate's
-    structure, topology and index by its name (none under a site-only regime), with the
-    assessment record and the selected receptor by role; None where a step stopped.
+    (``assessment.assess``), and then, unless the study stops at assessment
+    (``stops_at_assessment``), each candidate built into the receptor: the receptor's
+    chains, hetero groups and waters kept with the residue forms renamed (one selection);
+    the ligand parametrised once, from the first candidate, or taken as the researcher's
+    parameters, so every candidate runs on the same atom types and charges; and each
+    candidate built with the receptor in a run directory of its own. A ``WorkflowBuild``:
+    each candidate's structure, topology and index by its name (none where it stops at
+    assessment), with the assessment record and the selected receptor by role; None where a
+    step stopped.
     Nothing undecided stops it: each undecided field stops the study later
     (``spec.BLOCKS``)."""
     from myrmidon.core.artifacts import sha256_file
@@ -261,7 +277,7 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
         return None
     artifacts = {ASSESSMENT_ROLE: next(a for a in assessed if a.role == "measurement_data"),
                  "receptor": receptor}
-    if spec.design.regime in SITE_ONLY:  # nothing is parametrised, solvated or run
+    if stops_at_assessment(spec):  # nothing is parametrised, solvated or run
         return WorkflowBuild(systems={}, artifacts=artifacts)
     if state.itp is not None:
         itp, restraints = state.itp, None
@@ -301,8 +317,9 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     each candidate's stages and the maps' roles (``cryoem_pose``); each refinement's
     and release's engine keys, the lengths' and conditions' locks and the overrides; and the
     spec revision (``archived``), every candidate's files, both maps and the build's
-    ``artifacts`` (the assessment record, the selected receptor) pinned. Under a site-only
-    regime no system is built: the protocol states the selected receptor and no stage."""
+    ``artifacts`` (the assessment record, the selected receptor) pinned. Where the study
+    stops at assessment (``stops_at_assessment``) no system is built: the protocol states
+    the selected receptor and no stage, and the mandate pins what the assessment read."""
     from myrmidon.knowledge.methods import ProtocolStore
     from myrmidon.orchestration.spec import CompiledSpec, arm_files
 
@@ -319,10 +336,10 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         shifts[candidate] = shift
     if out.problems:
         return out
-    # a site-only regime stops at assessment: the study states its systems and runs nothing
-    site_only = spec.design.regime in SITE_ONLY
-    stages = [] if site_only else placement_stages(spec, systems)
-    named = {word: [] for word in stage_words()} if site_only else _named(spec)
+    # a study stopping at assessment states the selected receptor and runs nothing
+    stopped = stops_at_assessment(spec)
+    stages = [] if stopped else placement_stages(spec, systems)
+    named = {word: [] for word in stage_words()} if stopped else _named(spec)
     first, *others = systems or [""]
     pinned = {role: a.path for role, a in (artifacts or {}).items()}
     source = spec.system.source
@@ -334,35 +351,40 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         if systems else [{"path": pinned["receptor"], "kind": "structure"}]
         if "receptor" in pinned else [],
         "hamiltonian": {"mm": spec.system.model.force_field},
-        # a site-only study runs no published sequence: none is attached
-        **({} if site_only else {"protocol": ProtocolStore.default().get(PREPARATION).ref}),
+        # a study stopping at assessment runs no published sequence: none is attached
+        **({} if stopped else {"protocol": ProtocolStore.default().get(PREPARATION).ref}),
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
         # what the walk keeps each candidate's terminal status by and the reserved map's
         # seal opens on; the frozen evaluation block is the pinned spec's
-        **({} if site_only else {"cryoem_pose": {
+        **({} if stopped else {"cryoem_pose": {
             "candidates": {c: {"prepare": [f"{c}_{s.name}" for s in _prepared()],
                                "refine": f"{c}_refine", "release": [
                                    _release(c, n) for n in range(1, spec.releases.count + 1)]}
                            for c in systems},
             "maps": "half_maps" if maps.reserved else "full_map", "work_map": maps.work,
             "reserved_map": maps.reserved or ""}})})
-    locks = [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's shift "
-                      "vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
-             for c, shift in shifts.items() if not site_only]
-    locks += [LockRule(said=f"release {n} of candidate {c}: density off, velocities from "
-                       f"seed {n}", target=_release(c, n),
-                       keys=dict(zip(RELEASE_KEYS, ("no", "yes", n, "no"), strict=True)))
-              for c in systems for n in range(1, spec.releases.count + 1) if not site_only]
     said = {lock.field: lock.said for lock in spec.locks}
 
     def held(path: str) -> str | None:
         return next((said[f] for f in said if path == f or path.startswith(f + ".")), None)
 
-    for path, word, length_ns in (("refinement.length_ns", "refine", spec.refinement.length_ns),
-                                  ("releases.length_ns", "release", spec.releases.length_ns)):
-        if (words := held(path)) is not None:
-            locks += [LockRule(said=words, locks={f"{stage}.duration_ps": length_ns * PS_PER_NS})
-                      for stage in named[word]]
+    locks = []
+    if not stopped:
+        count = spec.releases.count
+        locks += [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's "
+                           "shift vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
+                  for c, shift in shifts.items()]
+        locks += [LockRule(said=f"release {n} of candidate {c}: density off, velocities from "
+                           f"seed {n}", target=_release(c, n),
+                           keys=dict(zip(RELEASE_KEYS, ("no", "yes", n, "no"), strict=True)))
+                  for c in systems for n in range(1, count + 1)]
+        for path, word, length_ns in (
+                ("refinement.length_ns", "refine", spec.refinement.length_ns),
+                ("releases.length_ns", "release", spec.releases.length_ns)):
+            if (words := held(path)) is not None:
+                locks += [LockRule(said=words,
+                                   locks={f"{stage}.duration_ps": length_ns * PS_PER_NS})
+                          for stage in named[word]]
     for condition in ("temperature_k", "pressure_bar"):
         if (words := held(f"system.conditions.{condition}")) is not None:
             locks += [LockRule(said=words, locks={f"{s.name}.{condition}": getattr(s, condition)})

@@ -11,20 +11,22 @@ import yaml
 #: the template's undecided fields, as a researcher settles them
 DECIDED = {"design.regime": "R1", "refinement.force_constant": 1000.0,
            "evaluation.criterion": "gap_exceeds_both_ranges", "figures.contour": "1.5 sigma"}
-#: the ligand's atoms as a candidate places them in the maps' frame (Å)
+#: the ligand's atoms as a candidate places them in the maps' frame (Å): its chlorine is
+#: named CL1, as a built .gro, which states no elements, names it
 LIGAND = [("C1", (16.0, 10.0, 10.0)), ("O1", (17.0, 10.7, 10.0)), ("O2", (17.0, 9.3, 10.0)),
-          ("H1", (17.6, 11.4, 10.0))]
+          ("CL1", (14.25, 10.0, 10.0)), ("H1", (17.6, 11.4, 10.0))]
 #: the translation each build moves its system by into the box (nm)
 BOXED_BY = (0.2, 0.3, 0.4)
 #: one candidate's stages after its preparation, its releases by number
 PREPARED = ("em", "nvt", "npt", "refine")
 
 #: the ligand's SMILES, its heavy atoms those of ``LIGAND``
-SMILES = "OC=O"
+SMILES = "OC(=O)Cl"
 # (the candidates, releases of each, the reserved map, the candidate whose build moved an
 # atom of the ligand apart or swapped two atoms' places, the regime, the stages compiled,
-# the fields that kept it from compiling): a site-only regime compiles no candidate stage;
-# atoms swapped hold the same positions, but no atom its own
+# the fields that kept it from compiling): a regime undecided or site-only compiles no
+# candidate stage, the site-only ones without the refinement and releases sections; atoms
+# swapped hold the same positions, but no atom its own
 CASES = [
     (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, "R1",
      [f"{c}_{s}" for c in ("placement_a", "placement_b")
@@ -36,6 +38,8 @@ CASES = [
     (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {"placement_b": "swapped"}, "R1",
      [], ["design.candidates.placement_b"]),
     (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, "R3", [], []),
+    (["placement_a", "placement_b"], 2, None, {}, "R4", [], []),
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, None, [], []),
 ]
 
 
@@ -48,7 +52,7 @@ def _set(data: dict, path: str, value) -> None:
 
 def _ligand_pdb() -> str:
     return "".join(f"HETATM{n:5d} {name:<4} LIG A   1    " + "".join(f"{x:8.3f}" for x in at)
-                   + f"  1.00  0.00           {name[0]}\n"
+                   + f"  1.00  0.00          {name.rstrip('0123456789'):>2}\n"
                    for n, (name, at) in enumerate(LIGAND, 1))
 
 
@@ -94,16 +98,16 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
                         "maps.reserved": reserved, "design.regime": regime,
                         "system.states.LIG.smiles": SMILES}.items():
         _set(data, path, value)
-    if regime == "R3":  # a site-only study refines nothing, so it needs no force constant
-        _set(data, "refinement.force_constant", None)
+    stopped = regime not in ("R1", "R2")  # no candidate is built or run
+    if stopped and regime:  # a site-only study refines and releases nothing
+        del data["refinement"], data["releases"]
     (ws.root / "in").mkdir()
     (ws.root / "maps").mkdir()
     for c in candidates:
         (ws.root / "in" / f"{c}.pdb").write_text(_ligand_pdb())
     for path in filter(None, (data["maps"]["work"], reserved)):
         (ws.root / path).write_bytes(b"a map")
-    site_only = regime == "R3"
-    systems = {} if site_only else {c: _built(ws, c, moved.get(c)) for c in candidates}
+    systems = {} if stopped else {c: _built(ws, c, moved.get(c)) for c in candidates}
     spec = spec_model(data).model_validate(data)
     archived = archive_spec(ws, yaml.safe_dump(data))
     held = ws.stage("ligand_placement_assessment") / "assessment.json"
@@ -139,18 +143,25 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         *(path for c in candidates[1:] for path in systems.get(c, {}).values())}
         if not problems else set())
     assert [f["path"] for f in out.protocol.get("system_files", [])][:1] == (
-        ["receptor.pdb"] if site_only else [systems[candidates[0]]["structure"]]
+        ["receptor.pdb"] if stopped else [systems[candidates[0]]["structure"]]
         if not problems else [])
     assert ("cryoem_pose" in out.protocol) == bool(stages)
-    assert out.mandate.get("questions", []) == []
-    if site_only:  # site evidence from the assessment record the mandate pins, unedited
-        from myrmidon.core.artifacts import sha256_file
-        from myrmidon.core.mandate import Mandate, Pin, write_mandate
-        from myrmidon.core.provenance import ProvenanceEvent
+    assert out.mandate.get("questions", []) == (
+        [] if regime else [ligand_placement.spec.BLOCKS["design.regime"][1]])
+    if stopped:  # the receptor and no stage, approved at no engine cost once the regime is set
+        from myrmidon.core import mandate as mandates
+        from myrmidon.orchestration.mandate import MandateStatement, write_mandate
         from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
-        # the receptor and no stage make a protocol, with no published sequence attached
         assert write_study_protocol(ws_ctx, ProtocolStatement.model_validate(out.protocol)).ok
+        assert write_mandate(ws_ctx, MandateStatement.model_validate(out.mandate)).ok
+        shown = mandates.view(ws, mandates.read_mandate(ws))
+        assert (shown["status"], shown["estimate_core_h"]) == (
+            "ready" if regime else "needs_input", 0.0)
+    if regime in ("R3", "R4"):  # site evidence from the assessment record the mandate pins
+        from myrmidon.core.artifacts import sha256_file
+        from myrmidon.core.mandate import Mandate, Pin
+        from myrmidon.core.provenance import ProvenanceEvent
         from myrmidon.workflows.ligand_placement import assessment
         from myrmidon.workflows.ligand_placement.evidence import _site_only, receptor_source
 
@@ -168,7 +179,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
             "scores": {c: {"correlation": 0.5} for c in candidates}}))
         written = ArtifactRef.from_path(held, "measurement_data", root=ws.root)
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
-        write_mandate(ws, Mandate(question="q", system_pins=[
+        mandates.write_mandate(ws, Mandate(question="q", system_pins=[
             Pin(path="maps/half_1.mrc", sha256=""),
             Pin(path=written.path, sha256=written.sha256)]))
         reported = _site_only(ws, spec)[1]["site_support"]["candidates"]
@@ -179,14 +190,38 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
             dict.fromkeys(candidates, 0.5), dict.fromkeys(candidates))
 
 
+# (the regime, the spec's fields left out, the fields named): a regime that simulates the
+# candidates needs their sections and a pressure; one undecided or site-only needs none
+@pytest.mark.parametrize("regime,omitted,named", [
+    ("R1", ["releases"], ["releases"]),
+    ("R2", ["refinement", "system.conditions.pressure_bar"],
+     ["system.conditions.pressure_bar", "refinement"]),
+    ("R4", ["refinement", "releases", "system.conditions.pressure_bar"], []),
+    (None, ["system.conditions.pressure_bar"], [])])
+def test_a_simulating_regime_needs_its_sections_before_the_build(regime, omitted, named):
+    from myrmidon.workflows import ligand_placement
+
+    data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
+                           / "ligand_placement.yaml").read_text())
+    data["design"]["regime"] = regime
+    for path in omitted:
+        *parents, last = path.split(".")
+        held = data
+        for part in parents:
+            held = held[part]
+        del held[last]
+    found = ligand_placement.problems(ligand_placement.SPEC.model_validate(data))
+    assert [p.split(": ")[0] for p in found] == named
+
+
 ASSESSED = ["structure_select", "ligand_placement_assessment"]
 
 
 # (the regime, the recorded steps the build runs, in order): the assessment comes before
-# any parametrisation or solvation, and a site-only regime runs neither
+# any parametrisation or solvation, and a regime undecided or site-only runs neither
 @pytest.mark.parametrize("regime,steps", [
-    ("R3", ASSESSED), ("R4", ASSESSED), (None, [*ASSESSED, "ligand_parametrize",
-                                                 "system_build", "system_build"])])
+    ("R3", ASSESSED), ("R4", ASSESSED), (None, ASSESSED),
+    ("R1", [*ASSESSED, "ligand_parametrize", "system_build", "system_build"])])
 def test_the_assessment_precedes_the_build_and_a_site_only_regime_builds_nothing(
         ws_ctx, regime, steps):
     from types import SimpleNamespace
@@ -209,7 +244,7 @@ def test_the_assessment_precedes_the_build_and_a_site_only_regime_builds_nothing
 
     built = build(ws_ctx, spec_model(data).model_validate(data), "inputs/receptor.pdb", step)
     assert (ran, sorted(built.systems), sorted(built.artifacts)) == (
-        steps, [] if regime else sorted(data["design"]["candidates"]),
+        steps, sorted(data["design"]["candidates"]) if regime == "R1" else [],
         ["placement_assessment", "receptor"])
 
 

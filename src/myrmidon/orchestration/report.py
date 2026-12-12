@@ -2447,8 +2447,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       again or a figure replaced gives another digest; a call that reads the study, or
       records what a review said, gives the same.
     - ``guided``, ``design``: whether the protocol states a guided design, an active-site
-      or a calibration one (``SimulationSpec.guided_design``), and the active-site design as
-      it resolves (``resolved_design``), None without one.
+      or a calibration one (``SimulationSpec.guided_design``), or was built from a spec
+      and runs no stage (a ligand placement stopped at its assessment), and the active-site
+      design as it resolves (``resolved_design``), None without one.
     - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
       their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file
       is not the bytes that call wrote; ``stale`` where a run was collected, a measurement
@@ -2576,7 +2577,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "approval_blocker": blocker,
             "live_job_ids": [j.job_id for j in store.list(pending_only=True)] if store else [],
             "digest": hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest(),
-            "guided": evidence["design"] is not None, "design": design, "report": report,
+            # a study its spec built that runs no stage has nothing a design would guide
+            "guided": evidence["design"] is not None or (
+                not spec.stages and pinned_spec(ws) is not None),
+            "design": design, "report": report,
             "figures": [{k: f[k] for k in ("path", "type", "sha256", "role",
                                            "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],

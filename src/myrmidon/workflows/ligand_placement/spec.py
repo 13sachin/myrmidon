@@ -2,7 +2,8 @@
 a structure, the ligand by its residue name under ``system.states``, the model, conditions
 and budget) with the placement's own sections. Every scientific parameter of the placement
 is a field the spec states; no field here holds a default, the starting values are the
-template's (``specs/ligand_placement.yaml`` in this package)."""
+template's (``specs/ligand_placement.yaml`` in this package). The refinement and releases
+sections may be left out of a study whose regime stops at assessment, which runs neither."""
 
 from __future__ import annotations
 
@@ -122,8 +123,10 @@ class LigandPlacementSpec(StudySpec):
     maps: Maps
     site: SiteMask
     decoys: Decoys
-    refinement: Refinement
-    releases: Releases
+    #: needed once the regime simulates the candidates (``compile.problems``); left out of a
+    #: study that stops at assessment
+    refinement: Refinement | None = None
+    releases: Releases | None = None
     evaluation: Evaluation
     figures: Figures
 
@@ -179,7 +182,7 @@ def undecided(spec: LigandPlacementSpec, at: str | None = None) -> list[str]:
     ``at`` one point of ``BLOCKS``."""
     held = {"design.regime": spec.design.regime,
             "refinement.force_constant": spec.refinement.force_constant
-            if spec.design.regime not in SITE_ONLY else 0.0,
+            if spec.design.regime not in SITE_ONLY and spec.refinement is not None else 0.0,
             "evaluation.criterion": spec.evaluation.criterion
             if spec.design.regime not in SITE_ONLY and spec.maps.reserved else "none",
             "figures.contour": spec.figures.contour}
@@ -188,5 +191,7 @@ def undecided(spec: LigandPlacementSpec, at: str | None = None) -> list[str]:
 
 
 def questions(spec: LigandPlacementSpec, at: str) -> list[str]:
-    """What to ask the researcher of each field undecided that stops the study ``at``."""
-    return [BLOCKS[name][1] for name in undecided(spec, at)]
+    """What to ask the researcher of each field undecided that stops the study ``at``: the
+    regime alone while it is undecided, which decides whether the others are needed."""
+    return [BLOCKS[name][1] for name in undecided(spec, at)
+            if spec.design.regime is not None or name == "design.regime"]

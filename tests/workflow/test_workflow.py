@@ -1793,6 +1793,85 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                                   for f in record["figures"]]
 
 
+@pytest.mark.parametrize("regime", ["R3", "R4"])
+def test_site_only_placement_stops_before_system_build(ws_ctx, tmp_path, monkeypatch, regime):
+    """A placement spec with its regime undecided is carried to its assessment on the work
+    map and a mandate that waits on the regime. With a site-only regime chosen and the
+    refinement and releases left out, the same assessment is reused, no candidate placed
+    again; the mandate pins it, approved at no engine cost and resumed to a report of the
+    site evidence alone. No ligand is parametrised, no system solvated, no job submitted and
+    the reserved map never read."""
+    import yaml
+    from scipy.spatial.transform import Rotation
+    from tests.conftest import FIXTURES, sign
+    from tests.unit.analysis.test_poses import write_map
+    from tests.unit.workflows.test_ligand_placement import ASYMMETRIC, _fitted_by
+
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.execution import jobs
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.workflows import ligand_placement
+    from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon_study import poses
+
+    ws, path = ws_ctx.workspace, tmp_path / "spec.yaml"
+    ws_ctx.process = _fitted_by(Rotation.identity(), 0.0, {})
+    inputs = ws.root / "inputs"
+    inputs.mkdir()
+    (inputs / "receptor.pdb").write_text((FIXTURES / "1l2y_model1.pdb").read_text())
+    at = [xyz for _, xyz in ASYMMETRIC]
+    for name, move in (("placement_a", 0.0), ("placement_b", 1.0)):
+        assessment._write_pdb(inputs / f"{name}.pdb", [e for e, _ in ASYMMETRIC],
+                              [(x, y, z + move) for x, y, z in at])
+    write_map(inputs / "half_map_1.mrc", at, noise=0.02)
+    (inputs / "half_map_2.mrc").write_bytes(b"never read")
+
+    def never(*args, **kwargs):
+        raise AssertionError("a site-only study parametrises, solvates and reads nothing more")
+
+    for name in ("parametrize_ligand", "build_system"):
+        monkeypatch.setattr(jobs, name, never)
+    read = poses.read_map
+    monkeypatch.setattr(poses, "read_map", lambda where, *a, **k: never() if str(
+        where).endswith("half_map_2.mrc") else read(where, *a, **k))
+    data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
+                           / "ligand_placement.yaml").read_text())
+    data["system"]["states"]["LIG"]["smiles"] = "ONCSC"
+
+    def proposed(spec: dict):
+        path.write_text(yaml.safe_dump(spec))
+        return WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path / "eps",
+                              lead_completion_fn=scripted(),
+                              critic_completion_fn=scripted(says("approve")), spec=path
+                              ).run(spec["aim"])
+
+    def placed() -> int:
+        return sum(e.tool == "ligand_placement_assessment" for e in ws.ledger.events())
+
+    pending = proposed(data)
+    assert (pending.awaits_approval, read_mandate(ws).questions, placed()) == (
+        True, [ligand_placement.spec.BLOCKS["design.regime"][1]], 1)
+    data["design"]["regime"] = regime
+    del data["refinement"], data["releases"]
+    chosen = proposed(data)
+    mandate = read_mandate(ws)
+    record = next(e.outputs[0] for e in ws.ledger.events()
+                  if e.tool == "ligand_placement_assessment")
+    assert (chosen.awaits_approval, mandate.questions, placed()) == (True, [], 1)
+    assert (record.path, record.sha256) in {(p.path, p.sha256) for p in mandate.system_pins}
+    sign(ws_ctx)
+    result = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path / "eps",
+        lead_completion_fn=led(calls("study_report", claims=[]), FakeMessage(content="Done.")),
+        critic_completion_fn=scripted(says("approve"))).run(data["aim"], resume=True)
+    assert result.status == "completed", result.blocker
+    report = json.loads((ws.root / "report.json").read_text())["ligand_placement"]
+    held = json.loads((ws.root / record.path).read_text())["scores"]
+    assert ({c: r["mean"] for c, r in report["site_support"]["candidates"].items()},
+            open_jobstore(ws).list()) == (
+        {c: held[c]["correlation"] for c in ("placement_a", "placement_b")}, [])
+
+
 def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_path):
     """Two chemical states from two starts, the contrast stated against the arms' order and
     T(QM) asked over the closing half of each arm's constant-temperature conditioning. One
