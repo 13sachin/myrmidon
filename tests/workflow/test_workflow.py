@@ -1581,12 +1581,12 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     path.write_text(yaml.safe_dump(held["spec"]))
     def built(ctx, spec, deposit, step):
         """Each candidate's system, and the assessment's record of what every score is
-        computed by: the resolution by the spec's rule and the site mask's atoms."""
+        computed by: the resolution by the spec's rule, the site mask's atoms and padding."""
         work = poses.read_map(ws.root / spec.maps.work)
         record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
                   "mask_sha256": assessment.mask_sha256(
                       assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
-                  "scores": {}}
+                  "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {}}
         where = ws.stage("ligand_placement_assessment") / "assessment.json"
         where.write_text(json.dumps(record))
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[

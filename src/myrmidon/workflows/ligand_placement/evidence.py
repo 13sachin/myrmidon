@@ -132,21 +132,35 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
 
 def expected(ws, spec) -> dict:
     """What every score record must have been computed by: the approved scored window and
-    mask padding, and the resolution and site mask the assessment recorded, its resolution
-    by the rule or the number the spec states (None for both where no assessment record
-    agrees with the spec)."""
+    mask padding, the resolution and site mask of the assessment record the pinned spec
+    agrees with (``agreed``; None for both where none does), and each map by role as the
+    mandate pins its bytes."""
+    from myrmidon.core.mandate import read_mandate
+
+    record, held = agreed(ws, spec) or {}, read_mandate(ws)
+    pins = {pin.path: pin.sha256 for pin in (held.system_pins if held else [])}
+    return {"fraction": spec.evaluation.frames, "resolution": record.get("resolution"),
+            "mask_sha256": record.get("mask_sha256"),
+            "mask_radius_a": 10 * spec.site.mask_padding_nm,
+            "maps": {role: pins.get(path) for role, path in (
+                ("work", spec.maps.work), ("reserved", spec.maps.reserved)) if path}}
+
+
+def agreed(ws, spec) -> dict | None:
+    """The assessment's record (``scoring.assessed``) where the pinned spec made it: its
+    resolution by the rule or the number ``evaluation.resolution_a`` states and its mask
+    padding ``site.mask_padding_nm``; None otherwise."""
     from myrmidon.workflows.ligand_placement.assessment import RESOLUTION_BASIS
     from myrmidon.workflows.ligand_placement.scoring import assessed
 
-    record, stated = assessed(ws) or {}, spec.evaluation.resolution_a
-    resolution = record.get("resolution")
-    if resolution is not None and (
-            resolution.get("basis") != RESOLUTION_BASIS["nyquist"] if stated == "nyquist"
-            else resolution.get("a") != stated):
-        resolution = None
-    return {"fraction": spec.evaluation.frames, "resolution": resolution,
-            "mask_sha256": record.get("mask_sha256") if resolution is not None else None,
-            "mask_radius_a": 10 * spec.site.mask_padding_nm}
+    record, stated = assessed(ws), spec.evaluation.resolution_a
+    resolution = (record or {}).get("resolution") or {}
+    if (record is None
+            or (record.get("mask") or {}).get("padding_nm") != spec.site.mask_padding_nm
+            or (resolution.get("basis") != RESOLUTION_BASIS["nyquist"] if stated == "nyquist"
+                else resolution.get("a") != stated)):
+        return None
+    return record
 
 
 def evidence(ws, design, events, digests=frozenset(), since=None,
@@ -157,7 +171,8 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     applied either, ``unverified`` where it states neither, ``failed``, or ``missing``, with
     the scores the workflow's scoring step recorded of that run by map role, a window with
     an unavailable frame unscored, and so is a record not computed by ``computed_by``
-    (``expected``: its scored window, resolution and site mask). ``frozen_at``: the ledger
+    (``expected``: its scored window, resolution, site mask and padding, and its map's
+    pinned bytes). ``frozen_at``: the ledger
     order from which every candidate stands at a terminal status (None while one runs or
     waits). ``reserved_opened_at``: where the reserved map was first cited: a measurement's
     source, kept or refused, or an input of a call other than those pinning it by its hash
@@ -184,7 +199,10 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     frames = {}
     for _, held in records(ws, events):
         values = held.get("correlation") or []
-        agrees = computed_by is None or all(held.get(k) == v for k, v in computed_by.items())
+        agrees = computed_by is None or (
+            all(held.get(k) == v for k, v in computed_by.items() if k != "maps")
+            and (held.get("map") or {}).get("sha256")
+            == (computed_by.get("maps") or {}).get(held.get("role")))
         if (held.get("run_id") == latest.get(held.get("release")) and values and agrees
                 and all(isinstance(v, int | float) for v in values)):
             frames.setdefault(held["release"], {})[held["role"]] = [float(v) for v in values]
@@ -226,17 +244,12 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
 
 def _site_only(ws, spec) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a placement whose regime stops it at assessment:
-    the assessment's work-map scores of each candidate as limited site evidence."""
-    import json
-
+    the work-map scores of each candidate of the assessment record the pinned spec agrees
+    with (``agreed``) as limited site evidence, each unavailable without one."""
     from myrmidon.core.simulation import file_hash
 
     maps = {"work": {"path": spec.maps.work, "sha256": file_hash(ws, spec.maps.work) or ""}}
-    try:
-        scores = json.loads((ws.stage("ligand_placement_assessment")
-                             / "assessment.json").read_text())["scores"]
-    except (OSError, ValueError, KeyError):
-        scores = {}
+    scores = (agreed(ws, spec) or {}).get("scores") or {}
     site = {n: (scores.get(n) or {}).get("correlation") for n in spec.design.candidates}
     found = findings({n: [] for n in spec.design.candidates}, {}, frames=spec.evaluation.frames,
                      rule=spec.evaluation.discrimination, maps=maps, held_out=False,

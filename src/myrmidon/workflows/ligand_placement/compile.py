@@ -25,7 +25,7 @@ from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementS
 PREPARATION = "protein_ligand_complex_in_water"
 PS_PER_NS = 1e3 * PS_PER["ps"]
 #: how far a built atom moved back by the shift vector may sit from the candidate's own (Å):
-#: the rounding of a structure file written to 0.001 nm
+#: a few times the 0.01 Å a structure file written to 0.001 nm rounds each coordinate by
 ROUNDING_A = 0.05
 #: the engine keys a refinement on the work map sets (GROMACS, density-guided simulation)
 #: the key a refinement's lock moves the built atoms into the maps' frame by

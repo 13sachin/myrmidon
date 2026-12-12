@@ -2,6 +2,7 @@
 mandate that holds each refinement's and release's engine keys and pins what was approved."""
 
 import copy
+import json
 from pathlib import Path
 
 import pytest
@@ -115,6 +116,24 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         if not problems else set())
     assert ("cryoem_pose" in out.protocol) == bool(stages)
     assert out.mandate.get("questions", []) == []
+    if regime == "R3":  # site evidence from the assessment record the spec made, unedited
+        from myrmidon.core.artifacts import ArtifactRef
+        from myrmidon.core.provenance import ProvenanceEvent
+        from myrmidon.workflows.ligand_placement.evidence import _site_only
+
+        held = ws.stage("ligand_placement_assessment") / "assessment.json"
+        held.write_text(json.dumps({
+            "resolution": {"a": 1.0, "basis": "nyquist: twice the work map's largest voxel "
+                           "spacing"}, "mask": {"padding_nm": spec.site.mask_padding_nm},
+            "scores": {c: {"correlation": 0.5} for c in candidates}}))
+        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
+            ArtifactRef.from_path(held, "measurement_data", root=ws.root)]))
+        reported = _site_only(ws, spec)[1]["site_support"]["candidates"]
+        held.write_text(held.read_text().replace("0.5", "0.9"))
+        edited = _site_only(ws, spec)[1]["site_support"]["candidates"]
+        assert ({c: r["mean"] for c, r in reported.items()},
+                {c: r["mean"] for c, r in edited.items()}) == (
+            dict.fromkeys(candidates, 0.5), dict.fromkeys(candidates))
 
 
 #: a ligand of five distinct heavy atoms and one of two equivalent oxygens on one carbon
@@ -175,7 +194,7 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     from myrmidon import knowledge
     from myrmidon.core.study_spec import spec_model
     from myrmidon.orchestration.spec import spec_problems
-    from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon.workflows.ligand_placement import assessment, scoring
     from myrmidon.workflows.ligand_placement import spec as placement
     from myrmidon_study.poses import heavy_atom_graph, symmetric_rmsd
 
@@ -199,11 +218,12 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
         assessment._write_pdb(ws.root / "in" / f"{name}.pdb", elements[:len(xyz)], xyz)
     for half, noise in (("half_1", 0.02), ("half_2", 0.05)):
         write_map(ws.root / "in" / f"{half}.mrc", list(a), noise=noise)
-    observed = assessment.assess(ws_ctx, assessment.AssessmentRequest(
+    request = assessment.AssessmentRequest(
         receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
         work_map="in/half_1.mrc", reserved_sha256="r" * 64, resolution_a="nyquist",
         mask_padding_nm=0.3,
-        rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05))
+        rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05)
+    observed = assessment.assess(ws_ctx, request)
     assert observed.ok, observed.summary
     record = json.loads((ws.root / observed.artifacts[0].path).read_text())
     mol = heavy_atom_graph(elements, a)
@@ -227,6 +247,9 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     assert not any("half_2" in a.path for a in assessed.inputs)
     assert record["resolution"] == {"a": 2 * 0.5,
                                     "basis": assessment.RESOLUTION_BASIS["nyquist"]}
+    # assessed again after a setting changed, the latest record is the one scoring reads
+    again = assessment.assess(ws_ctx, request.model_copy(update={"mask_padding_nm": 0.4}))
+    assert again.ok and scoring.assessed(ws)["mask"]["padding_nm"] == 0.4
 
 
 @pytest.mark.chimerax

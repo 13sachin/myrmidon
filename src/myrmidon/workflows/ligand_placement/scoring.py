@@ -44,12 +44,12 @@ def _shift(ws, refine: str) -> tuple[float, float, float]:
 
 
 def assessed(ws) -> dict | None:
-    """The assessment's record (``assessment.json``) as its ledger event recorded it; None
-    where none was recorded or its bytes changed since."""
+    """The assessment's record (``assessment.json``) as the latest assessment event that
+    wrote it recorded it; None where none was recorded or its bytes changed since."""
     from myrmidon.core.artifacts import sha256_file
 
     path = ws.stage("ligand_placement_assessment") / "assessment.json"
-    held = next((a.sha256 for ev in ws.ledger.events()
+    held = next((a.sha256 for ev in reversed(list(ws.ledger.events()))
                  if ev.tool == "ligand_placement_assessment" and ev.ok for a in ev.outputs
                  if ws.resolve(a.path) == path), None)
     try:
