@@ -12,12 +12,14 @@ from __future__ import annotations
 import hashlib
 import re
 from dataclasses import dataclass, field
-from pathlib import PurePath
+from pathlib import Path, PurePath
+
+import yaml
 
 from myrmidon.core.mandate import SPEC_PINS, LockRule, over_ceiling
 from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import QMBoundary, QMRegion, Scan, Stage
+from myrmidon.core.simulation import CriteriaSet, QMBoundary, QMRegion, Scan, Stage
 from myrmidon.core.study_spec import (
     PAIR_QUANTITIES,
     Measure,
@@ -59,6 +61,9 @@ LENGTHS = {"sampling.classical.restrained_nvt_ps": "equilibrate_nvt",
 #: where a spec states the length of a coupled stage before the production
 COUPLED_STAGES = "sampling.coupled.stages"
 STATED, DEFAULT = "stated in the spec", "protocol default"
+#: where a workflow package keeps its own criteria sets, and the framework those of the kinds
+#: it answers, each as ``<name>@<version>.yaml``
+CRITERIA = "criteria"
 
 
 def _published():
@@ -102,11 +107,12 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     from myrmidon.knowledge.methods import MethodStore
 
     held = workflow(spec.design.kind)
+    judged = resolved_criteria(spec, ctx.config.criteria_set if ctx is not None else None)[2]
     if held is not None:  # the workflow's own undecided fields stop it where it says
         own = set(held.undecided(spec))
         return [f"{name}: undecided" for name in undecided(spec) if name not in own] + \
-            held.problems(spec, ctx)
-    out = [f"{name}: undecided" for name in undecided(spec)]
+            held.problems(spec, ctx) + judged
+    out = [f"{name}: undecided" for name in undecided(spec)] + judged
     if spec.design.kind not in ("site", "comparison"):
         out.append(f"design.kind: a {spec.design.kind} design is not yet available from a spec")
         return out
@@ -182,6 +188,62 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
             or lock.field.startswith(COUPLED_STAGES + ".")
             and lock.field.split(".")[3] not in stated]
     return out
+
+
+def criteria_source(spec: StudySpec, preferred: str | None = None) -> tuple[str, str]:
+    """(the criteria set a spec is judged against as ``<name>@<version>``, where it comes
+    from): the one the spec names; else the lab's preferred set (``preferred``, the machine
+    config's ``criteria_set``); else the one the design's template names; ("", "") where
+    none does."""
+    from myrmidon import knowledge
+    from myrmidon.text import YAML_LOADER
+
+    if spec.criteria is not None and spec.criteria.set_:
+        return spec.criteria.set_, STATED
+    if preferred:
+        return preferred, "the lab's preferred set (machine config criteria_set)"
+    template = Path(knowledge.__file__).parent / "specs" / f"{spec.design.kind}.yaml"
+    named = ((yaml.load(template.read_text(), Loader=YAML_LOADER) or {}).get("criteria") or {}
+             if template.is_file() else {})
+    return ((named["set"], f"the {spec.design.kind} template's set") if named.get("set")
+            else ("", ""))
+
+
+def resolved_criteria(spec: StudySpec, preferred: str | None = None
+                      ) -> tuple[CriteriaSet | None, str, list[str]]:
+    """(the criteria set a spec is judged against, resolved: the set's criteria with the
+    values the spec states for the study in place, and its digest; where it comes from
+    (``criteria_source``); what keeps it from being resolved, each as ``field: cause``).
+    The set is read from the workflow package of the design's kind first, then from the
+    framework's (``knowledge/criteria/``); a criterion no value decides is undecided."""
+    from myrmidon import knowledge
+    from myrmidon.text import YAML_LOADER
+
+    ref, origin = criteria_source(spec, preferred)
+    stated = spec.criteria.overrides if spec.criteria is not None else {}
+    if not ref:
+        return None, "", [f"criteria.overrides.{name}: no criteria set is named to hold it"
+                          for name in stated]
+    held = workflow(spec.design.kind)
+    roots = [Path(held.__file__).parent] if held is not None else []
+    roots.append(Path(knowledge.__file__).parent)
+    found = next((path for root in roots
+                  if (path := root / CRITERIA / f"{ref}.yaml").is_file()), None)
+    if found is None:
+        return None, origin, [f"criteria.set: no criteria set {ref}"]
+    shipped = CriteriaSet.model_validate(yaml.load(found.read_text(), Loader=YAML_LOADER))
+    if f"{shipped.name}@{shipped.version}" != ref:
+        return None, origin, [f"criteria.set: {found.name} holds "
+                              f"{shipped.name}@{shipped.version}"]
+    problems = [f"criteria.overrides.{name}: no criterion of {ref}" for name in stated
+                if name not in shipped.criteria]
+    out = shipped.model_copy(update={"criteria": {
+        name: c.model_copy(update={"value": stated[name], "origin": "researcher"})
+        if name in stated else c for name, c in shipped.criteria.items()}})
+    out.digest = out.computed_digest()
+    problems += [f"criteria.{name}: undecided" for name, c in out.criteria.items()
+                 if c.value is None]
+    return out, origin, problems
 
 
 def _proton_problems(spec: StudySpec) -> list[str]:
@@ -543,10 +605,24 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
                  archived: str) -> CompiledSpec:
     """The protocol and mandate calls a spec states over its built systems (``systems``: per
     arm of a chemical-state comparison, else one under "", each its structure, topology and
-    index): the published site sequence with the spec's lengths, conditions and region; a
+    index), compiled by the workflow of the design's kind or, for a kind the framework
+    answers, by ``_framework_compile``; with the criteria set the claims are judged against,
+    resolved with its digest (``resolved_criteria``), in the protocol."""
+    held = workflow(spec.design.kind)
+    out = (held.compile_spec if held is not None else _framework_compile)(
+        ctx, spec, systems, archived)
+    criteria, _, problems = resolved_criteria(spec, ctx.config.criteria_set)
+    out.problems += [p for p in problems if p not in out.problems]
+    if criteria is not None and not out.problems:
+        out.protocol["criteria"] = criteria.model_dump(mode="json")
+    return out
+
+
+def _framework_compile(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str, str]],
+                       archived: str) -> CompiledSpec:
+    """The published site sequence with the spec's lengths, conditions and region; a
     comparison's arms and starts; the measurements; the design; the locks and the recovery
-    allowed; and the archived revision pinned. A design kind a workflow answers is compiled
-    by that workflow."""
+    allowed; and the archived revision pinned."""
     from myrmidon.core.simulation import ComparisonSpec
     from myrmidon.knowledge.methods import (
         PS_PER,
@@ -556,9 +632,6 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         timestep_key,
     )
 
-    held = workflow(spec.design.kind)
-    if held is not None:
-        return held.compile_spec(ctx, spec, systems, archived)
     out = CompiledSpec()
     published = ProtocolStore.default().get(SITE_PROTOCOL)
     bound: dict[str, _System] = {}
@@ -1042,12 +1115,16 @@ def _approved_before(ctx: ToolContext) -> bool:
     return bool(mandates.approved_digests(ctx.workspace))
 
 
-def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
+def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool = False
+              ) -> list[dict]:
     """The spec's fields as the approval reads them, each with its value, who decided it,
     the basis, and whether it is locked: a value the spec states is the researcher's once
     they approve the view that shows it; one the published sequence or method gives is a
     default; a field nobody filled is undecided. A choice the agent recorded on a field
-    (a decision whose subject is the field's path) is the agent's, with its basis."""
+    (a decision whose subject is the field's path) is the agent's, with its basis. The
+    criteria set is one row (its name, version, where it comes from and its digest), then
+    a row for each criterion the study values itself and each left undecided; every
+    criterion of the set where ``every_criterion``."""
     from myrmidon.core.evidence import study_decisions
 
     decided = {}
@@ -1076,7 +1153,7 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
             row(path, value, "researcher", STATED if length else "")
 
     data = spec.model_dump(mode="json", by_alias=True, exclude_none=True,
-                           exclude={"aim", "locks", "schema_"})
+                           exclude={"aim", "locks", "schema_", "criteria"})
     for key, value in data.items():
         walk(key, value)
     if spec.design.kind in ("site", "comparison"):  # a coupled design runs the coupled stages
@@ -1101,6 +1178,16 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec) -> list[dict]:
         row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
     for name in undecided(spec):
         row(name, None, "undecided")
+    judged, origin, _ = resolved_criteria(spec, ctx.config.criteria_set if ctx else None)
+    if judged is not None:
+        row("criteria.set", f"{judged.name}@{judged.version}",
+            "researcher" if origin == STATED else "default",
+            f"{judged.title}; {origin}; digest {judged.digest[:12]}")
+    for name, c in judged.criteria.items() if judged is not None else ():
+        if every_criterion or c.origin == "researcher" or c.value is None:
+            row(f"criteria.{name}", c.value, "undecided" if c.value is None else
+                "researcher" if c.origin == "researcher" else "default",
+                f"{' '.join(c.means.split())} (governs {c.governs.words()})")
     return rows
 
 

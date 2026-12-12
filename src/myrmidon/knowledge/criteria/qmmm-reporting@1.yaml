@@ -1,0 +1,45 @@
+# QM/MM reporting criteria, version 1: what decides whether a measurement counts as evidence
+# for a claim of a coupled active-site study (the site and comparison designs). Each value is
+# a default the researcher sees at approval and may change for the study under the spec's
+# `criteria.overrides`; a value of null is left for the researcher to decide. The lead states
+# each claim against these criteria and the referee checks it; no code applies them.
+#
+# `governs` attaches a criterion to what it decides: `claims` names the evidence kinds of the
+# claims it governs (within_state: one state's measurement over one stage; contrast: a
+# declared comparison between arms), `stages` the stage fields (or properties) and the values
+# a stage it governs holds.
+name: qmmm-reporting
+version: 1
+title: QM/MM reporting criteria
+criteria:
+  # judgement: below ten effective samples the standard error of a mean is itself uncertain
+  # by a large fraction; skill_lookup(topic="study-review") explains how to choose it
+  min_effective_samples:
+    value: 10
+    governs: {claims: [within_state, contrast]}
+    means: the fewest effective samples (frames over the statistical inefficiency) a mean a
+      claim rests on is taken over
+  # judgement: two starts are the fewest from which a between-start spread can be stated
+  min_independent_starts:
+    value: 2
+    governs: {claims: [contrast]}
+    means: the fewest independently prepared starts a comparison claim rests on
+  # judgement: arms sampled over windows this close are taken as matched
+  window_match_fraction:
+    value: 0.05
+    governs: {claims: [contrast]}
+    means: how far the arms' sampled windows may differ, as a fraction of the longer window
+  # judgement: whether a direction claimed across starts needs every start to show it
+  start_sign_agreement:
+    value: required
+    governs: {claims: [contrast]}
+    means: "required: a comparison claim needs the completed starts' contrasts to share a
+      sign; reported: each start's contrast is stated and the lead and referee judge them"
+  # judgement: the QM region's tail mean within this many equipartition standard deviations
+  # (T * sqrt(2 / (3n - 3)) for n QM atoms) of the target, over this closing fraction of the
+  # stage; skill_lookup(topic="qm-region-thermalisation") explains the reading
+  qm_temperature:
+    value: {tolerance_sd: 3, tail_fraction: 0.25}
+    governs: {stages: {regime: [qmmm], holds_temperature: [true]}}
+    means: how close the QM region's temperature over the stage's tail stands to the
+      stage's target for a claim over a constant-temperature coupled stage

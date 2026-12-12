@@ -246,6 +246,9 @@ class MyrmidonConfig(BaseModel):
     # study surface, or "all", every tool whose engines are present. A tool the profile
     # does not show is not reachable by the model; the harness and `myrmidon call` reach it
     tool_profile: str = "study"
+    # the criteria set (<name>@<version>) this lab judges its studies' claims against where a
+    # spec names none; unset, the set the design's template names
+    criteria_set: str | None = None
 
     @property
     def pace_file(self) -> Path:

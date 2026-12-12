@@ -830,6 +830,60 @@ class CryoEMPoseDesign(_Strict):
         return out
 
 
+class CriterionScope(_Strict):
+    """What a criterion governs, as its set declares it: the claims whose evidence is of a
+    kind it names (``within_state``, ``contrast``), and the stages each of whose named fields
+    or properties holds one of the values listed for it."""
+
+    claims: list[str] = Field(default_factory=list, exclude_if=_unset)
+    stages: dict[str, list[Any]] = Field(default_factory=dict, exclude_if=_unset)
+
+    def words(self) -> str:
+        """What it governs, in words."""
+        return "; ".join(filter(None, [
+            "claims of " + ", ".join(self.claims) + " evidence" if self.claims else "",
+            "stages where " + " and ".join(f"{name} is {' or '.join(map(str, values))}"
+                                           for name, values in self.stages.items())
+            if self.stages else ""]))
+
+    def holds(self, stage: Stage | None = None, claim: str = "") -> bool:
+        """Whether it governs a claim of evidence kind ``claim``, or one over ``stage``."""
+        return claim in self.claims or (stage is not None and bool(self.stages) and all(
+            getattr(stage, name, None) in values for name, values in self.stages.items()))
+
+
+class Criterion(_Strict):
+    """One criterion of what counts as evidence for a claim: its value (None: left for the
+    researcher to decide), what it governs, what it means, and whether the study changed it
+    from its set."""
+
+    value: Any = None
+    governs: CriterionScope
+    means: str = ""
+    origin: Literal["set", "researcher"] = Field(default="set",
+                                                 exclude_if=lambda v: v == "set")
+
+
+class CriteriaSet(_Strict):
+    """The named, versioned criteria set a study is judged against, as its spec resolves it:
+    the set's criteria with the study's own values in place, and the digest of them."""
+
+    name: str = Field(min_length=1)
+    version: int = Field(ge=1)
+    title: str = ""
+    criteria: dict[str, Criterion] = Field(default_factory=dict)
+    digest: str = ""
+
+    def computed_digest(self) -> str:
+        """The SHA-256 of the set's name, version and every criterion as resolved."""
+        body = self.model_dump(mode="json", exclude={"digest", "title"})
+        return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+    def governing(self, stage: Stage | None = None, claim: str = "") -> dict[str, Criterion]:
+        """The criteria that govern a claim of evidence kind ``claim`` over ``stage``."""
+        return {name: c for name, c in self.criteria.items() if c.governs.holds(stage, claim)}
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -851,6 +905,9 @@ class SimulationSpec(_Strict):
     force_matching: ForceMatchingDesign | None = Field(default=None, exclude_if=_unset)
     #: the design a screen of ligand poses against a cryo-EM map is held to; unset otherwise
     cryoem_pose: CryoEMPoseDesign | None = Field(default=None, exclude_if=_unset)
+    #: the criteria set the study's claims are judged against, resolved from its spec at
+    #: approval; unset for a study that names none
+    criteria: CriteriaSet | None = Field(default=None, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)

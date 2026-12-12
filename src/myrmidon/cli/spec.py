@@ -65,11 +65,13 @@ def spec_check(path: str = typer.Argument("", help=SPEC_HELP)) -> None:
 @spec_app.command("show")
 def spec_show(path: str = typer.Argument("", help=SPEC_HELP),
               workspace: str = typer.Option("", "--study", help="the study whose decisions "
-                                            "say who chose each field (default: active)")
+                                            "say who chose each field (default: active)"),
+              criteria: bool = typer.Option(False, "--criteria", help="every criterion of "
+                                            "the criteria set, not only those the study "
+                                            "values itself or leaves undecided")
               ) -> None:
     """The spec's fields: each value, who decided it, the basis, and the locks."""
     from myrmidon.orchestration.spec import render_rows, spec_rows
 
     spec = _read(path)
-    ctx = tool_context(workspace)
-    typer.echo(render_rows(spec_rows(ctx if ctx.workspace else None, spec)))
+    typer.echo(render_rows(spec_rows(tool_context(workspace), spec, every_criterion=criteria)))

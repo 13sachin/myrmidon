@@ -262,6 +262,9 @@ class ProtocolStatement(BaseModel):
         "<density-guided stage>, release: [<density-off stage starting from it>, ...]}}, "
         "maps: half_maps|full_map, work_map: <path>, reserved_map: <path of the other "
         "half-map; none for full_map>}. It stands once a candidate's stage is submitted")
+    criteria: simulation.CriteriaSet | None = Field(
+        default=None, description="the criteria set the study's claims are judged against, "
+        "as its study spec resolves it; it stands once any stage is submitted")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -450,7 +453,7 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
                              "comparisons": held.comparisons,
                              "active_site": held.active_site,
                              "cryoem_pose": held.cryoem_pose}),
-        "force_matching": held.force_matching}
+        "force_matching": held.force_matching, "criteria": held.criteria}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
@@ -667,6 +670,31 @@ def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
 #: what of a comparison stands once a run of one of its matched starts was submitted
 _FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
                  "contrast", "meaningful_effect", "allowed_followups")
+
+
+def _held_criteria(ws, existing: simulation.SimulationSpec | None,
+                   spec: simulation.SimulationSpec) -> list[Precondition]:
+    """What refuses a change to the criteria set the study holds once a run of any of its
+    stages was submitted (CRITERIA_FROZEN): what counts as evidence for a claim is stated
+    before anything is run."""
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.position import LedgerView, run_positions
+
+    if existing is None or existing.criteria == spec.criteria:
+        return []
+    store = existing_jobstore(ws)
+    ran = sorted({run.stage for run in run_positions(LedgerView.read(ws),
+                                                     store.list() if store else [])})
+    if not ran:
+        return []
+    return [Precondition(
+        id="CRITERIA_FROZEN", needs=["criteria"],
+        message=f"runs of {', '.join(ran)} were submitted, and this write changes the "
+        "criteria set the study's claims are judged against: what counts as evidence is "
+        "stated before anything is run",
+        suggestion="leave criteria out of the call to keep the set the study holds; other "
+        "criteria are a study of their own",
+        details={"reason": "criteria_changed", "stages": ran})]
 
 
 def workflow_design_blocker(spec, baseline):
@@ -1226,7 +1254,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
             stages=stages, comparisons=params.comparisons, active_site=params.active_site,
-            force_matching=params.force_matching, cryoem_pose=params.cryoem_pose)
+            force_matching=params.force_matching, cryoem_pose=params.cryoem_pose,
+            criteria=params.criteria)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
         bounds = spec.force_matching.non_regression if spec.force_matching else []
@@ -1243,7 +1272,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design = [*_held_comparisons(ws, existing, spec),
+    held_design = [*_held_criteria(ws, existing, spec), *_held_comparisons(ws, existing, spec),
                    *_held_calibration(ws, existing, spec),
                    *_held_ligand_placement(ws, existing, spec)]
     if held_design:

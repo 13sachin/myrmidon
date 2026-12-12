@@ -700,7 +700,9 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     the spec revision is archived and pinned, so an edit to it lifts the approval. Changing
     the aim and a lock's words alone changes nothing that is built, run or measured. A
     coupled stage's length stated by its name compiles to its steps and is held by its lock,
-    the stages not stated keep the protocol's, and a name the protocol lacks is refused."""
+    the stages not stated keep the protocol's, and a name the protocol lacks is refused. The
+    protocol carries the criteria set the template names, resolved with its digest; a value
+    the study states changes the digest and leaves what is simulated as it is."""
     import yaml
     from tests.conftest import sign
 
@@ -778,6 +780,14 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert {key for rule in mandate.locks for key in rule.locks
             if key.endswith(".temperature_k")} == {f"{s.name}.temperature_k"
                                                    for s in protocol.stages if s.temperature_k}
+    valued = decided(StudySpec.model_validate(
+        {**built, "criteria": {"overrides": {"min_effective_samples": 20}}}))[0]["criteria"]
+    assert (protocol.criteria.name, protocol.criteria.digest,
+            valued["criteria"]["min_effective_samples"]["value"],
+            valued["digest"] != protocol.criteria.digest,
+            protocol.model_copy(update={"criteria": None}).simulation_digest()) == (
+        "qmmm-reporting", protocol.criteria.computed_digest(), 20, True,
+        protocol.simulation_digest())
     assert mandates.pinned_changes(ws, mandate) == [archived]
 
 

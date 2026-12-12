@@ -50,4 +50,8 @@ measure:
       n1_od1: ["BEN:N1", "A:ASP189:OD1"]
       n2_od2: ["BEN:N2", "A:ASP189:OD2"]
     over: each_arm
+criteria:                           # what decides whether a measurement counts as evidence
+  set: qmmm-reporting@1             # left out: the lab's preferred set (criteria_set), else this
+  # `myrmidon spec show --criteria` lists every criterion of the set with its value
+  # overrides: {min_effective_samples: 20}   # a criterion of the set, valued for this study
 budget: {ceiling_core_h: 300, reruns: 1, model_fixes: 2}

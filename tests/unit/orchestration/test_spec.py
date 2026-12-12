@@ -104,6 +104,11 @@ CHECKS = [
     ("system.states.A:ASP57", {"form": "ASH", "charge": 0}, {"system.states.A:ASP57"}),
     ("system.keep.waters", ["A:HOH131", "A:MG130"], {"system.keep"}),
     ("design.hypothesis", "stated where nothing is compared", {"design"}),
+    ("criteria", {"set": "qmmm-reporting@1", "overrides": {"min_effective_samples": 20}}, set()),
+    ("criteria", {"set": "nonesuch@1"}, {"criteria.set"}),
+    ("criteria", {"overrides": {"nonesuch": 1}}, {"criteria.overrides.nonesuch"}),
+    ("criteria", {"overrides": {"window_match_fraction": None}},
+     {"criteria.window_match_fraction"}),
 ]
 
 #: (the comparison, where it differs, the fields named as keeping it from compiling)
@@ -196,6 +201,37 @@ def _held_by(data, fields):
 
     problems = spec_errors(data) or spec_problems(StudySpec.model_validate(data), _context())
     assert {p.split(": ")[0] for p in problems} == fields, problems
+
+
+SET = ("criteria.set", "qmmm-reporting@1")
+
+# (the spec's criteria, the lab's preferred set, the criteria rows the approval shows as
+# (field, value, origin)). The set is one row, the spec's own over the lab's over the
+# template's; a criterion is listed only where the study values it or leaves it undecided
+CRITERIA_ROWS = [
+    (None, None, [(*SET, "default")]),
+    ({"set": "qmmm-reporting@1"}, None, [(*SET, "researcher")]),
+    (None, "nonesuch@1", []),
+    ({"set": "qmmm-reporting@1"}, "nonesuch@1", [(*SET, "researcher")]),
+    ({"overrides": {"min_effective_samples": 20}}, None,
+     [(*SET, "default"), ("criteria.min_effective_samples", 20, "researcher")]),
+    ({"overrides": {"window_match_fraction": None}}, None,
+     [(*SET, "default"), ("criteria.window_match_fraction", None, "undecided")]),
+]
+
+
+@pytest.mark.parametrize("criteria,preferred,rows", CRITERIA_ROWS)
+def test_the_approval_shows_the_criteria_set_in_one_row_and_each_criterion_the_study_decides(
+        criteria, preferred, rows):
+    from types import SimpleNamespace
+
+    from myrmidon.core.study_spec import StudySpec
+    from myrmidon.orchestration.spec import spec_rows
+
+    spec = StudySpec.model_validate({**SITE, **({"criteria": criteria} if criteria else {})})
+    ctx = SimpleNamespace(workspace=None, config=SimpleNamespace(criteria_set=preferred))
+    assert [(r["field"], r["value"], r["origin"]) for r in spec_rows(ctx, spec)
+            if r["field"].startswith("criteria.")] == rows
 
 
 # (where a revision of the comparison differs; whether it decides anything else). The aim,

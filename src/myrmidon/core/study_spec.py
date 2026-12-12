@@ -447,6 +447,18 @@ class SpecLock(_Spec):
     said: str = Field(min_length=1)
 
 
+class Criteria(_Spec):
+    """The criteria set the study's claims are judged against (``set``, as
+    ``<name>@<version>``; unset, the lab's preferred set, else the one the design's template
+    names) and each of its criteria the study states a value of its own for, by name (None:
+    left for the researcher to decide)."""
+
+    model_config = ConfigDict(extra="forbid", populate_by_name=True)
+
+    set_: str | None = Field(default=None, alias="set", pattern=r"^[a-z][a-z0-9-]*@\d+$")
+    overrides: dict[str, Any] = Field(default_factory=dict)
+
+
 class StudySpec(_Spec):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -461,6 +473,7 @@ class StudySpec(_Spec):
     overrides: dict[str, dict[str, Any]] = Field(default_factory=dict)
     budget: Budget | None = None
     locks: list[SpecLock] = Field(default_factory=list)
+    criteria: Criteria | None = Field(default=None, exclude_if=lambda v: v is None)
 
     @model_validator(mode="after")
     def _bound(self) -> StudySpec:

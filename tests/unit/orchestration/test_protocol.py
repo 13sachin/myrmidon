@@ -370,12 +370,17 @@ def _compared(starts: list[dict], **stated) -> dict:
 
 A, C = _matched("a"), _matched("c", followup="independent_start")
 B = _matched("b", followup="independent_start")
+#: a criteria set as a study spec resolves it
+JUDGED = {"criteria": {"name": "reporting", "version": 1, "criteria": {"min_effective_samples": {
+    "value": 20, "governs": {"claims": ["within_state"]}}}}}
 
 # (whether a run of start a was submitted, the writes made after the first; each write's
 # refusal as (code, reason), None where it is written; the follow-up each matched start is
-# left stating). Before a run the design is free; after one it stands, one start is added
-# as a follow-up the comparison allows, and a second is not
+# left stating). Before a run the design and the criteria are free; after one they stand,
+# one start is added as a follow-up the comparison allows, and a second is not
 FROZEN = [
+    (False, [JUDGED], [None], [""]),
+    (True, [JUDGED], [("CRITERIA_FROZEN", "criteria_changed")], [""]),
     (False, [_compared([A], observable="distance")], [None], [""]),
     (True, [_compared([A], contrast="deprot_minus_prot")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),
@@ -397,7 +402,7 @@ FROZEN = [
 
 
 @pytest.mark.parametrize("ran,writes,refused,followups", FROZEN)
-def test_a_comparison_stands_once_run_and_takes_one_followup_start_it_allows(
+def test_a_comparison_and_its_criteria_stand_once_run_and_take_one_followup_start(
         study, ran, writes, refused, followups):
     from myrmidon.core.provenance import ProvenanceEvent
 

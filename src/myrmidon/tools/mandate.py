@@ -16,6 +16,7 @@ from pydantic import (
     Field,
     WithJsonSchema,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from myrmidon.analysis.observables import schema_words
 from myrmidon.core import mandate as mandates
@@ -142,6 +143,8 @@ class ObservableIn(BaseModel):
 
 
 class ProtocolWriteParams(ProtocolStatement):
+    #: the criteria set is the researcher's, compiled from the study spec: no call states it
+    criteria: SkipJsonSchema[None] = Field(default=None, exclude=True)
     system_files: list[SystemFileIn] | None = Field(default=None, description="the files "
                                              "that are the system, built in this session")
     selections: dict[str, SelectionDefinition] | None = Field(
