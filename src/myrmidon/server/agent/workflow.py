@@ -61,7 +61,7 @@ LEAD_EPISODE = "lead"
 MAX_REVISIONS = 1
 #: times the lead is asked at one check the walk stops at for its decision
 #: (``pipeline._undecided``) before the next stops the study for the researcher; a turn that
-#: ended on what it was allowed, or to wait on a job it started, is not one of them
+#: ended on what it was allowed, or to wait on a running job, is not one of them
 MAX_ASKS = 3
 #: the most of the lead's closing words at a check a blocker carries
 SAID_CHARS = 400
@@ -546,6 +546,16 @@ class WorkflowRunner:
                     if e.get("kind") == "decision_said" and e.get("stage") == stage
                     and e.get("said")]
 
+        def wait_on(job_id: str) -> None:
+            """Wait until the job a lead's turn ended on has ended; its collection is the
+            walk's. A job the study does not hold is not waited on."""
+            while True:
+                status = pipeline.job_status_of(
+                    self.ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
+                if not status.ok or status.state not in ("QUEUED", "RUNNING", "UNKNOWN"):
+                    return
+                time.sleep(pipeline.poll_seconds_of(self.ctx))
+
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
@@ -588,14 +598,17 @@ class WorkflowRunner:
                     said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
                     transcript.emit("decision_said", stage=work.stage, said=said)
                     moved = acted(work.stage, list(self.ctx.workspace.ledger.events())[before:])
-                    if stop in BUDGET_STOPS or stop is StopReason.WAITING and moved:
+                    if stop in BUDGET_STOPS or stop is StopReason.WAITING:
                         transcript.emit("decision_uncounted", stage=work.stage,
                                         stop_reason=stop.value)
+                    if stop is StopReason.WAITING:  # the lead is asked again once it ends
+                        wait_on(result.lead_episodes[-1].waiting_on)
+                        continue
                     if stop in BUDGET_STOPS and not moved:
                         blocked(f"the lead's turn at {work.stage} ended on its allowance "
                                 f"({stop.value.lower()}) before it measured or acted")
                         return False
-                    if not moved and stop is not StopReason.WAITING:
+                    if not moved:
                         blocked(f"the lead neither decided, measured nor acted successfully at "
                                 f"{work.stage}; the researcher decides: "
                                 f"{said or 'it stated no reason'}")
