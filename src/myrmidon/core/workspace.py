@@ -112,9 +112,13 @@ class Workspace:
             there = Path(self.origin) / p
             if there.exists():
                 return there
-        if len(p.parts) > 1 and p.parts[0] == self.root.name:
+        if len(p.parts) > 1 and p.parts[0] == self.root.name and ".." not in p.parts:
             own = self.root / Path(*p.parts[1:])
-            if own.exists():
+            try:  # a link out of the study is not a file of it
+                inside = own.resolve().is_relative_to(self.root.resolve())
+            except OSError:
+                inside = False
+            if inside and own.exists():
                 return own
         beside = sibling_file(self.root, self.origin, p)
         if beside is not None:

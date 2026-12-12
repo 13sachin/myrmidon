@@ -39,6 +39,10 @@ RESOLVES = [
     ("theirs/01_npt/confout.gro", "{study}/theirs/01_npt/confout.gro"),
     ("confout.gro", "{study}/confout.gro"),
     ("equil/../../outside.txt", "{study}/equil/../../outside.txt"),  # never out of a study
+    ("prod/mine.txt", "{study}/mine.txt"),  # the study's own name before a path of it
+    ("prod/../../outside.txt", "{study}/prod/../../outside.txt"),
+    ("prod/a/../../../outside.txt", "{study}/prod/a/../../../outside.txt"),
+    ("prod/out/outside.txt", "{study}/prod/out/outside.txt"),  # a link out of the study
 ]
 
 
@@ -52,6 +56,8 @@ def test_a_path_resolves_in_the_study_its_project_and_the_projects_studies(tmp_p
     (tmp_path / "outside.txt").write_text("x")
     ws = Workspace.create(studies / "prod", "prod", origin=project)
     (ws.root / "mine.txt").write_text("x")
+    (ws.root / "a").mkdir()
+    (ws.root / "out").symlink_to(tmp_path)
     for name, origin in (("equil", project), ("theirs", tmp_path / "other")):
         made = Workspace.create(studies / name, name, origin=origin)
         (made.stage("npt") / "confout.gro").write_text("x")
