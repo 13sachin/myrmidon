@@ -513,9 +513,11 @@ def test_temperature_evidence_uses_the_resolved_window(ws_ctx, segments):
     from myrmidon.orchestration.spec import resolved_criteria
 
     data = {**SITE, "criteria": {"set": "qmmm-reporting@1", "overrides": {
-        "qm_temperature": {"tolerance_sd": 3, "tail_fraction": 0.5}}}}
+        "qm_temperature": {"tail_fraction": 0.5}}}}
     criteria, _, problems = resolved_criteria(spec_model(data).model_validate(data))
     assert not [p for p in problems if "qm_temperature" in p]
+    # the field the override leaves out keeps the set's value
+    assert criteria.criteria["qm_temperature"].value == {"tolerance_sd": 3, "tail_fraction": 0.5}
     coupled_study(ws_ctx, [_qmmm("equil", ensemble="NVT", temperature_k=300)])
     ws = ws_ctx.workspace
     write_protocol(ws, read_protocol(ws).model_copy(update={"criteria": criteria}))

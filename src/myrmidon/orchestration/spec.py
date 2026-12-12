@@ -18,7 +18,7 @@ import yaml
 
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import CriteriaSet, Stage
+from myrmidon.core.simulation import CriteriaSet, Criterion, Stage
 from myrmidon.core.study_spec import StudySpec, undecided, value_at, workflow
 from myrmidon.core.tool import ToolContext
 
@@ -115,7 +115,9 @@ def resolved_criteria(spec: StudySpec, preferred: str | None = None
     values the spec states for the study in place, and its digest; where it comes from
     (``criteria_source``); what keeps it from being resolved, each as ``field: cause``).
     The set is read from the workflow package of the design's kind first, then from the
-    framework's (``knowledge/criteria/``); a criterion no value decides is undecided."""
+    framework's (``knowledge/criteria/``); a criterion no value decides is undecided. A
+    value of named fields the spec states in part keeps the set's value of each field it
+    does not state."""
     from myrmidon import knowledge
     from myrmidon.text import YAML_LOADER
 
@@ -138,7 +140,9 @@ def resolved_criteria(spec: StudySpec, preferred: str | None = None
     problems = [f"criteria.overrides.{name}: no criterion of {ref}" for name in stated
                 if name not in shipped.criteria]
     out = shipped.model_copy(update={"criteria": {
-        name: c.model_copy(update={"value": stated[name], "origin": "researcher"})
+        name: Criterion.model_validate({**c.model_dump(), "origin": "researcher", "value": (
+            {**c.value, **stated[name]}
+            if isinstance(c.value, dict) and isinstance(stated[name], dict) else stated[name])})
         if name in stated else c for name, c in shipped.criteria.items()}})
     out.digest = out.computed_digest()
     problems += [f"criteria.{name}: undecided" for name, c in out.criteria.items()
