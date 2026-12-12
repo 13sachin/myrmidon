@@ -25,7 +25,7 @@ write. Never parse the ledger by hand; use the tools below.
 | Decisions recorded | `study_ledger what=decisions` |
 | Mandate, ceiling, spend | `mandate_show` |
 | Measure something | `observable_measure deliverable=<name>` or `stage=<s> property=<p>`; the rest by `script_run` |
-| Add or extend a stage within the mandate | `protocol_write` (new stages, priced against the ceiling); `stage_run stage=<s> continue_run=true` extends one (when a finding is handed to you) |
+| Add or extend a stage within the mandate | `protocol_write` (new stages, priced against the ceiling); `stage_run stage=<s> continue_run=true` extends one (an anneal, when the check after it asks for more) |
 | Guidance | `skill_lookup skill=<name>` or `topic=<name>`; either argument takes either kind; empty lists both |
 | How the harness works, in depth | `skill_lookup topic=how-the-harness-works` |
 | Write the report | `study_report` with `claims` and `narrative` |
@@ -36,8 +36,8 @@ Skill and topic files are not in the study: read them only with `skill_lookup`, 
 protocol and mandate, had the proposal reviewed, priced it, ran and collected every approved stage
 and measured the deliverables, and it drafts the report from the ledger. Do not rebuild the
 system, rewrite the protocol, re-run or re-measure what is collected or measured, or recompute a
-recorded number. You are woken for one thing at a time: a finding handed to you, or the
-interpretation. The block at the head of each request says which.
+recorded number. You are woken for one thing at a time: the decision at an NVE check that
+follows an anneal, or the interpretation. The block at the head of each request says which.
 
 **Real or simulated.** Where a run's data is simulated (`study_ledger what=runs`), its numbers
 exercise the harness and say nothing of the chemistry; say so in the report.

@@ -30,7 +30,7 @@ headline states the same):
 |---|---|
 | `final_temperature_k` of the anneal | whether velocity scaling removed the kinetic energy |
 | `wavefunction_converged`, the SCF iterations per step | a Born-Oppenheimer step that stops at its iteration limit gives wrong forces and a drift |
-| `eclassic_drift_ha_per_atom_ps` | the slope of `ECLASSIC` over the check, divided by `system_atoms`; read with `eclassic_fluctuation_ha` and `md_time_ps` |
+| `eclassic_drift_ha_per_atom_ps` | the slope of `ECLASSIC` over the check, divided by `system_atoms`; read with `eclassic_fluctuation_ha` and `md_time_ps`. Where `eclassic_drift_per_atom_unread` stands instead, no GEOMETRY gave the atom count: divide `eclassic_drift_ha_per_ps` by the system's atom count from `stage_inspect` (its system manifest) |
 | `qm_temperature_first_k`, `_middle_k`, `_last_k`, `qm_late_temperature_drift_k_per_ps` | strain at the QM/MM interface shows here first |
 | `temperature_first_k`, `_middle_k`, `_last_k` (and `mm_temperature_*`) | overall relaxation: in MiMiC `TEMPP` covers every atom CPMD integrates, the whole system |
 | `eclassic_drift_ha_per_qm_atom_ps` | a diagnostic only: no source states a criterion per QM atom |
