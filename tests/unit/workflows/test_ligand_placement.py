@@ -62,13 +62,13 @@ def _built(ws, candidate: str, moved: bool) -> dict[str, str]:
 @pytest.mark.parametrize("candidates,releases,reserved,moved,regime,stages,problems", CASES)
 def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         ws_ctx, candidates, releases, reserved, moved, regime, stages, problems):
-    from myrmidon import knowledge
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.study_spec import spec_model, undecided
     from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+    from myrmidon.workflows import ligand_placement
 
     ws = ws_ctx.workspace
-    template = yaml.safe_load((Path(knowledge.__file__).parent / "specs"
+    template = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
                                / "ligand_placement.yaml").read_text())
     assert undecided(spec_model(template).model_validate(template)) == list(DECIDED)
     data = copy.deepcopy(template)
@@ -199,15 +199,15 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     from scipy.spatial.transform import Rotation
     from tests.unit.analysis.test_poses import write_map
 
-    from myrmidon import knowledge
     from myrmidon.core.study_spec import spec_model
     from myrmidon.orchestration.spec import spec_problems
+    from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement import assessment, scoring
     from myrmidon.workflows.ligand_placement import spec as placement
     from myrmidon_study.poses import heavy_atom_graph, symmetric_rmsd
 
     # nothing undecided stops the build, the assessment or the rigid placement
-    template = yaml.safe_load((Path(knowledge.__file__).parent / "specs"
+    template = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
                                / "ligand_placement.yaml").read_text())
     held = spec_model(template).model_validate(template)
     assert ([p for p in spec_problems(held) if "undecided" in p],

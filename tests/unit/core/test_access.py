@@ -27,6 +27,8 @@ def test_a_path_is_authorized_by_where_it_resolves(session, path, allowed):
 
 # (a harness file, what the refusal says to use in its place)
 HARNESS_FILES = [("knowledge/skills/_topics/study-review.md", 'skill_lookup(topic="study-review")'),
+                 ("workflows/qmmm/topics/active-site-qmmm.md",
+                  'skill_lookup(topic="active-site-qmmm")'),
                  ("knowledge/skills/classical-md/SKILL.md", 'skill_lookup(skill="classical-md")'),
                  ("core/access.py", "skill_lookup gives the guidance")]
 

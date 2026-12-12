@@ -17,7 +17,7 @@ system:
     ions: {neutralise: true, salt_molar: 0.15}
   conditions: {temperature_k: 300, pressure_bar: 1}
 design:
-  kind: comparison
+  kind: qmmm
   mode: classical_baseline          # or chemical_state, arms {<arm>: {states: {...}}, ...}
   arms: [qmmm, mm]
   contrast: qmmm_minus_mm

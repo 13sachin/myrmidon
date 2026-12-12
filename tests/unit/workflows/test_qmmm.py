@@ -240,27 +240,30 @@ def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm
     assert problems == expected
 
 
-#: the scientific digest of each template as it reads with the kind it states
-TEMPLATE_DIGESTS = {
-    "site": "8ff81b11c351461ad3afa3ffcace88166d7cb1cb92280f4125060b50a71c080a",
-    "comparison": "5337b51448e70a57b3903c17eb8d3cf9b966962ecc2158bb96d7d7a7081f23d7"}
+#: each template, the older kind name of its shape, and the scientific digest it reads to
+#: under that name
+TEMPLATES = {
+    "qmmm": ("site", "8ff81b11c351461ad3afa3ffcace88166d7cb1cb92280f4125060b50a71c080a"),
+    "qmmm_comparison": ("comparison",
+                        "5337b51448e70a57b3903c17eb8d3cf9b966962ecc2158bb96d7d7a7081f23d7")}
 
 
-@pytest.mark.parametrize("template", ["site", "comparison"])
+@pytest.mark.parametrize("template", list(TEMPLATES))
 @pytest.mark.parametrize("kind", ["site", "comparison", "qmmm"])
 def test_a_template_reads_to_the_same_study_under_its_older_kind_name_or_qmmm(template, kind):
     import yaml
 
-    from myrmidon import knowledge
     from myrmidon.core.study_spec import scientific_digest, spec_errors, spec_model
+    from myrmidon.workflows import qmmm
 
-    data = yaml.safe_load((Path(knowledge.__file__).parent / "specs" / f"{template}.yaml")
+    data = yaml.safe_load((Path(qmmm.__file__).parent / "specs" / f"{template}.yaml")
                           .read_text())
+    older, digest = TEMPLATES[template]
     stated = {**data, "design": {**data["design"], "kind": kind}}
-    if kind not in (template, "qmmm"):  # an older name requires the shape it names
+    if kind not in (older, "qmmm"):  # an older name requires the shape it names
         assert [e.split(": ")[0] for e in spec_errors(stated)] == ["design"]
         return
     read, as_written = (spec_model(d).model_validate(d) for d in (stated, data))
     assert read.model_dump(exclude={"design": {"kind"}}) == as_written.model_dump(
         exclude={"design": {"kind"}})
-    assert kind == "qmmm" or scientific_digest(read) == TEMPLATE_DIGESTS[template]
+    assert kind == "qmmm" or scientific_digest(read) == digest

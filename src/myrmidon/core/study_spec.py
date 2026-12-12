@@ -431,6 +431,14 @@ def workflow(kind: str) -> ModuleType | None:
         return None
 
 
+def workflow_data(folder: str, pattern: str) -> list[Path]:
+    """The data files the workflow packages ship in ``<package>/<folder>/`` that match
+    ``pattern`` (starting specs, criteria sets, skill topics), found by their path, so no
+    package is imported."""
+    root = Path(__file__).resolve().parents[1] / "workflows"
+    return sorted(root.glob(f"*/{folder}/{pattern}"))
+
+
 def spec_model(data: Any) -> type[StudySpec]:
     """The spec model data is validated by: the workflow's of the design kind it states,
     else the framework's."""

@@ -32,6 +32,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, SkillHit, failed
+from myrmidon.core.study_spec import workflow_data
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.text import YAML_LOADER
 
@@ -299,9 +300,10 @@ def study_skills() -> list[Path]:
 
 
 def topics() -> dict[str, Path]:
-    """Each shared craft topic by name: ``skills/_topics/<name>.md``."""
-    root = skills_dir() / "_topics"
-    return {p.stem: p for p in sorted(root.glob("*.md"))} if root.is_dir() else {}
+    """Each topic by name: those the workflow packages ship (``<package>/topics/<name>.md``),
+    then the shared craft topics (``skills/_topics/<name>.md``)."""
+    found = workflow_data("topics", "*.md") + sorted((skills_dir() / "_topics").glob("*.md"))
+    return dict(sorted({p.stem: p for p in reversed(found)}.items()))
 
 
 def read_skill_properties(skill_md: Path) -> dict[str, str]:

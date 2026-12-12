@@ -14,6 +14,10 @@ module imports one: the framework loads the package of a spec's kind by its name
   its own evidence check over the ledger;
 - ``figure_roles(spec)``: the figure roles its report owes;
 - ``evaluate(ctx)``: its own evaluation, run by the walk once every stage is walked.
+
+and ships its data beside its code, found by path before the framework's own: starting specs
+in ``specs/<name>.yaml`` (``myrmidon spec new <name>``), criteria sets in
+``criteria/<name>@<version>.yaml``, skill topics in ``topics/<name>.md`` (``skill_lookup``).
 """
 
 #: older kind names a spec on disk may state, and the package that answers each

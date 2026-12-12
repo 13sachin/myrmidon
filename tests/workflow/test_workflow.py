@@ -699,7 +699,8 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     production length in the researcher's words, the step on each template of the
     classical dynamics, the override on its stage, which the stage's engine input takes);
     the spec revision is archived and pinned, so an edit to it lifts the approval. Changing
-    the aim and a lock's words alone changes nothing that is built, run or measured. A
+    the aim and a lock's words alone changes nothing that is built, run or measured, and the
+    spec stating kind qmmm for site compiles alike, its system description aside. A
     coupled stage's length stated by its name compiles to its steps and is held by its lock,
     the stages not stated keep the protocol's, and a name the protocol lacks is refused. The
     protocol carries the criteria set the template names, resolved with its digest; a value
@@ -761,6 +762,10 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     assert (float(compiled.values["emtol"]), compiled.origin["emtol"]) == (
         500.0, "mandate:overrides.minimise")
     assert decided(reworded) == decided(spec)
+    as_qmmm = SPEC.model_validate({**built, "design": {**built["design"], "kind": "qmmm"}})
+    undescribed = [({k: v for k, v in protocol.items() if k != "system_description"}, *rest)
+                   for protocol, *rest in (decided(as_qmmm), decided(spec))]
+    assert undescribed[0] == undescribed[1]
     lengths = {**built, "locks": [*built["locks"], {"field": "sampling.coupled.stages.anneal",
                                                     "said": "thirty steps"}],
                "sampling": {**built["sampling"], "classical": {
@@ -1535,10 +1540,10 @@ def _placements(ctx) -> dict:
     import yaml
     from tests.conftest import ACETONE, COMPLEX_GRO, COMPLEX_TOP, complex_manifest, planted_system
 
-    from myrmidon import knowledge
+    from myrmidon.workflows import ligand_placement
 
     ws = ctx.workspace
-    data = yaml.safe_load((Path(knowledge.__file__).parent / "specs"
+    data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
                            / "ligand_placement.yaml").read_text())
     systems, inputs = {}, ws.root / "inputs"
     inputs.mkdir()

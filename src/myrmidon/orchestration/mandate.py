@@ -65,7 +65,7 @@ class MandateStatement(BaseModel):
 
 
 def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
-                    stages: list[simulation.Stage] | None = None) -> list[Finding]:
+                   stages: list[simulation.Stage] | None = None) -> list[Finding]:
     """A lock whose target names no input set, no stage of the protocol (read as the
     templates the stage is told with), no tool that books, no backend and is
     not ``*``, or a key nothing on its target reads — the tool's or the booking's

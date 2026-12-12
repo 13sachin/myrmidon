@@ -1,5 +1,5 @@
 # QM/MM reporting criteria, version 1: what decides whether a measurement counts as evidence
-# for a claim of a coupled active-site study (the site and comparison designs). Each value is
+# for a claim of a QM/MM study (one state, or a comparison between arms). Each value is
 # a default the researcher sees at approval and may change for the study under the spec's
 # `criteria.overrides`; a value of null is left for the researcher to decide. The lead states
 # each claim against these criteria and the referee checks it; no code applies them.

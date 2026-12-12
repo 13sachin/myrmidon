@@ -9,6 +9,7 @@ import typer
 
 from myrmidon import knowledge
 from myrmidon.cli._app import PANEL_WORK, app, tool_context
+from myrmidon.core.study_spec import workflow_data
 
 spec_app = typer.Typer(help="A study spec (spec.yaml): start one, check it, show its fields.",
                        no_args_is_help=True)
@@ -16,9 +17,12 @@ app.add_typer(spec_app, name="spec", rich_help_panel=PANEL_WORK)
 
 SPEC_HELP = "the spec file (default: spec.yaml here)"
 
-#: a starting spec of each design, every value one to replace with the study's own
-STARTS = Path(knowledge.__file__).parent / "specs"
-TEMPLATES = sorted(path.stem for path in STARTS.glob("*.yaml"))
+#: a starting spec of each design by name, every value one to replace with the study's own:
+#: those the workflow packages ship (``<package>/specs/``), then the framework's
+STARTS = {path.stem: path for path in reversed(
+    workflow_data("specs", "*.yaml") + sorted((Path(knowledge.__file__).parent / "specs")
+                                              .glob("*.yaml")))}
+TEMPLATES = sorted(STARTS)
 
 
 def _read(path: str):
@@ -44,7 +48,7 @@ def spec_new(kind: str = typer.Argument(..., help=f"the design: {', '.join(TEMPL
     if target.exists():
         typer.echo(f"✗ {target} exists; name another file")
         raise typer.Exit(1)
-    target.write_text((STARTS / f"{kind}.yaml").read_text())
+    target.write_text(STARTS[kind].read_text())
     typer.echo(f"✓ {target}: edit it, then `myrmidon spec check {target}`")
 
 

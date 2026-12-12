@@ -1,9 +1,24 @@
-# Active-site QM/MM workflow
+# QM/MM study
 
 A request that names a structure, a focal site and a process question is a whole study,
-an active-site workflow: an inhibitor in its pocket, an acid–base dyad, a metal with its
-cofactor and substrate. Carry it from the deposit to the report without asking for an
-engine setting.
+a QM/MM study: an inhibitor in its pocket, an acid–base dyad, a metal with its cofactor
+and substrate. Carry it from the deposit to the report without asking for an engine
+setting.
+
+The study spec (`myrmidon spec new qmmm`, or `qmmm_comparison` for several arms) holds
+each part of the study; the model fills what the researcher did not state, and the
+researcher approves the filled spec:
+
+| Part | Spec key | The model fills | The researcher approves |
+|---|---|---|---|
+| question | `aim` | a draft from the request | the question |
+| system | `system` | what is kept, force field, water, box, ions, ligand parameters | the built system |
+| QM region and method | `method` | the region, its cuts, charge and multiplicity, the method; each choice a `decision_record` with its source | the region and the method |
+| protocol | `sampling`, `overrides` | stage lengths and engine keys adapted from the published sequence; each change a `decision_record` with its reason | the sequence and its lengths |
+| observables | `measure`, `design.primary` | definitions and the stages measured over | which measurement answers the question |
+| arms and contrast | `design` | one state, or the arms, the contrast and the starts | the arms and the contrast |
+| criteria | `criteria` | proposed values | the set and each value |
+| budget | `budget` | the estimate | the ceiling |
 
 ## Read the request
 

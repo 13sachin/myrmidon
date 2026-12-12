@@ -16,7 +16,7 @@ system:
     ions: {neutralise: true, salt_molar: 0.15}
   conditions: {temperature_k: 300, pressure_bar: 1}
 design:
-  kind: site
+  kind: qmmm
   state: resting
   primary: shell                    # the measurement the answer is read from
   site: {metal: "A:MG130", residues: ["A:ASP57"]}

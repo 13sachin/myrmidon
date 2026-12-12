@@ -75,8 +75,9 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
 def criteria_source(spec: StudySpec, preferred: str | None = None) -> tuple[str, str]:
     """(the criteria set a spec is judged against as ``<name>@<version>``, where it comes
     from): the one the spec names; else the lab's preferred set (``preferred``, the machine
-    config's ``criteria_set``); else the one the design's template names; ("", "") where
-    none does."""
+    config's ``criteria_set``); else the one the design's template names: the starting spec
+    named by the kind, in the workflow package that answers it or the framework's, else the
+    package's own (named as the package); ("", "") where none does."""
     from myrmidon import knowledge
     from myrmidon.text import YAML_LOADER
 
@@ -84,10 +85,16 @@ def criteria_source(spec: StudySpec, preferred: str | None = None) -> tuple[str,
         return spec.criteria.set_, STATED
     if preferred:
         return preferred, "the lab's preferred set (machine config criteria_set)"
-    template = Path(knowledge.__file__).parent / "specs" / f"{spec.design.kind}.yaml"
+    held = workflow(spec.design.kind)
+    package = Path(held.__file__).parent if held is not None else None
+    templates = [Path(knowledge.__file__).parent / "specs" / f"{spec.design.kind}.yaml"]
+    if package is not None:
+        templates[:0] = [package / "specs" / f"{spec.design.kind}.yaml"]
+        templates.append(package / "specs" / f"{package.name}.yaml")
+    template = next((path for path in templates if path.is_file()), None)
     named = ((yaml.load(template.read_text(), Loader=YAML_LOADER) or {}).get("criteria") or {}
-             if template.is_file() else {})
-    return ((named["set"], f"the {spec.design.kind} template's set") if named.get("set")
+             if template is not None else {})
+    return ((named["set"], f"the {template.stem} template's set") if named.get("set")
             else ("", ""))
 
 

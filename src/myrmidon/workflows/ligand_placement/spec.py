@@ -2,7 +2,7 @@
 a structure, the ligand by its residue name under ``system.states``, the model, conditions
 and budget) with the placement's own sections. Every scientific parameter of the placement
 is a field the spec states; no field here holds a default, the starting values are the
-template's (``knowledge/specs/ligand_placement.yaml``)."""
+template's (``specs/ligand_placement.yaml`` in this package)."""
 
 from __future__ import annotations
 

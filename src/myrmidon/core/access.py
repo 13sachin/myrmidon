@@ -129,16 +129,18 @@ def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:
 
 def harness_hint(target: Path) -> str | None:
     """What to use in place of reading the harness's own files, where ``target`` is one: a
-    skill or a topic is read with ``skill_lookup`` (by the name its path states); other
-    source is not for reading, and its answers are in the catalog and the skills."""
+    skill or a topic (a shared one, or one a workflow package ships) is read with
+    ``skill_lookup`` (by the name its path states); other source is not for reading, and its
+    answers are in the catalog and the skills."""
     package = Path(__file__).resolve().parents[1]
     if not target.is_relative_to(package):
         return None
     parts = target.relative_to(package).parts
+    if parts[:1] == ("workflows",) and parts[2:3] == ("topics",) or (
+            parts[:3] == ("knowledge", "skills", "_topics")):
+        return (f'read it with skill_lookup(topic="{Path(parts[-1]).stem}"): skill and '
+                "topic files are served by that tool, not by file_read")
     if parts[:2] == ("knowledge", "skills") and len(parts) > 2:
-        if parts[2] == "_topics":
-            return (f'read it with skill_lookup(topic="{Path(parts[-1]).stem}"): skill and '
-                    "topic files are served by that tool, not by file_read")
         return (f'read it with skill_lookup(skill="{parts[2]}"): skill and topic files are '
                 "served by that tool, not by file_read")
     return ("the harness's own source is not for reading: skill_lookup gives the guidance "
