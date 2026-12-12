@@ -676,11 +676,12 @@ def _held_criteria(ws, existing: simulation.SimulationSpec | None,
                    spec: simulation.SimulationSpec) -> list[Precondition]:
     """What refuses a change to the criteria set the study holds once a run of any of its
     stages was submitted (CRITERIA_FROZEN): what counts as evidence for a claim is stated
-    before anything is run."""
+    before anything is run. A set written over a protocol that holds none changes nothing
+    held; the approval of the revised mandate shows it."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
-    if existing is None or existing.criteria == spec.criteria:
+    if existing is None or existing.criteria is None or existing.criteria == spec.criteria:
         return []
     store = existing_jobstore(ws)
     ran = sorted({run.stage for run in run_positions(LedgerView.read(ws),
@@ -692,8 +693,9 @@ def _held_criteria(ws, existing: simulation.SimulationSpec | None,
         message=f"runs of {', '.join(ran)} were submitted, and this write changes the "
         "criteria set the study's claims are judged against: what counts as evidence is "
         "stated before anything is run",
-        suggestion="leave criteria out of the call to keep the set the study holds; other "
-        "criteria are a study of their own",
+        suggestion="state the criteria set the study holds again: the study spec's criteria "
+        "(set and overrides) and the machine config's criteria_set as they were when its "
+        "runs were submitted; other criteria are a study of their own",
         details={"reason": "criteria_changed", "stages": ran})]
 
 

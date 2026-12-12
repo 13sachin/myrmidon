@@ -376,11 +376,14 @@ JUDGED = {"criteria": {"name": "reporting", "version": 1, "criteria": {"min_effe
 
 # (whether a run of start a was submitted, the writes made after the first; each write's
 # refusal as (code, reason), None where it is written; the follow-up each matched start is
-# left stating). Before a run the design and the criteria are free; after one they stand,
-# one start is added as a follow-up the comparison allows, and a second is not
+# left stating). Before a run the design and the criteria are free; after one they stand
+# (a set written over a protocol that held none is stated, not changed), one start is
+# added as a follow-up the comparison allows, and a second is not
 FROZEN = [
     (False, [JUDGED], [None], [""]),
-    (True, [JUDGED], [("CRITERIA_FROZEN", "criteria_changed")], [""]),
+    (True, [JUDGED], [None], [""]),
+    (True, [JUDGED, {"criteria": {**JUDGED["criteria"], "version": 2}}],
+     [None, ("CRITERIA_FROZEN", "criteria_changed")], [""]),
     (False, [_compared([A], observable="distance")], [None], [""]),
     (True, [_compared([A], contrast="deprot_minus_prot")],
      [("COMPARISON_FROZEN", "design_changed")], [""]),

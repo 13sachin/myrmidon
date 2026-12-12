@@ -8,6 +8,9 @@
 # claims it governs (within_state: one state's measurement over one stage; contrast: a
 # declared comparison between arms), `stages` the stage fields (or properties) and the values
 # a stage it governs holds.
+#
+# A published version's file is never edited: a changed text is a new version (@2), so a
+# study's resolved set and its digest mean the same thing for as long as the study stands.
 name: qmmm-reporting
 version: 1
 title: QM/MM reporting criteria

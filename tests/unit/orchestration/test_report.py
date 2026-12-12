@@ -1128,7 +1128,7 @@ PRIMARY = {"claim": "six donors hold the ion", "status": "supported", "evidence"
 
 
 def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", finding=None,
-                        extended=False) -> str:
+                        extended=False, criteria=None) -> str:
     """A study with no mandate whose guided design characterizes one state (``resting``)
     over the coupled stage ``sample``, continued from the classical ``settle``: the shell
     count ``shell`` its primary deliverable, the same count declared over ``settle``
@@ -1137,8 +1137,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
     ``measured_as`` defines it, with ``statistics``, into the archive its extractor lays
     out, and ``settling`` over ``settle``'s; a script recorded ``donor_gap`` over
     ``sample``. ``finding`` is what an inspection of ``sample`` left (``_claimed_study``);
-    with ``extended``, ``sample``'s run is continued after it was measured.
-    Returns ``sample``'s run."""
+    with ``extended``, ``sample``'s run is continued after it was measured; ``criteria``, the
+    criteria set the protocol holds. Returns ``sample``'s run."""
     import numpy as np
     from tests.conftest import planted_segments
 
@@ -1165,7 +1165,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
                         "settling": {**SHELL, "over": "settle"},
                         "never": {**SHELL, "cutoff_angstrom": 3.0, "over": "sample"}},
         "active_site": {"kind": "single_state", "state": "resting", "production": ["sample"],
-                        "primary": [{"stage": "sample", "deliverable": "shell"}]}}))
+                        "primary": [{"stage": "sample", "deliverable": "shell"}]},
+        **({"criteria": criteria} if criteria else {})}))
     runs = {}
     for stage in ("settle", "sample"):
         planted_segments(ctx, stage, [{"trajectory": (f"{stage}/{stage}.trr", stage)}])
@@ -1270,6 +1271,25 @@ def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
              window and (window["start_ps"], window["end_ps"]), result["frames"],
              result["reason"], [(f["id"], f["stage"], f["source"])
                                 for f in result["findings"]])) == (refused, stated)
+
+
+#: a criteria set with one criterion for each scope: within-state claims, contrasts, a
+#: thermostatted coupled stage, a classical stage
+SCOPED = {"name": "scoped", "version": 1, "criteria": {name: {"value": 1, "governs": governs}
+                                                       for name, governs in (
+    ("of_state", {"claims": ["within_state"]}), ("of_contrast", {"claims": ["contrast"]}),
+    ("of_coupled", {"stages": {"regime": ["qmmm"], "holds_temperature": [True]}}),
+    ("of_classical", {"stages": {"regime": ["mm"]}}))}}
+
+
+def test_an_observation_is_stated_beside_the_criteria_of_its_evidence_kind_and_stage(ws_ctx):
+    from myrmidon.orchestration.report import ClaimVerdict, claim_results
+
+    study, observed, _, _ = WITHIN[0]
+    _single_state_study(ws_ctx, criteria=SCOPED, **study)
+    (result,) = claim_results(ws_ctx.workspace, [ClaimVerdict(
+        **{**PRIMARY, "evidence": {**OBSERVED, **observed}})], {})
+    assert result["criteria"] == {"of_state": 1, "of_coupled": 1}
 
 
 def _figure(ws, name: str, evidence: dict | None) -> str:
