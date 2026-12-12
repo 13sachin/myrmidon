@@ -238,8 +238,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         # a geometry that cannot be measured is recorded unavailable with its reason; the
         # map scores stand
         reason = ("parent_refinement_left_no_structure" if reference is None
-                  else f"parent_refinement_holds_{len(reference.atoms)}_atoms_the_release_"
-                  f"{len(u.atoms)}" if len(reference.atoms) != len(u.atoms) else None)
+                  else "parent_refinement_atom_count_differs"
+                  if len(reference.atoms) != len(u.atoms) else None)
         geometry = ({"geometry_sha256": geometry_sha256(spec), "summary": {}, "pairs": {},
                      "unavailable": [{"frame": None, "reason": reason}]}
                     if reason else _geometry(spec, binding, reference, geometry_frames, shift))

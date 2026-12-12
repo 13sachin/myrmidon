@@ -100,7 +100,9 @@ def _by_map(role: str, candidates: dict[str, list[str]], releases: dict[str, dic
             if score is None:
                 missing.append({"release": stage, "role": role, "reason":
                                 "scored_under_other_settings"
-                                if role in release.get("other_settings", ()) else "unscored"})
+                                if role in release.get("other_settings", ())
+                                else "record_lost" if role in release.get("lost", ())
+                                else "unscored"})
             elif row["valid"] < row["total"] or not row["total"]:
                 missing.append({"release": stage, "role": role, "reason": "frames_unavailable",
                                 "frames": [f for f, v in zip(score.get("frames") or range(
@@ -324,9 +326,11 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     (the protocol and mandate writes, the approval), by path or by its bytes, a script's
     declared input and the map the study context hands it alike, the scoring step that
     opens it among them. ``exploratory``: whatever a call measured of a candidate's stages,
-    which no finding reads. ``refined`` and ``rigid_reserved``: the candidates compared
-    where their refinements ended, and the rigid placements' reserved-map scores, as their
-    steps last recorded them (``scoring.latest``)."""
+    which no finding reads. ``lost``: each map role of a release whose latest run the ledger
+    scored but whose record does not hold the bytes it recorded. ``refined`` and
+    ``rigid_reserved``: the candidates compared where their refinements ended, and the rigid
+    placements' reserved-map scores, as their steps last recorded them
+    (``scoring.latest``)."""
     from myrmidon.analysis.inspection import run_input_record
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
@@ -342,7 +346,7 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     runs = {stage: StageRun.all(ws, stage, include_failed=True) for stage in design.stages()}
     latest = {stage: held[-1].run_id for stage, held in runs.items() if held}
     released = {r for c in design.candidates.values() for r in c.release}
-    from myrmidon.workflows.ligand_placement.scoring import records
+    from myrmidon.workflows.ligand_placement.scoring import records, scored_runs
 
     frames, other = {}, {}
     for _, held in records(ws, events):
@@ -368,6 +372,9 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                 if k in held}
     extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
              for m in measured_of(ev).get("measurements", []) if m.get("stage") in runs]
+    # a (run, map) the ledger scored whose record does not read as written: lost, never
+    # scored again
+    done = scored_runs(ws, events)
     found = {}
     for stage in released:
         run = runs[stage][-1] if runs[stage] else None
@@ -378,7 +385,11 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                         "work": frames.get(stage, {}).get("work"),
                         "reserved": frames.get(stage, {}).get("reserved"),
                         "geometry": frames.get(stage, {}).get("geometry"),
-                        "other_settings": sorted(other.get(stage, ()))}
+                        "other_settings": sorted(other.get(stage, ())),
+                        "lost": sorted(role for role in ("work", "reserved")
+                                       if run is not None and role not in frames.get(stage, {})
+                                       and role not in other.get(stage, ())
+                                       and (stage, role, run.root_submission) in done)}
     terminal = design.terminal(pose_states(ws, design))
     settled = [order.get(seg.collection, -1) for held in runs.values() if held
                for seg in held[-1].segments]

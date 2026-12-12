@@ -29,6 +29,8 @@ paths are relative to the run directory.
 
 `grompp_pp_complex_<switches>.top`: the `-pp` of the compile `stage_prepare` runs (`gmx_mpi_d grompp -f <stage>.mdp -c conf.gro -r conf.gro -p <topology> -pp <stage>.pp.top`, GROMACS 2021.6) on the protein and ligand in vacuum of `tests/conftest.py` (`COMPLEX_TOP`, `COMPLEX_GRO`, with `../acetone/amber03.ff`), for the restraint switches its mdp turns on: `none`; `posres`; `posres_lig`; `posres_posres_lig`; `generated_backbone` (`-DMYRMIDON_POSRES` on the backbone rows the harness generates, in the topology it derives); `posres_lig_generated_backbone_k400` (those rows at 400 kJ/mol/nm², and `-DPOSRES_LIG`).
 
+`grompp_pp_halide_complex_<switches>.top`: the same `-pp`, recorded the same way (an mdp of `integrator = md`, `nsteps = 0`, `cutoff-scheme = Verlet` and the switches as `define`), on the complex with a halogenated ligand of `tests/conftest.py` (`HALIDE_COMPLEX_TOP`, `HALIDE_COMPLEX_GRO`): `none`; `posres_posres_lig`.
+
 `grompp_pp_acetone_anion.top`: the same `grompp -pp` as `grompp_pp_acetone_equilibrated.top`, with the charge of the first atom of `../acetone/acetone.itp` lowered by 1 (the acetone anion a revision reads).
 
 `energy_spaced_term.err`, `energy_total.xvg`: `gmx_mpi_d energy -f md.edr` (GROMACS 2021.6) on the energy file of a short classical acetone run, stdin `Total Energy` (stderr; nothing selected, exit 1) and `Total-Energy` (the .xvg it wrote). Paths, user and host made neutral.

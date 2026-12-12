@@ -284,9 +284,64 @@ COMPLEX_GRO = ("complex\n    4\n"
                "   3.00000   3.00000   3.00000\n")
 
 
-def complex_manifest():
+#: a protein and a halogenated ligand in vacuum, each bonded: the ligand's four distinct
+#: heavy atoms lie off one line, as a rigid fit to a map needs, a chlorine among them
+HALIDE_LIGAND = (("C1", 0.5), ("O1", -0.4), ("O2", -0.4), ("CL1", 0.3))
+HALIDE_COMPLEX_TOP = """#include "amber03.ff/forcefield.itp"
+
+[ moleculetype ]
+Protein_chain_A  3
+[ atoms ]
+1  CT  1  ALA  CA  1  0.10  12.01
+2  CT  1  ALA  CB  2 -0.10  12.01
+[ bonds ]
+1  2  1  0.1526  259408.0
+#ifdef POSRES
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+#endif
+
+[ moleculetype ]
+LIG  3
+[ atoms ]
+1  CT  1  LIG  C1   1  0.50  12.01
+2  O   1  LIG  O1   2 -0.40  16.00
+3  O   1  LIG  O2   3 -0.40  16.00
+4  Cl  1  LIG  CL1  4  0.30  35.45
+[ bonds ]
+1  2  1  0.1229  476976.0
+1  3  1  0.1229  476976.0
+1  4  1  0.1766  245000.0
+#ifdef POSRES_LIG
+[ position_restraints ]
+1  1  1000  1000  1000
+2  1  1000  1000  1000
+3  1  1000  1000  1000
+4  1  1000  1000  1000
+#endif
+
+[ system ]
+complex in vacuum
+
+[ molecules ]
+Protein_chain_A  1
+LIG              1
+"""
+HALIDE_COMPLEX_GRO = ("complex\n    6\n"
+                      "    1ALA     CA    1   1.000   1.000   1.000\n"
+                      "    1ALA     CB    2   1.100   1.000   1.000\n"
+                      "    2LIG     C1    3   1.600   1.000   1.000\n"
+                      "    2LIG     O1    4   1.700   1.070   1.000\n"
+                      "    2LIG     O2    5   1.700   0.930   1.000\n"
+                      "    2LIG    CL1    6   1.425   1.000   1.000\n"
+                      "   3.00000   3.00000   3.00000\n")
+
+
+def complex_manifest(ligand: str = "JZ4", atoms=(("C1", 0.05), ("C2", -0.05))):
     """The complex's manifest, as its preprocessing reads it: two components, and the atoms
-    each restraint switch holds."""
+    each restraint switch holds; ``ligand`` and its ``atoms`` (name, charge) for another
+    ligand in place of JZ4."""
     from myrmidon.core.manifest import (
         Capability,
         Component,
@@ -297,32 +352,35 @@ def complex_manifest():
         TemplateAtom,
     )
 
-    def switch(define, molecule, component):
+    def switch(define, molecule, component, size):
         return Capability(context={"defines": [define]}, coverage=[Coverage(
-            molecule=molecule, atoms=[1, 2], parameters=[["1", "1000", "1000", "1000"]] * 2,
+            molecule=molecule, atoms=list(range(1, size + 1)),
+            parameters=[["1", "1000", "1000", "1000"]] * size,
             components=[component])])
 
     return Manifest(
-        n_atoms=4, closure_verified=True,
+        n_atoms=2 + len(atoms), closure_verified=True,
         templates={"Protein_chain_A": [TemplateAtom(name="CA", resname="ALA", resnr=1, charge=0.1),
                                        TemplateAtom(name="CB", resname="ALA", resnr=1,
                                                     charge=-0.1)],
-                   "JZ4": [TemplateAtom(name="C1", resname="JZ4", resnr=1, charge=0.05),
-                           TemplateAtom(name="C2", resname="JZ4", resnr=1, charge=-0.05)]},
+                   ligand: [TemplateAtom(name=name, resname=ligand, resnr=1, charge=charge)
+                            for name, charge in atoms]},
         components=[
             Component(id="Protein_chain_A#1", molecule="Protein_chain_A", kind="protein",
                       index=1, start=1, atoms_per_copy=2, charge=0.0,
                       residues=[ResidueLabel(offset=0, resname="ALA", number=1)]),
-            Component(id="JZ4#1", molecule="JZ4", kind="ligand", index=1, start=3,
-                      atoms_per_copy=2, charge=0.0,
-                      residues=[ResidueLabel(offset=0, resname="JZ4", number=2)])],
-        groups={"protein": ["Protein_chain_A#1"], "ligand": ["JZ4#1"]},
+            Component(id=f"{ligand}#1", molecule=ligand, kind="ligand", index=1, start=3,
+                      atoms_per_copy=len(atoms), charge=0.0,
+                      residues=[ResidueLabel(offset=0, resname=ligand, number=2)])],
+        groups={"protein": ["Protein_chain_A#1"], "ligand": [f"{ligand}#1"]},
         correspondence={"structure": Correspondence(status="verified"),
                         "deposit": Correspondence(status="absent")},
         capabilities={
             "gromacs:forcefield": Capability(context={}, value="amber03"),
-            "gromacs:define:POSRES": switch("-DPOSRES", "Protein_chain_A", "Protein_chain_A#1"),
-            "gromacs:define:POSRES_LIG": switch("-DPOSRES_LIG", "JZ4", "JZ4#1")})
+            "gromacs:define:POSRES": switch("-DPOSRES", "Protein_chain_A", "Protein_chain_A#1",
+                                            2),
+            "gromacs:define:POSRES_LIG": switch("-DPOSRES_LIG", ligand, f"{ligand}#1",
+                                                len(atoms))})
 
 
 #: the complex's stages: minimised, equilibrated under its restraints, and run

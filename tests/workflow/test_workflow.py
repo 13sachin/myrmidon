@@ -1575,9 +1575,18 @@ maps = {"work": study.root / placed["work_map"],
         "reserved": study.root / placed["reserved_map"]}
 candidates = sorted(placed["candidates"])
 releases = [r for c in candidates for r in placed["candidates"][c]["release"]]
+
+
+def collected(release):
+    try:
+        return study.stage(release)["trajectory"]
+    except myrmidon_study.StudyError:  # a failed release, named among the stages all the same
+        return None
+
+
 for plot, sources, more in (
         ("pose_map_support", [maps["reserved"]], {}),
-        ("released_persistence", [study.stage(r)["trajectory"] for r in releases],
+        ("released_persistence", [t for t in map(collected, releases) if t],
          {"stages": releases}),
         ("pose_overlay", [maps["work"]], {})):
     figure, axes = plt.subplots()
@@ -1612,22 +1621,34 @@ def placement_ctx(ws_ctx, engine):
         if argv[1:2] == ["grompp"]:  # the complex as the stage's defines preprocess it
             mdp = (Path(cwd) / argv[argv.index("-f") + 1]).read_text()
             restrained = "-DPOSRES" in mdp
-            compiles(engine, GROMACS_FIXTURES / ("grompp_pp_complex_posres_posres_lig.top"
-                                                 if restrained else "grompp_pp_complex_none.top"))
+            compiles(engine, GROMACS_FIXTURES / ("grompp_pp_halide_complex_posres_posres_lig.top"
+                                                 if restrained
+                                                 else "grompp_pp_halide_complex_none.top"))
         return engine(name, argv, cwd, stdin, env, timeout)
 
     ws_ctx.process = run
     return ws_ctx
 
 
-def _placements(ctx) -> dict:
-    """The spec of two placements of the complex's ligand, the second moved rigidly from
-    the first, and each one's system as its build leaves it: the complex with the ligand
-    where the candidate placed it, so no shift lies between the build and the maps."""
+def _placements(ctx, case: str = "") -> dict:
+    """The spec of two placements of the complex's halogenated ligand and each one's system
+    as solvating it would leave it: the complex with the ligand where the candidate placed
+    it, so no shift lies between the build and the maps. The second candidate is moved
+    rigidly from the first by 0.1 Å, both half-maps noise; ``separated``: by 8 Å, both
+    half-maps holding density where the first lies; ``unresolved``: not at all, in that
+    density; ``missing_competitor``: no retry of a failed stage allowed."""
     import shutil
 
     import yaml
-    from tests.conftest import ACETONE, COMPLEX_GRO, COMPLEX_TOP, complex_manifest, planted_system
+    from tests.conftest import (
+        ACETONE,
+        HALIDE_COMPLEX_GRO,
+        HALIDE_COMPLEX_TOP,
+        HALIDE_LIGAND,
+        complex_manifest,
+        planted_system,
+    )
+    from tests.unit.analysis.test_poses import write_map
 
     from myrmidon.workflows import ligand_placement
 
@@ -1636,104 +1657,119 @@ def _placements(ctx) -> dict:
                            / "ligand_placement.yaml").read_text())
     systems, inputs = {}, ws.root / "inputs"
     inputs.mkdir()
+    moved = {"separated": 0.8, "unresolved": 0.0}.get(case, 0.01)  # nm, along z
     for n, name in enumerate(("a", "b")):
-        rows = [line[:20] + "".join(f"{float(line[20 + 8 * k:28 + 8 * k]) + 0.01 * n:8.3f}"
-                                    for k in range(3))
-                if line[5:10].strip() == "JZ4" else line
-                for line in COMPLEX_GRO.splitlines()]
+        rows = [line[:20] + "".join(
+            f"{float(line[20 + 8 * k:28 + 8 * k]) + moved * n * (k == 2):8.3f}"
+            for k in range(3)) if line[5:10].strip() == "LIG" else line
+            for line in HALIDE_COMPLEX_GRO.splitlines()]
         stage = f"build_{name}"
         shutil.copytree(ACETONE / "amber03.ff", ws.stage(stage) / "amber03.ff")
         systems[f"placement_{name}"] = planted_system(
-            ctx, complex_manifest(), COMPLEX_TOP, "\n".join(rows) + "\n", stage=stage)
+            ctx, complex_manifest("LIG", HALIDE_LIGAND), HALIDE_COMPLEX_TOP,
+            "\n".join(rows) + "\n", stage=stage)
+        (ws.stage(stage) / "index.ndx").write_text("[ System ]\n1 2 3 4 5 6\n")
+        systems[f"placement_{name}"]["index"] = ws.relpath(ws.stage(stage) / "index.ndx")
+        ligand = [line for line in rows[2:-1] if line[5:10].strip() == "LIG"]
+        xyz = [[10 * float(line[20 + 8 * j:28 + 8 * j]) for j in range(3)] for line in ligand]
         (inputs / f"placement_{name}.pdb").write_text("".join(
-            f"HETATM{k:5d} {line[10:15].strip():<4} JZ4 A   1    " + "".join(
-                f"{10 * float(line[20 + 8 * j:28 + 8 * j]):8.3f}" for j in range(3))
-            + "  1.00  0.00\n" for k, line in enumerate(rows[2:-1], 1)
-            if line[5:10].strip() == "JZ4"))
-    (inputs / "receptor.gro").write_text(COMPLEX_GRO)
-    data["system"]["source"] = {"structure": "inputs/receptor.gro"}
-    data["system"]["states"] = {"JZ4": {"smiles": "CC", "net_charge": 0,
+            f"HETATM{k:5d} {line[10:15].strip():<4} LIG A   1    "
+            + "".join(f"{v:8.3f}" for v in at) + "  1.00  0.00          "
+            + f"{line[10:15].strip().rstrip('0123456789').capitalize():>2}\n"
+            for k, (line, at) in enumerate(zip(ligand, xyz, strict=True), 1)) + "END\n")
+        if case in ("separated", "unresolved") and n == 0:
+            for half in (1, 2):
+                write_map(ws.root / "maps" / f"half_{half}.mrc", xyz, shape=(24, 24, 24),
+                          spacing=1.0, noise=0.05 * half)
+    # the receptor as deposited: the protein's residue, every heavy atom of it, by chain,
+    # without the ligand; the built system keeps its CA and CB alone
+    (inputs / "receptor.pdb").write_text("".join(
+        f"ATOM  {k:5d}  {name:<3} ALA A   1    {x:8.3f}{y:8.3f}{z:8.3f}  1.00  0.00"
+        f"           {name[0]}\n" for k, (name, x, y, z) in enumerate((
+            ("N", 9.5, 11.3, 10.0), ("CA", 10.0, 10.0, 10.0), ("C", 9.4, 8.9, 10.8),
+            ("O", 9.9, 7.8, 10.9), ("CB", 11.0, 10.0, 10.0)), 1)) + "END\n")
+    data["system"]["source"] = {"structure": "inputs/receptor.pdb"}
+    data["system"]["states"] = {"LIG": {"smiles": "OC(=O)Cl", "net_charge": 0,
                                         "atom_types": "gaff2", "charge_method": "bcc"}}
     data["design"]["regime"] = "R2"
     data["refinement"]["force_constant"] = 1000.0
     data["figures"]["contour"] = "1.5 sigma"
-    data["evaluation"]["criterion"] = "none"
+    data["evaluation"]["criterion"] = "gap_exceeds_both_ranges"
     # the work map spelled with a leading ./, as the mandate pins it without one
     data["maps"] = {"work": "./maps/half_1.mrc", "reserved": "maps/half_2.mrc",
                     "experimental_resolution_a": 3.0}
     data["site"]["local_resolution_a"] = 4.0
     data["budget"]["ceiling_core_h"] = 5000.0
+    if case == "missing_competitor":
+        data["evaluation"]["retry_allowance"] = 0
+        data["budget"]["model_fixes"] = 0
     return {"spec": data, "systems": systems}
 
 
-def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False):
-    """The placement spec of ``_placements`` carried to its mandate, approved and resumed to a
-    refereed report, the walk interrupted once after its first successful score where
-    ``interrupt``: (the study, the build's systems, the proposal, the result, the
-    referee)."""
+class _Interrupted(BaseException):
+    """The process running the walk stopped, as a killed session stops it."""
+
+
+def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False,
+                   case: str = "", before_scores=None):
+    """The placement spec of ``_placements`` (its ``case``) carried through the workflow's
+    own build, to its mandate, approved and resumed to a refereed report: the receptor
+    selected, the candidates assessed and rigidly placed on the work map (ChimeraX
+    answering as a program that saves each placement where it was given), each
+    candidate's atoms bound and pinned. Parametrising the ligand and solvating each
+    candidate need their programs: those two steps answer with the files they would write.
+    ``interrupt``: the walk stops once right after its first successful score;
+    ``before_scores``: called on the study once, before the first release is scored;
+    ``missing_competitor``: the second candidate's second release crashes on every
+    attempt. (the study, the build's systems, the proposal, the result, the referee)."""
     import yaml
-    from tests.conftest import sign
+    from tests.conftest import GROMACS_FIXTURES, sign
     from tests.unit.server.agent.test_workflow import Referee
+    from tests.unit.workflows.test_ligand_placement import _fitted_as_given
 
     from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.execution import jobs
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration.spec import WorkflowBuild
-    from myrmidon.workflows import ligand_placement
-    from myrmidon.workflows.ligand_placement import assessment
-    from myrmidon.workflows.ligand_placement.evidence import receptor_source
-    from myrmidon_study import poses
+    from myrmidon.execution.simulated import Completed, Failed
 
     ctx, eps, path = placement_ctx, tmp_path / "eps", tmp_path / "spec.yaml"
     ws = ctx.workspace
-    held = _placements(ctx)
+    held = _placements(ctx, case)
     path.write_text(yaml.safe_dump(held["spec"]))
-    def built(ctx, spec, deposit, step):
-        """Each candidate's system, and the assessment's record of what every score is
-        computed by: the resolution by the spec's rule, the site mask's atoms and padding,
-        the selected receptor (the complex's residues before the ligand)."""
-        from myrmidon.analysis.trajectory import universe
-        from myrmidon.core.artifacts import sha256_file
+    engine, fitted = ctx.process, _fitted_as_given([])
+    ctx.process = (lambda name, argv, *rest: fitted(name, argv, *rest) if name == "chimerax"
+                   else engine(name, argv, *rest))
+    built = iter(held["systems"].values())
 
-        work = poses.read_map(ws.root / spec.maps.work)
-        complex_ = universe(ws.resolve(next(iter(held["systems"].values()))["structure"]))
-        ligand = complex_.select_atoms("resname JZ4").residues[0]
-        complex_.residues[:ligand.ix].atoms.write(ws.root / "inputs/selected.pdb")
-        graph, source = assessment.chemistry(ws, spec.system.states["JZ4"].smiles, None)
-        order = {n: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
-            ws.root / p)[:3]) for n, p in spec.design.candidates.items()}
-        # the rigid placements: each candidate where it was given, and one decoy of the
-        # first laid on the second
-        where = ws.stage("ligand_placement_assessment")
-        rigid = {**spec.design.candidates, "placement_a_flip1": spec.design.candidates[
-            "placement_b"]}
-        for name, given in rigid.items():
-            (where / f"{name}.pdb").write_bytes((ws.root / given).read_bytes())
-        record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
-                  "chemistry": {"source": source, "order": order},
-                  "mask_sha256": assessment.mask_sha256(
-                      assessment.site_atoms(ws, spec.design.candidates, order)),
-                  "mask": {"padding_nm": spec.site.mask_padding_nm},
-                  "scores": {n: {"kind": "decoy" if n.endswith("flip1") else "candidate",
-                                 "correlation": None} for n in rigid},
-                  "placement": {"fitted": {n: {
-                      "path": ws.relpath(where / f"{n}.pdb"), "displacement_a": 0.0,
-                      "sha256": sha256_file(where / f"{n}.pdb")} for n in rigid}},
-                  "maps": {"work": work.provenance()},
-                  "receptor_source": receptor_source(ws, spec),
-                  "receptor": {"path": "inputs/selected.pdb",
-                               "sha256": sha256_file(ws.root / "inputs/selected.pdb")}}
-        (where / "assessment.json").write_text(json.dumps(record))
-        written = ArtifactRef.from_path(where / "assessment.json", "measurement_data",
-                                        root=ws.root)
-        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
-        return WorkflowBuild(systems={name: dict(files) for name, files in held["systems"].items()},
-                             artifacts={"placement_assessment": written,
-                                        "receptor": ArtifactRef.from_path(
-                                            ws.root / "inputs/selected.pdb", "structure",
-                                            root=ws.root)})
+    def wrote(step: str, artifacts: list) -> Observation:
+        """The step's files, recorded as the step records what it writes."""
+        ws.ledger.append(ProvenanceEvent(tool=step, outputs=artifacts))
+        return Observation(ok=True, summary=f"{step} wrote its files", artifacts=artifacts)
 
-    monkeypatch.setattr(ligand_placement, "build", built)
+    def parametrised(ctx, request):
+        itp = ws.stage("ligand_parametrize") / "LIG.itp"
+        itp.write_text("; the ligand's parameters\n")
+        return wrote(jobs.parametrize_ligand.step.name,
+                     [ArtifactRef.from_path(itp, "itp", root=ws.root)])
+
+    def solvated(ctx, request):
+        return wrote(real_build.step.name, [
+            ArtifactRef.from_path(ws.resolve(p), role, root=ws.root)
+            for role, p in next(built).items() if role in ("structure", "topology", "index")])
+
+    real_build = jobs.build_system
+
+    for name, stand_in in (("parametrize_ligand", parametrised), ("build_system", solvated)):
+        stand_in.step = getattr(jobs, name).step
+    monkeypatch.setattr(jobs, "parametrize_ligand", parametrised)
+    monkeypatch.setattr(jobs, "build_system", solvated)
+    if case == "missing_competitor":
+        ctx.backend.outcomes = lambda spec: (
+            Failed(GROMACS_FIXTURES / "mdrun_settle_crash.log")
+            if spec.argv[spec.argv.index("-deffnm") + 1] == "placement_b_release_2"
+            else Completed(elapsed_s=0.0))
     aim, done = held["spec"]["aim"], FakeMessage(content="Done.")
     proposed = WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                               critic_completion_fn=scripted(says("approve")), spec=path
@@ -1741,26 +1777,30 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
     assert proposed.awaits_approval, (proposed.status, proposed.blocker)
     assert not open_jobstore(ws).list()
     sign(ctx)
-    if interrupt:  # the walk stopped right after its first successful score
-        from myrmidon.workflows.ligand_placement import scoring
+    from myrmidon.workflows.ligand_placement import scoring
 
-        real = scoring.score_release
+    real = scoring.score_release
 
-        def interrupted(ctx, params):
-            observed = real(ctx, params)
-            if observed.ok:
-                monkeypatch.setattr(scoring, "score_release", real)
-                raise KeyboardInterrupt
-            return observed
+    def first(ctx, params):
+        monkeypatch.setattr(scoring, "score_release", real)
+        if before_scores is not None:
+            before_scores(ws)
+        observed = real(ctx, params)
+        if interrupt and observed.ok:  # the walk stopped right after its first success
+            raise _Interrupted
+        return observed
 
-        monkeypatch.setattr(scoring, "score_release", interrupted)
-        with pytest.raises(KeyboardInterrupt):
+    monkeypatch.setattr(scoring, "score_release", first)
+    if interrupt:
+        with pytest.raises(_Interrupted):
             WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                            critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
     referee = Referee()
     result = WorkflowRunner(
         "fake", ctx, transcript_dir=eps, images=True,
         lead_completion_fn=led(
+            # woken on the crashed release, the lead leaves it as it ended
+            *([done] if case == "missing_competitor" else []),
             calls("script_run", walltime_min=2, code=PLACEMENT_ANALYSIS),
             calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(aim, resume=True)
@@ -1773,9 +1813,9 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
 def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
                                                                 monkeypatch):
     """A ligand placement spec carried from its file to a refereed report with no model
-    writing the setup. The workflow builds each candidate (its assessment's record stood in
-    for, which the mandate pins), compiles
-    the same stages for both and the mandate the critic passes; approved and resumed, every
+    writing the setup. The workflow selects the receptor, assesses the candidates on the work
+    map, builds each candidate (``_placement_ran``), compiles the same stages for both, each
+    on its own system, and the mandate the critic passes; approved and resumed, every
     candidate is prepared, refined on the work map and released twice with the density off,
     each release verified from its run input. The walk then has the workflow score every
     release's scored window on the work map and, the reserved map opened only then, on it;
@@ -1836,7 +1876,9 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.workflows.ligand_placement.evidence import agreed
     from myrmidon.workflows.ligand_placement.scoring import ScoreRequest, score_release
 
-    where = ws.stage("ligand_placement_assessment") / "assessment.json"
+    where = ws.resolve(next(a.path for e in ws.ledger.events()
+                            if e.tool == "ligand_placement_assessment" for a in e.outputs
+                            if a.path.endswith("assessment.json")))
     draft = json.loads(where.read_text())
     draft["maps"]["work"]["sha256"] = "d" * 64
     where.write_text(json.dumps(draft))
@@ -1889,39 +1931,152 @@ def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tm
         {"approved": approved, "release_measurements": measured}] * 2
 
 
-def test_placement_preserves_the_comparison_through_resume(placement_ctx, tmp_path,
-                                                          monkeypatch):
+# (the case of ``_placements``; the comparison's status, its gaps, whether the second
+# candidate's mean differs from the first's on the reserved map, the stated criterion): the
+# first candidate in the maps' density and the second 3 Å from it, both in one place, the
+# second's second release crashed on every attempt
+COMPARISONS = [
+    ("separated", "complete", [], True, [True]),
+    ("unresolved", "complete", [], False, [False]),
+    ("missing_competitor", "incomplete",
+     [{"release": "placement_b_release_2", "reason": "failed"}], None, [None]),
+]
+
+
+@pytest.mark.parametrize("case,status,gaps,differs,criterion", COMPARISONS)
+def test_placement_preserves_the_comparison_through_resume(
+        placement_ctx, tmp_path, monkeypatch, case, status, gaps, differs, criterion):
     """A placement whose walk is interrupted after its first successful score and resumed on
-    the same ledger: every release run is scored once on each map and measured once, the
-    report's comparison reads each release's latest run, the rigid placements (a decoy
-    among them) are scored on the reserved map once every candidate settled, and the
-    referee's snapshot states the same comparison."""
+    the same ledger: each candidate's first stage compiled on its own built system, every
+    release run that completed is scored once on each map and
+    measured once, the report's comparison reads each release's latest run, the rigid
+    placements of the real assessment are scored on the reserved map once every candidate
+    settled, and the referee's snapshot states the same comparison."""
     from myrmidon.core.stage_run import StageRun
     from myrmidon.orchestration.report import review_snapshot
     from myrmidon.workflows.ligand_placement import scoring
 
-    ws, held = _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt=True)[:2]
+    ws, held = _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt=True,
+                              case=case)[:2]
     events = list(ws.ledger.events())
-    releases = [r for c in held["systems"] for r in (f"{c}_release_1", f"{c}_release_2")]
+    releases = [r for c in held["systems"] for r in (f"{c}_release_1", f"{c}_release_2")
+                if StageRun.all(ws, r)]
     scored = sorted((e.params["release"], e.params["role"]) for e in events
                     if e.tool == scoring.STEP and e.ok)
     measured = [a.path for e in events if e.tool == scoring.STEP and e.ok
                 for a in e.outputs if "_geometry_" in a.path]
     placed = json.loads((ws.root / "report.json").read_text())["ligand_placement"]
+    orientation = placed["orientation_discrimination"]
+    pair = orientation["by_map"]["reserved"]["pairs"][0]
     rigid = placed["approved"]["assessment"]["placements"]
-    assert (scored, len(measured), sorted(
-        {r["run_id"] for rows in placed["orientation_discrimination"]["by_map"].values()
-         for c in rows["candidates"].values() for r in c["releases"]})) == (
-        sorted((r, role) for r in releases for role in ("work", "reserved")), len(releases),
-        sorted(StageRun.all(ws, r)[-1].run_id for r in releases))
-    assert (placed["orientation_discrimination"]["status"],
-            sum(e.tool == scoring.RIGID_STEP and e.ok for e in events),
+    # each candidate's first stage compiled on its own built system, where its build placed it
+    assert {e.params["stage"]: [a.path for a in e.inputs if a.path.endswith(".gro")]
+            for e in events if e.tool == "stage_prepare" and e.params["stage"].endswith("_em")
+            } == {f"{c}_em": [files["structure"]] for c, files in held["systems"].items()}
+    assert (scored, len(measured)) == (
+        sorted((r, role) for r in releases for role in ("work", "reserved")), len(releases))
+    assert (orientation["status"], orientation["incomplete"],
+            None if pair["difference"] is None else abs(pair["difference"]) > 1e-6,
+            [p["gap_exceeds_both_ranges"] for p in orientation["requested_calculation"]["pairs"]]
+            ) == (status, gaps, differs, criterion)
+    assert (sum(e.tool == scoring.RIGID_STEP and e.ok for e in events),
             all(r["reserved"] is not None for r in rigid.values()),
-            sorted(r["kind"] for r in rigid.values())) == (
-        "complete", 1, True, ["candidate", "candidate", "decoy"])
+            {r["kind"] for r in rigid.values()}) == (1, True, {"candidate", "decoy"})
     snapshot = review_snapshot(placement_ctx, "post_analysis")["workflow_findings"]
     assert json.loads(json.dumps(snapshot["orientation_discrimination"], default=str)) == \
-        placed["orientation_discrimination"]
+        orientation
+
+
+def _first_score(ws, release: str, role: str) -> Path:
+    from myrmidon.workflows.ligand_placement.scoring import STEP
+
+    return next(ws.resolve(a.path) for e in ws.ledger.events() if e.tool == STEP and e.ok
+                and e.params == {"release": release, "role": role} for a in e.outputs
+                if f"_{role}_" in a.path)
+
+
+def _parent_shrunk(ws):
+    """The first candidate's refined structure left with one atom, before any release is
+    scored: no reference for its releases' geometry."""
+    from myrmidon.core.stage_run import StageRun
+
+    path = ws.resolve(StageRun.all(ws, "placement_a_refine")[-1].file("structure").path)
+    lines = path.read_text().splitlines()
+    path.write_text("\n".join([lines[0], "    1", lines[2], lines[-1]]) + "\n")
+
+
+def _stale(ws):
+    """A score record of the first release on the reserved map, of a run other than its
+    latest, with other values, recorded beside the genuine one."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.workflows.ligand_placement.scoring import STEP
+
+    genuine = _first_score(ws, "placement_a_release_1", "reserved")
+    record = json.loads(genuine.read_text())
+    stale = genuine.with_name("placement_a_release_1_reserved_stale.json")
+    stale.write_text(json.dumps({**record, "run_id": "placement_a_release_1@stale",
+                                 "correlation": [0.99] * len(record["correlation"])}))
+    ws.ledger.append(ProvenanceEvent(tool=STEP, params={"release": "placement_a_release_1",
+                                                        "role": "reserved"},
+                                     outputs=[ArtifactRef.from_path(stale, "measurement_data",
+                                                                    root=ws.root)]))
+
+
+def _lost(ws):
+    _first_score(ws, "placement_a_release_1", "reserved").unlink()
+
+
+def _reassessed(ws):
+    path = ws.resolve(next(a.path for e in ws.ledger.events()
+                           if e.tool == "ligand_placement_assessment" for a in e.outputs
+                           if a.path.endswith("assessment.json")))
+    path.write_text(path.read_text() + " ")
+
+
+# (what happens to the study, before its releases are scored or after its report; the
+# comparison's status and gaps; the first release's geometry unavailable): a parent
+# refinement unusable as a reference for the geometry, its map scores kept; a stale record
+# beside the genuine one; a scored record lost, never scored again; the assessment changed
+# after approval, so no score is computed by what the approval pinned
+EVIDENCE = [
+    ("before", _parent_shrunk, "complete", [], ["parent_refinement_atom_count_differs"]),
+    ("after", _stale, "complete", [], ["alignment_atoms_unspecified"]),
+    ("after", _lost, "incomplete", [{"release": "placement_a_release_1", "role": "reserved",
+                                     "reason": "record_lost"}],
+     ["alignment_atoms_unspecified"]),
+    ("after", _reassessed, "incomplete", None, ["alignment_atoms_unspecified"]),
+]
+
+
+@pytest.mark.parametrize("when,change,status,gaps,geometry", EVIDENCE)
+def test_placement_evidence_stays_with_the_record_that_holds_it(
+        placement_ctx, tmp_path, monkeypatch, when, change, status, gaps, geometry):
+    """What a placement's comparison rests on is each release's latest run and the record
+    the ledger wrote of it, computed by what the approval pinned: a record of another run,
+    a lost record or a changed assessment supports no comparison, and a lost record is not
+    scored again on the opened reserved map; a geometry with no reference is recorded
+    unavailable beside the release's scores, the reserved map scored all the same."""
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.report import workflow_rows
+    from myrmidon.workflows.ligand_placement import scoring
+
+    ws = _placement_ran(placement_ctx, tmp_path, monkeypatch,
+                        before_scores=change if when == "before" else None)[0]
+    if when == "after":
+        change(ws)
+        assert scoring.evaluate(placement_ctx) is None  # nothing is scored again
+    found = workflow_rows(ws, read_protocol(ws), list(ws.ledger.events()))[1]
+    orientation = found["orientation_discrimination"]
+    reserved = sorted(e.params["release"] for e in ws.ledger.events()
+                      if e.tool == scoring.STEP and e.ok and e.params["role"] == "reserved")
+    assert (orientation["status"],
+            orientation["incomplete"] if gaps is not None else None,
+            found["release_measurements"]["releases"]["placement_a_release_1"]["unavailable"],
+            len(set(reserved))) == (status, gaps, geometry, 4)
+    if change is _stale:
+        assert 0.99 not in [r["mean"] for row in orientation["by_map"]["reserved"][
+            "candidates"].values() for r in row["releases"]]
 
 
 @pytest.mark.parametrize("regime", ["R3", "R4"])
