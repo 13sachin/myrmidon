@@ -1723,7 +1723,10 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         written = ArtifactRef.from_path(where, "measurement_data", root=ws.root)
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
         return WorkflowBuild(systems={name: dict(files) for name, files in held["systems"].items()},
-                             artifacts={"placement_assessment": written})
+                             artifacts={"placement_assessment": written,
+                                        "receptor": ArtifactRef.from_path(
+                                            ws.root / "inputs/selected.pdb", "structure",
+                                            root=ws.root)})
 
     monkeypatch.setattr(ligand_placement, "build", built)
     aim, done = held["spec"]["aim"], FakeMessage(content="Done.")

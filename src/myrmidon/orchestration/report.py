@@ -2448,7 +2448,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       records what a review said, gives the same.
     - ``guided``, ``design``: whether the protocol states a guided design, an active-site
       or a calibration one (``SimulationSpec.guided_design``), or was built from a spec
-      and runs no stage (a ligand placement stopped at its assessment), and the active-site
+      and runs no stage (a study whose workflow stopped before any stage), and the active-site
       design as it resolves (``resolved_design``), None without one.
     - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
       their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file

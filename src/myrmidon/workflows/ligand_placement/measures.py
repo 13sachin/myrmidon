@@ -23,7 +23,7 @@ import hashlib
 import json
 import math
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 
 import numpy as np
 
@@ -95,7 +95,9 @@ def geometry_sha256(spec) -> str:
 class Binding:
     """One built candidate system's atoms as a placement measures them, 0-based indices of
     its structure: the scored receptor's heavy atoms and their elements counted by
-    component, the ligand's heavy atoms in the declared molecule's order with their
+    component, each residue whose built heavy atoms are not the selected receptor's by name
+    (``differs``: the atoms the build added and dropped, a fact beside the scores), the
+    ligand's heavy atoms in the declared molecule's order with their
     elements, each named pair as (ligand atom, receptor atom) by measurement, and the
     alignment atoms (None where none are stated)."""
 
@@ -105,9 +107,39 @@ class Binding:
     elements: list[str]
     pairs: dict[str, dict[str, tuple[int, int]]]
     alignment: list[int] | None
+    differs: list[dict] = field(default_factory=list)
 
     def record(self) -> dict:
         return asdict(self)
+
+
+#: where each candidate's binding is written for the mandate to pin before approval
+BINDINGS = "ligand_placement_bindings"
+
+
+def write_binding(ws, candidate: str, binding: Binding) -> str:
+    """A candidate's binding written as the approval pins it (``<candidate>.json``): its
+    workspace path."""
+    path = ws.stage(BINDINGS) / f"{candidate}.json"
+    text = json.dumps(binding.record(), indent=1, sort_keys=True)
+    if not path.is_file() or path.read_text() != text:
+        path.write_text(text)
+    return ws.relpath(path)
+
+
+def pinned_binding(ws, candidate: str) -> dict | None:
+    """The binding of a candidate the approved mandate pins, where the file still holds the
+    pinned bytes; None otherwise."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.workflows.ligand_placement.evidence import pins
+
+    path = ws.stage(BINDINGS) / f"{candidate}.json"
+    try:
+        if pins(ws).get(ws.relpath(path)) != sha256_file(path):
+            return None
+        return json.loads(path.read_text())
+    except (OSError, ValueError):
+        return None
 
 
 def _label(residue) -> tuple[str, int, str, str]:
@@ -152,13 +184,23 @@ def bind(ws, spec, receptor: str, structure: str) -> tuple[Binding | None, list[
                       f"{ligand}, the selected receptor {receptor} {len(kept)}; rebuild the "
                       "candidate from the selected receptor"]
     polymer = {r.ix for r in selected.select_atoms("protein or nucleic").residues}
-    receptor_atoms, components = [], {}
+    receptor_atoms, components, differs = [], {}, []
     for mine, theirs in zip(kept, before, strict=True):
         counted = components.setdefault(_component(mine, polymer), {})
+        built_heavy = set()
         for atom, element in zip(theirs.atoms, elements_of(theirs.atoms), strict=True):
             if element not in ("H", "D"):
                 receptor_atoms.append(int(atom.ix))
+                built_heavy.add(str(atom.name))
                 counted[element] = counted.get(element, 0) + 1
+        selected_heavy = {str(a.name) for a, e in zip(mine.atoms, elements_of(mine.atoms),
+                                                      strict=True) if e not in ("H", "D")}
+        # a water's oxygen takes the water model's name; its membership is not in question
+        if built_heavy != selected_heavy and _component(mine, polymer) != "water":
+            chain, number, icode, name = _label(mine)
+            differs.append({"residue": f"{chain}:{name}{number}{icode}",
+                            "added": sorted(built_heavy - selected_heavy),
+                            "dropped": sorted(selected_heavy - built_heavy)})
     problems = []
 
     def receptor_atom(atom: str, where: str) -> int | None:
@@ -226,7 +268,7 @@ def bind(ws, spec, receptor: str, structure: str) -> tuple[Binding | None, list[
     return Binding(receptor=receptor_atoms, components=components,
                    ligand=[int(held.atoms[i].ix) for i in order],
                    elements=[elements[i] for i in order], pairs=pairs,
-                   alignment=alignment), []
+                   alignment=alignment, differs=differs), []
 
 
 def degenerate(positions) -> bool:

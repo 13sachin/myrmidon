@@ -88,6 +88,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     from myrmidon.core.study_spec import spec_model, undecided
     from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
     from myrmidon.workflows import ligand_placement
+    from myrmidon.workflows.ligand_placement.measures import BINDINGS
 
     ws = ws_ctx.workspace
     template = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
@@ -141,7 +142,9 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     assert set(out.mandate.get("system_files", [])) == ({
         archived, *data["design"]["candidates"].values(), *filter(None, (
             "maps/half_1.mrc", reserved)), *(a.path for a in artifacts.values()),
-        *(path for c in candidates[1:] for path in systems.get(c, {}).values())}
+        *(path for c in candidates[1:] for path in systems.get(c, {}).values()),
+        # every candidate's scored atoms, bound before approval
+        *(ws.relpath(ws.stage(BINDINGS) / f"{c}.json") for c in systems)}
         if not problems else set())
     assert [f["path"] for f in out.protocol.get("system_files", [])][:1] == (
         ["receptor.pdb"] if stopped else [systems[candidates[0]]["structure"]]
@@ -792,11 +795,11 @@ RECEPTOR = [("ALA", 1, "N", (10.0, 10.0, 10.0), "N"), ("ALA", 1, "CA", (11.4, 10
             ("ALA", 1, "C", (12.0, 11.4, 10.0), "C"), ("ALA", 1, "O", (13.2, 11.6, 10.0), "O"),
             ("ALA", 1, "CB", (11.9, 9.2, 11.2), "C"), ("ZN", 2, "ZN", (14.0, 8.0, 10.0), "ZN"),
             ("HOH", 3, "O", (8.0, 12.0, 10.0), "O")]
-#: the built system: the residue with hydrogens in the force field's order, the zinc, the
-#: kept water, the ligand, then bulk water and an ion
+#: the built system: the residue with hydrogens in the force field's order and the terminal
+#: oxygen the build adds, the zinc, the kept water, the ligand, then bulk water and an ion
 BUILT = [("1ALA", "N"), ("1ALA", "H"), ("1ALA", "CA"), ("1ALA", "HA"), ("1ALA", "CB"),
-         ("1ALA", "HB1"), ("1ALA", "C"), ("1ALA", "O"), ("2ZN", "ZN"), ("3SOL", "OW"),
-         ("3SOL", "HW1"), ("3SOL", "HW2"), *(("4LIG", n) for n, _ in LIGAND),
+         ("1ALA", "HB1"), ("1ALA", "C"), ("1ALA", "O"), ("1ALA", "OXT"), ("2ZN", "ZN"),
+         ("3SOL", "OW"), ("3SOL", "HW1"), ("3SOL", "HW2"), *(("4LIG", n) for n, _ in LIGAND),
          ("5SOL", "OW"), ("5SOL", "HW1"), ("5SOL", "HW2"), ("6NA", "NA")]
 # (the run inputs of a release's segments, what each states; its status): density off and
 # no restraint on every segment with fresh velocities from its seed on the first, a density
@@ -841,16 +844,18 @@ def test_scoring_preserves_receptor_membership_and_segment_identity(ws_ctx, segm
                               "distance": {"cutoff_angstrom": 3.5}}}})
     binding, problems = bind(ws, spec, "receptor.pdb", "conf.gro")
     assert problems == []
-    # the scored receptor: the kept residue's, zinc's and water's heavy atoms, the same
-    # elements the assessment's receptor holds; no hydrogen, bulk water or ion
-    assert binding.receptor == [0, 2, 4, 6, 7, 8, 9]
-    assert binding.components == {"polymer": {"N": 1, "C": 3, "O": 1}, "hetero": {"Zn": 1},
+    # the scored receptor: the kept residue's, zinc's and water's heavy atoms, the
+    # assessment's receptor's and the terminal oxygen the build added, stated as a fact; no
+    # hydrogen, bulk water or ion
+    assert binding.receptor == [0, 2, 4, 6, 7, 8, 9, 10]
+    assert binding.components == {"polymer": {"N": 1, "C": 3, "O": 2}, "hetero": {"Zn": 1},
                                   "water": {"O": 1}}
+    assert binding.differs == [{"residue": "A:ALA1", "added": ["OXT"], "dropped": []}]
     held = assessment.receptor_heavy(*assessment._atoms(ws.root / "receptor.pdb"))[0]
     assert assessment.element_counts(held) == {"C": 3, "N": 1, "O": 2, "Zn": 1}
     # the ligand's heavy atoms in the declared molecule's order (O1, C1, O2, CL1 of SMILES)
     assert (binding.ligand, binding.pairs, binding.alignment) == (
-        [13, 12, 14, 15], {"polar": {"oxygen": (13, 7)}}, [0, 2, 4])
+        [14, 13, 15, 16], {"polar": {"oxygen": (14, 7)}}, [0, 2, 4])
     # a label naming no atom of its residue is refused with the atoms it holds
     wrong = _placement_spec(**{"site.alignment_atoms": ["A:ALA1:N", "A:ALA1:CA", "A:ALA1:CG"]})
     assert bind(ws, wrong, "receptor.pdb", "conf.gro")[1][0].startswith(

@@ -319,8 +319,9 @@ def after_fit(mol, heavy: dict[str, np.ndarray], candidates: list[str],
 
 
 def receptor_heavy(elements: list[str], xyz: np.ndarray) -> tuple[list[str], np.ndarray]:
-    """A receptor's heavy atoms: its elements and positions without hydrogens, so every
-    calculated map adds the same receptor atoms whether its file states hydrogens or not."""
+    """A receptor's or a placement's heavy atoms: its elements and positions without
+    hydrogens, so every calculated map holds the same atoms whether a file states hydrogens
+    or not."""
     kept = [i for i, e in enumerate(elements) if e not in ("H", "D")]
     return [elements[i] for i in kept], np.asarray(xyz, dtype=np.float64)[kept]
 
@@ -417,7 +418,8 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     resolution = model_resolution(work, params.resolution_a)
     site = np.concatenate([heavy[n] for n in names])
     scores = poses.local_map_correlation(
-        work, {name: (placements[name][1], held["positions"]) for name, held in placed.items()},
+        work, {name: receptor_heavy(placements[name][1], held["positions"])  # heavy atoms
+               for name, held in placed.items()},
         resolution_a=resolution["a"], mask_radius_a=10 * params.mask_padding_nm,
         receptor=receptor, mask_atoms=site)
     alone = receptor_only(work, receptor, resolution["a"], 10 * params.mask_padding_nm, site)

@@ -135,7 +135,11 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         site_atoms,
     )
     from myrmidon.workflows.ligand_placement.evidence import agreed, scored
-    from myrmidon.workflows.ligand_placement.measures import bind
+    from myrmidon.workflows.ligand_placement.measures import (
+        bind,
+        geometry_sha256,
+        pinned_binding,
+    )
     from myrmidon_study import poses
 
     ws = ctx.workspace
@@ -180,11 +184,16 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     binding, unbound = bind(ws, spec, receptor_file, structure.path)
     if binding is None:
         return failed("RELEASE_UNBOUND", f"{params.release}: " + "; ".join(unbound))
+    if json.loads(json.dumps(binding.record())) != pinned_binding(ws, name):
+        return failed("RELEASE_UNBOUND", f"{params.release}: its atoms are not the ones the "
+                      f"approval pinned for {name}",
+                      "build the approved spec again so its atoms are bound and pinned")
     density = poses.read_map(ws.resolve(path))
     shift = _shift(ws, design.candidates[name].refine)
     mask = np.concatenate(placements)
     u = universe(ws.resolve(structure.path), *(ws.resolve(t.path) for t in trajectories))
-    ligand, receptor = u.select_atoms(f"resname {spec.ligand}"), u.atoms[binding.receptor]
+    # the ligand's heavy atoms, as the assessment and the rigid placements are scored
+    ligand, receptor = u.atoms[binding.ligand], u.atoms[binding.receptor]
     held_elements = elements_of(receptor)
     frames = scored(_joined(u, len(trajectories)), spec.evaluation.frames)
     radius = 10 * spec.site.mask_padding_nm
@@ -194,7 +203,7 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         times.append(float(ts.time))
         background = (held_elements, poses.map_frame(receptor.positions / 10, shift))
         held.append(poses.local_map_correlation(
-            density, {name: (elements_of(ligand), poses.map_frame(ligand.positions / 10, shift))},
+            density, {name: (binding.elements, poses.map_frame(ligand.positions / 10, shift))},
             resolution_a=resolution["a"], mask_radius_a=radius, receptor=background,
             mask_atoms=mask)[name])
         alone.append(receptor_only(density, background, resolution["a"], radius, mask))
@@ -225,27 +234,30 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     if params.role == "work":
         parents = StageRun.all(ws, design.candidates[name].refine)
         parent = parents[-1].file("structure") if parents else None
-        if parent is None:
-            return failed("RELEASE_UNSCORABLE", f"{params.release}: its parent refinement has "
-                          "no collected structure to measure its geometry from")
-        reference = universe(ws.resolve(parent.path))
-        if len(reference.atoms) != len(u.atoms):
-            return failed("RELEASE_UNSCORABLE", f"{params.release}: its parent refinement's "
-                          f"structure holds {len(reference.atoms)} atoms, the release "
-                          f"{len(u.atoms)}")
-        geometry = _geometry(spec, binding, reference, geometry_frames, shift)
+        reference = universe(ws.resolve(parent.path)) if parent is not None else None
+        # a geometry that cannot be measured is recorded unavailable with its reason; the
+        # map scores stand
+        reason = ("parent_refinement_left_no_structure" if reference is None
+                  else f"parent_refinement_holds_{len(reference.atoms)}_atoms_the_release_"
+                  f"{len(u.atoms)}" if len(reference.atoms) != len(u.atoms) else None)
+        geometry = ({"geometry_sha256": geometry_sha256(spec), "summary": {}, "pairs": {},
+                     "unavailable": [{"frame": None, "reason": reason}]}
+                    if reason else _geometry(spec, binding, reference, geometry_frames, shift))
         geometry |= {"release": params.release, "role": "geometry", "run_id": run.run_id,
                      "frames": frames, "times_ps": times, "segments": segments,
                      "fraction": spec.evaluation.frames,
                      "parent": {"stage": design.candidates[name].refine,
-                                "run_id": parents[-1].run_id, "path": parent.path,
-                                "sha256": sha256_file(ws.resolve(parent.path))},
+                                "run_id": parents[-1].run_id if parents else None,
+                                "path": parent.path if parent else None,
+                                "sha256": sha256_file(ws.resolve(parent.path))
+                                if parent else None},
                      "binding": binding.record()}
         traced = ws.stage(STEP) / f"{params.release}_geometry_{run.root_submission}.json"
         traced.write_text(json.dumps(geometry, indent=1))
         written.append(ArtifactRef.from_path(traced, "measurement_data", root=ws.root))
-        inputs.append(ArtifactRef.from_path(ws.resolve(parent.path), "structure",
-                                            root=ws.root))
+        if parent is not None:
+            inputs.append(ArtifactRef.from_path(ws.resolve(parent.path), "structure",
+                                                root=ws.root))
     return Observation(
         ok=True, summary=f"scored {len(frames)} frames of {params.release} on the "
         f"{params.role} map", artifacts=written, inputs=inputs)
@@ -308,13 +320,14 @@ def score_rigid(ctx: ToolContext, params: RigidRequest) -> Observation:
     ws = ctx.workspace
     protocol, pinned = read_protocol(ws), pinned_spec(ws)
     design = protocol.cryoem_pose if protocol is not None else None
-    if design is None or pinned is None or not design.reserved_map:
-        return failed("PLACEMENT_UNSCORABLE", "the study holds no approved placement with a "
-                      "reserved map")
+    if design is None or not design.reserved_map:
+        return failed("PLACEMENT_UNSCORABLE", "the study holds no placement with a reserved "
+                      "map")
     if not settled(ws, design):
         return failed("RESERVED_MAP_SEALED", "a candidate has no terminal status yet: the "
                       "reserved map stays sealed")
-    spec, record = pinned[1], agreed(ws, pinned[1])
+    spec = pinned[1] if pinned is not None else None
+    record = agreed(ws, spec) if spec is not None else None
     receptor_file = _receptor(ws, record or {})
     if record is None or receptor_file is None:
         return failed("ASSESSMENT_UNRECORDED", "the study holds no assessment record the "
@@ -331,7 +344,9 @@ def score_rigid(ctx: ToolContext, params: RigidRequest) -> Observation:
     receptor = receptor_heavy(*_atoms(ws.resolve(receptor_file)))
     mask = np.concatenate(site_atoms(ws, spec.design.candidates, record["chemistry"]["order"]))
     radius = 10 * spec.site.mask_padding_nm
-    placed = {name: _atoms(ws.resolve(held["path"])) for name, held in fitted.items()}
+    # each placement's heavy atoms, as the assessment and every release are scored
+    placed = {name: receptor_heavy(*_atoms(ws.resolve(held["path"])))
+              for name, held in fitted.items()}
     scores = poses.local_map_correlation(density, placed, resolution_a=record["resolution"]["a"],
                                          mask_radius_a=radius, receptor=receptor,
                                          mask_atoms=mask)

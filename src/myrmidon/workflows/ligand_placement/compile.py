@@ -23,7 +23,7 @@ from myrmidon.workflows.ligand_placement.assessment import (
     AssessmentRequest,
     assess,
 )
-from myrmidon.workflows.ligand_placement.measures import bind, measure_problems
+from myrmidon.workflows.ligand_placement.measures import bind, measure_problems, write_binding
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
@@ -327,15 +327,20 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     out.problems += [f"maps.{role}: {path} is no file of the study"
                      for role, path in (("work", maps.work), ("reserved", maps.reserved))
                      if path and not ws.resolve(path).is_file()]
-    shifts = {}
+    shifts, bound = {}, []
     for candidate, files in systems.items():
         shift = _shift(ctx, spec, candidate, files["structure"])
         if isinstance(shift, str):
             out.problems.append(f"design.candidates.{candidate}: {shift}")
         shifts[candidate] = shift
         receptor = (artifacts or {}).get("receptor")
-        if receptor is not None and (spec.measure or spec.site.alignment_atoms):
-            out.problems += bind(ws, spec, receptor.path, files["structure"])[1]  # before MD
+        # every scored atom resolved before any MD is approved, the ligand where its build
+        # kept it
+        if receptor is not None and not isinstance(shift, str):
+            binding, unbound = bind(ws, spec, receptor.path, files["structure"])
+            out.problems += unbound
+            if binding is not None:
+                bound.append(write_binding(ws, candidate, binding))
     if out.problems:
         return out
     # a study stopping at assessment states the selected receptor and runs nothing
@@ -402,5 +407,5 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
         "system_files": list(dict.fromkeys([
             archived, *(arm_files(systems) if systems else []), *candidates.values(),
-            *filter(None, (maps.work, maps.reserved)), *pinned.values()]))}
+            *filter(None, (maps.work, maps.reserved)), *pinned.values(), *bound]))}
     return out

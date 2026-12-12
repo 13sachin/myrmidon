@@ -582,6 +582,7 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
     from myrmidon.execution.study_context import _ligand_placement, pose_states
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+    from myrmidon.workflows.ligand_placement.scoring import RigidRequest, score_rigid
 
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
@@ -613,11 +614,15 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
         ws = ws_ctx.workspace
         design = read_protocol(ws).cryoem_pose
         held = design.terminal(pose_states(ws, design))
+        rigid = score_rigid(ws_ctx, RigidRequest(assessment="0" * 64)).error.code
         seen.append((_ligand_placement(ws, read_protocol(ws))[0]["reserved_sealed"],
-                     any(c["status"] == "running" for c in held.values())))
+                     any(c["status"] == "running" for c in held.values()),
+                     rigid == "RESERVED_MAP_SEALED"))
         if result.status != "running":
             break
     assert (result.status, {c: (h["status"], list(h["stages"].values()))
                             for c, h in held.items()}) == ("complete", terminal)
-    # the reserved map stays sealed exactly while a candidate can still change
-    assert all(sealed == running for sealed, running in seen) and seen[-1] == (False, False)
+    # the reserved map stays sealed, to a script and to the rigid placements' scoring alike,
+    # exactly while a candidate can still change
+    assert all(sealed == running == rigid for sealed, running, rigid in seen)
+    assert seen[-1] == (False, False, False)
