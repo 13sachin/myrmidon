@@ -557,7 +557,7 @@ def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
     passes = iter([pipeline.Advance("running")] * 8 + [pipeline.Advance("complete")])
     slept = []
     monkeypatch.setattr(ws_ctx.backend, "name", backend)
-    monkeypatch.setattr(pipeline, "_live", lambda ws: next(live))
+    monkeypatch.setattr(pipeline, "live_jobs", lambda ws: next(live))
     monkeypatch.setattr(pipeline, "_advance_once", lambda ctx, digest: next(passes))
     monkeypatch.setattr(pipeline.time, "sleep", slept.append)
     result = pipeline.advance(ws_ctx, wait_seconds=float("inf"), poll_seconds=poll_seconds)
