@@ -256,13 +256,12 @@ class ProtocolStatement(BaseModel):
         "{groups: {<group>: {role: training|selection|final, conformer}}, "
         "block_separation_frames}}. It stands once a dataset is assembled")
     cryoem_pose: simulation.CryoEMPoseDesign | None = Field(
-        default=None, description="the design a screen of ligand poses against a cryo-EM "
-        "map is held to, stated before any candidate is refined: {ligand: <selection>, "
-        "pocket: <selection>, candidates: {<pose>: {refine: <density-guided stage>, "
-        "release: [<density-off stage starting from it>, ...]}}, maps: half_maps|full_map, "
-        "work_map: <path>, reserved_map: <path of the other half-map; none for full_map>, "
-        "resolution_a, mask_radius_a, score_tolerance: <map correlation>, "
-        "displacement_tolerance_a}. It stands once a candidate's stage is submitted")
+        default=None, description="the candidate placements of one ligand against a "
+        "cryo-EM map, stated before any candidate is refined: {ligand: <selection>, "
+        "pocket: <selection>, candidates: {<pose>: {prepare: [<stage>, ...], refine: "
+        "<density-guided stage>, release: [<density-off stage starting from it>, ...]}}, "
+        "maps: half_maps|full_map, work_map: <path>, reserved_map: <path of the other "
+        "half-map; none for full_map>}. It stands once a candidate's stage is submitted")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""

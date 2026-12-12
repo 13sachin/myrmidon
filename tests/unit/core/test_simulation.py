@@ -404,8 +404,7 @@ def _ligand_placement(**stated) -> dict:
             "candidates": {"A": {"refine": "A_on", "release": ["A_off"]},
                            "B": {"refine": "B_on", "release": ["B_off"]}},
             "maps": "half_maps", "work_map": "maps/half1.mrc", "reserved_map": "maps/half2.mrc",
-            "resolution_a": 3.0, "mask_radius_a": 6.0, "score_tolerance": 0.02,
-            "displacement_tolerance_a": 0.5, **stated}
+            **stated}
 
 
 _HELD_BY_RESTRAINT = _pose_stages(extra=[])

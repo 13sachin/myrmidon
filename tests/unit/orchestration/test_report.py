@@ -1878,70 +1878,9 @@ def _screen(maps="half_maps", releases=2):
     return CryoEMPoseDesign.model_validate({
         "ligand": "ligand", "pocket": "pocket", "maps": maps, "work_map": "maps/half_1.mrc",
         "reserved_map": "maps/half_2.mrc" if maps == "half_maps" else "",
-        "resolution_a": 3.0, "mask_radius_a": 2.5, "score_tolerance": 0.05,
-        "displacement_tolerance_a": 2.0,
         "candidates": {pose: {"refine": f"{pose}_on",
                               "release": [f"{pose}_off{n}" for n in range(1, releases + 1)]}
                        for pose in ("A", "B")}})
-
-
-def _screened(scores, moved, opened=9, frozen=5):
-    """Evidence of poses A and B: (work, reserved) score and released displacements of each;
-    a displacement None is a release that never ran."""
-    return {"reserved_opened_at": opened, "frozen_at": frozen, "candidates": {
-        pose: {"scores": dict(zip(("work", "reserved"), scores[pose], strict=False)),
-               "releases": {f"{pose}_off{n}": {"status": "released", "displacement_a": d}
-                            for n, d in enumerate(moved[pose], 1) if d is not None}}
-        for pose in ("A", "B")}}
-
-
-# (maps, releases each, scores, displacements, reserved opened and design frozen at; the
-# outcome, its set, why, the poses flagged density-forced): a held-out score beyond the
-# tolerance with repeated persistence prefers; persisting poses within it are one set; an
-# in-sample score, one release, or a rival within the tolerance that drifted once prefers
-# none; a candidate missing its release is kept, and the comparison incomplete; a reserved
-# map opened before the design stood scores in sample
-POSE_VERDICTS = [
-    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)},
-     (9, 5), "preferred", ["A"], [], ["B"]),
-    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.78)}, {"A": (0.5, 0.7), "B": (0.6, 1.1)},
-     (9, 5), "indistinguishable", ["A", "B"], [], []),
-    ("full_map", 1, {"A": (0.80,), "B": (0.79,)}, {"A": (0.5,), "B": (3.0,)},
-     (None, 5), "insufficient_evidence", [],
-     ["in_sample_score", "single_release", "unrepeated_drift"], []),
-    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.79)}, {"A": (0.5, 0.7), "B": (3.0, 0.6)},
-     (9, 5), "insufficient_evidence", [], ["unrepeated_drift"], []),
-    ("half_maps", 2, {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, None)},
-     (9, 5), "insufficient_evidence", [], ["incomplete"], []),
-    ("half_maps", 2, {"A": (0.80, 0.80), "B": (0.60, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)},
-     (3, 5), "insufficient_evidence", [],
-     ["in_sample_score", "reserved_map_opened_before_freeze"], []),
-]
-
-
-@pytest.mark.parametrize(("maps", "releases", "scores", "moved", "timing", "outcome", "chosen",
-                          "reasons", "forced"), POSE_VERDICTS)
-def test_pose_classification_is_permutation_invariant_keeps_missing_candidates_and_seals_half_map(
-        maps, releases, scores, moved, timing, outcome, chosen, reasons, forced):
-    from myrmidon.orchestration.report import pose_classification
-
-    design = _screen(maps, releases)
-    verdict = pose_classification(design, _screened(scores, moved, *timing))
-    swap = {"A": "B", "B": "A"}
-    relabelled = design.model_copy(update={"candidates": {
-        swap[k]: v for k, v in design.candidates.items()}})
-    evidence = _screened(scores, moved, *timing)
-    evidence["candidates"] = {swap[k]: v for k, v in evidence["candidates"].items()}
-    again = pose_classification(relabelled, evidence)
-    assert (verdict["outcome"], verdict["set"] or [verdict["preferred"]] * bool(
-        verdict["preferred"]), verdict["reasons"], verdict["attempted"]) == (
-        outcome, chosen, reasons, 2)
-    assert sorted(n for n, r in verdict["candidates"].items() if r["density_forced"]) == forced
-    assert (again["outcome"], again["set"], again["preferred"], again["reasons"]) == (
-        outcome, sorted(swap[n] for n in verdict["set"]), swap.get(verdict["preferred"], ""),
-        reasons)
-    assert {swap[n]: r["score"] for n, r in again["candidates"].items()} == {
-        n: r["score"] for n, r in verdict["candidates"].items()}
 
 
 def _pose_spec(design):
@@ -1971,7 +1910,7 @@ def _ran(ws, stage, ok=True) -> str:
 
 def _cited(ws, runs, step):
     """One step of a pose screen's ledger: a run, a protocol write naming the reserved map
-    among its inputs, its score of a refinement's latest run (or of a run superseded
+    among its inputs, its per-frame scores of a release's latest run (or of a run superseded
     since), a script's measurement citing it refused, or a script it is an input of:
     declared by the script (``input``, spelled ``./maps/half_2.mrc``), its bytes under
     another path (``copy``), or handed by the study context (``handed``)."""
@@ -1998,7 +1937,7 @@ def _cited(ws, runs, step):
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
                             size_bytes=1)] if declared else [],
         measured={"measurements": [{
-            "name": "pose_map_score", "stage": stage, "statistics": {"correlation": 0.8},
+            "name": "pose_frame_scores", "stage": stage, "statistics": {"correlation": [0.8]},
             "sources": reserved, "context": {"run_id": runs.get(stage, f"{stage}@old")}}]}
         if act == "score" else {},
         findings=[Finding(id="SCRIPT_NOT_OF_THIS_STUDY", message="not kept",
@@ -2007,41 +1946,37 @@ def _cited(ws, runs, step):
 
 EVERY_RUN = ["run:A_on", "run:A_off1", "run:B_on", "run:B_off1"]
 BEFORE_B = ["run:A_on", "run:A_off1"]
-HELD_OUT, IN_SAMPLE = ("held_out", "preferred"), ("in_sample", "insufficient_evidence")
-# (the ledger's steps; whether the stages stand, whether the reserved map was first cited
-# after they did, A's reserved score, the score kind and outcome of a screen otherwise
-# preferring A): a score, or a script handed the map, after every run is held out,
-# whatever protocol naming the map is written before or after; a stage run again after a
-# score or after a script received the map, or a refused citation or a script's own input
-# naming the map or holding its bytes before the last run, unseals it; a score of a run
-# since superseded is none; a stage not run leaves nothing settled
+# (the ledger's steps; whether every candidate stands at a terminal status, whether the
+# reserved map was first cited after they did, A's reserved per-frame scores): a score, or a
+# script handed the map, after every run is held out, whatever protocol naming the map is
+# written before or after; a stage run again after a score or after a script received the
+# map, or a refused citation or a script's own input naming the map or holding its bytes
+# before the last run, unseals it; a score of a run since superseded is none; a stage not
+# run leaves nothing settled
 POSE_LEDGERS = [
-    ([*EVERY_RUN, "score:A_on"], True, True, 0.8, HELD_OUT),
-    ([*EVERY_RUN, "score:A_on", "write"], True, True, 0.8, HELD_OUT),
-    ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_on"], True, True, 0.8, HELD_OUT),
-    ([*EVERY_RUN, "score:A_on", "run:B_off1"], True, False, 0.8, IN_SAMPLE),
-    ([*BEFORE_B, "refused", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
-    ([*BEFORE_B, "input", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
-    ([*BEFORE_B, "copy", "run:B_on", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
-    ([*EVERY_RUN, "handed", "score:A_on"], True, True, 0.8, HELD_OUT),
-    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_on"], True, False, 0.8, IN_SAMPLE),
-    ([*EVERY_RUN, "score:A_on", "run:A_on"], True, False, None, IN_SAMPLE),
-    (EVERY_RUN[:3], False, False, None, IN_SAMPLE),
+    ([*EVERY_RUN, "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "write"], True, True, [0.8]),
+    ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "run:B_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "refused", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "input", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "copy", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*EVERY_RUN, "handed", "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "run:A_off1"], True, False, None),
+    (EVERY_RUN[:3], False, False, None),
 ]
 
 
-@pytest.mark.parametrize(("steps", "settled", "sealed", "score", "verdict"), POSE_LEDGERS)
+@pytest.mark.parametrize(("steps", "settled", "sealed", "scores"), POSE_LEDGERS)
 def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidate_settled(
-        ws_ctx, steps, settled, sealed, score, verdict):
-    from myrmidon.orchestration.report import pose_classification, pose_evidence
+        ws_ctx, steps, settled, sealed, scores):
+    from myrmidon.workflows.ligand_placement.evidence import evidence
 
     ws, runs = ws_ctx.workspace, {}
     for step in steps:
         _cited(ws, runs, step)
-    held = pose_evidence(ws, _pose_spec(_screen(releases=1)), ws.ledger.events())
+    held = evidence(ws, _screen(releases=1), ws.ledger.events())
     frozen, opened = held["frozen_at"], held["reserved_opened_at"]
     assert (frozen is not None, frozen is not None and opened is not None and opened > frozen,
-            held["candidates"]["A"]["scores"].get("reserved")) == (settled, sealed, score)
-    read = pose_classification(_screen(), _screened(
-        {"A": (0.7, 0.80), "B": (0.7, 0.60)}, {"A": (0.5, 0.7), "B": (3.5, 4.0)}, opened, frozen))
-    assert (read["candidates"]["A"]["score_kind"], read["outcome"]) == verdict
+            held["releases"]["A_off1"]["reserved"]) == (settled, sealed, scores)

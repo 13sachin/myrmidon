@@ -22,7 +22,7 @@ from pathlib import Path
 import numpy as np
 from pydantic import BaseModel
 
-from myrmidon.core.observation import Observation
+from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, recorded
 
 #: the ChimeraX commands that place one placement on the work map (``#1``) and save it in
@@ -157,8 +157,8 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     given = {name: _atoms(ws.resolve(path)) for name, path in params.candidates.items()}
     elements = next(iter(given.values()))[0]
     if any(held[0] != elements for held in given.values()):
-        return Observation(ok=False, summary="the candidates differ in their atoms: each is "
-                           "the same ligand's atoms in the same order")
+        return failed("PLACEMENT_ATOMS_DIFFER", "the candidates differ in their atoms",
+                      "give each candidate as the same ligand's atoms in the same order")
     heavy = [i for i, e in enumerate(elements) if e not in ("H", "D")]
     first = next(iter(given.values()))[1]
     mol = poses.heavy_atom_graph([elements[i] for i in heavy], first[heavy])
@@ -170,7 +170,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     try:
         placed, script = rigid_placement(ctx, run, work_path, elements, placements)
     except (OSError, RuntimeError) as exc:
-        return Observation(ok=False, summary=f"the rigid placement failed: {exc}")
+        return failed("RIGID_PLACEMENT_FAILED", f"the rigid placement failed: {exc}")
     receptor = _atoms(ws.resolve(params.receptor))
     resolution = 2 * float(work.spacing_a.max())
     scores = poses.local_map_correlation(

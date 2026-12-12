@@ -235,3 +235,52 @@ def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
         ws_ctx, ws_ctx.workspace.stage("placement"), work, [e for e, _ in ASYMMETRIC],
         {"moved": a + (0.8, -0.6, 0.4)})
     assert np.abs(placed["moved"] - a).max() < 0.3
+
+
+A = ([0.62, 0.63, 0.61], [0.62, 0.64, 0.63])
+# (each candidate's reserved-map scores per scored frame of its two releases, None for a
+# release that failed; the orientation outcome, the preferred candidate, the difference of
+# means and the spreads where the comparison is complete, the releases that keep it
+# incomplete)
+ACCEPTANCE = [
+    ({"a": A, "b": ([0.50, 0.52, 0.51], [0.49, 0.51, 0.50])},
+     "preferred", "a", 0.12, {"a": 0.03, "b": 0.03}, []),
+    ({"a": ([0.60, 0.58, 0.62], [0.57, 0.61, 0.59]),
+      "b": ([0.58, 0.60, 0.56], [0.59, 0.57, 0.61])},
+     "indistinguishable", "", 0.01, {"a": 0.05, "b": 0.05}, []),
+    ({"a": A, "b": ([0.50, 0.52, 0.51], None)}, "incomplete", "", None, {},
+     ["b_2: failed, unscored"]),
+]
+
+
+@pytest.mark.parametrize("scores,outcome,preferred,difference,spreads,incomplete", ACCEPTANCE,
+                         ids=["distinguishable", "completed-unresolved", "missing-competitor"])
+@pytest.mark.parametrize("reserved", [True, False], ids=["held-out", "in-sample"])
+def test_the_placement_findings_follow_the_approved_rule_in_the_acceptance_cases(
+        scores, outcome, preferred, difference, spreads, incomplete, reserved):
+    from myrmidon.workflows.ligand_placement.evidence import findings
+
+    # each release's frames before its scored window (the last half) are read by no finding
+    releases = {f"{c}_{n}": {"status": "failed", "work": None, "reserved": None}
+                if frames is None else {"status": "released", **dict.fromkeys(
+                    ("work", "reserved") if reserved else ("work",), [0.0] * 3 + frames)}
+                for c, held in scores.items() for n, frames in enumerate(held, 1)}
+    maps = {"work": {"path": "maps/work.mrc", "sha256": "w"},
+            **({"reserved": {"path": "maps/reserved.mrc", "sha256": "r"}} if reserved else {})}
+    found = findings({c: [f"{c}_1", f"{c}_2"] for c in scores}, releases, fraction=0.5,
+                     rule="within_candidate_spread", maps=maps, held_out=reserved)
+    held = found["orientation_discrimination"]
+    assert (held["outcome"], held["preferred"], held["incomplete"]) == (
+        outcome, preferred, incomplete)
+    if difference is not None:
+        best = held["preferred"] or held["set"][0]
+        against = next(iter(held["against"].values()))
+        assert (against["difference"], held["spreads"]) == (
+            pytest.approx(difference), pytest.approx(spreads))
+        assert best in scores
+    assert found["release_persistence"] == {c: [
+        {"stage": f"{c}_{n}", "status": "failed" if frames is None else "released",
+         "mean": None if frames is None else pytest.approx(sum(frames) / 3)}
+        for n, frames in enumerate(held_scores, 1)] for c, held_scores in scores.items()}
+    assert (found["site_support"]["maps"], found["site_support"]["score_kind"]) == (
+        maps, "held_out" if reserved else "in_sample")

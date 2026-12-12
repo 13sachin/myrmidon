@@ -772,15 +772,12 @@ def posix_path(path: Any) -> Any:
 
 
 class CryoEMPoseDesign(_Strict):
-    """The design a screen of ligand poses against a cryo-EM map is held to, stated before
-    any candidate is refined: the ligand and the pocket atoms its released displacement is
-    fitted on (selections), the candidate poses of one ligand in one system, and the maps:
-    two independent half-maps, every pose refined against the work map and scored on the
-    reserved one only once the design and every candidate's stages are settled, or the full
-    map alone, whose score is an in-sample fit. The calculated density is blurred to
-    ``resolution_a`` and compared over every voxel within ``mask_radius_a`` of any
-    candidate's ligand atoms; ``score_tolerance`` is the difference of map correlation and
-    ``displacement_tolerance_a`` the released ligand displacement that matter."""
+    """The candidate placements of one ligand against a cryo-EM map, stated before any
+    candidate is refined: the ligand and the pocket atoms (selections, where a protocol
+    names them), each candidate's stages, and the maps: two independent half-maps, every
+    candidate refined against the work map and the reserved one opened only once every
+    candidate has a terminal status, or the full map alone, whose scores are in-sample. How
+    the candidates are judged is the evaluation block its workflow freezes at approval."""
 
     ligand: str = Field(default="", exclude_if=_unset)
     pocket: str = Field(default="", exclude_if=_unset)
@@ -788,10 +785,6 @@ class CryoEMPoseDesign(_Strict):
     maps: Literal["half_maps", "full_map"]
     work_map: Annotated[str, BeforeValidator(posix_path)] = Field(min_length=1)
     reserved_map: Annotated[str, BeforeValidator(posix_path)] = ""
-    resolution_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
-    mask_radius_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
-    score_tolerance: float | None = Field(default=None, gt=0, exclude_if=_unset)
-    displacement_tolerance_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
 
     @model_validator(mode="after")
     def _maps(self) -> CryoEMPoseDesign:

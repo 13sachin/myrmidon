@@ -722,16 +722,15 @@ POSE_SCREEN = {"ligand": "ligand", "pocket": "protein",
                "candidates": {"A": {"refine": "A_on", "release": ["A_off"]},
                               "B": {"refine": "B_on", "release": ["B_off"]}},
                "maps": "half_maps", "work_map": "maps/half1.mrc",
-               "reserved_map": "maps/half2.mrc", "resolution_a": 3.0, "mask_radius_a": 6.0,
-               "score_tolerance": 0.02, "displacement_tolerance_a": 0.5}
-_LOOSER = {**POSE_SCREEN, "score_tolerance": 0.05}
+               "reserved_map": "maps/half2.mrc"}
+_LOOSER = {**POSE_SCREEN, "work_map": "maps/half0.mrc"}
 
 # (whether a candidate's stage was submitted, a later write; the refusal's fields, None where
 # it is written; the pose screen the study then holds). A write that leaves the screen out
 # keeps it; before a submission it may change, once a candidate ran it stands
 HELD_POSE_SCREENS = [
     (False, {"cryoem_pose": _LOOSER}, None, _LOOSER),
-    (True, {"cryoem_pose": _LOOSER}, ["score_tolerance"], POSE_SCREEN),
+    (True, {"cryoem_pose": _LOOSER}, ["work_map"], POSE_SCREEN),
     (True, {"system_description": "the complex, restated"}, None, POSE_SCREEN),
     (True, {"cryoem_pose": POSE_SCREEN}, None, POSE_SCREEN),
 ]

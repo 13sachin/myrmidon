@@ -8,5 +8,8 @@ provides
 - ``problems(spec, ctx)``: what keeps the spec from compiling, each as ``field: cause``;
 - ``build(ctx, spec, deposit, step)``: the systems it runs on, built through the recorded
   steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), by name;
-- ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them.
+- ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them;
+- ``report_rows(ws, spec, protocol, events, digests, since)``: its Results lines and record,
+  its own evidence check over the ledger;
+- ``figure_roles(spec)``: the figure roles its report owes.
 """
