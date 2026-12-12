@@ -83,7 +83,7 @@ class FileReadRequest(BaseModel):
     path: str = Field(
         description="the path as the researcher gave it: relative to the study or to "
         "the project directory it was made from, or absolute inside either, or "
-        "<study>/<path> in another study of the project; a directory "
+        "<study>/<path> in this or another study of the project; a directory "
         "lists what is in it, and an empty path lists the study")
     max_chars: int = Field(default=8000, ge=1, le=100_000)
     offset: int = Field(default=0, ge=0, description='character offset for the next page of a file')
@@ -130,7 +130,10 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         header = f"[slice: chars {offset}..{end} of {len(text)}]\n" if offset > 0 else ""
     return Observation(
         ok=True,
-        summary=(f"{target}{where}:\n" if where else "") + header + page,
+        # a file of another study is named ``<study>/<path>``, without the machine's
+        # directories, and that name resolves from any study of the project
+        summary=(f"{ctx.workspace.sibling_path(target) or target}{where}:\n"
+                 if where else "") + header + page,
         read_window={'offset': offset, 'returned_chars': len(page),
                      'total_chars': len(text), 'next_offset': end, 'complete': end == len(text)},
         # a look at a file, like file_check: it consumes nothing and produces nothing,

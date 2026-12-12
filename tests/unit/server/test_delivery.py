@@ -19,6 +19,8 @@ def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_c
                       rows=['unique last evidence'] * 2000)
     payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
     ref = payload['detail']
+    # named under the study, without the machine's directories
+    assert ref['path'].startswith(f"{ws_ctx.workspace.root.name}/observations/")
     path = ws_ctx.workspace.resolve(ref['path'])
     assert path.is_relative_to(ws_ctx.workspace.root / 'observations')
     assert hashlib.sha256(path.read_bytes()).hexdigest() == ref['sha256']
@@ -31,6 +33,7 @@ def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_c
     read = REGISTRY.call('file_read', fresh, {'path': ref['path'], 'max_chars': 100_000})
     assert read.ok and read.read_window['complete']
     assert read.summary.endswith(path.read_text())
+    assert str(path.parent.parent.parent) not in read.summary
 
 
 def test_without_a_study_an_oversized_result_is_shortened_and_names_no_file():

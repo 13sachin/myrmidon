@@ -97,11 +97,11 @@ class Workspace:
         under the study, or — when nothing is there — under the directory the study was
         made from, which is where the researcher who typed it is; a new study is empty,
         and the researcher's own files are not in it. ``<study>/<path>`` names a file of
-        another study of the same project (``sibling_file``). A bare file name neither holds that
-        exactly one file directly in a stage of the study bears is that file: a call names
-        what an earlier one wrote without the stage it landed in. The project's file of
-        that name wins over a stage's; two stages' files of one name are two inputs, and
-        the name resolves to neither."""
+        this study or of another study of the same project (``sibling_file``). A bare file
+        name neither holds that exactly one file directly in a stage of the study bears is
+        that file: a call names what an earlier one wrote without the stage it landed in.
+        The project's file of that name wins over a stage's; two stages' files of one name
+        are two inputs, and the name resolves to neither."""
         p = Path(path).expanduser()
         if p.is_absolute():
             return p
@@ -112,6 +112,10 @@ class Workspace:
             there = Path(self.origin) / p
             if there.exists():
                 return there
+        if len(p.parts) > 1 and p.parts[0] == self.root.name:
+            own = self.root / Path(*p.parts[1:])
+            if own.exists():
+                return own
         beside = sibling_file(self.root, self.origin, p)
         if beside is not None:
             return beside

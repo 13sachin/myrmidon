@@ -115,8 +115,9 @@ def _persist(full: dict, workspace, source_event: str | None) -> dict:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    # the path names the study, so it reads the same after another study is opened
-    reference = {'path': str(destination.resolve()),
+    # ``<study>/<path>`` names the file without the machine's directories and reads the
+    # same after another study of the project is opened (``Workspace.resolve``)
+    reference = {'path': f'{workspace.root.name}/observations/{destination.name}',
                  'sha256': hashlib.sha256(data).hexdigest(), 'delivery_id': delivery_id}
     if source_event is not None:
         reference['source_event'] = source_event
