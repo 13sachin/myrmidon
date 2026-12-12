@@ -122,7 +122,7 @@ ignore = ["SIM108"]
 "src/myrmidon/engines/mimic/batch.py" = ["TID251"]
 
 [tool.importlinter]
-root_package = "myrmidon"
+root_packages = ["myrmidon", "myrmidon_study"]
 
 # One import order. A module imports only from its own row and the rows below it; `:`
 # joins modules of one row. From the top:
@@ -207,3 +207,19 @@ source_modules = [
 forbidden_modules = ["myrmidon.core.mandate"]
 ignore_imports = ["myrmidon.execution.gate -> myrmidon.core.mandate"]
 allow_indirect_imports = true
+
+# Workflows are independent of one another: each is a package that can become a distribution
+# of its own. `myrmidon.workflows.*` names every workflow package, so the next one is held
+# by this contract the day it lands.
+[[tool.importlinter.contracts]]
+name = "Workflows never import one another"
+type = "independence"
+modules = ["myrmidon.workflows.*"]
+
+# The study script library holds nothing of the harness: it is what a confined script is
+# granted (execution/access.py::sdk_root).
+[[tool.importlinter.contracts]]
+name = "The study script library never imports the harness"
+type = "forbidden"
+source_modules = ["myrmidon_study"]
+forbidden_modules = ["myrmidon"]
