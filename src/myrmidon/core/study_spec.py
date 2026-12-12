@@ -265,6 +265,9 @@ class Coupled(_Spec):
 class Sampling(_Spec):
     """Lengths in ps; each stage's step count is derived from its length and its step."""
 
+    #: the published sequence the study starts from, its stages and checks; unstated, the
+    #: workflow's own
+    protocol: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
     classical: Classical | None = None
     coupled: Coupled | None = None
 

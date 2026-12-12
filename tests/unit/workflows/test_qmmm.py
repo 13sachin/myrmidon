@@ -106,6 +106,11 @@ CHECKS = [
     ("system.states.A:ASP57", {"form": "ASH", "charge": 0}, {"system.states.A:ASP57"}),
     ("system.keep.waters", ["A:HOH131", "A:MG130"], {"system.keep"}),
     ("design.hypothesis", "stated where nothing is compared", {"design"}),
+    ("sampling.protocol", "nonesuch", {"sampling.protocol"}),
+    ("sampling.protocol", "protein_ligand_complex_in_water", {"sampling.protocol"}),
+    ("sampling", {**SITE["sampling"], "protocol": "qmmm_solvated_solute",
+                  "classical": {"equilibration_ps": 200, "restrained_nvt_ps": 50}},
+     {"sampling.classical.restrained_nvt_ps"}),
     ("criteria", {"set": "qmmm-reporting@1", "overrides": {"min_effective_samples": 20}}, set()),
     ("criteria", {"set": "nonesuch@1"}, {"criteria.set"}),
     ("criteria", {"overrides": {"nonesuch": 1}}, {"criteria.overrides.nonesuch"}),
@@ -300,3 +305,30 @@ def test_a_site_spec_still_names_its_site():
 
     assert spec_errors(_with("design.site", None)) == [
         "design: Value error, a site design names its state and its site"]
+
+
+@pytest.mark.parametrize("protocol", [None, "qmmm_covalent_region", "qmmm_ligand_in_protein",
+                                      "qmmm_solvated_solute"])
+def test_a_study_compiles_from_the_template_it_names(ws_ctx, protocol):
+    from tests.conftest import planted_system
+
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.knowledge.methods import ProtocolStore
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+
+    def compiled(data):
+        spec = spec_model(data).model_validate(data)
+        out = compile_spec(ws_ctx, spec, {"": planted_system(ws_ctx)},
+                           archive_spec(ws_ctx.workspace, "spec"))
+        assert (spec_problems(spec, ws_ctx), out.problems) == ([], [])
+        return out.protocol
+
+    if protocol is None:  # a spec naming none compiles as one naming the workflow's own
+        assert compiled(SOLUTE) == compiled(_with("sampling.protocol", "qmmm_covalent_region",
+                                                  SOLUTE))
+        return
+    published = ProtocolStore.default().get(protocol)
+    held = compiled(_with("sampling.protocol", protocol, SOLUTE))
+    assert (held["protocol"], [s["name"] for s in held["stages"]]) == (
+        published.ref, [s.name for s in published.stages])
+

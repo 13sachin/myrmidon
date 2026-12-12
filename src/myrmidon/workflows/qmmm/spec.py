@@ -85,7 +85,8 @@ class QMMMDesign(_Spec):
         if not several:
             if self.state is None or (self.kind == "site" and self.site is None):
                 raise ValueError("a site design names its state and its site"
-                                 if self.kind == "site" else "a design of one state names it")
+                                 if self.kind == "site"
+                                 else "a design of one state names its state")
             if compared:
                 raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
             return self

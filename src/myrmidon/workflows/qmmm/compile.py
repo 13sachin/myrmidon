@@ -15,12 +15,13 @@ from myrmidon.orchestration.spec import (
     COUPLED_STAGES,
     LENGTHS,
     ROLES,
-    SAMPLED_PROTOCOL,
     CompiledSpec,
     arm_files,
     bare_key,
     coupled_stages,
     length_keys,
+    published_stages,
+    sampled_protocol,
 )
 from myrmidon.workflows.qmmm.binding import (
     _atom,
@@ -54,12 +55,10 @@ FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contra
 
 def stage_words(spec: QMMMSpec) -> set[str]:
     """The names a spec's ``over`` and ``overrides`` may give a stage: each stage of the
-    published sequence, the role words for them, and the stages and roles the design adds
-    (a comparison's ``each_arm``, a classical baseline's classical production, the reference
-    calculation)."""
-    from myrmidon.knowledge.methods import ProtocolStore
-
-    words = {s.name for s in ProtocolStore.default().get(SAMPLED_PROTOCOL).stages} | set(ROLES)
+    published sequence it starts from, the role words for them, and the stages and roles the
+    design adds (a comparison's ``each_arm``, a classical baseline's classical production,
+    the reference calculation)."""
+    words = set(published_stages(sampled_protocol(spec))) | set(ROLES)
     if spec.design.compares:
         words.add("each_arm")
     if spec.design.mode == "classical_baseline":
@@ -72,19 +71,29 @@ def stage_words(spec: QMMMSpec) -> set[str]:
 
 def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps a QM/MM spec from compiling, each as ``field: cause``: a value of its own
-    nobody decided, a design or measurement this harness cannot bind yet, a name that is no
-    stage of the sequence, a lock nothing can hold, and, given the context that knows the
-    engines' keys, an override key no stage reads."""
+    nobody decided, a sequence it cannot start from, a design or measurement this harness
+    cannot bind yet, a name that is no stage of the sequence, a lock nothing can hold, and,
+    given the context that knows the engines' keys, an override key no stage reads."""
     from myrmidon.knowledge.methods import MethodStore
 
     out = [f"{name}: undecided" for name in undecided(spec)]
+    template = sampled_protocol(spec)
+    published = published_stages(template)
+    if not published:
+        return [*out, f"sampling.protocol: no protocol is published as {template}"]
+    if getattr(published.get(ROLES["classical_equilibration"]), "regime", "") != "mm" \
+            or getattr(published.get(ROLES["coupled_production"]), "regime", "") != "qmmm":
+        return [*out, f"sampling.protocol: {template} has no classical stage named "
+                f"{ROLES['classical_equilibration']} and coupled stage named "
+                f"{ROLES['coupled_production']} for the spec's lengths to set"]
     stages = stage_words(spec)
     methods = {m.id: m for m in MethodStore.default().all()}
     if spec.method is not None and getattr(methods.get(spec.method.preset), "kind", "") != "qm":
         out.append(f"method.preset: {spec.method.preset!r} is no published QM method")
     for name, measure in spec.measure.items():
         out += [f"measure.{name}.{why}" for why in _unbound(
-            measure, stages, set(spec.system.keep.chains) if spec.system.keep else set())]
+            measure, stages, set(spec.system.keep.chains) if spec.system.keep else set(),
+            template)]
     if spec.system.source.files:
         if spec.design.mode == "chemical_state":
             out.append("system.source: a chemical-state comparison builds each arm's system "
@@ -113,18 +122,21 @@ def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
                    "is taken over each arm (each_arm)")
     coupled = spec.sampling.coupled if spec.sampling is not None else None
     stated = coupled.stages if coupled is not None else {}
-    named = coupled_stages()
-    out += [f"{COUPLED_STAGES}.{name}: no coupled stage of {SAMPLED_PROTOCOL} before its "
+    named = coupled_stages(template)
+    out += [f"{COUPLED_STAGES}.{name}: no coupled stage of {template} before its "
             f"production is named so; its stages: {', '.join(named)}"
             for name in stated if name not in named]
-    out += [f"{COUPLED_STAGES}.{name}.annealing_factor: {name} of {SAMPLED_PROTOCOL} does not "
+    out += [f"{COUPLED_STAGES}.{name}.annealing_factor: {name} of {template} does not "
             "anneal" for name, length in stated.items()
             if length.annealing_factor is not None and name in named
             and named[name].annealing_factor is None]
+    out += [f"{path}: no stage of {template} is named {word}" for path, word in LENGTHS.items()
+            if word not in published and word not in ROLES and word != "classical_production"
+            and value_at(spec, path) is not None]
     lengths = length_keys()
     for name, keys in spec.overrides.items():
         if name not in stages:
-            out.append(f"overrides.{name}: no stage of {SAMPLED_PROTOCOL} is named so")
+            out.append(f"overrides.{name}: no stage of {template} is named so")
         field = (f"{COUPLED_STAGES}.{name}.steps or .duration_ps" if name in named
                  else "sampling")
         out += [f"overrides.{name}.{key}: a stage's length is set in the spec ({field}) or "
@@ -171,11 +183,9 @@ def _unread_overrides(ctx: ToolContext, spec: QMMMSpec, lengths: set[str]) -> li
     """Each override key that no stage it is stated for reads, with the nearest keys the
     stage does read, as the mandate refuses it once built: the stages are the published
     sequence's and a classical baseline's classical production."""
-    from myrmidon.core.mandate import LockRule
-    from myrmidon.knowledge.methods import ProtocolStore
     from myrmidon.orchestration.mandate import unread_targets
 
-    stages = list(ProtocolStore.default().get(SAMPLED_PROTOCOL).stages)
+    stages = list(published_stages(sampled_protocol(spec)).values())
     if spec.design.mode == "classical_baseline":
         stages.append(_classical_production(spec))
     names = {s.name for s in stages}
@@ -334,7 +344,7 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
     )
 
     out = CompiledSpec()
-    published = ProtocolStore.default().get(SAMPLED_PROTOCOL)
+    published = ProtocolStore.default().get(sampled_protocol(spec))
     bound: dict[str, _System] = {}
     for system, files in systems.items():
         held = _bound_system(ctx, spec, files, _arm_states(spec, system), out.problems)

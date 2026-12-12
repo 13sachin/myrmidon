@@ -11,7 +11,6 @@ from myrmidon.core.manifest import NamedAtom, SelectionDefinition
 from myrmidon.core.simulation import QMBoundary
 from myrmidon.core.study_spec import PAIR_QUANTITIES, Measure, resname
 from myrmidon.core.tool import ToolContext
-from myrmidon.orchestration.spec import SAMPLED_PROTOCOL
 from myrmidon.workflows.qmmm.spec import QMMMSpec
 
 
@@ -262,7 +261,8 @@ def _observable(name: str, measure: Measure, system: _System, selections: dict,
     return None if problems[lost:] else out
 
 
-def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:
+def _unbound(measure: Measure, stages: set[str], chains: set[str], protocol: str
+             ) -> list[str]:
     out = []
     counted = measure.quantity in ("coordination_number", "donor_occupancy")
     if counted and len(measure.candidates.groups) > 1:
@@ -283,5 +283,5 @@ def _unbound(measure: Measure, stages: set[str], chains: set[str]) -> list[str]:
         out.append(f"of: {measure.of!r} is no atom: a residue's (A:MG130:MG) or a ligand's "
                    "by its residue name (BEN:N2)")
     if measure.over not in stages:
-        out.append(f"over: no stage of {SAMPLED_PROTOCOL} is named {measure.over!r}")
+        out.append(f"over: no stage of {protocol} is named {measure.over!r}")
     return out

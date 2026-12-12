@@ -22,8 +22,9 @@ from myrmidon.core.simulation import CriteriaSet, Stage
 from myrmidon.core.study_spec import StudySpec, undecided, value_at, workflow
 from myrmidon.core.tool import ToolContext
 
-#: the published sequence ``sampling`` sets: classical conditioning, then the coupled anneal,
-#: NVE check, heating, equilibration and production of a region crossing bonds
+#: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
+#: classical conditioning, then the coupled anneal, NVE check, heating, equilibration and
+#: production of a region crossing bonds
 SAMPLED_PROTOCOL = "qmmm_covalent_region"
 #: the spec's names for the stages of the published sequence it sets
 ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "production"}
@@ -38,24 +39,34 @@ LENGTHS = {"sampling.classical.restrained_nvt_ps": "equilibrate_nvt",
 #: where a spec states the length of a coupled stage before the production
 COUPLED_STAGES = "sampling.coupled.stages"
 STATED, DEFAULT = "stated in the spec", "protocol default"
-#: where a workflow package keeps its own criteria sets, and the framework those of the kinds
-#: it answers, each as ``<name>@<version>.yaml``
+#: where a workflow package keeps its own criteria sets, and the framework its shared ones,
+#: each as ``<name>@<version>.yaml``
 CRITERIA = "criteria"
 
 
-def _published():
+def sampled_protocol(spec: StudySpec) -> str:
+    """The published sequence the spec's sampling sets: the one it names
+    (``sampling.protocol``), else ``SAMPLED_PROTOCOL``."""
+    named = spec.sampling.protocol if spec.sampling is not None else None
+    return named or SAMPLED_PROTOCOL
+
+
+def published_stages(protocol: str) -> dict[str, Stage]:
+    """The stages of a published sequence, by name; none for a name nothing is published
+    under."""
     from myrmidon.knowledge.methods import ProtocolStore
 
-    return ProtocolStore.default().get(SAMPLED_PROTOCOL)
+    try:
+        return {s.name: s for s in ProtocolStore.default().get(protocol).stages}
+    except KeyError:
+        return {}
 
 
-def coupled_stages() -> dict[str, Stage]:
-    """The coupled stages of the published sequence whose length ``sampling.coupled.stages``
+def coupled_stages(protocol: str = SAMPLED_PROTOCOL) -> dict[str, Stage]:
+    """The coupled stages of a published sequence whose length ``sampling.coupled.stages``
     states, by name: each before the production, whose length is ``production_ps``."""
-    from myrmidon.knowledge.methods import ProtocolStore
-
-    return {s.name: s for s in ProtocolStore.default().get(SAMPLED_PROTOCOL).stages
-            if s.regime == "qmmm" and s.name != ROLES["coupled_production"]}
+    return {name: s for name, s in published_stages(protocol).items()
+            if s.regime == "qmmm" and name != ROLES["coupled_production"]}
 
 
 def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
@@ -365,9 +376,10 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
                            exclude={"aim", "locks", "schema_", "criteria", "reasons"})
     for key, value in data.items():
         walk(key, value)
+    template = sampled_protocol(spec)
     if spec.method is not None or spec.sampling is not None:  # it runs the coupled stages
         stated = spec.sampling.coupled.stages if spec.sampling and spec.sampling.coupled else {}
-        for name, stage in coupled_stages().items():
+        for name, stage in coupled_stages(template).items():
             said = stated[name].model_fields_set if name in stated else set()
             kept = {"steps", "duration_ps", "annealing_factor"} - said
             if said & {"steps", "duration_ps"}:
@@ -377,12 +389,12 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
             rows_of = list(held.items()) if name in stated else [(None, held)] * bool(held)
             for key, value in rows_of:
                 row(".".join(filter(None, [COUPLED_STAGES, name, key])), value, "default",
-                    f"{DEFAULT} ({SAMPLED_PROTOCOL})")
-    published = {s.name: s for s in _published().stages}
+                    f"{DEFAULT} ({template})")
+    published = published_stages(template)
     if spec.sampling is not None and spec.sampling.classical is not None:
         for path, word in LENGTHS.items():  # a restrained phase the spec leaves to the protocol
             if word in published and value_at(spec, path) is None:
-                row(path, published[word].duration_ps, "default", f"{DEFAULT} ({SAMPLED_PROTOCOL})")
+                row(path, published[word].duration_ps, "default", f"{DEFAULT} ({template})")
     if spec.method is not None and spec.method.cutoff_ry is None:
         row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
     for name in undecided(spec):
@@ -401,7 +413,10 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
         held = (next((r for r in rows if r["field"] == path), None)
                 or next((r for r in rows if r["field"].startswith(path + ".")), None))
         if held is None:
-            row(path, value_at(spec, path), "researcher")
+            node, parts = spec.model_dump(mode="json", by_alias=True), path.split(".")
+            while parts and isinstance(node, dict) and parts[0] in node:
+                node = node[parts.pop(0)]
+            row(path, value_at(spec, path), "no such field in the spec" if parts else "researcher")
             held = rows[-1]
         held["reason"] = "; ".join(filter(None, [held["reason"], reason]))
     return rows
@@ -412,9 +427,7 @@ def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
     or keeps the protocol's: a stage is read as the published (or design-added) stage it
     copies, whatever arm prefix or start suffix the copy carries; a stage of no length is
     left out."""
-    from myrmidon.knowledge.methods import ProtocolStore
-
-    published = {s.name: s for s in ProtocolStore.default().get(SAMPLED_PROTOCOL).stages}
+    published = published_stages(sampled_protocol(spec))
     sampling = spec.sampling
     stated = {ROLES["coupled_production"], CLASSICAL_PRODUCTION}
     if sampling is not None and sampling.classical is not None:

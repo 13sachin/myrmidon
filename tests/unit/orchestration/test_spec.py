@@ -44,14 +44,32 @@ def test_the_approval_shows_the_reason_beside_each_choice():
 
     reasons = {"method.region": "the metal and its first shell",
                "sampling.coupled.production_ps": "the shell exchanges within it",
-               "measure.shell.identity": "no row holds it"}
+               "measure.shell.identity": "no row holds it",
+               "method.nonesuch": "no field holds it"}
     data = {**SITE, "reasons": reasons}
     rows = spec_rows(None, spec_model(data).model_validate(data))
-    assert {r["field"]: r["reason"] for r in rows if r["reason"]} == {
-        "method.region.residues": reasons["method.region"],
-        "sampling.coupled.production_ps": reasons["sampling.coupled.production_ps"],
-        "measure.shell.identity": reasons["measure.shell.identity"]}
+    assert {r["field"]: (r["origin"], r["reason"]) for r in rows if r["reason"]} == {
+        "method.region.residues": ("researcher", reasons["method.region"]),
+        "sampling.coupled.production_ps": ("researcher",
+                                           reasons["sampling.coupled.production_ps"]),
+        "measure.shell.identity": ("researcher", reasons["measure.shell.identity"]),
+        "method.nonesuch": ("no such field in the spec", reasons["method.nonesuch"])}
     assert "reason: the shell exchanges within it" in render_rows(rows)
+
+
+@pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])
+def test_length_rows_name_the_chosen_template(protocol):
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import DEFAULT, coupled_stages, spec_rows
+
+    data = _with("sampling.protocol", protocol)
+    rows = [r for r in spec_rows(None, spec_model(data).model_validate(data))
+            if r["field"].startswith("sampling.") and r["origin"] == "default"]
+    restrained = {"sampling.classical.restrained_nvt_ps", "sampling.classical.restrained_npt_ps"}
+    assert {r["basis"] for r in rows} == {f"{DEFAULT} ({protocol})"}
+    assert {r["field"] for r in rows} == {f"sampling.coupled.stages.{name}"
+                                          for name in coupled_stages(protocol)} | (
+        restrained if protocol == "qmmm_covalent_region" else set())
 
 
 # (where a revision of the comparison differs; whether it decides anything else). The aim,
