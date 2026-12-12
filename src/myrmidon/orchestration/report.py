@@ -1375,24 +1375,38 @@ def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
     return set()
 
 
-def run_continued(earlier: list[StageRun], run: StageRun | None,
-                  order: dict[str, int]) -> StageRun | None:
-    """The run of ``earlier`` (one stage's collected runs, oldest first) that ``run``
-    continued from: the latest whose first segment was collected before ``run`` was
-    submitted. None where ``run`` is None, names no submission, or none was collected
-    before it."""
-    when = order.get(run.root_submission, -1) if run is not None else -1
-    return next((r for r in reversed(earlier)
-                 if -1 < order.get(r.segments[0].collection, -1) < when), None)
+def run_continued(earlier: list[StageRun], run: StageRun | None, view: LedgerView,
+                  writers: dict[str, list]) -> tuple[StageRun | None, str]:
+    """(the run of ``earlier``, one stage's collected runs oldest first, that ``run``
+    continued from, how it was found). ``input_hashes``: a run whose submission wrote bytes
+    ``run``'s submission read (``writers``, ``core/lineage.py::Lineage.writers``), the
+    latest such; ``inferred_by_time``, where no file ``run`` read was written by one of
+    them: the latest whose first segment was collected before ``run`` was submitted.
+    (None, "") where ``run`` is None or names no submission, or none is found either way."""
+    if run is None:
+        return None, ""
+    submitted = view.by_id.get(run.root_submission)
+    wrote = {ev.event_id for inp in (submitted.inputs if submitted else ())
+             for ev in writers.get(inp.sha256, ())}
+    by_files = [r for r in earlier if any(s.submission in wrote for s in r.segments)]
+    if by_files:
+        return by_files[-1], "input_hashes"
+    when = view.order.get(run.root_submission, -1)
+    by_time = next((r for r in reversed(earlier)
+                    if -1 < view.order.get(r.segments[0].collection, -1) < when), None)
+    return by_time, "inferred_by_time" if by_time is not None else ""
 
 
 def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None) -> dict:
-    """What the latest inspection of ``stage`` after ``run`` was collected measured of that
-    run over the window a criterion asks (``analysis/inspection.py::over_requested_window``,
-    as the inspection's record states it): its ``inspection`` event and each ``measured``
-    quantity, or the ``reason`` none is stated: ``not_run``; ``not_inspected``;
+    """What an inspection of ``stage`` after ``run`` was collected measured of that run over
+    the window a criterion asks (``analysis/inspection.py::over_requested_window``, as the
+    inspection's record states it): the latest one whose record states that run, its
+    ``inspection`` event and each ``measured`` quantity; where none does, the latest
+    inspection and the ``reason`` none is stated: ``not_run``; ``not_inspected``;
     ``inspection_changed``, its record not the bytes the ledger holds;
-    ``inspection_of_other_run``; ``not_measured``, the record states no such quantity."""
+    ``inspection_of_other_run``; ``not_measured``, the record states no such quantity.
+    Each run's inspection keeps a record of its own, so a later run inspected leaves an
+    earlier run's record as it was."""
     import json
 
     from myrmidon.core.artifacts import sha256_file
@@ -1402,17 +1416,23 @@ def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None
     after = view.order.get(run.segments[-1].collection, -1)
     seen = [(e, a) for e in view.calls if e.ok and _stage_of_inspection(e) == stage
             and view.order[e.event_id] > after for a in e.outputs if a.role == "inspection"]
-    if not seen:
-        return {"inspection": "", "measured": [], "reason": "not_inspected"}
-    event, record = seen[-1]
-    path = ws.root / record.path
-    if not path.is_file() or sha256_file(path) != record.sha256:
-        return {"inspection": event.event_id, "measured": [], "reason": "inspection_changed"}
-    stated = json.loads(path.read_text()).get("over_requested_window") or []
-    measured = [{k: v for k, v in m.items() if k != "run"} for m in stated
-                if m.get("run") == run.run_id]
-    return {"inspection": event.event_id, "measured": measured, "reason": "" if measured
-            else "inspection_of_other_run" if stated else "not_measured"}
+    latest = {"inspection": "", "measured": [], "reason": "not_inspected"}
+    for n, (event, record) in enumerate(reversed(seen)):
+        path = ws.root / record.path
+        if not path.is_file() or sha256_file(path) != record.sha256:
+            found = {"inspection": event.event_id, "measured": [],
+                     "reason": "inspection_changed"}
+        else:
+            stated = json.loads(path.read_text()).get("over_requested_window") or []
+            measured = [{k: v for k, v in m.items() if k != "run"} for m in stated
+                        if m.get("run") == run.run_id]
+            found = {"inspection": event.event_id, "measured": measured, "reason": ""
+                     if measured else "inspection_of_other_run" if stated else "not_measured"}
+        if found["measured"]:
+            return found
+        if n == 0:
+            latest = found
+    return latest
 
 
 def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
@@ -1421,15 +1441,18 @@ def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
     continues from (``starts_from``), each run the one the run after it continued from
     (``run_continued``; ``stage``'s own is its latest collected run). ``followed``: each
     stage walked, ``stage`` first, with its regime, its run ("" where none is traced) and
-    the approved criteria that govern that stage (``criteria``: value and origin).
+    the approved criteria that govern that stage (``criteria``: value and origin); each run
+    but ``stage``'s own states how it was found (``traced_by``, ``run_continued``).
     ``control``: the nearest earlier stage in ``stage``'s regime that holds a temperature,
     with its run, criteria and what an inspection of that run measured
     (``inspected_over_window``); None where the walk reached none. ``stopped_at``: the stage
     of another regime the walk stopped at, with its regime, so that ``followed`` names
     every run the walk read; "" where it did not stop there. No stage outside this one
     chain and no run but the one continued from is read."""
+    from myrmidon.core.lineage import lineage
+
     root, out = spec.stage(stage), {"followed": [], "control": None, "stopped_at": ""}
-    at, run, seen = root, (runs.get(stage) or [None])[-1], set()
+    at, run, seen, traced, writers = root, (runs.get(stage) or [None])[-1], set(), "", None
     while at is not None and at.name not in seen:
         seen.add(at.name)
         if at.regime != root.regime:
@@ -1438,13 +1461,17 @@ def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
         criteria = {name: {"value": c.value, "origin": c.origin} for name, c in
                     (spec.criteria.governing(at).items() if spec.criteria else ())}
         held = {"stage": at.name, "run": run.run_id if run is not None else "",
-                "criteria": criteria}
+                "criteria": criteria, **({"traced_by": traced} if at is not root else {})}
         if at is not root and at.holds_temperature:
             out["control"] = {**held, **inspected_over_window(ws, view, at.name, run)}
             break
         out["followed"].append({**held, "regime": at.regime})
         at = spec.starts_from(at)
-        run = run_continued(runs.get(at.name, []), run, view.order) if at is not None else None
+        if at is None:
+            break
+        if writers is None:
+            writers = lineage(ws).writers
+        run, traced = run_continued(runs.get(at.name, []), run, view, writers)
     return out
 
 
@@ -1465,7 +1492,10 @@ def control_words(controls: dict) -> str:
         for m in control["measured"])
     return (f"followed {followed}; nearest earlier stage of its regime at a held temperature "
             f"{control['stage']}"
-            + (f" ({control['run']})" if control["run"] else " (no run traced)") + ": "
+            + (f" ({control['run']}" + (", the run before it inferred by time order"
+                                        if control.get("traced_by") == "inferred_by_time"
+                                        else "") + ")"
+               if control["run"] else " (no run traced)") + ": "
             + (f"inspected at {control['inspection']}, {measured}" if measured
                else f"no measurement over the requested window ({control['reason']})"))
 

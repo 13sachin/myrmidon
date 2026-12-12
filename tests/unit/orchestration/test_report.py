@@ -1363,30 +1363,37 @@ def test_a_claims_evidence_is_stated_beside_the_criteria_of_its_kind_and_stage(
     assert (result["criteria"], result["measured"]) == (criteria, measured)
 
 
-def _run_stage(ws, stage: str, qm_temperature: float | None = None) -> str:
-    """One run of ``stage``, submitted and collected; with ``qm_temperature``, inspected,
-    the QM region's mean temperature over the closing window a criterion asks recorded.
-    Its run id."""
+def _run_stage(ws, stage: str, qm_temperature: float | None = None, reads: str = "") -> str:
+    """One run of ``stage``, submitted on the file ``reads`` names and collected; with
+    ``qm_temperature``, inspected, the QM region's mean temperature over the closing window
+    a criterion asks recorded in the run's own record. Its run id."""
     import json
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
 
-    submitted = ws.ledger.append(ProvenanceEvent(tool="stage_run",
-                                                 knowledge_refs=[f"stage:{stage}"]))
+    submitted = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", knowledge_refs=[f"stage:{stage}"],
+        inputs=[ArtifactRef.from_path(ws.root / reads, "structure", ws.root)] if reads else []))
     path = ws.stage(stage) / f"{stage}.trr"
+    path = path.with_name(f"{stage}_{len(list(path.parent.glob('*.trr')))}.trr")
     path.write_text(f"recorded trajectory of {submitted}")
     ws.ledger.append(ProvenanceEvent(tool="job_collect", knowledge_refs=[f"collects:{submitted}"],
                                      outputs=[ArtifactRef.from_path(path, "trajectory", ws.root)]))
     run = f"{stage}@{submitted}"
     if qm_temperature is not None:
-        path = ws.stage(stage) / f"{stage}.inspect.json"
+        path = ws.stage(stage) / f"{run}.inspect.json"
         path.write_text(json.dumps({"over_requested_window": [{
             "quantity": "qm_temperature", "tail_fraction": 0.25, "from_ps": 1.5, "to_ps": 2.0,
             "mean": qm_temperature, "units": {"mean": "K"}, "run": run}]}))
         ws.ledger.append(ProvenanceEvent(tool="stage_inspect", params={"stage": stage}, outputs=[
             ArtifactRef.from_path(path, "inspection", ws.root)]))
     return run
+
+
+def _trajectories(ws, stage: str) -> list[str]:
+    """The trajectory each run of ``stage`` wrote, oldest first."""
+    return sorted(ws.relpath(p) for p in ws.stage(stage).glob("*.trr"))
 
 
 def _settled(*inspected: str):
@@ -1402,16 +1409,19 @@ def _settled(*inspected: str):
 ONE = [{"id": "a", "values": {"thiolate": 2.1, "thiol": 2.6}}]
 #: per start and arm: the criteria governing its production stage; the stage holding its
 #: temperature before it in the same regime, the criteria governing that one, which of its
-#: runs, and why nothing is stated measured there; the stage of another regime the walk
-#: stopped at
-OWN = {"thiolate": (["of_coupled"], "settle_thiolate_a", ["of_coupled"], 0, "", ""),
-       "thiol": (["of_coupled"], "settle_thiol_a", ["of_coupled"], 0, "", "")}
+#: runs and how it was traced, and why nothing is stated measured there; the stage of another
+#: regime the walk stopped at
+BY_TIME = (0, "inferred_by_time")
+OWN = {"thiolate": (["of_coupled"], "settle_thiolate_a", ["of_coupled"], BY_TIME, "", ""),
+       "thiol": (["of_coupled"], "settle_thiol_a", ["of_coupled"], BY_TIME, "", "")}
 
 # (the study, what befalls it after its production ran, the upstream evidence of each arm):
 # each arm's control is its own conditioning, never another arm's; a classical arm is held
 # to no coupled criterion; a coupled arm conditioned classically names the runs followed
 # and the stage it stopped at; a conditioning run again stands for the production run
-# continued from it only once that production is run again from it
+# continued from it only once that production is run again from it, and its inspection
+# leaves the earlier run's as it was; the run continued from is the one whose files the
+# production read, and the latest before it in time only where it read none
 LINEAGE = {
     "chemical states, one inspected": (
         {"starts": ONE, "before": _settled("thiolate")}, None,
@@ -1421,9 +1431,10 @@ LINEAGE = {
                      "values": {"coupled": 3.41, "classical": 3.05}}],
          "arms": ("coupled", "classical"), "classical": ("classical",),
          "kind": "classical_baseline_comparison", "before": _settled("coupled", "classical")},
-        None, {"a/coupled": (["of_coupled"], "settle_coupled_a", ["of_coupled"], 0, "", ""),
-               "a/classical": (["of_classical"], "settle_classical_a", ["of_classical"], 0,
-                               "", "")}),
+        None, {"a/coupled": (["of_coupled"], "settle_coupled_a", ["of_coupled"],
+                             BY_TIME, "", ""),
+               "a/classical": (["of_classical"], "settle_classical_a", ["of_classical"],
+                               (0, "inferred_by_time"), "", "")}),
     "coupled after classical conditioning": (
         {"starts": ONE, "classical_settle": ("thiol",), "before": _settled("thiolate")},
         None, {"a/thiolate": OWN["thiolate"],
@@ -1433,15 +1444,26 @@ LINEAGE = {
          "arms": ("thiolate", "thiol", "other"), "before": _settled("other")}, None,
         {"a/thiolate": (*OWN["thiolate"][:4], "not_inspected", ""),
          "a/thiol": (*OWN["thiol"][:4], "not_inspected", ""),
-         "a/other": (["of_coupled"], "settle_other_a", ["of_coupled"], 0, "", "")}),
+         "a/other": (["of_coupled"], "settle_other_a", ["of_coupled"],
+                     (0, "inferred_by_time"), "", "")}),
     "conditioning run again": (
         {"starts": ONE, "before": _settled("thiolate", "thiol")},
         lambda ws: _run_stage(ws, "settle_thiol_a"), {f"a/{arm}": own for arm, own in OWN.items()}),
+    "conditioning run again and inspected": (
+        {"starts": ONE, "before": _settled("thiolate", "thiol")},
+        lambda ws: _run_stage(ws, "settle_thiol_a", 310.0),
+        {f"a/{arm}": own for arm, own in OWN.items()}),
+    "production continued from the earlier of two conditioning runs": (
+        {"starts": ONE, "before": lambda ws: [_settled("thiolate", "thiol")(ws),
+                                              _run_stage(ws, "settle_thiol_a", 310.0)]},
+        lambda ws: _run_stage(ws, "sample_thiol_a", reads=_trajectories(ws, "settle_thiol_a")[0]),
+        {"a/thiolate": OWN["thiolate"],
+         "a/thiol": (*OWN["thiol"][:3], (0, "input_hashes"), "", "")}),
     "conditioning and production run again": (
         {"starts": ONE, "before": _settled("thiolate", "thiol")},
         lambda ws: [_run_stage(ws, "settle_thiol_a"), _run_stage(ws, "sample_thiol_a")],
         {"a/thiolate": OWN["thiolate"],
-         "a/thiol": (*OWN["thiol"][:3], 1, "not_inspected", "")}),
+         "a/thiol": (*OWN["thiol"][:3], (1, "inferred_by_time"), "not_inspected", "")}),
 }
 
 
@@ -1470,7 +1492,7 @@ def test_claim_controls_follow_each_contrasted_arms_own_lineage(ws_ctx, study, t
     (result,) = claim_results(ws, [ClaimVerdict(claim="the arms differ", **CONTRAST)], drawn)
     assert {key: (sorted(c["followed"][0]["criteria"]),
                   (k := c["control"]) and k["stage"], k and sorted(k["criteria"]),
-                  k and runs[k["stage"]].index(k["run"]), k and k["reason"],
+                  k and (runs[k["stage"]].index(k["run"]), k["traced_by"]), k and k["reason"],
                   (c["stopped_at"] or {}).get("stage", "")) for key, c in stated.items()
             } == upstream
     assert all(view.by_id[k["inspection"]].tool == "stage_inspect" for c in stated.values()
