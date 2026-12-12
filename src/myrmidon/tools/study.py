@@ -97,7 +97,7 @@ def study_list(ctx: ToolContext, params: StudyListParams) -> Observation:
 @tool(
     list_attention,
     description="What waits on the researcher across this project's studies: a mandate to "
-    "approve, an inbox question, a finding holding a claim; each with its record and the "
+    "approve or an inbox question; each with its record and the "
     "command the person answers it with. An empty list is an answer.",
     tags={"workspace"},
 )

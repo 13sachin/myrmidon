@@ -68,9 +68,10 @@ A locked length or thermostat stays as locked; changing it is a mandate revision
 ## Sources and confidence
 
 Sourced: the canonical-ensemble fluctuation of the kinetic temperature of N_f degrees of
-freedom, σ_T / T = √(2/N_f), with N_f = 3n − 3 for n atoms whose centre-of-mass motion is
-removed (standard statistical mechanics); the statistical inefficiency and the standard error
-of a correlated mean as the shared series reducer computes them. Judgement: every reading of
+freedom, σ_T / T = √(2/N_f) (standard statistical mechanics). A QM region's centre of mass is
+not fixed, so its N_f is about 3n; σ_eq takes 3n − 3, which differs only for a few atoms.
+Also sourced: the statistical inefficiency and the standard error of a correlated mean as the
+shared series reducer computes them. Judgement: every reading of
 "small", "large" and "far", the contrasting cases, and the actions. The QM region exchanges
 energy with the MM atoms through the coupling, so its degrees of freedom are not strictly
 those of an isolated n-atom system: read σ_eq as the scale of the fluctuation, not an exact

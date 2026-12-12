@@ -53,7 +53,8 @@ TAIL_FRACTION = 0.25
 #: ``TAIL_FRACTION`` of its steps: T(QM)'s mean, standard deviation, statistical inefficiency,
 #: the standard error of its mean counting that inefficiency, and its drift; the standard
 #: deviation equipartition gives the kinetic temperature of n QM atoms at that mean,
-#: T·sqrt(2/(3n−3)); and T(MM)'s mean
+#: T·sqrt(2/(3n−3)) (a QM region's centre of mass is not fixed, so its degrees of freedom
+#: are about 3n: the two differ only for a few atoms); and T(MM)'s mean
 SUBSYSTEM_TAIL = {
     "tail_fraction": ("fraction of the steps the subsystem temperatures' tail spans", ""),
     "t_qm_tail_mean": ("mean QM-subsystem temperature over the tail", "K"),
@@ -675,9 +676,10 @@ def _subsystem_temperatures(prefix: str, values: list[float]) -> dict:
 def subsystem_tail(series: dict[str, Series], qm_atoms: int | None = None) -> dict:
     """``SUBSYSTEM_TAIL`` of a coupled run's subsystem temperature series (``log_series``),
     each over the closing ``TAIL_FRACTION`` of its values, at least one, by the shared series
-    reducer; the statistical inefficiency is the tail's values over its effective samples,
-    and the equipartition standard deviation is stated for two or more QM atoms."""
-    from myrmidon.analysis.series import summarize_series
+    reducer; the statistical inefficiency is the values the tail window holds over its
+    effective samples, and the equipartition standard deviation is stated for two or more QM
+    atoms."""
+    from myrmidon.analysis.series import summarize_series, windowed
 
     facts: dict = {}
     for prefix, name in (("t_qm", "qm_temperature"), ("t_mm", "mm_temperature")):
@@ -697,7 +699,9 @@ def subsystem_tail(series: dict[str, Series], qm_atoms: int | None = None) -> di
             if stat in stated:
                 facts[key] = stated[stat]
         if "effective_samples" in stated:
-            facts["t_qm_tail_statistical_inefficiency"] = count / stated["effective_samples"]
+            held_values = len(windowed(held, tail)[1])
+            facts["t_qm_tail_statistical_inefficiency"] = (held_values
+                                                           / stated["effective_samples"])
         if qm_atoms and qm_atoms > 1:
             facts["t_qm_equipartition_sd"] = stated["mean"] * math.sqrt(2 / (3 * qm_atoms - 3))
     if facts:

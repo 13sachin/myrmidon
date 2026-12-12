@@ -223,30 +223,40 @@ def test_a_population_analysis_reads_as_atomic_charges_and_spin_populations(log,
 
 
 # (the GEOMETRY rows beside the log, a fact, the fact it is read against and by what
-# factor): a real NVE log with each step's subsystem temperatures stated as T(QM) twice and
-# T(MM) once its TEMPP; without GEOMETRY the drift per atom is said to be unread
-@pytest.mark.parametrize(("atoms", "key", "of", "factor"), [
-    (1528, "qm_temperature_first_k", "temperature_first_k", 2),
-    (1528, "qm_temperature_middle_k", "temperature_middle_k", 2),
-    (1528, "qm_temperature_last_k", "temperature_last_k", 2),
-    (1528, "qm_late_temperature_drift_k_per_ps", "late_temperature_drift_k_per_ps", 2),
-    (1528, "mm_temperature_last_k", "temperature_last_k", 1),
-    (1528, "eclassic_drift_ha_per_atom_ps", "eclassic_drift_ha_per_ps", 1 / 1528),
-    (1528, "eclassic_drift_ha_per_qm_atom_ps", "eclassic_drift_ha_per_ps", 1 / 10),
-    (0, "eclassic_drift_per_atom_unread", None, None),
+# factor, the ensemble whose headline states it): a real NVE log with each step's subsystem
+# temperatures stated as T(QM) twice and T(MM) once its TEMPP; without GEOMETRY the drift per
+# atom is said to be unread. The stage brief carries each fact and raises no finding on it;
+# a thermostatted stage's headline states the QM region over the tail
+@pytest.mark.parametrize(("atoms", "key", "of", "factor", "ensemble"), [
+    (1528, "qm_temperature_first_k", "temperature_first_k", 2, "NVE"),
+    (1528, "qm_temperature_middle_k", "temperature_middle_k", 2, "NVE"),
+    (1528, "qm_temperature_last_k", "temperature_last_k", 2, "NVE"),
+    (1528, "qm_late_temperature_drift_k_per_ps", "late_temperature_drift_k_per_ps", 2, "NVE"),
+    (1528, "mm_temperature_last_k", "temperature_last_k", 1, "NVE"),
+    (1528, "eclassic_drift_ha_per_atom_ps", "eclassic_drift_ha_per_ps", 1 / 1528, "NVE"),
+    (1528, "eclassic_drift_ha_per_qm_atom_ps", "eclassic_drift_ha_per_ps", 1 / 10, "NVE"),
+    (1528, "t_qm_tail_mean", "t_mm_tail_mean", 2, "NVT"),
+    (0, "eclassic_drift_per_atom_unread", None, None, "NVE"),
 ])
 def test_an_nve_run_states_each_subsystem_and_the_drift_per_atom(tmp_path, atoms, key, of,
-                                                                  factor):
+                                                                  factor, ensemble):
     import re
 
-    from myrmidon.engines.mimic.diagnostics import log_facts
+    from myrmidon.engines.facts import headline_values
+    from myrmidon.engines.mimic.collect import diagnose_log
+    from myrmidon.engines.mimic.diagnostics import RUN_FACTS, log_facts
 
     step = re.compile(r"(?m)^(\s*\d+\s+(\d+\.\d)\s+-\d+\.\d+\s+-\d+\.\d+\s+\S+\s+\S+)$")
-    (tmp_path / "cpmd.out").write_text(step.sub(
+    log = tmp_path / "cpmd.out"
+    log.write_text(step.sub(
         lambda m: f"        T(QM) = {2 * float(m.group(2)):.2f}\n        T(MM) = "
                   f"{m.group(2)}\n{m.group(1)}", (CPMD / "mimic_nve_test.out").read_text()))
     if atoms:
         (tmp_path / "GEOMETRY").write_text("  0.0  0.0  0.0  0.0  0.0  0.0\n" * atoms)
-    facts = log_facts(tmp_path / "cpmd.out")
+    facts = log_facts(log)
+    brief = diagnose_log(None, log)
+    headline = headline_values(log.read_text(), "molecular_dynamics", ensemble, log=log).value
     assert (facts[key] == pytest.approx(facts[of] * factor) if of else
             "eclassic_drift_ha_per_atom_ps" not in facts and bool(facts[key]))
+    assert (brief.model_extra[key], brief.findings) == (facts[key], [])
+    assert (RUN_FACTS[key][0], facts[key], RUN_FACTS[key][1]) in headline
