@@ -1765,3 +1765,145 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]
+
+
+def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_path):
+    """Two chemical states from two starts, the contrast stated against the arms' order and
+    T(QM) asked over the closing half of each arm's constant-temperature conditioning. One
+    start's pair is measured; the other's second arm ran and is unmeasured. The lead's
+    report, delivered abbreviated, is read whole after its history is shortened and the
+    session resumed, and from a fresh opening of the study: each start's signed difference
+    in the stated direction, the missing arm with its reason, and each arm's control, the
+    run its production read and the inspection that measured 250 K over the requested
+    window, every event in the ledger. Revising the report from the same evidence changes
+    what a review reads; nothing in the recovery or the revision books a run."""
+    from dataclasses import replace
+
+    from tests.conftest import _qmmm, coupled_study
+    from tests.unit.workflows.test_qmmm import EIGHT, SITE, _coupled_log
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observable import Observable, ScriptMeasurements
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import read_protocol, write_protocol
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.position import LedgerView
+    from myrmidon.orchestration.report import review_snapshot
+    from myrmidon.orchestration.spec import resolved_criteria
+    from myrmidon.server.agent.loop import RESULT_BUDGET, AgentLoop, brief
+
+    starts, arms = ("a", "b"), ("deprot", "prot")
+    held = coupled_study(ws_ctx, [
+        {"name": "minimise", "kind": "energy_minimization", "steps": 10},
+        *(_qmmm(f"{step}_{arm}_{s}", **(
+            {"ensemble": "NVT", "temperature_k": 300, "starts_from": "minimise"}
+            if step == "settle" else {"starts_from": f"settle_{arm}_{s}"}))
+          for s in starts for arm in arms for step in ("settle", "sample"))])
+    data = {**SITE, "criteria": {"set": "qmmm-reporting@1", "overrides": {
+        "qm_temperature": {"tolerance_sd": 3, "tail_fraction": 0.5}}}}
+    criteria = resolved_criteria(spec_model(data).model_validate(data))[0]
+    ws = ws_ctx.workspace
+    write_protocol(ws, read_protocol(ws).model_copy(update={
+        "criteria": criteria,
+        "observables": {f"nac_{arm}_{s}": Observable(tool="script_run", over=f"sample_{arm}_{s}")
+                        for s in starts for arm in arms},
+        "comparisons": {COMPARISON: {
+            "hypothesis": "the protonated lysine holds the near-attack geometry longer",
+            "competing_explanation": "the starting conformer sets the geometry",
+            "observable": "nac", "arms": list(arms), "contrast": "prot_minus_deprot",
+            "matched_starts": [{"id": s, "independence": "independent_conformer",
+                                "stages": {arm: f"sample_{arm}_{s}" for arm in arms}}
+                               for s in starts]}}}))
+
+    def ran(stage: str, log: str = "", reads: str = "") -> tuple[str, str]:
+        """A run of ``stage`` submitted on ``reads`` and collected with its coupled log:
+        (its run id, the log's path)."""
+        submitted = ws.ledger.append(ProvenanceEvent(
+            tool="stage_run", params={"stage": stage}, knowledge_refs=[f"stage:{stage}"],
+            inputs=[ArtifactRef.from_path(ws.root / reads, "restart", ws.root)] if reads else []))
+        path = ws.stage(stage) / "cpmd.out"
+        path.write_text(log or _coupled_log([(1, 300.0)]))
+        ws.ledger.append(ProvenanceEvent(
+            tool="job_status", knowledge_refs=[f"collects:{submitted}"],
+            outputs=[ArtifactRef.from_path(path, "qm_log", ws.root)]))
+        return f"{stage}@{submitted}", ws.relpath(path)
+
+    inspected, measured = {}, {"a": {"prot": 0.62, "deprot": 0.31}, "b": {"prot": 0.40}}
+    for s in starts:
+        for arm in arms:
+            control, log = ran(f"settle_{arm}_{s}", _coupled_log(list(enumerate(EIGHT, 1))))
+            look = REGISTRY.call("stage_inspect", ws_ctx, {"stage": f"settle_{arm}_{s}"})
+            inspected[f"{s}/{arm}"] = (control, look.provenance_id)
+            run, _ = ran(f"sample_{arm}_{s}", reads=log)
+            if arm in measured[s]:  # a script's record of it, as the harness keeps one
+                kept = ScriptMeasurements(measurements=[{
+                    "name": f"nac_{arm}_{s}", "stage": f"sample_{arm}_{s}", "unit": "",
+                    "statistics": {"mean": measured[s][arm], "effective_samples": 20.0},
+                    "context": {"run_id": run, "coverage": {"observed_start_ps": 0.0,
+                                                            "observed_end_ps": 2.0}}}])
+                ws.ledger.append(ProvenanceEvent(tool="script_run", mandate=held.digest,
+                                                 measured=kept.measured(), result=kept))
+    claim = {"claim": "protonating the lysine lengthens the near-attack geometry",
+             "comparison": COMPARISON, "evidence": {"kind": "contrast", "comparison": COMPARISON}}
+    store = existing_jobstore(ws)
+    booked = (sum(e.tool == "stage_run" for e in ws.ledger.events()),
+              len(store.list()) if store else 0)
+    written = REGISTRY.call("study_report", ws_ctx, {"claims": [{
+        **claim, "status": "inconclusive"}]})
+    assert written.ok, written.summary
+    first = review_snapshot(ws_ctx, "post_analysis")["digest"]
+
+    # the lead reads its report back; the result is abbreviated, its history shortened, the
+    # session resumed: the brief names the file that reads it whole
+    fn = led(calls("file_read", path="report.json", max_chars=100_000),
+             FakeMessage(content="read"))
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    episode = loop.run("What does the report state?")
+    delivered = loop.messages[-2]["content"]
+    assert len(delivered) <= RESULT_BUDGET.limit
+    path = json.loads(delivered)["detail"]["path"]
+    resumed = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    resumed.start(transcript=Transcript(tmp_path / "eps", episode_id=episode.episode_id),
+                  messages=loop.messages)
+    assert all(path in json.loads(b)["stubbed"] for b in (brief(delivered), *(
+        short for _, short in resumed._briefs.values())))
+    fresh = replace(ws_ctx, workspace=Workspace.open(ws.root))
+    whole = REGISTRY.call("file_read", fresh, {"path": path, "max_chars": 100_000})
+    record = json.loads(json.loads(whole.summary)["summary"])
+    assert record == json.loads((ws.root / "report.json").read_text())
+
+    (result,) = record["claim_results"]
+    evidence = record["claim_evidence"][COMPARISON]
+    view = LedgerView.read(fresh.workspace)
+    per_start = {p["start"]: p for p in evidence["per_start"]}
+    # the stated contrast, prot minus deprot, against the arms' own order
+    assert (sorted(per_start), per_start["a"]["contrast"], evidence["positive_starts"],
+            evidence["negative_starts"], evidence["zero_starts"], evidence["incomplete_starts"]
+            ) == (["a"], pytest.approx(0.31), 1, 0, 0, ["b"])
+    assert {k: [u["arm"] for u in v] for k, v in evidence["unavailable"].items()} == {
+        "b": ["deprot"]}
+    assert all(u["reason"] for u in evidence["unavailable"]["b"])
+    for row in evidence["arms"]:
+        control, (run, inspection) = row["controls"]["control"], inspected[
+            f"{row['start']}/{row['arm']}"]
+        (window,) = control["measured"]
+        assert (control["run"], control["traced_by"], control["inspection"], window["mean"],
+                window["values_used"], window["tail_fraction"]) == (
+            run, "input_hashes", inspection, pytest.approx(250.0), 4, 0.5)
+        assert view.by_id[control["inspection"]].tool == "stage_inspect"
+    assert all(view.by_id[a["event"]] for a in evidence["arms"] if a["event"])
+    # the claim states the controls of each arm it contrasts as the comparison does
+    assert result["controls"] == {f"{a['start']}/{a['arm']}": a["controls"]
+                                  for a in evidence["arms"]}
+
+    # the referee asks for the claim's scope; the lead revises from the same evidence
+    assert REGISTRY.call("study_report", fresh, {"claims": [{
+        **claim, "status": "inconclusive", "scope": "one complete start; the second lacks "
+        "its deprotonated arm"}]}).ok
+    store = existing_jobstore(ws)
+    assert review_snapshot(fresh, "post_analysis")["digest"] != first
+    assert (sum(e.tool == "stage_run" for e in ws.ledger.events()),
+            len(store.list()) if store else 0) == booked
