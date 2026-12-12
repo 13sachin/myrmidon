@@ -398,3 +398,20 @@ def test_one_contrast_compiles_as_before(ws_ctx):
     stated = _with("design.contrasts", [first], CONTRASTED)
     as_before = _with("design", own, CONTRASTED)
     assert _compiled(ws_ctx, stated) == _compiled(ws_ctx, as_before)
+
+
+@pytest.mark.parametrize("path,value,same", [
+    ("design.contrasts.1.hypothesis", "reworded", True),
+    ("design.contrasts.1.competing_explanation", "reworded", True),
+    ("design.contrasts.1.contrast", "cation_minus_anion", False)])
+def test_a_contrasts_prose_stays_out_of_the_digest_and_its_arms_in_it(path, value, same):
+    from myrmidon.core.study_spec import scientific_digest, spec_model
+
+    *parents, last = path.split(".")
+    data = copy.deepcopy(CONTRASTED)
+    node = data
+    for part in parents:
+        node = node[int(part)] if isinstance(node, list) else node[part]
+    node[last] = value
+    digests = {scientific_digest(spec_model(d).model_validate(d)) for d in (CONTRASTED, data)}
+    assert (len(digests) == 1) == same

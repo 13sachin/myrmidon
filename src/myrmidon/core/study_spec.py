@@ -510,8 +510,10 @@ def read_spec(path: Path) -> StudySpec:
     return spec_model(data).model_validate(data)
 
 
-#: the spec's prose: what it asks and argues, which nothing built, run or measured reads
-PROSE = {"aim": True, "reasons": True, "design": {"hypothesis", "competing_explanation"}}
+#: the spec's prose: what it asks and argues, which nothing built, run or measured reads; a
+#: design's hypothesis and competing explanation, its own or those of each of its contrasts
+ARGUED = {"hypothesis": True, "competing_explanation": True}
+PROSE = {"aim": True, "reasons": True, "design": {**ARGUED, "contrasts": {"__all__": ARGUED}}}
 
 
 def scientific_digest(spec: StudySpec) -> str:
