@@ -194,7 +194,7 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
         write_map(ws.root / "in" / f"{half}.mrc", list(a), noise=noise)
     observed = assessment.assess(ws_ctx, assessment.AssessmentRequest(
         receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
-        work_map="in/half_1.mrc", reserved_map="in/half_2.mrc", mask_padding_nm=0.3,
+        work_map="in/half_1.mrc", reserved_sha256="r" * 64, mask_padding_nm=0.3,
         rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05))
     assert observed.ok, observed.summary
     record = json.loads((ws.root / observed.artifacts[0].path).read_text())
@@ -212,8 +212,12 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     assert {line for _, line in calls if "{source}" in line or "{placed}" in line
             or line.startswith(("fitmap", "close"))} == set(assessment.FITMAP)
     assert sum(line.startswith("fitmap") for _, line in calls) == len(scores)
-    assert max(scores, key=scores.get) == "a" and set(record["maps"]["reserved"]) == {
-        "path", "sha256"}
+    assert max(scores, key=scores.get) == "a" and record["maps"]["reserved"] == {
+        "sha256": "r" * 64}
+    # the reserved map is registered by its hash alone: no byte of it is an input of the step
+    assessed = next(e for e in ws.ledger.events() if e.tool == "ligand_placement_assessment")
+    assert not any("half_2" in a.path for a in assessed.inputs)
+    assert record["resolution"] == {"a": 2 * 0.5, "basis": assessment.RESOLUTION_BASIS}
 
 
 @pytest.mark.chimerax

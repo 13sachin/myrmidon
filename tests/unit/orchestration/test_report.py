@@ -1913,7 +1913,8 @@ def _cited(ws, runs, step):
     among its inputs, its per-frame scores of a release's latest run (or of a run superseded
     since), a script's measurement citing it refused, or a script it is an input of:
     declared by the script (``input``, spelled ``./maps/half_2.mrc``), its bytes under
-    another path (``copy``), or handed by the study context (``handed``)."""
+    another path (``copy``), or handed by the study context (``handed``); or the
+    assessment, which registers it by its hash alone (``assess``)."""
     import hashlib
 
     from myrmidon.core.artifacts import ArtifactRef
@@ -1931,9 +1932,11 @@ def _cited(ws, runs, step):
     declared = {"input": ("./maps/half_2.mrc", "input", "0" * 64),
                 "copy": ("scratch/half.mrc", "input", hashlib.sha256(b"half-map").hexdigest()),
                 "handed": ("maps/half_2.mrc", "density_map", "0" * 64),
-                "write": ("maps/half_2.mrc", "input", "0" * 64)}.get(act)
+                "write": ("maps/half_2.mrc", "input", "0" * 64),
+                "assess": ("maps/half_1.mrc", "density_map", "1" * 64)}.get(act)
     ws.ledger.append(ProvenanceEvent(
-        tool="protocol_write" if act == "write" else "script_run",
+        tool={"write": "protocol_write", "assess": "ligand_placement_assessment"}.get(
+            act, "script_run"), params={"reserved_sha256": "0" * 64} if act == "assess" else {},
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
                             size_bytes=1)] if declared else [],
         measured={"measurements": [{
@@ -1949,12 +1952,13 @@ BEFORE_B = ["run:A_on", "run:A_off1"]
 # (the ledger's steps; whether every candidate stands at a terminal status, whether the
 # reserved map was first cited after they did, A's reserved per-frame scores): a score, or a
 # script handed the map, after every run is held out, whatever protocol naming the map is
-# written before or after; a stage run again after a score or after a script received the
-# map, or a refused citation or a script's own input naming the map or holding its bytes
-# before the last run, unseals it; a score of a run since superseded is none; a stage not
-# run leaves nothing settled
+# written before or after, an assessment registering its hash before; a stage run again
+# after a score or after a script received the map, or a refused citation or a script's own
+# input naming the map or holding its bytes before the last run, unseals it; a score of a
+# run since superseded is none; a stage not run leaves nothing settled
 POSE_LEDGERS = [
     ([*EVERY_RUN, "score:A_off1"], True, True, [0.8]),
+    (["assess", *EVERY_RUN, "score:A_off1"], True, True, [0.8]),
     ([*EVERY_RUN, "score:A_off1", "write"], True, True, [0.8]),
     ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_off1"], True, True, [0.8]),
     ([*EVERY_RUN, "score:A_off1", "run:B_off1"], True, False, [0.8]),

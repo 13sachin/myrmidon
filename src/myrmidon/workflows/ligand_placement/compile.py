@@ -235,9 +235,12 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
             return None
         systems[candidate] = {role: next(a.path for a in built if a.role == role)
                               for role in ("structure", "topology", "index")}
-    decoys, maps = spec.decoys, spec.maps
+    from myrmidon.core.artifacts import sha256_file
+
+    decoys, maps, ws = spec.decoys, spec.maps, ctx.workspace
     assessed = step(assess, AssessmentRequest(
-        receptor=receptor, candidates=candidates, work_map=maps.work, reserved_map=maps.reserved,
+        receptor=receptor, candidates=candidates, work_map=maps.work,
+        reserved_sha256=sha256_file(ws.resolve(maps.reserved)) if maps.reserved else None,
         mask_padding_nm=spec.site.mask_padding_nm, rotations_deg=decoys.rotations_deg,
         flips=decoys.flips, translations_nm=decoys.translations_nm,
         cluster_rmsd_nm=decoys.cluster_rmsd_nm), "maps")
