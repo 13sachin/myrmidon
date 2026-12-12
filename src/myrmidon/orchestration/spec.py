@@ -16,6 +16,7 @@ from pathlib import Path
 
 import yaml
 
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import CriteriaSet, Criterion, Stage
@@ -182,8 +183,19 @@ class CompiledSpec:
     problems: list[str] = field(default_factory=list)
 
 
+@dataclass
+class WorkflowBuild:
+    """What a workflow's build hands its compiler: every system it runs on, by name (none
+    where it runs no stage), and the files its compiler pins beyond them, each by a role
+    the workflow names."""
+
+    systems: dict[str, dict[str, str]]
+    artifacts: dict[str, ArtifactRef] = field(default_factory=dict)
+
+
 def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str, str]],
-                 archived: str) -> CompiledSpec:
+                 archived: str, artifacts: dict[str, ArtifactRef] | None = None
+                 ) -> CompiledSpec:
     """The protocol and mandate calls a spec states over its built systems (``systems``: per
     arm of a chemical-state comparison, else one under "", each its structure, topology and
     index), compiled by the workflow of the design's kind; with the criteria set the claims
@@ -191,7 +203,8 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
     held = workflow(spec.design.kind)
     if held is None:
         return CompiledSpec(problems=[f"design.kind: no workflow answers {spec.design.kind}"])
-    out = held.compile_spec(ctx, spec, systems, archived)
+    out = held.compile_spec(ctx, spec, systems, archived,
+                            **({} if artifacts is None else {"artifacts": artifacts}))
     criteria, _, problems = resolved_criteria(spec, ctx.config.criteria_set)
     out.problems += [p for p in problems if p not in out.problems]
     if criteria is not None and not out.problems:
@@ -299,6 +312,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
 
     source = spec.system.source
     systems: dict[str, dict[str, str]] = {}
+    artifacts: dict[str, ArtifactRef] | None = None
     if source.files:
         systems[""] = dict(source.files)
     deposit = source.structure
@@ -314,9 +328,12 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
             result.problems.append(built)
         if built is None or isinstance(built, str):
             return result
-        systems.update(built)
+        if isinstance(built, WorkflowBuild):  # its systems complete, its files to pin beside
+            systems, artifacts = dict(built.systems), built.artifacts
+        else:
+            systems.update(built)
     archived = archive_spec(ws, text)
-    compiled = compile_spec(ctx, spec, systems, archived)
+    compiled = compile_spec(ctx, spec, systems, archived, artifacts)
     if compiled.problems:
         result.step, result.problems = "compile", compiled.problems
         return result

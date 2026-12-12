@@ -316,7 +316,7 @@ def model_resolution(work, stated) -> dict:
 @recorded("ligand_placement_assessment")
 def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     """A ligand placement's assessment on the work map (this module's flow), written to
-    ``assessment.json`` in a run directory of its own: the maps' hashes and the work map's
+    ``assessment.json`` in a directory of its own per request: the maps' hashes and the work map's
     frame, the declared molecule and each candidate's heavy atoms in its order, the site
     mask, the decoys with how each was made and those dropped as duplicates, the placement
     script, each placement's rigid transform, fitted file and heavy-atom displacement (Å,
@@ -324,12 +324,18 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     together after the fit (``after_fit``), and each placement's work-map scores. The
     reserved map is registered by the hash the build gives and never read. Fails where a
     candidate's atoms are not the declared molecule's (the ligand's refusal codes)."""
+    import hashlib
+
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
     from myrmidon.core.tool import Refused
     from myrmidon_study import poses
 
     ws = ctx.workspace
-    run = ws.stage("ligand_placement_assessment")
+    # one directory per request: a later assessment (a draft's) never rewrites the files of
+    # one a mandate pins
+    run = ws.stage("ligand_placement_assessment") / hashlib.sha256(
+        params.model_dump_json().encode()).hexdigest()[:12]
+    run.mkdir(exist_ok=True)
     work_path = ws.resolve(params.work_map)
     work = poses.read_map(work_path)
     graph, source = chemistry(ws, params.smiles, params.itp)

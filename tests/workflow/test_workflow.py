@@ -1667,7 +1667,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                                                                 monkeypatch):
     """A ligand placement spec carried from its file to a refereed report with no model
     writing the setup. The workflow builds each candidate (its assessment's record stood in
-    for), compiles
+    for, which the mandate pins), compiles
     the same stages for both and the mandate the critic passes; approved and resumed, every
     candidate is prepared, refined on the work map and released twice with the density off,
     each release verified from its run input. The walk then has the workflow score every
@@ -1684,6 +1684,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
+    from myrmidon.orchestration.spec import WorkflowBuild
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement import assessment
     from myrmidon.workflows.ligand_placement.evidence import receptor_source
@@ -1709,9 +1710,10 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                   "receptor_source": receptor_source(ws, spec)}
         where = ws.stage("ligand_placement_assessment") / "assessment.json"
         where.write_text(json.dumps(record))
-        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
-            ArtifactRef.from_path(where, "measurement_data", root=ws.root)]))
-        return {name: dict(files) for name, files in held["systems"].items()}
+        written = ArtifactRef.from_path(where, "measurement_data", root=ws.root)
+        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
+        return WorkflowBuild(systems={name: dict(files) for name, files in held["systems"].items()},
+                             artifacts={"placement_assessment": written})
 
     monkeypatch.setattr(ligand_placement, "build", built)
     aim, done = held["spec"]["aim"], FakeMessage(content="Done.")

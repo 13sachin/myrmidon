@@ -44,16 +44,22 @@ def _shift(ws, refine: str) -> tuple[float, float, float]:
 
 
 def assessed(ws) -> dict | None:
-    """The assessment's record (``assessment.json``) as the latest assessment event that
-    wrote it recorded it; None where none was recorded or its bytes changed since."""
+    """The assessment's record the approved mandate pins: the one ``assessment.json`` an
+    assessment event wrote whose bytes the mandate pins and the file still holds; None
+    where none, or more than one, is so pinned."""
     from myrmidon.core.artifacts import sha256_file
+    from myrmidon.workflows.ligand_placement.evidence import pins
 
-    path = ws.stage("ligand_placement_assessment") / "assessment.json"
-    held = next((a.sha256 for ev in reversed(list(ws.ledger.events()))
-                 if ev.tool == "ligand_placement_assessment" and ev.ok for a in ev.outputs
-                 if ws.resolve(a.path) == path), None)
+    held = pins(ws)
+    written = {(a.path, a.sha256) for ev in ws.ledger.events()
+               if ev.tool == "ligand_placement_assessment" and ev.ok for a in ev.outputs
+               if a.path.endswith("assessment.json") and held.get(a.path) == a.sha256}
+    if len(written) != 1:
+        return None
+    (path, sha256), = written
     try:
-        return json.loads(path.read_text()) if held and sha256_file(path) == held else None
+        return json.loads(ws.resolve(path).read_text()) \
+            if sha256_file(ws.resolve(path)) == sha256 else None
     except (OSError, ValueError):
         return None
 

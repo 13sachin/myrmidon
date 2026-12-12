@@ -7,9 +7,12 @@ module imports one: the framework loads the package of a spec's kind by its name
 - ``undecided(spec)``: the fields of its own that nobody has chosen yet;
 - ``problems(spec, ctx)``: what keeps the spec from compiling, each as ``field: cause``;
 - ``build(ctx, spec, deposit, step)``: the systems it runs on, built through the recorded
-  steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), by name; None where
-  a step stopped, or a ``field: cause`` where what the spec states cannot be built;
-- ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them;
+  steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), by name, or as an
+  ``orchestration/spec.py::WorkflowBuild`` (every system, and the files its compiler pins
+  beside them by role); None where a step stopped, or a ``field: cause`` where what the
+  spec states cannot be built;
+- ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them,
+  given a ``WorkflowBuild``'s files as ``artifacts``;
 - ``report_rows(ws, spec, protocol, events, digests, since)``: its Results lines and record,
   its own evidence check over the ledger;
 - ``figure_roles(spec)``: the figure roles its report owes;

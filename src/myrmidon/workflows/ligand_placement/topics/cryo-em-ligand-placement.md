@@ -15,7 +15,8 @@ hash, never read), a site mask from the candidates' union (never from a deposite
 symmetry-distinct rigid decoys (flips, rotations, translations, duplicates clustered by
 symmetry-aware RMSD), and every candidate and decoy placed by one ChimeraX `fitmap` procedure
 and scored on the mask (`assessment.json`). From it, propose `design.regime`; the researcher
-approves it with the mandate, which waits for it.
+approves it with the mandate, which waits for it. The assessment runs before anything is parametrised or
+solvated; under R3 or R4 the build stops there, and the approval pins the assessment record.
 
 | Regime | The map shows | It can support | Study |
 |---|---|---|---|

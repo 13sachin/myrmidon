@@ -46,6 +46,12 @@ def _set(data: dict, path: str, value) -> None:
     data[last] = value
 
 
+def _ligand_pdb() -> str:
+    return "".join(f"HETATM{n:5d} {name:<4} LIG A   1    " + "".join(f"{x:8.3f}" for x in at)
+                   + f"  1.00  0.00           {name[0]}\n"
+                   for n, (name, at) in enumerate(LIGAND, 1))
+
+
 def _built(ws, candidate: str, how: str | None) -> dict[str, str]:
     """A candidate built with one receptor atom and one water, every atom moved by
     ``BOXED_BY`` into the box; ``moved``: one ligand atom moved further; ``swapped``: its
@@ -72,6 +78,7 @@ def _built(ws, candidate: str, how: str | None) -> dict[str, str]:
 @pytest.mark.parametrize("candidates,releases,reserved,moved,regime,stages,problems", CASES)
 def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         ws_ctx, candidates, releases, reserved, moved, regime, stages, problems):
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.study_spec import spec_model, undecided
     from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
@@ -92,16 +99,22 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     (ws.root / "in").mkdir()
     (ws.root / "maps").mkdir()
     for c in candidates:
-        (ws.root / "in" / f"{c}.pdb").write_text("".join(
-            f"HETATM{n:5d} {name:<4} LIG A   1    " + "".join(f"{x:8.3f}" for x in at)
-            + f"  1.00  0.00           {name[0]}\n" for n, (name, at) in enumerate(LIGAND, 1)))
+        (ws.root / "in" / f"{c}.pdb").write_text(_ligand_pdb())
     for path in filter(None, (data["maps"]["work"], reserved)):
         (ws.root / path).write_bytes(b"a map")
-    systems = {c: _built(ws, c, moved.get(c)) for c in candidates}
+    site_only = regime == "R3"
+    systems = {} if site_only else {c: _built(ws, c, moved.get(c)) for c in candidates}
     spec = spec_model(data).model_validate(data)
     archived = archive_spec(ws, yaml.safe_dump(data))
+    held = ws.stage("ligand_placement_assessment") / "assessment.json"
+    held.write_text("{}")
+    (ws.root / "receptor.pdb").write_text(_ligand_pdb())
+    artifacts = {"placement_assessment": ArtifactRef.from_path(held, "measurement_data",
+                                                               root=ws.root),
+                 "receptor": ArtifactRef.from_path(ws.root / "receptor.pdb", "structure",
+                                                   root=ws.root)}
 
-    out = compile_spec(ws_ctx, spec, systems, archived)
+    out = compile_spec(ws_ctx, spec, systems, archived, artifacts)
     protocol = SimulationSpec.model_validate({
         "system": {"files": out.protocol.get("system_files", [])},
         "stages": out.protocol.get("stages", [])})
@@ -122,21 +135,25 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     # the approval pins the spec revision, so its evaluation block, beside the inputs
     assert set(out.mandate.get("system_files", [])) == ({
         archived, *data["design"]["candidates"].values(), *filter(None, (
-            "maps/half_1.mrc", reserved)),
-        *(path for c in candidates[1:] for path in systems[c].values())}
+            "maps/half_1.mrc", reserved)), *(a.path for a in artifacts.values()),
+        *(path for c in candidates[1:] for path in systems.get(c, {}).values())}
         if not problems else set())
+    assert [f["path"] for f in out.protocol.get("system_files", [])][:1] == (
+        ["receptor.pdb"] if site_only else [systems[candidates[0]]["structure"]]
+        if not problems else [])
     assert ("cryoem_pose" in out.protocol) == bool(stages)
     assert out.mandate.get("questions", []) == []
-    if regime == "R3":  # site evidence from the assessment record the spec made, unedited
-        from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    if site_only:  # site evidence from the assessment record the mandate pins, unedited
+        from myrmidon.core.artifacts import sha256_file
         from myrmidon.core.mandate import Mandate, Pin, write_mandate
         from myrmidon.core.provenance import ProvenanceEvent
+        from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+
+        # the receptor and no stage make a protocol, with no published sequence attached
+        assert write_study_protocol(ws_ctx, ProtocolStatement.model_validate(out.protocol)).ok
         from myrmidon.workflows.ligand_placement import assessment
         from myrmidon.workflows.ligand_placement.evidence import _site_only, receptor_source
 
-        write_mandate(ws, Mandate(question="q",
-                                  system_pins=[Pin(path="maps/half_1.mrc", sha256="")]))
-        held = ws.stage("ligand_placement_assessment") / "assessment.json"
         graph, source = assessment.chemistry(ws, SMILES, None)
         order = {c: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
             ws.root / "in" / f"{c}.pdb")[:3]) for c in candidates}
@@ -149,14 +166,51 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
             "mask_sha256": assessment.mask_sha256(assessment.site_atoms(
                 ws, data["design"]["candidates"], order)),
             "scores": {c: {"correlation": 0.5} for c in candidates}}))
-        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
-            ArtifactRef.from_path(held, "measurement_data", root=ws.root)]))
+        written = ArtifactRef.from_path(held, "measurement_data", root=ws.root)
+        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
+        write_mandate(ws, Mandate(question="q", system_pins=[
+            Pin(path="maps/half_1.mrc", sha256=""),
+            Pin(path=written.path, sha256=written.sha256)]))
         reported = _site_only(ws, spec)[1]["site_support"]["candidates"]
         held.write_text(held.read_text().replace("0.5", "0.9"))
         edited = _site_only(ws, spec)[1]["site_support"]["candidates"]
         assert ({c: r["mean"] for c, r in reported.items()},
                 {c: r["mean"] for c, r in edited.items()}) == (
             dict.fromkeys(candidates, 0.5), dict.fromkeys(candidates))
+
+
+ASSESSED = ["structure_select", "ligand_placement_assessment"]
+
+
+# (the regime, the recorded steps the build runs, in order): the assessment comes before
+# any parametrisation or solvation, and a site-only regime runs neither
+@pytest.mark.parametrize("regime,steps", [
+    ("R3", ASSESSED), ("R4", ASSESSED), (None, [*ASSESSED, "ligand_parametrize",
+                                                 "system_build", "system_build"])])
+def test_the_assessment_precedes_the_build_and_a_site_only_regime_builds_nothing(
+        ws_ctx, regime, steps):
+    from types import SimpleNamespace
+
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.workflows import ligand_placement
+    from myrmidon.workflows.ligand_placement.compile import build
+
+    data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
+                           / "ligand_placement.yaml").read_text())
+    data["design"]["regime"] = regime
+    (ws_ctx.workspace.root / "inputs").mkdir()
+    (ws_ctx.workspace.root / data["maps"]["reserved"]).write_bytes(b"a map")
+    ran = []
+
+    def step(run, request, field):
+        ran.append(run.step.name)
+        return [SimpleNamespace(role=role, path=f"{run.step.name}/{role}") for role in (
+            "structure", "topology", "index", "itp", "measurement_data")]
+
+    built = build(ws_ctx, spec_model(data).model_validate(data), "inputs/receptor.pdb", step)
+    assert (ran, sorted(built.systems), sorted(built.artifacts)) == (
+        steps, [] if regime else sorted(data["design"]["candidates"]),
+        ["placement_assessment", "receptor"])
 
 
 #: a ligand of five distinct heavy atoms and one of two equivalent oxygens on one carbon
@@ -271,9 +325,14 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     assert not any("half_2" in a.path for a in assessed.inputs)
     assert record["resolution"] == {"a": 2 * 0.5,
                                     "basis": assessment.RESOLUTION_BASIS["nyquist"]}
-    # assessed again after a setting changed, the latest record is the one scoring reads
+    # assessed again after a setting changed (a draft's), the record the mandate pins is
+    # the one scoring reads, its file untouched
+    from myrmidon.core.mandate import Mandate, Pin, write_mandate
+
     again = assessment.assess(ws_ctx, request.model_copy(update={"mask_padding_nm": 0.4}))
-    assert again.ok and scoring.assessed(ws)["mask"]["padding_nm"] == 0.4
+    write_mandate(ws, Mandate(question="q", system_pins=[Pin(
+        path=observed.artifacts[0].path, sha256=observed.artifacts[0].sha256)]))
+    assert again.ok and scoring.assessed(ws)["mask"]["padding_nm"] == 0.3
     # every file the assessment read is its input: a candidate edited at its path is not
     # served the assessment of the file it replaced
     from myrmidon.orchestration.spec import _reused

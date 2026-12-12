@@ -198,16 +198,23 @@ def _refine_keys(spec: LigandPlacementSpec, shift: tuple[float, float, float]) -
         strict=True) if value is not None}
 
 
-def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
-          ) -> dict[str, dict[str, str]] | None:
-    """Each candidate built into the receptor, by the candidate's name, then the placement
-    assessed on the work map (``assessment.assess``): the receptor's
-    chains, hetero groups and waters kept with the residue forms renamed (one selection);
-    the ligand parametrised once, from the first candidate, or taken as the researcher's
-    parameters, so every candidate runs on the same atom types and charges; and each
-    candidate built with the receptor in a run directory of its own. Each one's structure,
-    topology and index; None where a step stopped. Nothing undecided stops it: each
-    undecided field stops the study later (``spec.BLOCKS``)."""
+#: the role of the assessment record among the files a placement's build hands its compiler
+ASSESSMENT_ROLE = "placement_assessment"
+
+
+def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
+    """The receptor selected, the placement assessed on the work map
+    (``assessment.assess``), and then, unless the regime stops the study at assessment
+    (``SITE_ONLY``), each candidate built into the receptor: the receptor's chains, hetero
+    groups and waters kept with the residue forms renamed (one selection); the ligand
+    parametrised once, from the first candidate, or taken as the researcher's parameters,
+    so every candidate runs on the same atom types and charges; and each candidate built
+    with the receptor in a run directory of its own. A ``WorkflowBuild``: each candidate's
+    structure, topology and index by its name (none under a site-only regime), with the
+    assessment record and the selected receptor by role; None where a step stopped.
+    Nothing undecided stops it: each undecided field stops the study later
+    (``spec.BLOCKS``)."""
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.study_spec import resname
     from myrmidon.engines.structure.prepare import (
         ComponentFiles,
@@ -220,6 +227,8 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
         build_system,
         parametrize_ligand,
     )
+    from myrmidon.orchestration.spec import WorkflowBuild
+    from myrmidon.workflows.ligand_placement.evidence import receptor_source
 
     keep, states, ligand = spec.system.keep, spec.system.states, spec.ligand
     forms = [f"{label}->{state.form}" for label, state in states.items()
@@ -231,8 +240,23 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
         protein_output="receptor.pdb"), "system.keep")
     if selected is None:
         return None
+    receptor = next(a for a in selected if a.role == "structure")
     state, where = states[ligand], f"system.states.{ligand}"
-    candidates = spec.design.candidates
+    candidates, decoys, maps, ws = spec.design.candidates, spec.decoys, spec.maps, ctx.workspace
+    assessed = step(assess, AssessmentRequest(
+        receptor=receptor.path, candidates=candidates, work_map=maps.work,
+        reserved_sha256=sha256_file(ws.resolve(maps.reserved)) if maps.reserved else None,
+        resolution_a=spec.evaluation.resolution_a, receptor_source=receptor_source(ws, spec),
+        mask_padding_nm=spec.site.mask_padding_nm, smiles=state.smiles, itp=state.itp,
+        rotations_deg=decoys.rotations_deg, flips=decoys.flips,
+        translations_nm=decoys.translations_nm, cluster_rmsd_nm=decoys.cluster_rmsd_nm),
+        "maps")
+    if assessed is None:
+        return None
+    artifacts = {ASSESSMENT_ROLE: next(a for a in assessed if a.role == "measurement_data"),
+                 "receptor": receptor}
+    if spec.design.regime in SITE_ONLY:  # nothing is parametrised, solvated or run
+        return WorkflowBuild(systems={}, artifacts=artifacts)
     if state.itp is not None:
         itp, restraints = state.itp, None
     else:
@@ -246,12 +270,11 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
         role = {a.role: a.path for a in made}
         itp, restraints = role["itp"], role.get("position_restraints")
     model = spec.system.model
-    receptor = next(a.path for a in selected if a.role == "structure")
     systems = {}
     for candidate, path in candidates.items():
         built = step(build_system, BuildRequest(
-            structure=receptor, ligands=[ComponentFiles(structure=path, itp=itp,
-                                                        restraints=restraints)],
+            structure=receptor.path, ligands=[ComponentFiles(structure=path, itp=itp,
+                                                             restraints=restraints)],
             forcefield=model.force_field, water=model.water, box_type=model.box.shape,
             distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
             concentration_mol_l=model.ions.salt_molar, output_prefix=candidate),
@@ -260,29 +283,20 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
             return None
         systems[candidate] = {role: next(a.path for a in built if a.role == role)
                               for role in ("structure", "topology", "index")}
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.workflows.ligand_placement.evidence import receptor_source
-
-    decoys, maps, ws = spec.decoys, spec.maps, ctx.workspace
-    assessed = step(assess, AssessmentRequest(
-        receptor=receptor, candidates=candidates, work_map=maps.work,
-        reserved_sha256=sha256_file(ws.resolve(maps.reserved)) if maps.reserved else None,
-        resolution_a=spec.evaluation.resolution_a, receptor_source=receptor_source(ws, spec),
-        mask_padding_nm=spec.site.mask_padding_nm, smiles=state.smiles, itp=state.itp,
-        rotations_deg=decoys.rotations_deg,
-        flips=decoys.flips, translations_nm=decoys.translations_nm,
-        cluster_rmsd_nm=decoys.cluster_rmsd_nm), "maps")
-    return None if assessed is None else systems
+    return WorkflowBuild(systems=systems, artifacts=artifacts)
 
 
 def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
-                 systems: dict[str, dict[str, str]], archived: str):
+                 systems: dict[str, dict[str, str]], archived: str,
+                 artifacts: dict | None = None):
     """The protocol and mandate calls of a ligand placement over its built candidates
     (``systems``, by the candidate's name): each candidate's stages on its own system, its
     refinement on the work map by the shift vector its build published, and the record of
     each candidate's stages and the maps' roles (``cryoem_pose``); each refinement's
     and release's engine keys, the lengths' and conditions' locks and the overrides; and the
-    spec revision (``archived``), every candidate's files and both maps pinned."""
+    spec revision (``archived``), every candidate's files, both maps and the build's
+    ``artifacts`` (the assessment record, the selected receptor) pinned. Under a site-only
+    regime no system is built: the protocol states the selected receptor and no stage."""
     from myrmidon.knowledge.methods import ProtocolStore
     from myrmidon.orchestration.spec import CompiledSpec, arm_files
 
@@ -303,15 +317,19 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     site_only = spec.design.regime in SITE_ONLY
     stages = [] if site_only else placement_stages(spec, systems)
     named = {word: [] for word in stage_words()} if site_only else _named(spec)
-    first, *others = systems
+    first, *others = systems or [""]
+    pinned = {role: a.path for role, a in (artifacts or {}).items()}
     source = spec.system.source
     out.protocol.update({
         "system_description": f"{len(candidates)} placements of {spec.ligand} in "
                               f"{source.pdb or source.structure}: ligand_placement",
         "system_files": [{"path": path, "kind": kind} for kind, path in systems[first].items()]
-        + [{"path": systems[c]["topology"], "kind": "topology"} for c in others],
+        + [{"path": systems[c]["topology"], "kind": "topology"} for c in others]
+        if systems else [{"path": pinned["receptor"], "kind": "structure"}]
+        if "receptor" in pinned else [],
         "hamiltonian": {"mm": spec.system.model.force_field},
-        "protocol": ProtocolStore.default().get(PREPARATION).ref,
+        # a site-only study runs no published sequence: none is attached
+        **({} if site_only else {"protocol": ProtocolStore.default().get(PREPARATION).ref}),
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
         # what the walk keeps each candidate's terminal status by and the reserved map's
         # seal opens on; the frozen evaluation block is the pinned spec's
@@ -353,6 +371,6 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         "model_fixes": budget.model_fixes, "questions": questions(spec, "approval"),
         "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
         "system_files": list(dict.fromkeys([
-            archived, *arm_files(systems), *candidates.values(),
-            *filter(None, (maps.work, maps.reserved))]))}
+            archived, *(arm_files(systems) if systems else []), *candidates.values(),
+            *filter(None, (maps.work, maps.reserved)), *pinned.values()]))}
     return out
