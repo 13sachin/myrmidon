@@ -76,6 +76,29 @@ REVIEW_TOPIC = "study-review"
 MAX_REFRESH_FAILURES = 5
 
 
+def wait_on(ctx: ToolContext, job_ids) -> str:
+    """Wait until each job of ``job_ids`` has ended; its collection is the walk's. "" once
+    all have; else why the walk stops waiting: a job whose refresh failed, or left its state
+    unknown, ``MAX_REFRESH_FAILURES`` times in a row, named with what the last refresh
+    said."""
+    for job_id in dict.fromkeys(job_ids):
+        failures = 0
+        while True:
+            status = pipeline.job_status_of(
+                ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
+            # a failed refresh, or one naming no state, leaves the state unknown
+            state = (JobState(status.state) if status.ok and status.state in {*JobState}
+                     else JobState.UNKNOWN)
+            if state.terminal:
+                break
+            failures = 0 if state is not JobState.UNKNOWN else failures + 1
+            if failures >= MAX_REFRESH_FAILURES:
+                return (f"the walk waited on job {job_id}, and {failures} refreshes "
+                        f"in a row did not read its state: {status.summary}")
+            time.sleep(pipeline.poll_seconds_of(ctx))
+    return ""
+
+
 def acted(stage: str, events) -> bool:
     """Whether the events ``events`` of a lead's turn at the check ``stage`` answer it: a
     call that runs a stage or writes the protocol (``ACTS``), a decision on the check, or a
@@ -550,28 +573,6 @@ class WorkflowRunner:
                     if e.get("kind") == "decision_said" and e.get("stage") == stage
                     and e.get("said")]
 
-        def wait_on(job_ids) -> str:
-            """Wait until each job of ``job_ids`` has ended; its collection is the walk's.
-            "" once all have; else why the walk stops waiting: a job whose refresh failed,
-            or left its state unknown, ``MAX_REFRESH_FAILURES`` times in a row, named with
-            what the last refresh said."""
-            for job_id in dict.fromkeys(job_ids):
-                failures = 0
-                while True:
-                    status = pipeline.job_status_of(
-                        self.ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
-                    # a failed refresh, or one naming no state, leaves the state unknown
-                    state = (JobState(status.state) if status.ok and status.state in {*JobState}
-                             else JobState.UNKNOWN)
-                    if state.terminal:
-                        break
-                    failures = 0 if state is not JobState.UNKNOWN else failures + 1
-                    if failures >= MAX_REFRESH_FAILURES:
-                        return (f"the walk waited on job {job_id}, and {failures} refreshes "
-                                f"in a row did not read its state: {status.summary}")
-                    time.sleep(pipeline.poll_seconds_of(self.ctx))
-            return ""
-
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
             while True:
@@ -624,7 +625,7 @@ class WorkflowRunner:
                     if waits or live:
                         held = ([result.lead_episodes[-1].waiting_on]
                                 if stop is StopReason.WAITING else [])
-                        lost = wait_on([*held, *live])
+                        lost = wait_on(self.ctx, [*held, *live])
                         if lost:
                             blocked(lost)
                             return False

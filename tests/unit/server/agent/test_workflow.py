@@ -880,3 +880,33 @@ def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
     # the study's situation
     assert opened[0][0] == workflow_system_prompt()
     assert opened[0][1].startswith("SITUATION")
+
+
+# (what each refresh of the job says, whether the walk stops waiting on it): a job that ends,
+# failed or killed at its walltime among them, ends the wait; five refreshes in a row that
+# read no state (an unknown or missing state, a failed refresh) stop it, naming the job
+@pytest.mark.parametrize(("refreshes", "stops"), [
+    (["RUNNING", "FAILED"], False),
+    (["QUEUED", "TIMEOUT"], False),
+    (["UNKNOWN"] * 4 + ["RUNNING", "UNKNOWN", "COMPLETED"], False),
+    (["UNKNOWN", None, "lost", "UNKNOWN", None], True),
+], ids=["failed", "timeout", "unread-four-then-read", "unread-five"])
+def test_the_walk_waits_on_a_job_until_it_ends_or_its_state_goes_unread(
+        ws_ctx, monkeypatch, refreshes, stops):
+    from myrmidon.core.observation import Observation
+    from myrmidon.orchestration import pipeline
+    from myrmidon.server.agent.workflow import wait_on
+
+    said = iter(refreshes)
+
+    def refresh(ctx, request):
+        state = next(said)
+        return Observation(ok=state != "lost", summary="refreshed", job_id=request.job_id,
+                           state=None if state == "lost" else state)
+
+    monkeypatch.setattr(pipeline, "job_status_of", refresh)
+    monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
+    lost = wait_on(ws_ctx, ["j7"])
+    assert bool(lost) is stops
+    assert not stops or "j7" in lost
+    assert next(said, "drained") == "drained"
