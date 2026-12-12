@@ -329,12 +329,13 @@ def _cited(ws, runs, step):
         (ws.root / "maps").mkdir(exist_ok=True)
         (ws.root / "maps/half_2.mrc").write_bytes(b"half-map")
     outputs = []
+    submission = runs.get(stage, f"{stage}@old").partition("@")[2]
     if act == "tamper":  # a score file's bytes changed after the ledger recorded them
-        held = ws.stage("scores") / f"{stage}.json"
+        held = ws.stage("scores") / f"{stage}_reserved_{submission}.json"
         held.write_text(held.read_text().replace("0.8", "0.9"))
         return
     if act == "score":
-        scored = ws.stage("scores") / f"{stage}.json"
+        scored = ws.stage("scores") / f"{stage}_reserved_{submission}.json"
         scored.write_text(json.dumps({"release": stage, "role": "reserved", "correlation": [0.8],
                                       "run_id": runs.get(stage, f"{stage}@old")}))
         outputs = [ArtifactRef.from_path(scored, "measurement_data", root=ws.root)]
@@ -347,7 +348,8 @@ def _cited(ws, runs, step):
     ws.ledger.append(ProvenanceEvent(
         tool={"write": "protocol_write", "assess": "ligand_placement_assessment",
               "score": "ligand_placement_scores"}.get(act, "script_run"),
-        params={"reserved_sha256": "0" * 64} if act == "assess" else {},
+        params={"reserved_sha256": "0" * 64} if act == "assess" else
+        {"release": stage, "role": "reserved"} if act == "score" else {},
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
                             size_bytes=1)] if declared else [], outputs=outputs,
         measured={"measurements": [{
@@ -364,7 +366,8 @@ BEFORE_B = ["run:A_on", "run:A_off1"]
 # reserved map was first cited after they did, A's reserved per-frame scores): a score, or a
 # script handed the map, after every run is held out, whatever protocol naming the map is
 # written before or after, an assessment registering its hash before; a script's own
-# scores, or a score file changed since, are read by no finding; a stage run again
+# scores, or a score file changed since (its run still scored once), are read by no
+# finding; a stage run again
 # after a score or after a script received the map, or a refused citation or a script's own
 # input naming the map or holding its bytes before the last run, unseals it; a score of a
 # run since superseded is none; a stage not run leaves nothing settled
@@ -392,6 +395,7 @@ def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidat
     from tests.unit.orchestration.test_report import _screen
 
     from myrmidon.workflows.ligand_placement.evidence import evidence
+    from myrmidon.workflows.ligand_placement.scoring import scored_runs
 
     ws, runs = ws_ctx.workspace, {}
     for step in steps:
@@ -400,3 +404,8 @@ def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidat
     frozen, opened = held["frozen_at"], held["reserved_opened_at"]
     assert (frozen is not None, frozen is not None and opened is not None and opened > frozen,
             held["releases"]["A_off1"]["reserved"]) == (settled, sealed, scores)
+    # a run the ledger shows scored is never scored again, whatever its file holds now
+    since = len(steps) - (steps[::-1].index("run:A_off1") if "run:A_off1" in steps
+                          else len(steps))
+    assert (("A_off1", "reserved", runs.get("A_off1", "@").partition("@")[2])
+            in scored_runs(ws, ws.ledger.events())) == ("score:A_off1" in steps[since:])

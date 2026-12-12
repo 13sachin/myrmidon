@@ -17,12 +17,13 @@ from pathlib import PurePosixPath
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import Stage
 from myrmidon.core.tool import ToolContext
+from myrmidon.knowledge.methods import PS_PER
 from myrmidon.workflows.ligand_placement.assessment import AssessmentRequest, assess
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
 PREPARATION = "protein_ligand_complex_in_water"
-PS_PER_NS = 1000.0
+PS_PER_NS = 1e3 * PS_PER["ps"]
 #: how far a built atom moved back by the shift vector may sit from the candidate's own (Å):
 #: the rounding of a structure file written to 0.001 nm
 ROUNDING_A = 0.05

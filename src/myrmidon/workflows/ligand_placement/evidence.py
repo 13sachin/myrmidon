@@ -131,17 +131,22 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
 
 
 def expected(ws, spec) -> dict:
-    """What every score record must have been computed by: the approved scored window, and
-    the resolution and site mask the assessment recorded, its resolution the one the spec
-    states (None for both where no assessment agrees with the spec)."""
+    """What every score record must have been computed by: the approved scored window and
+    mask padding, and the resolution and site mask the assessment recorded, its resolution
+    by the rule or the number the spec states (None for both where no assessment record
+    agrees with the spec)."""
+    from myrmidon.workflows.ligand_placement.assessment import RESOLUTION_BASIS
     from myrmidon.workflows.ligand_placement.scoring import assessed
 
     record, stated = assessed(ws) or {}, spec.evaluation.resolution_a
     resolution = record.get("resolution")
-    if resolution is not None and stated != "nyquist" and resolution.get("a") != stated:
+    if resolution is not None and (
+            resolution.get("basis") != RESOLUTION_BASIS["nyquist"] if stated == "nyquist"
+            else resolution.get("a") != stated):
         resolution = None
     return {"fraction": spec.evaluation.frames, "resolution": resolution,
-            "mask_sha256": record.get("mask_sha256") if resolution is not None else None}
+            "mask_sha256": record.get("mask_sha256") if resolution is not None else None,
+            "mask_radius_a": 10 * spec.site.mask_padding_nm}
 
 
 def evidence(ws, design, events, digests=frozenset(), since=None,

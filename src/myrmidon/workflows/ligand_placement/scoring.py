@@ -44,12 +44,26 @@ def _shift(ws, refine: str) -> tuple[float, float, float]:
 
 
 def assessed(ws) -> dict | None:
-    """The assessment's record (``assessment.json``), None where none was written."""
+    """The assessment's record (``assessment.json``) as its ledger event recorded it; None
+    where none was recorded or its bytes changed since."""
+    from myrmidon.core.artifacts import sha256_file
+
+    path = ws.stage("ligand_placement_assessment") / "assessment.json"
+    held = next((a.sha256 for ev in ws.ledger.events()
+                 if ev.tool == "ligand_placement_assessment" and ev.ok for a in ev.outputs
+                 if ws.resolve(a.path) == path), None)
     try:
-        return json.loads((ws.stage("ligand_placement_assessment")
-                           / "assessment.json").read_text())
+        return json.loads(path.read_text()) if held and sha256_file(path) == held else None
     except (OSError, ValueError):
         return None
+
+
+def scored_runs(ws, events) -> set[tuple[str, str, str]]:
+    """Each (release, map role, run submission) a scoring event on the ledger scored, by
+    the event alone, whatever its file holds now."""
+    return {(ev.params.get("release", ""), ev.params.get("role", ""),
+             a.path.rsplit("_", 1)[-1].removesuffix(".json"))
+            for ev in events if ev.tool == STEP and ev.ok for a in ev.outputs}
 
 
 def settled(ws, design) -> bool:
@@ -99,8 +113,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     if trajectory is None or structure is None:
         return failed("RELEASE_UNSCORABLE", f"{params.release} has no collected run with a "
                       "trajectory and a structure")
-    if any(r["run_id"] == run.run_id and r["role"] == params.role
-           for _, r in records(ws, ws.ledger.events())):
+    if (params.release, params.role, run.root_submission) in scored_runs(
+            ws, ws.ledger.events()):
         return failed("RELEASE_ALREADY_SCORED", f"{run.run_id} is already scored on the "
                       f"{params.role} map: each run is scored once on each map")
     record = assessed(ws)
@@ -178,13 +192,13 @@ def evaluate(ctx: ToolContext) -> Observation | None:
     design = protocol.cryoem_pose if protocol is not None else None
     if design is None or not settled(ws, design):
         return None
-    done = {(r["run_id"], r["role"]) for _, r in records(ws, ws.ledger.events())}
+    done = scored_runs(ws, ws.ledger.events())
     last = None
     for role in ("work", "reserved") if design.reserved_map else ("work",):
         for candidate in design.candidates.values():
             for release in candidate.release:
                 runs = StageRun.all(ws, release)
-                if not runs or (runs[-1].run_id, role) in done:
+                if not runs or (release, role, runs[-1].root_submission) in done:
                     continue
                 last = score_release(ctx, ScoreRequest(release=release, role=role))
                 if not last.ok:

@@ -1566,6 +1566,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
 
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
@@ -1585,8 +1587,10 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                   "mask_sha256": assessment.mask_sha256(
                       assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
                   "scores": {}}
-        where = ws.stage("ligand_placement_assessment")
-        (where / "assessment.json").write_text(json.dumps(record))
+        where = ws.stage("ligand_placement_assessment") / "assessment.json"
+        where.write_text(json.dumps(record))
+        ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
+            ArtifactRef.from_path(where, "measurement_data", root=ws.root)]))
         return {name: dict(files) for name, files in held["systems"].items()}
 
     monkeypatch.setattr(ligand_placement, "build", built)
