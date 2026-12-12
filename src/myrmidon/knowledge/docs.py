@@ -410,8 +410,9 @@ def params_query(query: str) -> str:
 # --- the skills and the documentation, read by a call ---------------------------------
 
 
-#: the most of a text one result carries: the loop cuts a tool result at a limit of its own,
-#: and a text it cut would reach the model as if it ended there
+#: the most of a text one result carries: the agent loop sends a result whole up to a budget
+#: of its own, which holds a part of this size beside the listing it comes with; a result
+#: over that budget is abbreviated, and the part would reach the model cut
 PART_CHARS = 6500
 
 #: words a model looks guidance up by, and the skill or topic that holds it: the anneal,

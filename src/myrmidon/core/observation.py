@@ -331,7 +331,8 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
             view['job_count'] = len(full['freshness']['jobs'])
         omitted = sorted(key for key in full if view.get(key) != full[key])
         view['detail'] = {**detail, 'omitted_fields': omitted}
-        view['delivery_notice'] = 'Details abbreviated; full evidence is at the detail reference.'
+        view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} reads "
+                                   'the whole result.')
         if budget.size(view) <= budget.limit:
             return view
     raise ValueError('delivery budget cannot hold the critical evidence and detail reference')

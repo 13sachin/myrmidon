@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import model_view
+from myrmidon.core.observation import DeliveryBudget, delivered_text, model_view
 from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
@@ -25,9 +25,16 @@ from myrmidon.orchestration.position import position
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
+from myrmidon.server.delivery import prepare_delivery
 from myrmidon.tools.profiles import exposed
 
-_MAX_TOOL_RESULT_CHARS = 8000
+#: what one tool result may take of the model's context, measured on the text it is sent
+#: as (``delivered_text``). A skill or topic part (``knowledge/docs.py`` ``PART_CHARS``)
+#: fits whole beside the listing it comes with; a longer result is sent abbreviated with
+#: the study file that holds it whole (``server/delivery.py``)
+RESULT_BUDGET = DeliveryBudget(limit=12_000, unit="characters")
+#: the most of a summary, an error's code or its repair an old result keeps
+BRIEF_CHARS = 300
 #: tool results this many model calls old are sent as their outcome and summary line: the
 #: whole stays in the history and the transcript, and the ledger has every number. The
 #: boundary moves in steps of this many calls, so the history a provider caches as a
@@ -35,12 +42,30 @@ _MAX_TOOL_RESULT_CHARS = 8000
 STUB_AFTER_CALLS = 10
 
 
-def brief(ok, summary: str) -> str:
-    """A tool result as it is sent once it is old."""
-    line = str(summary or "").splitlines()[0][:200] if summary else ""
-    return json.dumps({"ok": ok, "summary": line,
-                       "stubbed": "an earlier result in brief; the ledger and the study's "
-                       "files have the rest"})
+def brief(content) -> str:
+    """A tool result as it is sent once it is old: its outcome, its summary, an error's code
+    and repair, the ledger event of the call and, where the study kept one, the file that
+    holds the result whole. A result that is not a JSON object (one cut at a size cap by an
+    earlier version) keeps its first characters."""
+    try:
+        view = json.loads(content or "{}")
+    except ValueError:
+        view = None
+    if not isinstance(view, dict):
+        view = {"ok": None, "summary": str(content)}
+    out = {"ok": view.get("ok"), "summary": str(view.get("summary") or "")[:BRIEF_CHARS]}
+    error = view.get("error")
+    if isinstance(error, dict) and (kept := {k: str(error[k])[:BRIEF_CHARS]
+                                            for k in ("code", "hint") if error.get(k)}):
+        out["error"] = kept
+    if view.get("provenance_id"):
+        out["provenance_id"] = view["provenance_id"]
+    detail = view.get("detail")
+    path = detail.get("path") if isinstance(detail, dict) else None
+    out["stubbed"] = (f"an earlier result in brief; file_read path={path} reads it whole"
+                      if path else "an earlier result in brief; the ledger and the study's "
+                      "files have the rest")
+    return delivered_text(out)
 
 
 def stubbed(messages: list[dict], briefs: dict[int, tuple[int, str]], call: int
@@ -121,16 +146,6 @@ class StopReason(StrEnum):
     TRUNCATED = "TRUNCATED"
     # the researcher pressed Ctrl-C (chat): the session is kept, the question unanswered
     INTERRUPTED = "INTERRUPTED"
-
-
-def _resumed_brief(content) -> str:
-    try:
-        whole = json.loads(content or "{}")
-    except ValueError:  # a result cut at the size cap
-        return brief(None, str(content)[:200])
-    if not isinstance(whole, dict):
-        return brief(None, str(content)[:200])
-    return brief(whole.get("ok"), whole.get("summary", ""))
 
 
 class Episode(BaseModel):
@@ -282,6 +297,8 @@ class AgentLoop:
         self._briefs: dict[int, tuple[int, str]] = {}
         self.transcript: Transcript | None = None
         self._schemas: list[dict] | None = None
+        # the profile's whole schema set, built once a session (``_all_tools``)
+        self._offered: list[dict] | None = None
         # a tool schema the first turn of a session is offered alone, with a call required
         # (session.build_loop gives the skill choice); skipped when the session's tools do
         # not include it, and on a resumed session, which made its choice already
@@ -307,14 +324,13 @@ class AgentLoop:
         if messages is not None:
             self.messages = list(messages)
             events = self.transcript.events()
-            self._schemas = tool_schemas(self.registry, self.ctx.engines,
-                                         self.tool_profile)
+            self._schemas = self._all_tools()
             self._schema_hashes = {e["sha256"] for e in events
                                    if e.get("kind") == "tool_schemas"}
             self._acted = any(e["kind"] == "operator_action" for e in events)
             self._calls = sum(1 for e in events if e.get("kind") == "model_call")
             # a resumed session's results age from here
-            self._briefs = {i: (self._calls, _resumed_brief(m["content"]))
+            self._briefs = {i: (self._calls, brief(m["content"]))
                             for i, m in enumerate(self.messages) if m.get("role") == "tool"}
             self._emit_trace(resumed=True)
             self._record_resumed(events)
@@ -324,7 +340,7 @@ class AgentLoop:
         system = system_prompt or default_system_prompt()
         self.messages = [{"role": "system", "content": system}]
         self.transcript.emit("system", content=system)
-        self._schemas = None
+        self._schemas = self._offered = None
         self._opening_due = self.opening is not None
 
     def ask(self, prompt: str, attachments: Sequence[dict] = ()) -> Episode:
@@ -353,10 +369,11 @@ class AgentLoop:
         transcript.emit("user", content=prompt,
                         **({"attachments": attachments} if attachments else {}))
         if self._schemas is None:
-            self._schemas = tool_schemas(self.registry, self.ctx.engines,
-                                         self.tool_profile)
-            transcript.emit("tools", n_tools=len(self._schemas),
-                            schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
+            built = self._offered is None
+            self._schemas = self._all_tools()
+            if built:
+                transcript.emit("tools", n_tools=len(self._schemas),
+                                schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
         if self._opening_due:
             offered = {s["function"]["name"] for s in self._schemas}
             self._opening_due = self.opening["function"]["name"] in offered
@@ -409,6 +426,13 @@ class AgentLoop:
         self.transcript.emit("resumed", n_messages=len(self.messages),
                              sha256=digest(self.messages), **payload)
         self._sent = len(self.messages)
+
+    def _all_tools(self) -> list[dict]:
+        """The profile's tool schemas, built once a session: every request that offers
+        them carries the same set unchanged, and the transcript records it once."""
+        if self._offered is None:
+            self._offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
+        return self._offered
 
     def _schema_ref(self, tools: list[dict]) -> str:
         """The schema set's hash; the set itself the first time this transcript sees it."""
@@ -623,11 +647,11 @@ class AgentLoop:
                             self._acted = True
                             transcript.emit("operator_action", stage=self.assigned_stage,
                                             submission=self.assigned_submission)
-                        obs, result_text = self._execute(name, args, turn, started, episode, tc.id)
+                        result_text = self._execute(name, args, turn, started, episode, tc.id)
                     finally:
                         if lock:
                             lock.close()
-                    self._briefs[len(messages)] = (self._calls, brief(obs.ok, obs.summary))
+                    self._briefs[len(messages)] = (self._calls, brief(result_text))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
@@ -680,9 +704,8 @@ class AgentLoop:
         return ""
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
-                 episode: Episode, call_id: str) -> tuple:
-        """One registry call, recorded in the transcript; (observation, what the model is
-        shown)."""
+                 episode: Episode, call_id: str) -> str:
+        """One registry call, recorded in the transcript; what the model is shown."""
         transcript = self.transcript
         transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id)
         call_started = time.monotonic()
@@ -697,10 +720,10 @@ class AgentLoop:
         call_s = time.monotonic() - call_started
         episode.n_tool_calls += 1
         dump = obs.model_dump(mode="json", exclude_none=True)
-        result_text = json.dumps(model_view(obs))
-        result_chars = len(result_text)
-        if result_chars > _MAX_TOOL_RESULT_CHARS:
-            result_text = result_text[:_MAX_TOOL_RESULT_CHARS] + "…[truncated]"
+        # a result over the budget is kept whole in the study and sent abbreviated, with
+        # the reference that reads it; without a study it is sent whole
+        payload = prepare_delivery(obs, self.ctx.workspace, RESULT_BUDGET)
+        result_text = delivered_text(payload)
         transcript.emit(
             "tool_result",
             tool=name, tool_call_id=call_id, result_text=result_text,
@@ -711,13 +734,13 @@ class AgentLoop:
             wall_s=round(call_s, 3),
             # since the episode started: time from the question to this result
             elapsed_s=round(time.monotonic() - started, 3),
-            result_chars=result_chars,  # before truncation
-            truncated=result_chars > _MAX_TOOL_RESULT_CHARS,
+            result_chars=len(delivered_text(model_view(obs))),  # before abbreviation
+            abbreviated="delivery_notice" in payload,
             # why the registry did not run it; None: it ran
             failure=obs.failure,
             tags=sorted(self.registry.get(name).tags),
         )
-        return obs, result_text
+        return result_text
 
     def _close_open_calls(self) -> None:
         """After Ctrl-C: answer every tool call of the last model turn that has no result,

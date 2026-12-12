@@ -319,21 +319,88 @@ def test_a_transient_model_failure_is_retried_and_recorded(ctx, tmp_path, failur
         requests - 1, requests - 1)
 
 
-@pytest.mark.parametrize("call,stubbed_now", [(19, False), (20, True)])
-def test_an_old_tool_result_is_sent_in_brief(call, stubbed_now):
-    """The history keeps every result whole; what is sent replaces one from before the
-    current ten-call step by its outcome and summary line — read from the observation, so
-    a result cut at the size cap keeps them too."""
-    import json
+BRIEFS = [
+    # a result abbreviated into the study: its event and the file that holds it whole
+    ({"ok": True, "summary": "Read run.log", "provenance_id": "ev-1",
+      "detail": {"path": "observations/observation-1.json"}, "data": "x" * 900},
+     {"ok": True, "summary": "Read run.log", "provenance_id": "ev-1"},
+     "observations/observation-1.json"),
+    # a refusal: the second line of its summary and the repair survive
+    ({"ok": False, "summary": "stage nvt is not prepared\nprepare it first",
+      "error": {"code": "STAGE_UNPREPARED", "message": "m", "hint": "stage_prepare nvt"}},
+     {"ok": False, "summary": "stage nvt is not prepared\nprepare it first",
+      "error": {"code": "STAGE_UNPREPARED", "hint": "stage_prepare nvt"}}, None),
+    # a result an earlier version cut mid-JSON
+    ('{"ok": true, "summary": "Wrote nvt.mdp", "data": "xx',
+     {"ok": None, "summary": '{"ok": true, "summary": "Wrote nvt.mdp", "data": "xx'}, None),
+]
 
+
+@pytest.mark.parametrize("call,stubbed_now", [(19, False), (20, True)])
+@pytest.mark.parametrize("result,kept,path", BRIEFS)
+def test_an_old_tool_result_is_sent_in_brief(call, stubbed_now, result, kept, path):
+    """The history keeps every result whole; what is sent replaces one from before the
+    current ten-call step by its outcome, summary, error repair, ledger event and the file
+    that reads it whole."""
     from myrmidon.server.agent.loop import brief, stubbed
 
-    whole = json.dumps({"ok": True, "summary": "Wrote nvt.mdp", "data": "x" * 9000})[:8000]
+    whole = result if isinstance(result, str) else json.dumps(result)
     messages = [{"role": "user", "content": "q"},
                 {"role": "tool", "tool_call_id": "t1", "content": whole}]
-    sent, n = stubbed(messages, {1: (1, brief(True, "Wrote nvt.mdp\nand more"))}, call)
+    sent, n = stubbed(messages, {1: (1, brief(whole))}, call)
     assert (n == 1) is stubbed_now and messages[1]["content"] == whole
     if stubbed_now:
         shown = json.loads(sent[1]["content"])
-        assert (shown["ok"], shown["summary"]) == (True, "Wrote nvt.mdp")
+        assert {k: shown[k] for k in kept} == kept
+        assert (path is not None and path in shown["stubbed"]) == (path is not None)
     assert sent[0] == messages[0] and sent[1]["tool_call_id"] == "t1"
+
+
+def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
+    """A result over the budget reaches the model as valid JSON within it, naming the study
+    file that holds it whole; once old, and after a resume, its brief still names that file,
+    and reading it returns the result the model would have been shown."""
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.agent.loop import RESULT_BUDGET, brief
+    from myrmidon.server.agent.transcript import Transcript
+
+    lines = "".join(f"step {i} energy {-1000.0 - i:.3f}\n" for i in range(3000))
+    assert REGISTRY.call("file_write", ws_ctx, {"path": "workspace/energies.txt",
+                                                "content": lines}).ok
+    fn = scripted(FakeMessage(tool_calls=[FakeToolCall(
+                      "file_read", {"path": "workspace/energies.txt", "max_chars": 100_000})]),
+                  FakeMessage(content="read"))
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    episode = loop.run("Read the energies.")
+    delivered = loop.messages[-2]["content"]
+    view = json.loads(delivered)
+    assert len(delivered) <= RESULT_BUDGET.limit and view["provenance_id"]
+    path = view["detail"]["path"]
+    resumed = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    resumed.start(transcript=Transcript(tmp_path / "eps", episode_id=episode.episode_id),
+                  messages=loop.messages)
+    for stub in (brief(delivered), *(b for _, b in resumed._briefs.values())):
+        assert path in json.loads(stub)["stubbed"]
+    read = REGISTRY.call("file_read", ws_ctx, {"path": path, "max_chars": 100_000})
+    event = [e for e in _events(episode) if e["kind"] == "tool_result"][0]
+    assert json.loads(read.summary)["summary"] == event["obs"]["summary"]
+    assert json.loads(read.summary)["provenance_id"] == view["provenance_id"]
+
+
+def test_every_skill_part_reaches_the_model_whole(ctx):
+    """A skill or topic is read in parts, and each part with what comes with it fits the
+    loop's budget for one result, so no part is abbreviated mid-text."""
+    from myrmidon.core.observation import model_view
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.knowledge.docs import study_skills, topics
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    named = [{"skill": p.parent.name} for p in study_skills()] + [{"topic": t} for t in topics()]
+    sizes = []
+    for args in named:
+        offset = 0
+        while offset is not None:
+            obs = REGISTRY.call("skill_lookup", ctx, {**args, "offset": offset})
+            sizes.append(RESULT_BUDGET.size(model_view(obs)))
+            offset = obs.next_offset
+    assert max(sizes) <= RESULT_BUDGET.limit
