@@ -17,7 +17,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import DeliveryBudget, delivered_text, model_view
+from myrmidon.core.observation import DeliveryBudget, JobState, delivered_text, model_view
 from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
@@ -146,6 +146,9 @@ class StopReason(StrEnum):
     TRUNCATED = "TRUNCATED"
     # the researcher pressed Ctrl-C (chat): the session is kept, the question unanswered
     INTERRUPTED = "INTERRUPTED"
+    # the model looked at a job that is still running (``AgentLoop.stop_on_wait``): the
+    # episode ends there, the job named in ``Episode.waiting_on``, for its caller to wait on
+    WAITING = "WAITING"
 
 
 class Episode(BaseModel):
@@ -155,6 +158,8 @@ class Episode(BaseModel):
     stop_reason: StopReason
     final_answer: str | None = None
     error: str | None = None  # model/transport failure text (never graded as an answer)
+    #: the running job an episode that stopped ``WAITING`` looked at
+    waiting_on: str | None = None
     #: a failed model request's HTTP status and the body the provider sent with it (None: no
     #: server answered it), and how many times the request was asked again before it failed
     error_status: int | None = None
@@ -276,6 +281,10 @@ class AgentLoop:
             if mandate_digest is None and (approved := holding(ctx.workspace)):
                 self.mandate_digest = approved.digest
         self._acted = False
+        # whether a look at a job still running ends the episode (``StopReason.WAITING``):
+        # set by a caller that waits on jobs itself, so the model spends no turn polling
+        self.stop_on_wait = False
+        self._waiting_on: str | None = None
         # the model makes these calls; nobody sees them as they happen
         ctx.unattended = unattended
         self.registry = registry
@@ -387,6 +396,7 @@ class AgentLoop:
             sampling=self.sampling,
             endpoint=self.endpoint,
         )
+        self._waiting_on = None
         try:
             self._work(episode, started)
         except KeyboardInterrupt:
@@ -397,7 +407,8 @@ class AgentLoop:
         if self.ctx.workspace is not None:
             episode.workspace = str(self.ctx.workspace.root)
         transcript.emit("episode_end", stop_reason=episode.stop_reason.value,
-                        n_turns=episode.n_turns)
+                        n_turns=episode.n_turns,
+                        **({"waiting_on": episode.waiting_on} if episode.waiting_on else {}))
         episode.wall_s = round(time.monotonic() - started, 1)
         return episode
 
@@ -657,6 +668,9 @@ class AgentLoop:
                     )
                 transcript.emit("turn", **turn_record,
                                 tools_s=round(time.monotonic() - tools_started, 3))
+                if self._waiting_on:
+                    episode.stop_reason, episode.waiting_on = StopReason.WAITING, self._waiting_on
+                    break
                 continue
 
             # No tool calls: the answer. It stays in the history, so the researcher's next
@@ -719,6 +733,9 @@ class AgentLoop:
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
         call_s = time.monotonic() - call_started
         episode.n_tool_calls += 1
+        if (self.stop_on_wait and name == "job_status" and obs.ok and obs.job_id
+                and obs.state and not JobState(obs.state).terminal):
+            self._waiting_on = obs.job_id
         dump = obs.model_dump(mode="json", exclude_none=True)
         # a result over the budget is kept whole in the study and sent abbreviated, with
         # the reference that reads it; without a study it is sent whole

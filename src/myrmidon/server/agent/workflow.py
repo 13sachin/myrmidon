@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
-from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.tool import REGISTRY, Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
@@ -59,24 +59,32 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
-#: times the lead is asked at one NVE check of an annealing (``pipeline._undecided``) before
-#: the next stops the study for the researcher
+#: times the lead is asked at one check the walk stops at for its decision
+#: (``pipeline._undecided``) before the next stops the study for the researcher; a turn that
+#: ended on what it was allowed, or to wait on a job it started, is not one of them
 MAX_ASKS = 3
 #: the most of the lead's closing words at a check a blocker carries
 SAID_CHARS = 400
-#: what answers a request at a check: a call that runs a stage or writes the protocol, or
-#: a decision on the check (``pipeline._undecided``)
+#: what answers a request at a check: a call that runs a stage or writes the protocol, a
+#: measurement or inspection of the study, or a decision on the check (``pipeline._undecided``)
 ACTS = ("stage_run", "protocol_write")
+#: the tags of the tools that measure or inspect what a run left (tools/analysis.py,
+#: tools/workspace.py ``script_run``)
+MEASURES = frozenset({"analysis", "scripts"})
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
 
 
 def acted(stage: str, events) -> bool:
-    """Whether the calls ``events`` of a lead's turn at the check ``stage`` answer it: one
-    that runs a stage or writes the protocol (``ACTS``), or a decision on the check."""
-    return any(ev.kind == "call" and ev.ok and (
-        ev.tool in ACTS or ev.tool == "decision_record" and ev.params.get("subject") == stage)
-        for ev in events)
+    """Whether the events ``events`` of a lead's turn at the check ``stage`` answer it: a
+    call that runs a stage or writes the protocol (``ACTS``), a decision on the check, or a
+    successful measurement or inspection (``MEASURES``), whose result the next request at
+    the check builds on."""
+    measuring = {spec.name for spec in REGISTRY.specs() if spec.tags & MEASURES}
+    return any(ev.ok and (
+        ev.kind == "call" and (ev.tool in ACTS or ev.tool == "decision_record"
+                               and ev.params.get("subject") == stage)
+        or bool(ev.measured) or ev.tool in measuring) for ev in events)
 
 
 _CRITIC = """\
@@ -128,16 +136,18 @@ interpretation is missing. First write the report from what exists: study_report
 claims, each with its status, evidence, scope and caveats (the study's limits), and the prose
 interpreting them. Only after that, and only where a claim needs it, measure further or run a
 script, then write the report again."""
-#: what the lead is told at an NVE check of an annealing: the check before heating
-_DECISION = """Stage {stage} is the NVE check of an annealing: the check before heating, \
-where the study decides whether the structure the annealing left goes on. Read the \
-annealing's and the check's measurements (stage_inspect on each) and the annealing section \
-of the qmmm-simulation skill (skill_lookup). Then decide once: decision_record with \
-subject={stage} and its basis goes on to the stage after the check; a continued annealing \
-or a new annealing and check, as the skill states them, is run before the walk asks at a \
-check again. To leave the decision to the researcher, end your turn without acting and say \
-why: the study then waits for the researcher. This is request {n} of {limit} at this check; \
-the next after it waits for the researcher. {blocker}
+#: what the lead is told at a check the walk stops at for its decision; what the check is
+#: and what it reads come with the walk's own account of it (``blocker``)
+_DECISION = """The walk stops at stage {stage} for a decision: {blocker}. Read the \
+measurements the decision rests on and what the study's workflow skill says of this check \
+(skill_lookup). Then decide once: decision_record with subject={stage} and its basis lets \
+the walk go on; work the skill states for this check instead, such as a stage run again or \
+a protocol change, is run before the walk asks at the check again. A measurement you make \
+is kept for the next request at the check. To leave the decision to the researcher, end \
+your turn without measuring or acting and say why: the study then waits for the \
+researcher. This is request {n} of {limit} at this check; the next after it waits for the \
+researcher. The walk waits on a job you start and asks again once it has ended: end your \
+turn naming the job rather than asking for its status.
 End your turn after acting: the approved work goes on from it."""
 #: what each request to the lead is for, said in the situation block that heads it, with
 #: what it is not to redo
@@ -517,9 +527,18 @@ class WorkflowRunner:
             return self._closed(result)
 
         def asked_at(stage: str) -> list[dict]:
-            """The requests the lead has had at one check, in this run and in any before it."""
-            return [e for e in transcript.events() if e.get("kind") == "phase"
-                    and e.get("phase") == "decision" and e.get("stage") == stage]
+            """The requests the lead has had at one check, in this run and in any before it:
+            each but those whose turn ended on what it was allowed or to wait on a job
+            (``decision_uncounted``)."""
+            given = []
+            for e in transcript.events():
+                if e.get("stage") != stage:
+                    continue
+                if e.get("kind") == "phase" and e.get("phase") == "decision":
+                    given.append(e)
+                elif e.get("kind") == "decision_uncounted" and given:
+                    given.pop()
+            return given
 
         def said_at(stage: str) -> list[str]:
             """What the lead said, closing each of its turns at one check, oldest first."""
@@ -549,23 +568,37 @@ class WorkflowRunner:
                              *said_at(work.stage)[-1:]])))
                         return False
                     phase("decision", stage=work.stage, blocker=work.blocker)
+                    prompt = (situation(self.ctx, PURPOSES["decision"])
+                              + _DECISION.format(stage=work.stage, blocker=work.blocker,
+                                                 n=len(given) + 1, limit=MAX_ASKS)
+                              + stage_criteria(self.ctx, work.stage))
                     kept, lead._schemas = lead._schemas, None  # the response may run a stage
+                    lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))
-                    asked = ask(situation(self.ctx, PURPOSES["decision"])
-                                + _DECISION.format(
-                                    stage=work.stage, blocker=work.blocker,
-                                    n=len(given) + 1, limit=MAX_ASKS)
-                                + stage_criteria(self.ctx, work.stage))
+                    episodes = len(result.lead_episodes)
+                    asked = ask(prompt)
+                    lead.stop_on_wait = False
                     if kept is not None:
                         lead._schemas = kept
-                    if not asked:
+                    stop = (result.lead_episodes[-1].stop_reason
+                            if len(result.lead_episodes) > episodes else None)
+                    if not asked and stop not in (*BUDGET_STOPS, StopReason.WAITING):
                         blocked(result.blocker or work.blocker)
                         return False
                     said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
                     transcript.emit("decision_said", stage=work.stage, said=said)
-                    if not acted(work.stage, list(self.ctx.workspace.ledger.events())[before:]):
-                        blocked(f"the lead neither decided nor acted successfully at {work.stage}; "
-                                f"the researcher decides: {said or 'it stated no reason'}")
+                    moved = acted(work.stage, list(self.ctx.workspace.ledger.events())[before:])
+                    if stop in BUDGET_STOPS or stop is StopReason.WAITING and moved:
+                        transcript.emit("decision_uncounted", stage=work.stage,
+                                        stop_reason=stop.value)
+                    if stop in BUDGET_STOPS and not moved:
+                        blocked(f"the lead's turn at {work.stage} ended on its allowance "
+                                f"({stop.value.lower()}) before it measured or acted")
+                        return False
+                    if not moved and stop is not StopReason.WAITING:
+                        blocked(f"the lead neither decided, measured nor acted successfully at "
+                                f"{work.stage}; the researcher decides: "
+                                f"{said or 'it stated no reason'}")
                         return False
                     continue
                 incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
