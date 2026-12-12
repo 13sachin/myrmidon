@@ -26,6 +26,22 @@ def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_c
     fresh = replace(ws_ctx, workspace=Workspace.open(ws_ctx.workspace.root))
     read = REGISTRY.call('file_read', fresh, {'path': ref['path'], 'max_chars': 100_000})
     assert read.ok and json.loads(read.summary) == model_view(obs)
+    # another study of the project opened since: the reference still reads the same file
+    assert REGISTRY.call('study_create', fresh, {'name': 'other', 'description': 'd'}).ok
+    read = REGISTRY.call('file_read', fresh, {'path': ref['path'], 'max_chars': 100_000})
+    assert read.ok and read.read_window['complete']
+    assert read.summary.endswith(path.read_text())
+
+
+def test_without_a_study_an_oversized_result_is_shortened_and_names_no_file():
+    from myrmidon.server.delivery import UNKEPT, prepare_delivery
+
+    budget = DeliveryBudget(limit=4000, unit='characters')
+    obs = Observation(ok=True, summary='catalog', rows=['x' * 1000] * 20)
+    payload = prepare_delivery(obs, None, budget)
+    assert budget.size(payload) <= budget.limit
+    assert payload['delivery_notice'] == UNKEPT and 'detail' not in payload
+    assert payload['omitted_fields'] == ['data']
 
 
 def test_unrecorded_deliveries_get_unique_ids_without_fabricating_events(ws_ctx):

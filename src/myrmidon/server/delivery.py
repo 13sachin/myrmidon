@@ -21,6 +21,10 @@ INLINE_IMAGES = 4
 IMAGE_ROLES = ("snapshot", "figure")
 #: what the record of the images adds to a result's text, at most, in the budget's unit
 _RECORD_ALLOWANCE = 600
+#: the notice on a result shortened with no study open to keep it whole
+UNKEPT = ("Shortened to fit the result budget; no study is open, so the whole result is "
+          "kept nowhere. Ask again more narrowly (a filter, a smaller limit or one item) "
+          "for the parts left out.")
 
 
 def inline_images(obs: Observation, workspace, text_len: int,
@@ -73,8 +77,12 @@ def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None)
         return full
     try:
         if workspace is None:
-            raise OSError('no active study in which to retain the full observation')
+            return delivery_view(obs, budget=budget, unkept=UNKEPT)
         reference = _persist(full, workspace, obs.provenance_id)
+    except ValueError as exc:
+        return {**full, 'delivery_error': {
+            'code': 'DELIVERY_BUDGET_TOO_SMALL', 'message': str(exc),
+            'notice': 'Full result sent inline; the supplied transport limit is not met.'}}
     except OSError as exc:
         return {**full, 'delivery_error': {
             'code': 'OBSERVATION_DETAIL_WRITE_FAILED', 'message': str(exc),
@@ -107,7 +115,8 @@ def _persist(full: dict, workspace, source_event: str | None) -> dict:
     finally:
         if temporary is not None:
             temporary.unlink(missing_ok=True)
-    reference = {'path': workspace.relpath(destination),
+    # the path names the study, so it reads the same after another study is opened
+    reference = {'path': str(destination.resolve()),
                  'sha256': hashlib.sha256(data).hexdigest(), 'delivery_id': delivery_id}
     if source_event is not None:
         reference['source_event'] = source_event

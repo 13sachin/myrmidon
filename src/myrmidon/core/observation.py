@@ -268,11 +268,12 @@ class DeliveryBudget(BaseModel):
 
 
 def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
-                  detail: dict | None = None) -> dict:
+                  detail: dict | None = None, unkept: str | None = None) -> dict:
     """Pure structural projection; the caller persists full evidence before shortening.
 
-    Without a measured limit the view is unchanged. An insufficient limit or absent
-    retrieval reference raises rather than claiming evidence can be recovered.
+    Without a measured limit the view is unchanged. An insufficient limit raises. An
+    oversized result without a retrieval reference raises unless ``unkept`` says why
+    nothing holds it whole: it is then shortened with that notice and names no file.
     """
     full = model_view(obs)
     if budget is None:
@@ -282,7 +283,7 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     candidate = ({**full, 'detail': {**detail, 'omitted_fields': []}} if detail else full)
     if budget.size(candidate) <= budget.limit:
         return candidate
-    if not detail or not detail.get('path') or not detail.get('sha256'):
+    if (not detail or not detail.get('path') or not detail.get('sha256')) and not unkept:
         raise ValueError('oversized observation requires a persisted detail reference')
 
     groups: dict[tuple[str, str], dict] = {}
@@ -330,9 +331,13 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
         if full.get('freshness', {}).get('jobs'):
             view['job_count'] = len(full['freshness']['jobs'])
         omitted = sorted(key for key in full if view.get(key) != full[key])
-        view['detail'] = {**detail, 'omitted_fields': omitted}
-        view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} reads "
-                                   'the whole result.')
+        if detail:
+            view['detail'] = {**detail, 'omitted_fields': omitted}
+            view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} reads "
+                                       'the whole result.')
+        else:
+            view['omitted_fields'] = omitted
+            view['delivery_notice'] = unkept
         if budget.size(view) <= budget.limit:
             return view
     raise ValueError('delivery budget cannot hold the critical evidence and detail reference')
