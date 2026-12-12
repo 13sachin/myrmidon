@@ -1,11 +1,11 @@
 """The QM/MM study's spec: the framework's fields with its design, one schema whose two shapes
 are a single-state study and a comparison. Its design names the arms it compares, the
 contrast between them and the measurement the answer is read from; with no arms, it names the
-one chemical state studied and the site.
+one chemical state studied and, where the QM region is a site, that site.
 
 A spec stating ``kind: qmmm`` takes its shape from the arms it states; one stating the older
-names ``site`` (a single state) or ``comparison`` (several arms) must have the shape its name
-gives."""
+names ``site`` (a single state and its site) or ``comparison`` (several arms) must have the
+shape its name gives."""
 
 from __future__ import annotations
 
@@ -49,10 +49,10 @@ BASELINE_ARMS = ("qmmm", "mm")
 
 class QMMMDesign(_Spec):
     """What the study is designed to answer, read from the measurement ``primary`` (a name
-    under ``measure``): with no arms, one chemical state of a site; with arms, the contrast
-    between two of them (``mode``): the coupled Hamiltonian against the classical one on the
-    same system (``classical_baseline``), or two chemical states of the system
-    (``chemical_state``), each sampled from ``starts`` independent starts, a further start
+    under ``measure``): with no arms, one chemical state, of a site where one is named; with
+    arms, the contrast between two of them (``mode``): the coupled Hamiltonian against the
+    classical one on the same system (``classical_baseline``), or two chemical states of the
+    system (``chemical_state``), each sampled from ``starts`` independent starts, a further start
     left to the agent to add when the first leaves the contrast unclear
     (``allow_followup_start``)."""
 
@@ -83,8 +83,9 @@ class QMMMDesign(_Spec):
                     "competing_explanation"} & self.model_fields_set
         several = self.arms is not None if self.kind == "qmmm" else self.kind == "comparison"
         if not several:
-            if self.state is None or self.site is None:
-                raise ValueError("a site design names its state and its site")
+            if self.state is None or (self.kind == "site" and self.site is None):
+                raise ValueError("a site design names its state and its site"
+                                 if self.kind == "site" else "a design of one state names it")
             if compared:
                 raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
             return self

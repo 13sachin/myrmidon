@@ -267,3 +267,36 @@ def test_a_template_reads_to_the_same_study_under_its_older_kind_name_or_qmmm(te
     assert read.model_dump(exclude={"design": {"kind"}}) == as_written.model_dump(
         exclude={"design": {"kind"}})
     assert kind == "qmmm" or scientific_digest(read) == digest
+
+
+#: one solute studied in its own state, the QM region the solute alone: no site, no residue
+SOLUTE = {**copy.deepcopy(SITE), "aim": "How long is the solute's carbonyl bond?",
+          "system": {**copy.deepcopy(SITE["system"]),
+                     "keep": {"chains": ["A"], "hetero": ["A:MOL1"]}, "states": {}},
+          "design": {"kind": "qmmm", "state": "neutral", "primary": "bond"},
+          "method": {"preset": "blyp_mt", "region": {"hetero": ["A:MOL1"]}},
+          "measure": {"bond": {"quantity": "pair_distance", "over": "coupled_production",
+                               "pairs": {"co": ["MOL:C", "MOL:O"]}}}}
+
+
+def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
+    from tests.conftest import planted_system
+
+    from myrmidon.core.study_spec import spec_errors, spec_model
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+
+    spec = spec_model(SOLUTE).model_validate(SOLUTE)
+    out = compile_spec(ws_ctx, spec, {"": planted_system(ws_ctx)},
+                       archive_spec(ws_ctx.workspace, "spec"))
+    assert (spec_errors(SOLUTE), spec_problems(spec, ws_ctx), out.problems) == ([], [], [])
+    regions = [stage["qm_region"] for stage in out.protocol["stages"] if "qm_region" in stage]
+    assert out.protocol["active_site"]["kind"] == "single_state" and regions
+    assert all((r["components"], r["charge"], r.get("boundaries", [])) == (
+        [{"of": "MOL#1"}], 0, []) for r in regions), regions
+
+
+def test_a_site_spec_still_names_its_site():
+    from myrmidon.core.study_spec import spec_errors
+
+    assert spec_errors(_with("design.site", None)) == [
+        "design: Value error, a site design names its state and its site"]
