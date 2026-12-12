@@ -30,6 +30,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core import mandate as mandates
+from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
@@ -559,9 +560,12 @@ class WorkflowRunner:
                 while True:
                     status = pipeline.job_status_of(
                         self.ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
-                    if status.ok and status.state not in ("QUEUED", "RUNNING", "UNKNOWN"):
+                    # a failed refresh, or one naming no state, leaves the state unknown
+                    state = (JobState(status.state) if status.ok and status.state in {*JobState}
+                             else JobState.UNKNOWN)
+                    if state.terminal:
                         break
-                    failures = 0 if status.ok and status.state != "UNKNOWN" else failures + 1
+                    failures = 0 if state is not JobState.UNKNOWN else failures + 1
                     if failures >= MAX_REFRESH_FAILURES:
                         return (f"the walk waited on job {job_id}, and {failures} refreshes "
                                 f"in a row did not read its state: {status.summary}")
