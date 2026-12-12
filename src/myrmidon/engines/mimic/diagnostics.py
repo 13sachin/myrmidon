@@ -45,6 +45,7 @@ REGION_TRENDS = {
     "qm_atoms": ("QM atoms", ""),
     "eclassic_drift_ha_per_atom_ps": ("conserved-energy drift per atom", "Ha/ps"),
     "eclassic_drift_ha_per_qm_atom_ps": ("conserved-energy drift per QM atom", "Ha/ps"),
+    "eclassic_drift_per_atom_unread": ("conserved-energy drift per atom not stated", ""),
 }
 #: what a coupled run's CPMD log states, by its key, and how a report labels it
 RUN_FACTS = {
@@ -755,9 +756,18 @@ def cpmd_facts(text: str, atoms: int | None = None) -> dict:
     return facts
 
 
-def log_facts(log: Path) -> dict:
-    """``cpmd_facts`` of a log with the system's atoms the GEOMETRY beside it states."""
-    return cpmd_facts(log.read_text(errors="replace"), system_atoms(log))
+def log_facts(log: Path, text: str | None = None) -> dict:
+    """``cpmd_facts`` of a log (``text``, read from ``log`` where not given) with the
+    system's atoms the GEOMETRY beside it states; where the log states a conserved-energy
+    drift and no GEOMETRY states the atoms, why its drift per atom is not stated. The log's
+    own count of the atoms each process group holds is no total (one group's share of
+    each subsystem, CPMD's mimic_ifc_sort_fragments), so it is not read."""
+    facts = cpmd_facts(log.read_text(errors="replace") if text is None else text,
+                       system_atoms(log))
+    if "eclassic_drift_ha_per_ps" in facts and "system_atoms" not in facts:
+        facts["eclassic_drift_per_atom_unread"] = ("no GEOMETRY beside the log states the "
+                                                   "system's atom count")
+    return facts
 
 
 def is_cpmd_output(path: Path) -> bool:

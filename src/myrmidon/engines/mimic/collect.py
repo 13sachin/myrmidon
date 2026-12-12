@@ -15,15 +15,14 @@ from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.diagnostics import (
     NVE_TRENDS,
     REGION_TRENDS,
-    cpmd_facts,
     dipole_facts,
     force_references,
     incomplete_run_note,
+    log_facts,
     parse_cpmd_output,
     parse_population_analysis,
     read_local_errors,
     run_completed,
-    system_atoms,
 )
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.reader import halves_agree
@@ -280,7 +279,7 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
         else ToolError(code="CPMD_NOT_FINISHED", message=summary))
     # the ionic temperature as the run states it: what a next stage starts from, and each
     # subsystem's apart
-    ionic = cpmd_facts(text, system_atoms(path))
+    ionic = log_facts(path, text)
     return Observation(
         ok=ok,
         summary=summary,
