@@ -145,6 +145,10 @@ SPEC = LigandPlacementSpec
 
 #: where each field the template leaves undecided stops the study, and what to ask: none
 #: holds the build, the assessment or the rigid placement, which cost nothing
+#: the regimes whose study stops at assessment: the map supports at most the site, so no
+#: candidate is refined or released
+SITE_ONLY = ("R3", "R4")
+
 BLOCKS = {
     "design.regime": ("approval", "Which evidence regime (R1-R4) does the assessment "
                       "support? Set design.regime."),

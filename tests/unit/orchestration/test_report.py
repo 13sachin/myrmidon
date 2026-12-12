@@ -1910,12 +1910,14 @@ def _ran(ws, stage, ok=True) -> str:
 
 def _cited(ws, runs, step):
     """One step of a pose screen's ledger: a run, a protocol write naming the reserved map
-    among its inputs, its per-frame scores of a release's latest run (or of a run superseded
-    since), a script's measurement citing it refused, or a script it is an input of:
-    declared by the script (``input``, spelled ``./maps/half_2.mrc``), its bytes under
-    another path (``copy``), or handed by the study context (``handed``); or the
-    assessment, which registers it by its hash alone (``assess``)."""
+    among its inputs, the workflow's scores of a release's latest run on it (or of a run
+    superseded since), a script's own per-frame scores citing it (``measure``), a script's
+    measurement citing it refused, or a script it is an input of: declared by the script
+    (``input``, spelled ``./maps/half_2.mrc``), its bytes under another path (``copy``), or
+    handed by the study context (``handed``); or the assessment, which registers it by its
+    hash alone (``assess``)."""
     import hashlib
+    import json
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
@@ -1929,20 +1931,28 @@ def _cited(ws, runs, step):
     if act == "copy":
         (ws.root / "maps").mkdir(exist_ok=True)
         (ws.root / "maps/half_2.mrc").write_bytes(b"half-map")
+    outputs = []
+    if act == "score":
+        scored = ws.stage("scores") / f"{stage}.json"
+        scored.write_text(json.dumps({"release": stage, "role": "reserved", "correlation": [0.8],
+                                      "run_id": runs.get(stage, f"{stage}@old")}))
+        outputs = [ArtifactRef.from_path(scored, "measurement_data", root=ws.root)]
     declared = {"input": ("./maps/half_2.mrc", "input", "0" * 64),
                 "copy": ("scratch/half.mrc", "input", hashlib.sha256(b"half-map").hexdigest()),
                 "handed": ("maps/half_2.mrc", "density_map", "0" * 64),
                 "write": ("maps/half_2.mrc", "input", "0" * 64),
+                "score": ("maps/half_2.mrc", "density_map", "0" * 64),
                 "assess": ("maps/half_1.mrc", "density_map", "1" * 64)}.get(act)
     ws.ledger.append(ProvenanceEvent(
-        tool={"write": "protocol_write", "assess": "ligand_placement_assessment"}.get(
-            act, "script_run"), params={"reserved_sha256": "0" * 64} if act == "assess" else {},
+        tool={"write": "protocol_write", "assess": "ligand_placement_assessment",
+              "score": "ligand_placement_scores"}.get(act, "script_run"),
+        params={"reserved_sha256": "0" * 64} if act == "assess" else {},
         inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
-                            size_bytes=1)] if declared else [],
+                            size_bytes=1)] if declared else [], outputs=outputs,
         measured={"measurements": [{
             "name": "pose_frame_scores", "stage": stage, "statistics": {"frame_0": 0.8},
             "sources": reserved, "context": {"run_id": runs.get(stage, f"{stage}@old")}}]}
-        if act == "score" else {},
+        if act == "measure" else {},
         findings=[Finding(id="SCRIPT_NOT_OF_THIS_STUDY", message="not kept",
                           details={"sources": reserved})] if act == "refused" else []))
 
@@ -1952,13 +1962,15 @@ BEFORE_B = ["run:A_on", "run:A_off1"]
 # (the ledger's steps; whether every candidate stands at a terminal status, whether the
 # reserved map was first cited after they did, A's reserved per-frame scores): a score, or a
 # script handed the map, after every run is held out, whatever protocol naming the map is
-# written before or after, an assessment registering its hash before; a stage run again
+# written before or after, an assessment registering its hash before; a script's own
+# scores are read by no finding; a stage run again
 # after a score or after a script received the map, or a refused citation or a script's own
 # input naming the map or holding its bytes before the last run, unseals it; a score of a
 # run since superseded is none; a stage not run leaves nothing settled
 POSE_LEDGERS = [
     ([*EVERY_RUN, "score:A_off1"], True, True, [0.8]),
     (["assess", *EVERY_RUN, "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "measure:A_off1"], True, True, None),
     ([*EVERY_RUN, "score:A_off1", "write"], True, True, [0.8]),
     ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_off1"], True, True, [0.8]),
     ([*EVERY_RUN, "score:A_off1", "run:B_off1"], True, False, [0.8]),

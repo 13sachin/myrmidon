@@ -4,10 +4,11 @@ a script recorded them, and the three findings the approved evaluation block per
 
 ```text
 ledger ──► evidence: per release, its status (verified density-off from its run input) and
-             its per-frame work and reserved scores; when the candidates settled and when the
+             the scores of its scored window on each map, as the workflow's own scoring step
+             recorded them (``scoring.py``); when the candidates settled and when the
              reserved map was first cited
        ──► findings (the frozen evaluation block): site support, orientation discrimination
-             by the named rule, release persistence; measurements the check does not read are
+             by the named rule, release persistence; anything a script measured is
              exploratory, listed and never cited by a finding
 ```
 """
@@ -17,22 +18,8 @@ from __future__ import annotations
 import math
 from statistics import fmean
 
-#: what a script records of each release stage, once per map it read: the map correlation of
-#: every frame of the release over the site mask, one statistic per frame (``frame_<n>``,
-#: n from 0 in frame order), citing that map among its sources
-FRAME_SCORES = "pose_frame_scores"
+from myrmidon.workflows.ligand_placement.spec import SITE_ONLY
 
-
-def frame_values(statistics: dict) -> list[float]:
-    """The per-frame scores of a ``FRAME_SCORES`` measurement, in frame order; empty where
-    a statistic is not a number named ``frame_<n>``."""
-    held = {}
-    for name, value in statistics.items():
-        prefix, _, n = name.partition("_")
-        if prefix != "frame" or not n.isdigit() or not isinstance(value, int | float):
-            return []
-        held[int(n)] = float(value)
-    return [held[n] for n in sorted(held)]
 #: the release statuses that count as completed: the run is collected and its run input
 #: states it applied neither density forces nor restraints
 RELEASED = "released"
@@ -47,7 +34,7 @@ FIGURES = {
                     "contour",
 }
 #: what the orientation finding concludes
-OUTCOMES = ("preferred", "indistinguishable", "incomplete")
+OUTCOMES = ("preferred", "indistinguishable", "incomplete", "not_attempted")
 
 
 def figure_roles(spec) -> list[str]:
@@ -85,15 +72,16 @@ RULES = {"within_candidate_spread": within_candidate_spread}
 
 
 def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
-             fraction: float, rule: str, maps: dict, held_out: bool,
-             exploratory: list[str] = ()) -> dict:
+             frames: float, rule: str, maps: dict, held_out: bool,
+             exploratory: list[str] = (), regime: str | None = None,
+             site: dict | None = None) -> dict:
     """The three findings of a placement from its evidence.
 
     ``candidates``: each candidate's release stages; ``releases``: each release's
-    ``status`` and its per-frame ``work`` and ``reserved`` scores (None where unrecorded);
-    ``maps``: the provenance of each map by role; ``held_out``: the reserved map was first
-    cited after every candidate settled, so its scores judge (else the work map's, labelled
-    ``in_sample``).
+    ``status`` and the scores of its scored window (``frames`` of its run, from its end) on
+    the ``work`` and ``reserved`` maps (None where unscored); ``maps``: the provenance of
+    each map by role; ``held_out``: the reserved map was first read after every candidate
+    settled, so its scores judge (else the work map's, labelled ``in_sample``).
 
     - ``site_support``: each candidate's mean score on the judging map over its scored
       windows, the map's provenance and the score's label.
@@ -103,10 +91,23 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
     - ``release_persistence``: every candidate's releases, each with its status and its
       scored-window mean.
 
-    No outcome depends on a candidate's name beyond breaking an exact tie."""
+    A regime of ``SITE_ONLY`` stops at assessment: site support is the assessment's
+    work-map scores (``site``, by candidate), in sample, stated as limited site evidence,
+    and the other two findings are ``not_attempted``. No outcome depends on a candidate's
+    name beyond breaking an exact tie."""
+    if regime in SITE_ONLY:
+        return {"score_kind": "in_sample", "rule": rule, "frames": frames, "regime": regime,
+                "site_support": {"map": "work", "maps": maps, "score_kind": "in_sample",
+                                 "limited": True,
+                                 "candidates": {n: {"mean": (site or {}).get(n), "frames": 0}
+                                                for n in candidates}},
+                "orientation_discrimination": {"outcome": "not_attempted", "preferred": "",
+                                               "set": [], "incomplete": []},
+                "release_persistence": {"outcome": "not_attempted"},
+                "exploratory": sorted(set(exploratory))}
     judged = "reserved" if held_out else "work"
     label = "held_out" if held_out else "in_sample"
-    window = {stage: scored(r.get(judged) or [], fraction) for stage, r in releases.items()}
+    window = {stage: r.get(judged) or [] for stage, r in releases.items()}
     lacking = [f"{stage}: {releases.get(stage, {}).get('status', 'missing')}"
                + ("" if window.get(stage) else ", unscored")
                for stages in candidates.values() for stage in stages
@@ -121,7 +122,7 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
     persistence = {n: [{"stage": s, "status": releases.get(s, {}).get("status", "missing"),
                         "mean": fmean(window[s]) if window.get(s) else None}
                        for s in stages] for n, stages in candidates.items()}
-    return {"score_kind": label, "rule": rule, "frames": fraction,
+    return {"score_kind": label, "rule": rule, "frames": frames, "regime": regime,
             "site_support": {"map": judged, "maps": maps, "score_kind": label,
                              "candidates": support},
             "orientation_discrimination": orientation,
@@ -134,13 +135,15 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
     (``design``, ``CryoEMPoseDesign``): each release's latest run, ``released`` where its
     run input states it applied neither density forces nor restraints, ``held`` where it
     applied either, ``unverified`` where it states neither, ``failed``, or ``missing``, with
-    the per-frame scores of that run by the map its sources cite. ``frozen_at``: the ledger
+    the scores the workflow's scoring step recorded of that run by map role, a window with
+    an unavailable frame unscored. ``frozen_at``: the ledger
     order from which every candidate stands at a terminal status (None while one runs or
     waits). ``reserved_opened_at``: where the reserved map was first cited: a measurement's
     source, kept or refused, or an input of a call other than those pinning it by its hash
     (the protocol and mandate writes, the approval), by path or by its bytes, a script's
-    declared input and the map the study context hands it alike. ``exploratory``: the
-    measurements of a candidate's stages the findings do not read."""
+    declared input and the map the study context hands it alike, the scoring step that
+    opens it among them. ``exploratory``: whatever a call measured of a candidate's stages,
+    which no finding reads."""
     from myrmidon.analysis.inspection import run_input_record
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
@@ -152,25 +155,19 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
 
     events = list(events)
     order = {ev.event_id: n for n, ev in enumerate(events)}
-    maps = {design.work_map: "work",
-            **({design.reserved_map: "reserved"} if design.reserved_map else {})}
     runs = {stage: StageRun.all(ws, stage, include_failed=True) for stage in design.stages()}
     latest = {stage: held[-1].run_id for stage, held in runs.items() if held}
     released = {r for c in design.candidates.values() for r in c.release}
-    frames, extra = {}, []
-    for ev in recorded_measurements(events, digests, since):
-        for m in measured_of(ev).get("measurements", []):
-            stage = m.get("stage", "")
-            if stage not in runs:
-                continue
-            values = frame_values(m.get("statistics") or {})
-            if m.get("name") != FRAME_SCORES or stage not in released or not values:
-                extra.append(m.get("name", ""))
-                continue
-            if (m.get("context") or {}).get("run_id") != latest.get(stage):
-                continue
-            for role in {maps[s] for s in map(posix_path, m.get("sources") or []) if s in maps}:
-                frames.setdefault(stage, {})[role] = values
+    from myrmidon.workflows.ligand_placement.scoring import records
+
+    frames = {}
+    for _, held in records(ws, events):
+        values = held.get("correlation") or []
+        if (held.get("run_id") == latest.get(held.get("release")) and values
+                and all(isinstance(v, int | float) for v in values)):
+            frames.setdefault(held["release"], {})[held["role"]] = [float(v) for v in values]
+    extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
+             for m in measured_of(ev).get("measurements", []) if m.get("stage") in runs]
     found = {}
     for stage in released:
         run = runs[stage][-1] if runs[stage] else None
@@ -205,12 +202,42 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
             "reserved_opened_at": opened, "exploratory": extra}
 
 
+def _site_only(ws, spec) -> tuple[list[str], dict]:
+    """(the Results lines, the record) of a placement whose regime stops it at assessment:
+    the assessment's work-map scores of each candidate as limited site evidence."""
+    import json
+
+    from myrmidon.core.simulation import file_hash
+
+    maps = {"work": {"path": spec.maps.work, "sha256": file_hash(ws, spec.maps.work) or ""}}
+    try:
+        scores = json.loads((ws.stage("ligand_placement_assessment")
+                             / "assessment.json").read_text())["scores"]
+    except (OSError, ValueError, KeyError):
+        scores = {}
+    site = {n: (scores.get(n) or {}).get("correlation") for n in spec.design.candidates}
+    found = findings({n: [] for n in spec.design.candidates}, {}, frames=spec.evaluation.frames,
+                     rule=spec.evaluation.discrimination, maps=maps, held_out=False,
+                     regime=spec.design.regime, site=site)
+    lines = ["", "### Ligand placement", "",
+             f"- regime {spec.design.regime}: limited site evidence, the study stopped at "
+             "assessment; orientation and release persistence not attempted",
+             f"- scores: in-sample, rigid placement on the work map `{spec.maps.work}`", "",
+             "| candidate | work-map score |", "|---|---|",
+             *(f"| {n} | " + (f"{v:.3f}" if v is not None else "unavailable") + " |"
+               for n, v in site.items())]
+    return lines, found
+
+
 def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
                 ) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a placement: its evidence and the three findings
-    under the pinned spec's frozen evaluation block; nothing without a candidate record."""
+    under the pinned spec's frozen evaluation block; a regime of ``SITE_ONLY``, its site
+    evidence alone; nothing else without a candidate record."""
     from myrmidon.core.simulation import file_hash
 
+    if spec.design.regime in SITE_ONLY:
+        return _site_only(ws, spec)
     design = protocol.cryoem_pose
     if design is None:
         return [], {}
@@ -222,8 +249,9 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
             for role, path in (("work", design.work_map), ("reserved", design.reserved_map))
             if path}
     found = findings({n: c.release for n, c in design.candidates.items()}, held["releases"],
-                     fraction=spec.evaluation.frames, rule=spec.evaluation.discrimination,
-                     maps=maps, held_out=sealed, exploratory=held["exploratory"])
+                     frames=spec.evaluation.frames, rule=spec.evaluation.discrimination,
+                     maps=maps, held_out=sealed, exploratory=held["exploratory"],
+                     regime=spec.design.regime)
     if design.reserved_map and opened is not None and not sealed:
         found["reasons"] = ["reserved_map_opened_before_freeze"]
     orientation = found["orientation_discrimination"]

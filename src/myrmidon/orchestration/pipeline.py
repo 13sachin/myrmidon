@@ -700,7 +700,19 @@ def _advance_once(ctx, mandate_digest):
         if deferred or any(s.present and s.present.state in LIVE for s in position(ws).stages
                if s.name in names):
             return Advance("running")
-    return Advance("running" if _live(ws) else "complete")
+    if _live(ws):
+        return Advance("running")
+    # the workflow the pinned spec names evaluates once every stage is walked (its own
+    # step, which opens what it seals); a step that fails is the researcher's
+    from myrmidon.core.study_spec import workflow
+    from myrmidon.orchestration.spec import pinned_spec
+
+    pinned = pinned_spec(ws)
+    named = workflow(getattr(pinned[1].design, "kind", "")) if pinned else None
+    evaluated = named.evaluate(ctx) if named is not None and hasattr(named, "evaluate") else None
+    if evaluated is not None and not evaluated.ok:
+        return Advance("needs_researcher", blocker=evaluated.summary)
+    return Advance("complete")
 
 
 def poll_seconds_of(ctx: ToolContext) -> float:

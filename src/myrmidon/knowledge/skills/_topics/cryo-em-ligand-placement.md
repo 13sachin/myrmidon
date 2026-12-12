@@ -41,20 +41,22 @@ scored without refitting the box; pressure is equilibrated before refinement. Th
 
 ## Reading the measurements
 
-After every candidate has a terminal status (completed, failed, or missing behind a failed
-stage), the study context hands the script the reserved map. One script scores every frame
-of every release on both maps over the same mask, in the map's frame
-(`myrmidon_study.poses.map_frame`, `local_map_correlation`), and records each release's
-scores once per map:
+The workflow computes the scores itself; no script of the lead's feeds a finding. Once
+every candidate has a terminal status (completed, failed, or missing behind a failed stage),
+the walk runs `ligand_placement_scores` for each release's latest collected run: its scored
+window (`evaluation.frames`, from the end), each frame moved into the maps' frame by its
+refinement's shift vector and scored with `myrmidon_study.poses.local_map_correlation` over
+the site mask (every candidate's supplied atoms, `site.mask_padding_nm`), first on the work
+map, then on the reserved map. That step is the one that opens the reserved map.
 
-```python
-study.record_measurement("pose_frame_scores",
-                         {f"frame_{n}": score for n, score in enumerate(per_frame)},
-                         stage=release, sources=[reserved_map])
-```
+Every calculated map is blurred to one resolution, derived and recorded in
+`assessment.json` with its basis: twice the work map's largest voxel spacing, its Nyquist
+limit. It is no spec field; a map whose features are coarser than its voxels is scored
+finer than it resolves, which lowers every correlation alike.
 
-Anything else it measures (contacts, ligand RMSD, interaction energy, half-map local
-agreement) is exploratory: the report lists it and no finding cites it.
+Anything a script measures afterwards (contacts, ligand RMSD, interaction energy, half-map
+local agreement, its own map scores) is exploratory: the report lists it and no finding
+cites it.
 
 ## The three findings and what each permits
 
@@ -69,6 +71,8 @@ agreement) is exploratory: the report lists it and no finding cites it.
   as the one the reserved map supports; `indistinguishable` permits only the set;
   `incomplete` (a release failed, missing, unverified or unscored, each listed) permits no
   preference, however the scores lean.
+- Under R3 or R4 nothing is refined: site support is the assessment's rigid work-map
+  scores, stated as limited site evidence, and the other two findings are `not_attempted`.
 - **Release persistence:** every release of every candidate with its status (`released` is
   verified density-off from its run input) and its scored-window mean. A placement whose
   scores fall once the density is off was held by the forces.

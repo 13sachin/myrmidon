@@ -1448,13 +1448,8 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         list(CALIBRATION_FIGURE_ROLES))
 
 
-#: what the lead's script reads of each release on each map: per-frame scores, the first
-#: half of every release outside the scored window; on the reserved map the first candidate
-#: is discriminated from the second by more than either's spread
-PLACEMENT_FRAMES = {"work": {"a": [0.1, 0.1, 0.70, 0.71], "b": [0.1, 0.1, 0.69, 0.70]},
-                    "reserved": {"a": [0.1, 0.1, 0.62, 0.63], "b": [0.1, 0.1, 0.50, 0.51]}}
-#: the lead's analysis once the reserved map is handed: every release of every candidate
-#: scored per frame on both maps, and the three figures, each naming every candidate
+#: the lead's analysis once the workflow has scored every release and opened the reserved
+#: map: the three figures, each naming every candidate
 PLACEMENT_ANALYSIS = """\
 import matplotlib
 matplotlib.use("Agg")
@@ -1465,25 +1460,19 @@ import myrmidon_study
 study = myrmidon_study.open()
 placed = study.context["cryoem_pose"]
 assert not placed["reserved_sealed"]
-maps = {{"work": study.root / placed["work_map"],
-         "reserved": study.root / placed["reserved_map"]}}
+maps = {"work": study.root / placed["work_map"],
+        "reserved": study.root / placed["reserved_map"]}
 candidates = sorted(placed["candidates"])
 releases = [r for c in candidates for r in placed["candidates"][c]["release"]]
-for role, frames in {frames}.items():
-    for c in candidates:
-        for release in placed["candidates"][c]["release"]:
-            study.record_measurement("pose_frame_scores", {{
-                f"frame_{{n}}": v for n, v in enumerate(frames[c[-1]])}},
-                stage=release, sources=[maps[role]])
 for plot, sources, more in (
-        ("pose_map_support", [maps["reserved"]], {{}}),
+        ("pose_map_support", [maps["reserved"]], {}),
         ("released_persistence", [study.stage(r)["trajectory"] for r in releases],
-         {{"stages": releases}}),
-        ("pose_overlay", [maps["work"]], {{}})):
+         {"stages": releases}),
+        ("pose_overlay", [maps["work"]], {})):
     figure, axes = plt.subplots()
     axes.bar(candidates, [1.0] * len(candidates))
-    study.save_figure(figure, f"{{plot}}.png", evidence={{
-        "plot": plot, "candidates": candidates, "sources": sources, **more}})
+    study.save_figure(figure, f"{plot}.png", evidence={
+        "plot": plot, "candidates": candidates, "sources": sources, **more})
 """
 
 
@@ -1568,9 +1557,10 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     writing the setup. The workflow builds each candidate (its assessment aside), compiles
     the same stages for both and the mandate the critic passes; approved and resumed, every
     candidate is prepared, refined on the work map and released twice with the density off,
-    each release verified from its run input; the reserved map is handed only then. The
-    lead's script scores every frame on both maps and saves the three figures; the report
-    states the three findings by the frozen rule, and a referee shown the figures approves."""
+    each release verified from its run input. The walk then has the workflow score every
+    release's scored window on the work map and, the reserved map opened only then, on it;
+    the lead's script saves the three figures; the report states the three findings by the
+    frozen rule from the workflow's scores, and a referee shown the figures approves."""
     import yaml
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
@@ -1597,8 +1587,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     result = WorkflowRunner(
         "fake", ctx, transcript_dir=eps, images=True,
         lead_completion_fn=led(
-            calls("script_run", walltime_min=2,
-                  code=PLACEMENT_ANALYSIS.format(frames=PLACEMENT_FRAMES)),
+            calls("script_run", walltime_min=2, code=PLACEMENT_ANALYSIS),
             calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(aim, resume=True)
 
@@ -1615,12 +1604,17 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         True, POSE_GUIDE, sorted(f"stage:{s}" for s in stages), ["pre_spend", "post_analysis"])
     assert sorted(protocol.cryoem_pose.stages()) == sorted(stages)
     orientation = placed["orientation_discrimination"]
-    assert (placed["score_kind"], orientation["outcome"], orientation["preferred"],
+    scored = sorted((e.params["release"], e.params["role"]) for e in ws.ledger.events()
+                    if e.tool == "ligand_placement_scores" and e.ok)
+    releases = [s for s in stages if "_release_" in s]
+    # the workflow scored every release once on each map, the reserved one after the freeze
+    assert (scored, placed["score_kind"], orientation["incomplete"],
             {c: [r["status"] for r in rows] for c, rows in placed["release_persistence"].items()},
             placed["site_support"]["maps"]["reserved"]["path"]) == (
-        "held_out", "preferred", "placement_a",
+        sorted((r, role) for r in releases for role in ("work", "reserved")), "held_out", [],
         {c: ["released", "released"] for c in ("placement_a", "placement_b")},
         "maps/half_2.mrc")
+    assert orientation["outcome"] in ("preferred", "indistinguishable")
     assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]

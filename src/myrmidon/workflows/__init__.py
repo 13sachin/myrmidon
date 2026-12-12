@@ -11,5 +11,6 @@ provides
 - ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them;
 - ``report_rows(ws, spec, protocol, events, digests, since)``: its Results lines and record,
   its own evidence check over the ledger;
-- ``figure_roles(spec)``: the figure roles its report owes.
+- ``figure_roles(spec)``: the figure roles its report owes;
+- ``evaluate(ctx)``: its own evaluation, run by the walk once every stage is walked.
 """

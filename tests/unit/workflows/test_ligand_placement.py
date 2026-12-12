@@ -19,15 +19,17 @@ BOXED_BY = (0.2, 0.3, 0.4)
 PREPARED = ("em", "nvt", "npt", "refine")
 
 # (the candidates, releases of each, the reserved map, the candidate whose build moved an
-# atom of the ligand apart, the stages compiled, the fields that kept it from compiling)
+# atom of the ligand apart, the regime, the stages compiled, the fields that kept it from
+# compiling): a site-only regime compiles no candidate stage
 CASES = [
-    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", None,
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", None, "R1",
      [f"{c}_{s}" for c in ("placement_a", "placement_b")
       for s in (*PREPARED, "release_1", "release_2")], []),
-    (["a", "b", "c"], 1, None, None,
+    (["a", "b", "c"], 1, None, None, "R2",
      [f"{c}_{s}" for c in "abc" for s in (*PREPARED, "release_1")], []),
-    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", "placement_b", [],
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", "placement_b", "R1", [],
      ["design.candidates.placement_b"]),
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", None, "R3", [], []),
 ]
 
 
@@ -56,9 +58,9 @@ def _built(ws, candidate: str, moved: bool) -> dict[str, str]:
     return {kind: f"build_{candidate}/{name}" for kind, name in files.items()}
 
 
-@pytest.mark.parametrize("candidates,releases,reserved,moved,stages,problems", CASES)
+@pytest.mark.parametrize("candidates,releases,reserved,moved,regime,stages,problems", CASES)
 def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
-        ws_ctx, candidates, releases, reserved, moved, stages, problems):
+        ws_ctx, candidates, releases, reserved, moved, regime, stages, problems):
     from myrmidon import knowledge
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.study_spec import spec_model, undecided
@@ -71,7 +73,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     data = copy.deepcopy(template)
     for path, value in {**DECIDED, "design.candidates": {c: f"in/{c}.pdb" for c in candidates},
                         "releases.count": releases, "maps.work": "maps/half_1.mrc",
-                        "maps.reserved": reserved}.items():
+                        "maps.reserved": reserved, "design.regime": regime}.items():
         _set(data, path, value)
     (ws.root / "in").mkdir()
     (ws.root / "maps").mkdir()
@@ -107,7 +109,9 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     assert set(out.mandate.get("system_files", [])) == ({
         archived, *data["design"]["candidates"].values(), *filter(None, (
             "maps/half_1.mrc", reserved)),
-        *(path for c in candidates[1:] for path in systems[c].values())} if stages else set())
+        *(path for c in candidates[1:] for path in systems[c].values())}
+        if not problems else set())
+    assert ("cryoem_pose" in out.protocol) == bool(stages)
 
 
 #: a ligand of five distinct heavy atoms and one of two equivalent oxygens on one carbon
@@ -242,37 +246,39 @@ def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
 
 
 A = ([0.62, 0.63, 0.61], [0.62, 0.64, 0.63])
-# (each candidate's reserved-map scores per scored frame of its two releases, None for a
-# release that failed; the orientation outcome, the preferred candidate, the difference of
-# means and the spreads where the comparison is complete, the releases that keep it
-# incomplete)
+# (the regime; each candidate's reserved-map scores over the scored window of its two
+# releases, None for a release that failed; the orientation outcome, the preferred
+# candidate, the difference of means and the spreads where the comparison is complete, the
+# releases that keep it incomplete): a site-only regime attempts neither comparison
 ACCEPTANCE = [
-    ({"a": A, "b": ([0.50, 0.52, 0.51], [0.49, 0.51, 0.50])},
+    ("R1", {"a": A, "b": ([0.50, 0.52, 0.51], [0.49, 0.51, 0.50])},
      "preferred", "a", 0.12, {"a": 0.03, "b": 0.03}, []),
-    ({"a": ([0.60, 0.58, 0.62], [0.57, 0.61, 0.59]),
-      "b": ([0.58, 0.60, 0.56], [0.59, 0.57, 0.61])},
+    ("R2", {"a": ([0.60, 0.58, 0.62], [0.57, 0.61, 0.59]),
+            "b": ([0.58, 0.60, 0.56], [0.59, 0.57, 0.61])},
      "indistinguishable", "", 0.01, {"a": 0.05, "b": 0.05}, []),
-    ({"a": A, "b": ([0.50, 0.52, 0.51], None)}, "incomplete", "", None, {},
+    ("R2", {"a": A, "b": ([0.50, 0.52, 0.51], None)}, "incomplete", "", None, {},
      ["b_2: failed, unscored"]),
+    ("R3", {"a": A, "b": A}, "not_attempted", "", None, {}, []),
 ]
 
 
-@pytest.mark.parametrize("scores,outcome,preferred,difference,spreads,incomplete", ACCEPTANCE,
-                         ids=["distinguishable", "completed-unresolved", "missing-competitor"])
+@pytest.mark.parametrize("regime,scores,outcome,preferred,difference,spreads,incomplete",
+                         ACCEPTANCE, ids=["distinguishable", "completed-unresolved",
+                                          "missing-competitor", "site-only"])
 @pytest.mark.parametrize("reserved", [True, False], ids=["held-out", "in-sample"])
 def test_the_placement_findings_follow_the_approved_rule_in_the_acceptance_cases(
-        scores, outcome, preferred, difference, spreads, incomplete, reserved):
+        regime, scores, outcome, preferred, difference, spreads, incomplete, reserved):
     from myrmidon.workflows.ligand_placement.evidence import findings
 
-    # each release's frames before its scored window (the last half) are read by no finding
     releases = {f"{c}_{n}": {"status": "failed", "work": None, "reserved": None}
                 if frames is None else {"status": "released", **dict.fromkeys(
-                    ("work", "reserved") if reserved else ("work",), [0.0] * 3 + frames)}
+                    ("work", "reserved") if reserved else ("work",), frames)}
                 for c, held in scores.items() for n, frames in enumerate(held, 1)}
     maps = {"work": {"path": "maps/work.mrc", "sha256": "w"},
             **({"reserved": {"path": "maps/reserved.mrc", "sha256": "r"}} if reserved else {})}
-    found = findings({c: [f"{c}_1", f"{c}_2"] for c in scores}, releases, fraction=0.5,
-                     rule="within_candidate_spread", maps=maps, held_out=reserved)
+    found = findings({c: [f"{c}_1", f"{c}_2"] for c in scores}, releases, frames=0.5,
+                     rule="within_candidate_spread", maps=maps, held_out=reserved,
+                     regime=regime, site={"a": 0.4, "b": 0.3})
     held = found["orientation_discrimination"]
     assert (held["outcome"], held["preferred"], held["incomplete"]) == (
         outcome, preferred, incomplete)
@@ -282,9 +288,11 @@ def test_the_placement_findings_follow_the_approved_rule_in_the_acceptance_cases
         assert (against["difference"], held["spreads"]) == (
             pytest.approx(difference), pytest.approx(spreads))
         assert best in scores
-    assert found["release_persistence"] == {c: [
-        {"stage": f"{c}_{n}", "status": "failed" if frames is None else "released",
-         "mean": None if frames is None else pytest.approx(sum(frames) / 3)}
-        for n, frames in enumerate(held_scores, 1)] for c, held_scores in scores.items()}
-    assert (found["site_support"]["maps"], found["site_support"]["score_kind"]) == (
-        maps, "held_out" if reserved else "in_sample")
+    site_only = regime == "R3"
+    assert found["release_persistence"] == ({"outcome": "not_attempted"} if site_only else {
+        c: [{"stage": f"{c}_{n}", "status": "failed" if frames is None else "released",
+             "mean": None if frames is None else pytest.approx(sum(frames) / 3)}
+            for n, frames in enumerate(held_scores, 1)] for c, held_scores in scores.items()})
+    assert (found["site_support"]["maps"], found["site_support"]["score_kind"],
+            found["site_support"].get("limited", False)) == (
+        maps, "held_out" if reserved and not site_only else "in_sample", site_only)

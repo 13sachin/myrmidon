@@ -18,7 +18,7 @@ from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import Stage
 from myrmidon.core.tool import ToolContext
 from myrmidon.workflows.ligand_placement.assessment import AssessmentRequest, assess
-from myrmidon.workflows.ligand_placement.spec import LigandPlacementSpec, questions
+from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
 PREPARATION = "protein_ligand_complex_in_water"
@@ -72,6 +72,9 @@ def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[
     if spec.system.conditions.pressure_bar is None:
         out.append("system.conditions.pressure_bar: each candidate is equilibrated at "
                    "constant pressure")
+    if spec.design.regime in SITE_ONLY:
+        out += [f"overrides.{word}: regime {spec.design.regime} stops at assessment, so no "
+                "candidate stage runs" for word in spec.overrides]
     words, lengths = stage_words(), _length_keys()
     set_here = {_bare(key) for key in (*REFINE_KEYS, *RELEASE_KEYS)}
     for word, keys in spec.overrides.items():
@@ -271,8 +274,10 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         shifts[candidate] = shift
     if out.problems:
         return out
-    stages = placement_stages(spec, systems)
-    named = _named(spec)
+    # a site-only regime stops at assessment: the study states its systems and runs nothing
+    site_only = spec.design.regime in SITE_ONLY
+    stages = [] if site_only else placement_stages(spec, systems)
+    named = {word: [] for word in stage_words()} if site_only else _named(spec)
     first, *others = systems
     source = spec.system.source
     out.protocol.update({
@@ -285,20 +290,20 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
         # what the walk keeps each candidate's terminal status by and the reserved map's
         # seal opens on; the frozen evaluation block is the pinned spec's
-        "cryoem_pose": {
+        **({} if site_only else {"cryoem_pose": {
             "candidates": {c: {"prepare": [f"{c}_{s.name}" for s in _prepared()],
                                "refine": f"{c}_refine", "release": [
                                    _release(c, n) for n in range(1, spec.releases.count + 1)]}
                            for c in systems},
             "maps": "half_maps" if maps.reserved else "full_map", "work_map": maps.work,
-            "reserved_map": maps.reserved or ""}})
+            "reserved_map": maps.reserved or ""}})})
     locks = [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's shift "
                       "vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
-             for c, shift in shifts.items()]
+             for c, shift in shifts.items() if not site_only]
     locks += [LockRule(said=f"release {n} of candidate {c}: density off, velocities from "
                        f"seed {n}", target=_release(c, n),
                        keys=dict(zip(RELEASE_KEYS, ("no", "yes", n, "no"), strict=True)))
-              for c in systems for n in range(1, spec.releases.count + 1)]
+              for c in systems for n in range(1, spec.releases.count + 1) if not site_only]
     said = {lock.field: lock.said for lock in spec.locks}
 
     def held(path: str) -> str | None:
