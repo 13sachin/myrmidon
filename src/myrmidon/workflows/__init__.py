@@ -1,0 +1,12 @@
+"""Workflows built on the framework, each a package named by the design kind it answers
+(``design.kind`` of a study spec). No framework module imports one: the framework loads the
+package of a spec's kind by its name (``core/study_spec.py::workflow``), and the package
+provides
+
+- ``SPEC``: the study spec of its kind, the framework's fields with the workflow's own;
+- ``undecided(spec)``: the fields of its own that nobody has chosen yet;
+- ``problems(spec, ctx)``: what keeps the spec from compiling, each as ``field: cause``;
+- ``build(ctx, spec, deposit, step)``: the systems it runs on, built through the recorded
+  steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), by name;
+- ``compile_spec(ctx, spec, systems, archived)``: the protocol and mandate calls over them.
+"""

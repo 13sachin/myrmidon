@@ -1,0 +1,46 @@
+schema: 1
+aim: Which supplied placement of the ligand does the reserved half-map support, if any?   # prose: compiles to nothing
+system:
+  source: {structure: inputs/receptor.pdb}   # the receptor without the ligand, in the maps' frame; or {pdb: <id>}
+  keep:                             # what of the receptor is built; the rest is discarded
+    chains: [A]
+    hetero: []                      # ions and cofactors, kept with the polymer
+    waters: []
+  states:                           # the placed ligand by its residue name; residue forms, ion charges
+    LIG: {smiles: "CC(=O)O", net_charge: 0, atom_types: gaff2, charge_method: bcc}   # or {itp: ...}, each candidate in its atom order
+  model:
+    force_field: amber99sb-ildn
+    water: tip3p
+    box: {shape: cubic, clearance_nm: 1.2}
+    ions: {neutralise: true, salt_molar: 0.15}
+  conditions: {temperature_k: 300, pressure_bar: 1}
+design:
+  kind: ligand_placement
+  candidates:                       # two or more supplied placements, each the ligand's atoms in the maps' frame
+    placement_a: inputs/placement_a.pdb
+    placement_b: inputs/placement_b.pdb
+  regime:                           # the evidence regime R1-R4: proposed by the lead at assessment, approved by the researcher
+maps:
+  work: inputs/half_map_1.mrc       # the half-map every candidate is placed and refined on
+  reserved: inputs/half_map_2.mrc   # the other half-map, opened once after every candidate's stages end; empty: scores in-sample
+site:
+  mask_padding_nm: 0.5              # padding of the common site mask around the candidates' union
+decoys:
+  rotations_deg: [90, 180]          # rigid rotations of each candidate in the site
+  flips: true                       # whether each candidate's symmetry-distinct flips are decoys
+  translations_nm: [0.2]            # rigid translations of each candidate in the site
+  cluster_rmsd_nm: 0.1              # symmetry-aware RMSD below which two placements are one
+refinement:
+  length_ns: 0.5                    # fixed length of each candidate's refinement on the work map
+  force_constant:                   # density-guided force constant (kJ/mol), set from a verified engine input
+  adaptive_scaling: false           # whether the engine scales the density force adaptively
+releases:
+  count: 2                          # density-off releases of each refined candidate, each from its own velocity seed
+  length_ns: 1.0                    # length of each release
+evaluation:
+  frames: 0.5                       # the scored window of each release, as a fraction from its end
+  discrimination: within_candidate_spread   # a difference counts only beyond each candidate's spread over its releases' frames
+  retry_allowance: 1                # retries of a failed stage, priced in the ceiling
+figures:
+  contour:                          # the overlay's contour, in map units or as "<n> sigma"
+budget: {ceiling_core_h: 400, model_fixes: 2}   # the compute allowed; retries are evaluation.retry_allowance

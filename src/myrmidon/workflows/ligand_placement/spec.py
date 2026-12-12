@@ -1,0 +1,153 @@
+"""The study spec of a ligand placement: the framework's fields (the receptor as a deposit or
+a structure, the ligand by its residue name under ``system.states``, the model, conditions
+and budget) with the placement's own sections. Every scientific parameter of the placement
+is a field the spec states; no field here holds a default, the starting values are the
+template's (``knowledge/specs/ligand_placement.yaml``)."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+from typing import Annotated, Literal
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from myrmidon.core.study_spec import StudySpec
+
+#: a candidate's name, as it names the candidate's stages
+CandidateName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
+FilePath = Annotated[str, Field(min_length=1)]
+Positive = Annotated[float, Field(gt=0)]
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class PlacementDesign(_Section):
+    """Which of two or more supplied placements of the ligand the maps support, if any: the
+    candidates, each a file of the ligand's atoms in the maps' frame by the name its stages
+    take, and the evidence regime the lead proposes at assessment and the researcher
+    approves (``R1``-``R4``; ``R3`` and ``R4`` stop at assessment)."""
+
+    kind: Literal["ligand_placement"]
+    candidates: dict[CandidateName, FilePath] = Field(min_length=2)
+    regime: Literal["R1", "R2", "R3", "R4"] | None
+
+    @model_validator(mode="after")
+    def _distinct(self) -> PlacementDesign:
+        files = [str(PurePosixPath(path)) for path in self.candidates.values()]
+        if len(set(files)) != len(files):
+            raise ValueError("each candidate is a file of its own")
+        return self
+
+
+class Maps(_Section):
+    """The half-maps: the work map every candidate is placed and refined on, and the reserved
+    one, registered and opened once after every candidate's stages end; with no reserved map
+    every score is labelled in-sample."""
+
+    work: FilePath
+    reserved: FilePath | None
+
+    @model_validator(mode="after")
+    def _apart(self) -> Maps:
+        if self.reserved is not None and PurePosixPath(self.reserved) == PurePosixPath(self.work):
+            raise ValueError("the reserved half-map is another file than the work map")
+        return self
+
+
+class SiteMask(_Section):
+    """The common site mask: the candidates' union, padded by ``mask_padding_nm``."""
+
+    mask_padding_nm: Positive
+
+
+class Decoys(_Section):
+    """The rigid decoys of each candidate in the site: its symmetry-distinct flips, rotations
+    and translations, duplicates clustered below a symmetry-aware RMSD."""
+
+    rotations_deg: list[Annotated[float, Field(gt=0, le=180)]]
+    flips: bool
+    translations_nm: list[Positive]
+    cluster_rmsd_nm: Positive
+
+
+class Refinement(_Section):
+    """Each candidate's fixed-length refinement on the work map: its length, the
+    density-guided force constant (kJ/mol), undecided until verified from an engine input,
+    and whether the engine scales that force adaptively."""
+
+    length_ns: Positive
+    force_constant: Positive | None
+    adaptive_scaling: bool
+
+
+class Releases(_Section):
+    """The density-off releases of each refined candidate, each from a velocity seed of its
+    own."""
+
+    count: int = Field(ge=1)
+    length_ns: Positive
+
+
+class Evaluation(_Section):
+    """How the reserved map is read once: the scored window of each release (a fraction from
+    its end), the named discrimination rule, and the retries a failed stage is allowed,
+    priced in the ceiling."""
+
+    frames: Annotated[float, Field(gt=0, le=1)]
+    discrimination: Literal["within_candidate_spread"]
+    retry_allowance: int = Field(ge=0)
+
+
+class Figures(_Section):
+    """The overlay's contour: in map units, or in standard deviations of the map
+    (``"1.5 sigma"``)."""
+
+    contour: float | Annotated[str, Field(pattern=r"^[0-9]*\.?[0-9]+ ?sigma$")] | None
+
+
+class LigandPlacementSpec(StudySpec):
+    """A ligand placement's spec: the receptor from a deposit or a structure, one ligand
+    stated by its residue name and built from the candidates, never kept from the deposit."""
+
+    design: PlacementDesign
+    maps: Maps
+    site: SiteMask
+    decoys: Decoys
+    refinement: Refinement
+    releases: Releases
+    evaluation: Evaluation
+    figures: Figures
+
+    @model_validator(mode="after")
+    def _placed(self) -> LigandPlacementSpec:
+        system = self.system
+        if system.source.files:
+            raise ValueError("system.source: a ligand placement builds its receptor from a "
+                             "deposit or a structure, each candidate placed in it")
+        if system.keep is not None and system.keep.ligands:
+            raise ValueError("system.keep.ligands: the placed ligand is built from the "
+                             "candidates")
+        ligands = [key for key, state in system.states.items() if state.ligand]
+        if len(ligands) != 1 or ":" in ligands[0]:
+            raise ValueError("system.states: a ligand placement states one ligand, by its "
+                             "residue name (smiles or itp)")
+        return self
+
+    @property
+    def ligand(self) -> str:
+        """The placed ligand's residue name."""
+        return next(key for key, state in self.system.states.items() if state.ligand)
+
+
+SPEC = LigandPlacementSpec
+
+def undecided(spec: LigandPlacementSpec) -> list[str]:
+    """The placement's fields nobody has chosen: the regime, until assessment proposes it
+    and the researcher approves it; the force constant, until it is verified from an engine
+    input; the overlay's contour."""
+    held = {"design.regime": spec.design.regime,
+            "refinement.force_constant": spec.refinement.force_constant,
+            "figures.contour": spec.figures.contour}
+    return [name for name, value in held.items() if value is None]

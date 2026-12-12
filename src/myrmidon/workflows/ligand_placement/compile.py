@@ -1,0 +1,304 @@
+"""A ligand placement's spec carried to its study: what keeps it from compiling, each
+candidate built into the receptor through the recorded steps, and the protocol and mandate
+calls over the built candidates.
+
+Every candidate runs the same stages on its own system: the published preparation's
+minimisation and restrained equilibration, a fixed-length refinement on the work map, and
+``releases.count`` releases with the density forces off, each drawing its velocities from a
+seed of its own. The mandate holds every refinement's and release's engine keys, pins the
+spec revision (so the approval covers the evaluation block, which no stage holds), each
+candidate's files and both maps."""
+
+from __future__ import annotations
+
+from pathlib import PurePosixPath
+
+from myrmidon.core.mandate import LockRule
+from myrmidon.core.simulation import Stage
+from myrmidon.core.tool import ToolContext
+from myrmidon.workflows.ligand_placement.spec import LigandPlacementSpec
+
+#: the published sequence whose minimisation and restrained equilibration every candidate runs
+PREPARATION = "protein_ligand_complex_in_water"
+PS_PER_NS = 1000.0
+#: how far a built atom moved back by the shift vector may sit from the candidate's own (Å):
+#: the rounding of a structure file written to 0.001 nm
+ROUNDING_A = 0.05
+#: the engine keys a refinement on the work map sets (GROMACS, density-guided simulation)
+REFINE_KEYS = ("density-guided-simulation-active", "density-guided-simulation-group",
+               "density-guided-simulation-reference-density-filename",
+               "density-guided-simulation-force-constant",
+               "density-guided-simulation-adaptive-force-scaling",
+               "density-guided-simulation-shift-vector")
+#: the engine keys a release sets: the density forces off, velocities drawn from its seed
+RELEASE_KEYS = ("density-guided-simulation-active", "gen-vel", "gen-seed", "continuation")
+
+
+def _prepared() -> list[Stage]:
+    """The published preparation's stages a candidate runs before its refinement: the
+    minimisation and each restrained equilibration."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    return [s for s in ProtocolStore.default().get(PREPARATION).stages
+            if s.kind == "energy_minimization" or s.restraints]
+
+
+def stage_words() -> list[str]:
+    """The words a spec's ``overrides`` may name a candidate's stages by."""
+    return [*(s.name for s in _prepared()), "refine", "release"]
+
+
+def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[str]:
+    """What keeps a ligand placement from compiling, each as ``field: cause``: a QM method, a
+    measurement or a sampling block it does not run, retries stated outside the evaluation
+    block, no pressure for the equilibration, and an override on no stage word or setting a
+    length or a key the refinement or the releases set."""
+    from myrmidon.orchestration.spec import _bare, _length_keys
+
+    out = []
+    if spec.method is not None:
+        out.append("method: a ligand placement runs no QM region")
+    if spec.measure:
+        out.append("measure: a ligand placement's measurements are its own, taken once "
+                   "every candidate's stages end")
+    if spec.sampling is not None:
+        out.append(f"sampling: a ligand placement states its lengths in refinement and "
+                   f"releases, its preparation is {PREPARATION}'s")
+    if spec.budget is not None and "reruns" in spec.budget.model_fields_set:
+        out.append("budget.reruns: a ligand placement's retries are "
+                   "evaluation.retry_allowance")
+    if spec.system.conditions.pressure_bar is None:
+        out.append("system.conditions.pressure_bar: each candidate is equilibrated at "
+                   "constant pressure")
+    words, lengths = stage_words(), _length_keys()
+    set_here = {_bare(key) for key in (*REFINE_KEYS, *RELEASE_KEYS)}
+    for word, keys in spec.overrides.items():
+        if word not in words:
+            out.append(f"overrides.{word}: no stage of a ligand placement is named so; its "
+                       f"stages: {', '.join(words)}")
+        out += [f"overrides.{word}.{key}: a stage's length is set in refinement or releases, "
+                "which price it; an engine key cannot set it"
+                for key in keys if _bare(key) in lengths]
+        out += [f"overrides.{word}.{key}: the spec's refinement and releases set it"
+                for key in keys if _bare(key) in set_here]
+    return out
+
+
+def _release(candidate: str, n: int) -> str:
+    return f"{candidate}_release_{n}"
+
+
+def placement_stages(spec: LigandPlacementSpec, systems: dict[str, dict[str, str]]
+                     ) -> list[Stage]:
+    """Each candidate's stages in turn, every candidate but the first on its own built
+    system: the published minimisation and restrained equilibration at the spec's
+    conditions; the refinement at constant volume for ``refinement.length_ns``, the work map
+    placed beside its run; then ``releases.count`` releases from it at constant volume, so
+    their frames stay in the frame the refinement ran in, side by side where there are
+    several."""
+    conditions, count = spec.system.conditions, spec.releases.count
+    heat = {"temperature_k": conditions.temperature_k}
+    work = spec.maps.work
+    first = next(iter(systems))
+    stages = []
+    for candidate, files in systems.items():
+        own = {} if candidate == first else {"parameters_from": files["topology"]}
+        before = ""
+        for stage in _prepared():
+            data = stage.model_dump(mode="json", exclude_defaults=True)
+            data.update(name=f"{candidate}_{stage.name}", starts_from=before, **own)
+            if data.get("temperature_k") is not None:
+                data.update(heat)
+            if data.get("pressure_bar") is not None:
+                data["pressure_bar"] = conditions.pressure_bar
+            stages.append(Stage.model_validate(data))
+            before = data["name"]
+        refine = f"{candidate}_refine"
+        stages.append(Stage.model_validate({
+            "name": refine, "kind": "molecular_dynamics", "ensemble": "NVT", **heat,
+            "starts_from": before, "duration_ps": spec.refinement.length_ns * PS_PER_NS,
+            "seed": {"files": [{"source": work, "destination": PurePosixPath(work).name,
+                                "role": "companion"}]}, **own}))
+        stages += [Stage.model_validate({
+            "name": _release(candidate, n), "kind": "molecular_dynamics", "ensemble": "NVT",
+            **heat, "starts_from": refine, "duration_ps": spec.releases.length_ns * PS_PER_NS,
+            **own, **({"parallel_group": f"{candidate}_release"} if count > 1 else {})})
+            for n in range(1, count + 1)]
+    return stages
+
+
+def _named(spec: LigandPlacementSpec) -> dict[str, list[str]]:
+    """The stages each stage word stands for, every candidate's in turn."""
+    candidates, count = list(spec.design.candidates), spec.releases.count
+    out = {s.name: [f"{c}_{s.name}" for c in candidates] for s in _prepared()}
+    out["refine"] = [f"{c}_refine" for c in candidates]
+    out["release"] = [_release(c, n) for c in candidates for n in range(1, count + 1)]
+    return out
+
+
+def _shift(ctx: ToolContext, ligand: str, given: str, structure: str
+           ) -> tuple[float, float, float] | str:
+    """The shift vector of one candidate's build, −Δr in nm: the ligand's heavy atoms as the
+    candidate's file places them, in the maps' frame, against the same atoms of residue
+    ``ligand`` in the built structure, which the build translated into its box. A cause where
+    the atoms differ in number or were moved other than by one translation."""
+    from scipy.spatial import cKDTree
+
+    from myrmidon.analysis.trajectory import universe
+
+    heavy = "not name H*"
+    placed = universe(ctx.workspace.resolve(given)).select_atoms(heavy).positions
+    built = universe(ctx.workspace.resolve(structure)).select_atoms(
+        f"resname {ligand} and {heavy}").positions
+    if len(placed) != len(built) or not len(placed):
+        return (f"the candidate holds {len(placed)} heavy atoms and the built {ligand} "
+                f"{len(built)}")
+    moved = built.mean(axis=0) - placed.mean(axis=0)
+    if cKDTree(placed).query(built - moved)[0].max() > ROUNDING_A:
+        return "the build moved the candidate's atoms other than by one translation"
+    return tuple(round(-float(x) / 10.0, 3) + 0.0 for x in moved)
+
+
+def _refine_keys(spec: LigandPlacementSpec, shift: tuple[float, float, float]) -> dict:
+    """A refinement's engine keys (``REFINE_KEYS``): the density forces on the ligand, from
+    the work map beside the run, at the spec's force constant and scaling, the built atoms
+    moved back into the maps' frame by ``shift``."""
+    refinement = spec.refinement
+    return dict(zip(REFINE_KEYS, (
+        "yes", spec.ligand, PurePosixPath(spec.maps.work).name, refinement.force_constant,
+        "yes" if refinement.adaptive_scaling else "no", " ".join(f"{x:g}" for x in shift)),
+        strict=True))
+
+
+def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
+          ) -> dict[str, dict[str, str]] | None:
+    """Each candidate built into the receptor, by the candidate's name: the receptor's
+    chains, hetero groups and waters kept with the residue forms renamed (one selection);
+    the ligand parametrised once, from the first candidate, or taken as the researcher's
+    parameters, so every candidate runs on the same atom types and charges; and each
+    candidate built with the receptor in a run directory of its own. Each one's structure,
+    topology and index; None where a step stopped."""
+    from myrmidon.core.study_spec import resname
+    from myrmidon.engines.structure.prepare import (
+        ComponentFiles,
+        StructureSelectRequest,
+        select_structure,
+    )
+    from myrmidon.execution.jobs import (
+        BuildRequest,
+        LigandRequest,
+        build_system,
+        parametrize_ligand,
+    )
+
+    keep, states, ligand = spec.system.keep, spec.system.states, spec.ligand
+    forms = [f"{label}->{state.form}" for label, state in states.items()
+             if ":" in label and state.form and state.form != resname(label)]
+    selected = step(select_structure, StructureSelectRequest(
+        structure=deposit, chains=keep.chains, keep=keep.hetero + keep.waters, mutations=forms,
+        proton_on=[f"{label}:{state.proton_on}" for label, state in states.items()
+                   if ":" in label and state.proton_on],
+        protein_output="receptor.pdb"), "system.keep")
+    if selected is None:
+        return None
+    state, where = states[ligand], f"system.states.{ligand}"
+    candidates = spec.design.candidates
+    if state.itp is not None:
+        itp, restraints = state.itp, None
+    else:
+        made = step(parametrize_ligand, LigandRequest(
+            structure=next(iter(candidates.values())), smiles=state.smiles,
+            net_charge=state.net_charge, multiplicity=state.multiplicity or 1,
+            atom_types=state.atom_types, charge_method=state.charge_method, name=ligand,
+            by="researcher", said=f"{where} in the study spec"), where)
+        if made is None:
+            return None
+        role = {a.role: a.path for a in made}
+        itp, restraints = role["itp"], role.get("position_restraints")
+    model = spec.system.model
+    receptor = next(a.path for a in selected if a.role == "structure")
+    systems = {}
+    for candidate, path in candidates.items():
+        built = step(build_system, BuildRequest(
+            structure=receptor, ligands=[ComponentFiles(structure=path, itp=itp,
+                                                        restraints=restraints)],
+            forcefield=model.force_field, water=model.water, box_type=model.box.shape,
+            distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
+            concentration_mol_l=model.ions.salt_molar, output_prefix=candidate),
+            f"design.candidates.{candidate}")
+        if built is None:
+            return None
+        systems[candidate] = {role: next(a.path for a in built if a.role == role)
+                              for role in ("structure", "topology", "index")}
+    return systems
+
+
+def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
+                 systems: dict[str, dict[str, str]], archived: str):
+    """The protocol and mandate calls of a ligand placement over its built candidates
+    (``systems``, by the candidate's name): each candidate's stages on its own system, its
+    refinement on the work map by the shift vector its build published; each refinement's
+    and release's engine keys, the lengths' and conditions' locks and the overrides; and the
+    spec revision (``archived``), every candidate's files and both maps pinned."""
+    from myrmidon.knowledge.methods import ProtocolStore
+    from myrmidon.orchestration.spec import CompiledSpec, arm_files
+
+    out = CompiledSpec()
+    ws, maps, candidates = ctx.workspace, spec.maps, spec.design.candidates
+    out.problems += [f"maps.{role}: {path} is no file of the study"
+                     for role, path in (("work", maps.work), ("reserved", maps.reserved))
+                     if path and not ws.resolve(path).is_file()]
+    shifts = {}
+    for candidate, files in systems.items():
+        shift = _shift(ctx, spec.ligand, candidates[candidate], files["structure"])
+        if isinstance(shift, str):
+            out.problems.append(f"design.candidates.{candidate}: {shift}")
+        shifts[candidate] = shift
+    if out.problems:
+        return out
+    stages = placement_stages(spec, systems)
+    named = _named(spec)
+    first, *others = systems
+    source = spec.system.source
+    out.protocol.update({
+        "system_description": f"{len(candidates)} placements of {spec.ligand} in "
+                              f"{source.pdb or source.structure}: ligand_placement",
+        "system_files": [{"path": path, "kind": kind} for kind, path in systems[first].items()]
+        + [{"path": systems[c]["topology"], "kind": "topology"} for c in others],
+        "hamiltonian": {"mm": spec.system.model.force_field},
+        "protocol": ProtocolStore.default().get(PREPARATION).ref,
+        "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages]})
+    locks = [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's shift "
+                      "vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
+             for c, shift in shifts.items()]
+    locks += [LockRule(said=f"release {n} of candidate {c}: density off, velocities from "
+                       f"seed {n}", target=_release(c, n),
+                       keys=dict(zip(RELEASE_KEYS, ("no", "yes", n, "no"), strict=True)))
+              for c in systems for n in range(1, spec.releases.count + 1)]
+    said = {lock.field: lock.said for lock in spec.locks}
+
+    def held(path: str) -> str | None:
+        return next((said[f] for f in said if path == f or path.startswith(f + ".")), None)
+
+    for path, word, length_ns in (("refinement.length_ns", "refine", spec.refinement.length_ns),
+                                  ("releases.length_ns", "release", spec.releases.length_ns)):
+        if (words := held(path)) is not None:
+            locks += [LockRule(said=words, locks={f"{stage}.duration_ps": length_ns * PS_PER_NS})
+                      for stage in named[word]]
+    for condition in ("temperature_k", "pressure_bar"):
+        if (words := held(f"system.conditions.{condition}")) is not None:
+            locks += [LockRule(said=words, locks={f"{s.name}.{condition}": getattr(s, condition)})
+                      for s in stages if getattr(s, condition) is not None]
+    for word, keys in spec.overrides.items():
+        locks += [LockRule(said=said.get(f"overrides.{word}", f"overrides.{word}"),
+                           target=stage, keys=keys) for stage in named[word]]
+    budget = spec.budget
+    out.mandate = {
+        "question": spec.aim or f"ligand placement of {spec.ligand}",
+        "ceiling_core_h": budget.ceiling_core_h, "reruns": spec.evaluation.retry_allowance,
+        "model_fixes": budget.model_fixes,
+        "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
+        "system_files": list(dict.fromkeys([
+            archived, *arm_files(systems), *candidates.values(),
+            *filter(None, (maps.work, maps.reserved))]))}
+    return out

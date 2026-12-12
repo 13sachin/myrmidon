@@ -1547,7 +1547,7 @@ def screens():
                    "parallel_group": f"release_{p}"} for p in POSES for n in (1, 2))])
 
 
-def test_cryoem_pose_screen_carries_parallel_candidates_and_ambiguity_without_coordinator_changes(
+def test_a_ligand_placement_carries_parallel_candidates_and_ambiguity_without_coordinator_changes(
         pose_ctx, tmp_path, monkeypatch):
     """A pose screen worked through the shared workflow runner, with no change to it. Setup
     books nothing and the pre-spend critic passes the design. Approved and resumed: both

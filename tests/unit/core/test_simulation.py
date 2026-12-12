@@ -398,7 +398,7 @@ def _pose_stages(release_from: str = "A_on", extra: list[dict] | None = None) ->
             *(extra or [])]
 
 
-def _pose_screen(**stated) -> dict:
+def _ligand_placement(**stated) -> dict:
     """A pose screen over the stages of ``_pose_stages``, as ``stated`` words it otherwise."""
     return {"ligand": "ligand", "pocket": "pocket",
             "candidates": {"A": {"refine": "A_on", "release": ["A_off"]},
@@ -415,20 +415,20 @@ _HELD_BY_RESTRAINT[1] = {**_HELD_BY_RESTRAINT[1], "restraints": [{"target": "pro
 # continues from its own candidate's refinement and restrains nothing, each stage is a
 # candidate's alone and exists, and the maps are two files for half-maps and one for a full map
 @pytest.mark.parametrize("stages,screen,valid", [
-    (_pose_stages(), _pose_screen(), True),
-    (_pose_stages("B_on"), _pose_screen(), False),
-    (_HELD_BY_RESTRAINT, _pose_screen(), False),
-    (_pose_stages(), _pose_screen(candidates={
+    (_pose_stages(), _ligand_placement(), True),
+    (_pose_stages("B_on"), _ligand_placement(), False),
+    (_HELD_BY_RESTRAINT, _ligand_placement(), False),
+    (_pose_stages(), _ligand_placement(candidates={
         "A": {"refine": "A_on", "release": ["A_off"]},
         "B": {"refine": "B_on", "release": ["B_gone"]}}), False),
-    (_pose_stages(), _pose_screen(maps="full_map"), False),
-    (_pose_stages(), _pose_screen(reserved_map="maps/half1.mrc"), False),
-    (_pose_stages(), _pose_screen(reserved_map="./maps/half1.mrc"), False),
-    (_pose_stages(), _pose_screen(candidates={
+    (_pose_stages(), _ligand_placement(maps="full_map"), False),
+    (_pose_stages(), _ligand_placement(reserved_map="maps/half1.mrc"), False),
+    (_pose_stages(), _ligand_placement(reserved_map="./maps/half1.mrc"), False),
+    (_pose_stages(), _ligand_placement(candidates={
         "A": {"refine": "A_on", "release": ["A_off"]},
         "B": {"refine": "A_on", "release": ["A_off"]}}), False),
 ])
-def test_a_pose_screen_releases_each_candidate_from_its_own_refinement(stages, screen, valid):
+def test_a_ligand_placement_releases_each_candidate_from_its_own_refinement(stages, screen, valid):
     from contextlib import nullcontext
 
     from pydantic import ValidationError
@@ -440,10 +440,10 @@ def test_a_pose_screen_releases_each_candidate_from_its_own_refinement(stages, s
         assert sorted(spec.guided_design()) == ["cryoem_pose"]
 
 
-def test_a_pose_screen_names_each_map_by_one_workspace_path():
+def test_a_ligand_placement_names_each_map_by_one_workspace_path():
     from myrmidon.core.simulation import CryoEMPoseDesign
 
-    design = CryoEMPoseDesign.model_validate(_pose_screen(
+    design = CryoEMPoseDesign.model_validate(_ligand_placement(
         work_map="./maps/half_1.mrc", reserved_map="./maps/half_2.mrc"))
     assert (design.work_map, design.reserved_map) == ("maps/half_1.mrc", "maps/half_2.mrc")
 

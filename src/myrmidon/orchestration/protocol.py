@@ -1037,7 +1037,7 @@ def _held_design(existing: simulation.SimulationSpec, spec: simulation.Simulatio
         details={"reason": "design_changed", "fields": changed})]
 
 
-def _held_pose_screen(ws, existing: simulation.SimulationSpec | None,
+def _held_ligand_placement(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec) -> list[Precondition]:
     """What refuses a change to the pose screen the study holds: once a run of any
     candidate's stage is submitted, its candidates, maps, mask and tolerances stand
@@ -1245,7 +1245,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
     held_design = [*_held_comparisons(ws, existing, spec),
-                   *_held_calibration(ws, existing, spec), *_held_pose_screen(ws, existing, spec)]
+                   *_held_calibration(ws, existing, spec),
+                   *_held_ligand_placement(ws, existing, spec)]
     if held_design:
         return refused(held_design)
     design = resolved_design(spec) if spec.active_site is not None else None

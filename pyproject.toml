@@ -127,6 +127,7 @@ root_package = "myrmidon"
 # One import order. A module imports only from its own row and the rows below it; `:`
 # joins modules of one row. From the top:
 #   cli ──► server (its agent, its clients) ──► tools (every @tool)
+#   ──► workflows (each a package of its own, which nothing imports: see below)
 #   ──► orchestration ──► the engines (gromacs, mimic: nothing imports them, the registry
 #   loads them by name) ──► execution ──► analysis ──► engines.structure, engines.facts,
 #   engines.file_origin ──► knowledge ──► the engine interface (engines.registry, qm, partner,
@@ -139,6 +140,7 @@ layers = [
     "myrmidon.__main__ : myrmidon.cli",
     "myrmidon.server",
     "myrmidon.tools",
+    "myrmidon.workflows",
     "myrmidon.orchestration",
     "myrmidon.engines.gromacs : myrmidon.engines.mimic",
     "myrmidon.execution",
@@ -150,6 +152,22 @@ layers = [
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
 
+# A workflow is reached only by its spec kind's name: core/study_spec.py::workflow loads
+# myrmidon.workflows.<kind> as the engine registry loads an engine, so no module of the
+# framework imports a workflow, and a workflow can be added or removed without changing one.
+[[tool.importlinter.contracts]]
+name = "Nothing in the framework imports a workflow"
+type = "forbidden"
+source_modules = [
+    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools",
+    "myrmidon.orchestration", "myrmidon.engines", "myrmidon.execution", "myrmidon.analysis",
+    "myrmidon.knowledge", "myrmidon.core",
+    "myrmidon.config", "myrmidon.errors", "myrmidon.text", "myrmidon.client_registry",
+    "myrmidon.client_entries",
+]
+forbidden_modules = ["myrmidon.workflows"]
+allow_indirect_imports = true
+
 # A module outside an engine reaches it through its adapter (engines/registry.py), never by
 # importing the engine's package. tools/gromacs.py is GROMACS's own tool module (its
 # preparation steps, index groups and restraints), and the tool list loads
@@ -159,7 +177,7 @@ name = "Nothing outside an engine imports it"
 type = "forbidden"
 source_modules = [
     "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools",
-    "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
+    "myrmidon.workflows", "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
     "myrmidon.engines.registry", "myrmidon.engines.qm", "myrmidon.engines.partner",

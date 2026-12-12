@@ -2031,7 +2031,7 @@ POSE_LEDGERS = [
 
 
 @pytest.mark.parametrize(("steps", "settled", "sealed", "score", "verdict"), POSE_LEDGERS)
-def test_a_pose_screen_reads_the_reserved_map_as_cited_after_every_candidate_settled(
+def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidate_settled(
         ws_ctx, steps, settled, sealed, score, verdict):
     from myrmidon.orchestration.report import pose_classification, pose_evidence
 

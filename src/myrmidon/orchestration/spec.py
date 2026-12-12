@@ -25,6 +25,7 @@ from myrmidon.core.study_spec import (
     resname,
     undecided,
     value_at,
+    workflow,
 )
 from myrmidon.core.tool import ToolContext
 
@@ -101,6 +102,9 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     from myrmidon.knowledge.methods import MethodStore
 
     out = [f"{name}: undecided" for name in undecided(spec)]
+    held = workflow(spec.design.kind)
+    if held is not None:
+        return out + held.problems(spec, ctx)
     if spec.design.kind not in ("site", "comparison"):
         out.append(f"design.kind: a {spec.design.kind} design is not yet available from a spec")
         return out
@@ -539,7 +543,8 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
     arm of a chemical-state comparison, else one under "", each its structure, topology and
     index): the published site sequence with the spec's lengths, conditions and region; a
     comparison's arms and starts; the measurements; the design; the locks and the recovery
-    allowed; and the archived revision pinned."""
+    allowed; and the archived revision pinned. A design kind a workflow answers is compiled
+    by that workflow."""
     from myrmidon.core.simulation import ComparisonSpec
     from myrmidon.knowledge.methods import (
         PS_PER,
@@ -549,6 +554,9 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
         timestep_key,
     )
 
+    held = workflow(spec.design.kind)
+    if held is not None:
+        return held.compile_spec(ctx, spec, systems, archived)
     out = CompiledSpec()
     published = ProtocolStore.default().get(SITE_PROTOCOL)
     bound: dict[str, _System] = {}
@@ -874,8 +882,9 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     """The study a spec states, carried to its mandate through the recorded steps: the
     deposit fetched, selected and built (each step reused where a recorded call with the
     same values left its files as they were), the spec revision archived, the protocol and
-    the mandate written. Nothing is booked; a ligand whose parameters are too large to
-    compute in the session stops the build, its job named, for the researcher to state."""
+    the mandate written; a design kind a workflow answers is built by that workflow.
+    Nothing is booked; a ligand whose parameters are too large to compute in the session
+    stops the build, its job named, for the researcher to state."""
     from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
@@ -921,7 +930,13 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         if fetched is None:
             return result
         deposit = fetched[0].path
-    for system in _systems_of(spec) if deposit else []:
+    held = workflow(spec.design.kind)
+    if held is not None:  # a workflow builds the systems it runs on
+        built = held.build(ctx, spec, deposit, step)
+        if built is None:
+            return result
+        systems.update(built)
+    for system in _systems_of(spec) if deposit and held is None else []:
         built = _build_system(ctx, spec, deposit, system, step, result)
         if built is None:
             return result

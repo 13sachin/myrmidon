@@ -329,7 +329,8 @@ def _spec_context(spec: str, study: str, config: str, mock: bool):
     ctx = agent_context(study, config=config_file(config))
     if ctx.workspace is None:
         name = "-".join(filter(None, [(stated.system.source.pdb or "").lower(),
-                                      stated.design.kind, stated.design.state]))
+                                      stated.design.kind,
+                                      getattr(stated.design, "state", None)]))
         made = create_study(ctx, StudyCreateRequest(name=name, description=stated.aim))
         if not made.ok:
             typer.echo(f"error: {made.summary}")

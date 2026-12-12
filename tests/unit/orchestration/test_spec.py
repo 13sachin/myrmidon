@@ -87,7 +87,7 @@ CHECKS = [
     ("method.preset", "b3lyp_nonesuch", {"method.preset"}),
     ("method.region.waters", ["A:HOH999"], {"method.region"}),
     ("measure.shell.over", "nowhere", {"measure.shell.over"}),
-    ("design.kind", "pose_screen", {"design.kind"}),
+    ("design.kind", "calibration", {"design.kind"}),
     ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
     ("locks", [{"field": "measure.shell.distance", "said": "this cutoff"}], {"locks"}),
     ("locks", [{"field": "system.conditions.temperature_k", "said": "body heat"}], set()),

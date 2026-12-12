@@ -738,7 +738,7 @@ HELD_POSE_SCREENS = [
 
 
 @pytest.mark.parametrize("submitted,write,frozen,held", HELD_POSE_SCREENS)
-def test_a_pose_screen_is_kept_by_a_partial_write_and_stands_once_a_candidate_is_submitted(
+def test_a_ligand_placement_is_kept_by_a_partial_write_and_stands_once_a_candidate_is_submitted(
         study, submitted, write, frozen, held):
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import CryoEMPoseDesign

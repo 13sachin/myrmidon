@@ -474,7 +474,7 @@ def measured_calibration(ws) -> dict | None:
                                           "candidate": [r[2] for r in residuals]}}}
 
 
-def _pose_screen(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
+def _ligand_placement(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
     """The protocol's pose screen as a script reads it, with the maps it is handed: the work
     map, and the reserved half-map, named and handed, only once every candidate stage's
     latest run is collected and succeeded (``reserved_sealed`` until then), so no pose is
@@ -591,7 +591,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     context["calibration"] = measured_calibration(ws)
     if context["calibration"] and (root / context["calibration"]["topology"]).is_file():
         handed.append(_ref(root, root / context["calibration"]["topology"], "topology"))
-    context["cryoem_pose"], maps = _pose_screen(ws, spec)
+    context["cryoem_pose"], maps = _ligand_placement(ws, spec)
     handed += maps
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others

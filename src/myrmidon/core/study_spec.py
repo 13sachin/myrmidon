@@ -10,9 +10,12 @@ explanation; nothing reads any of them to decide what is built, run or measured
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import re
+from functools import cache
 from pathlib import Path
+from types import ModuleType
 from typing import Annotated, Any, Literal
 
 import yaml
@@ -194,9 +197,10 @@ class Design(_Spec):
     one on the same system (``classical_baseline``), or two chemical states of the system
     (``chemical_state``), each sampled from ``starts`` independent starts, a further start
     left to the agent to add when the first leaves the contrast unclear
-    (``allow_followup_start``)."""
+    (``allow_followup_start``). A kind a workflow package answers is validated by that
+    workflow's own spec (``workflow``), not by this design."""
 
-    kind: Literal["site", "comparison", "calibration", "pose_screen"]
+    kind: Literal["site", "comparison", "calibration", "ligand_placement"]
     primary: str
     state: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     site: Site | None = None
@@ -460,9 +464,8 @@ class StudySpec(_Spec):
 
     @model_validator(mode="after")
     def _bound(self) -> StudySpec:
-        if self.design.primary not in self.measure:
-            raise ValueError(f"design.primary: {self.design.primary!r} is no measure the "
-                             "spec defines")
+        if isinstance(self.design, Design):
+            self._measured()
         keep, states = self.system.keep, self.system.states
         ligands = [label for label, state in states.items() if state.ligand]
         if keep is not None:
@@ -474,6 +477,17 @@ class StudySpec(_Spec):
             if not any(key in (label, resname(label)) for key in ligands):
                 raise ValueError(f"system.keep.ligands: {label} has no state to build it "
                                  "from (system.states: smiles or itp)")
+        unread = [lock.field for lock in self.locks if value_at(self, lock.field) is None]
+        if unread:
+            raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
+        return self
+
+    def _measured(self) -> None:
+        """What a framework design asks of the measurements: its primary one defined, and
+        pairs per arm only of the arms of a chemical-state comparison, for each of them."""
+        if self.design.primary not in self.measure:
+            raise ValueError(f"design.primary: {self.design.primary!r} is no measure the "
+                             "spec defines")
         arms = list(self.design.arms or [])
         for name, measure in self.measure.items():
             stray = sorted(set(measure.arm_pairs) - set(arms))
@@ -484,10 +498,36 @@ class StudySpec(_Spec):
             if measure.arm_pairs and not measure.pairs and set(measure.arm_pairs) != set(arms):
                 raise ValueError(f"measure.{name}: states no pairs for arm "
                                  f"{', '.join(sorted(set(arms) - set(measure.arm_pairs)))}")
-        unread = [lock.field for lock in self.locks if value_at(self, lock.field) is None]
-        if unread:
-            raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
-        return self
+
+
+#: the package whose subpackages are the workflows, each named by the design kind it answers
+WORKFLOWS = "myrmidon.workflows"
+
+
+@cache
+def workflow(kind: str) -> ModuleType | None:
+    """The workflow package that answers a design kind (``myrmidon.workflows.<kind>``),
+    loaded by its name as the engine registry loads an engine, so no framework module
+    imports a workflow; None for a kind the framework answers itself. The package provides
+    what ``myrmidon/workflows/__init__.py`` lists."""
+    if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
+        return None
+    name = f"{WORKFLOWS}.{kind}"
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        if exc.name != name:
+            raise
+        return None
+
+
+def spec_model(data: Any) -> type[StudySpec]:
+    """The spec model data is validated by: the workflow's of the design kind it states,
+    else the framework's."""
+    design = data.get("design") if isinstance(data, dict) else None
+    kind = design.get("kind") if isinstance(design, dict) else None
+    held = workflow(kind) if isinstance(kind, str) else None
+    return held.SPEC if held is not None else StudySpec
 
 
 def resname(label: str) -> str:
@@ -507,7 +547,8 @@ def value_at(spec: StudySpec, path: str) -> Any:
 
 
 def undecided(spec: StudySpec) -> list[str]:
-    """The fields nobody has chosen that the design needs before it can be approved."""
+    """The fields nobody has chosen that the design needs before it can be approved: the
+    framework's, then those of the workflow that answers the design's kind."""
     out = []
     if spec.budget is None:
         out.append("budget.ceiling_core_h")
@@ -518,6 +559,9 @@ def undecided(spec: StudySpec) -> list[str]:
         model = spec.system.model
         out += [f"system.model.{name}" for name in ("force_field", "water", "box")
                 if model is None or getattr(model, name) is None]
+    held = workflow(spec.design.kind)
+    if held is not None:
+        return out + held.undecided(spec)
     if spec.sampling is None or spec.sampling.classical is None:
         out.append("sampling.classical")
     if spec.design.kind in ("site", "comparison"):
@@ -536,7 +580,7 @@ def spec_errors(data: Any) -> list[str]:
     """Each field the data states wrongly, by its dotted path, with the cause; none for a
     valid spec."""
     try:
-        StudySpec.model_validate(data)
+        spec_model(data).model_validate(data)
     except ValidationError as exc:
         return [f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
                 for e in exc.errors()]
@@ -553,7 +597,7 @@ def read_spec(path: Path) -> StudySpec:
     errors = spec_errors(data)
     if errors:
         raise MyrmidonError(f"{path}: " + "; ".join(errors))
-    return StudySpec.model_validate(data)
+    return spec_model(data).model_validate(data)
 
 
 #: the spec's prose: what it asks and argues, which nothing built, run or measured reads
