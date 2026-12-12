@@ -32,7 +32,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
-from myrmidon.core.tool import REGISTRY, Refused, ToolContext
+from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
@@ -66,25 +66,25 @@ MAX_ASKS = 3
 #: the most of the lead's closing words at a check a blocker carries
 SAID_CHARS = 400
 #: what answers a request at a check: a call that runs a stage or writes the protocol, a
-#: measurement or inspection of the study, or a decision on the check (``pipeline._undecided``)
+#: new measurement of the study, or a decision on the check (``pipeline._undecided``)
 ACTS = ("stage_run", "protocol_write")
-#: the tags of the tools that measure or inspect what a run left (tools/analysis.py,
-#: tools/workspace.py ``script_run``)
-MEASURES = frozenset({"analysis", "scripts"})
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
+#: refreshes of a job the walk waits on that may fail, or leave its state unknown, in a row
+#: before the study waits for the researcher with the job named
+MAX_REFRESH_FAILURES = 5
 
 
 def acted(stage: str, events) -> bool:
     """Whether the events ``events`` of a lead's turn at the check ``stage`` answer it: a
     call that runs a stage or writes the protocol (``ACTS``), a decision on the check, or a
-    successful measurement or inspection (``MEASURES``), whose result the next request at
-    the check builds on."""
-    measuring = {spec.name for spec in REGISTRY.specs() if spec.tags & MEASURES}
+    new measurement recorded (an event that states what it measured: a measuring call, or a
+    script that records values), which the next request at the check builds on. Reading or
+    inspecting what is recorded is none of these."""
     return any(ev.ok and (
         ev.kind == "call" and (ev.tool in ACTS or ev.tool == "decision_record"
                                and ev.params.get("subject") == stage)
-        or bool(ev.measured) or ev.tool in measuring) for ev in events)
+        or bool(ev.measured)) for ev in events)
 
 
 _CRITIC = """\
@@ -142,12 +142,15 @@ _DECISION = """The walk stops at stage {stage} for a decision: {blocker}. Read t
 measurements the decision rests on and what the study's workflow skill says of this check \
 (skill_lookup). Then decide once: decision_record with subject={stage} and its basis lets \
 the walk go on; work the skill states for this check instead, such as a stage run again or \
-a protocol change, is run before the walk asks at the check again. A measurement you make \
-is kept for the next request at the check. To leave the decision to the researcher, end \
-your turn without measuring or acting and say why: the study then waits for the \
-researcher. This is request {n} of {limit} at this check; the next after it waits for the \
-researcher. The walk waits on a job you start and asks again once it has ended: end your \
-turn naming the job rather than asking for its status.
+a protocol change, is run before the walk asks at the check again. A new measurement you \
+record (observable_measure, or a script that records values) is kept for the next request \
+at the check; reading or inspecting what is already recorded is not one. To leave the \
+decision to the researcher, end your turn without deciding, recording a measurement or \
+acting, and say why: the study then waits for the researcher. This is request {n} of \
+{limit} at this check; the next after it waits for the researcher. While a job of the study \
+is running (one you started, or one job_status shows running), end your turn naming it: \
+the walk waits until every running job of the study has ended and asks you again, and that \
+turn is not counted among the requests.
 End your turn after acting: the approved work goes on from it."""
 #: what each request to the lead is for, said in the situation block that heads it, with
 #: what it is not to redo
@@ -546,15 +549,24 @@ class WorkflowRunner:
                     if e.get("kind") == "decision_said" and e.get("stage") == stage
                     and e.get("said")]
 
-        def wait_on(job_id: str) -> None:
-            """Wait until the job a lead's turn ended on has ended; its collection is the
-            walk's. A job the study does not hold is not waited on."""
-            while True:
-                status = pipeline.job_status_of(
-                    self.ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
-                if not status.ok or status.state not in ("QUEUED", "RUNNING", "UNKNOWN"):
-                    return
-                time.sleep(pipeline.poll_seconds_of(self.ctx))
+        def wait_on(job_ids) -> str:
+            """Wait until each job of ``job_ids`` has ended; its collection is the walk's.
+            "" once all have; else why the walk stops waiting: a job whose refresh failed,
+            or left its state unknown, ``MAX_REFRESH_FAILURES`` times in a row, named with
+            what the last refresh said."""
+            for job_id in dict.fromkeys(job_ids):
+                failures = 0
+                while True:
+                    status = pipeline.job_status_of(
+                        self.ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
+                    if status.ok and status.state not in ("QUEUED", "RUNNING", "UNKNOWN"):
+                        break
+                    failures = 0 if status.ok and status.state != "UNKNOWN" else failures + 1
+                    if failures >= MAX_REFRESH_FAILURES:
+                        return (f"the walk waited on job {job_id}, and {failures} refreshes "
+                                f"in a row did not read its state: {status.summary}")
+                    time.sleep(pipeline.poll_seconds_of(self.ctx))
+            return ""
 
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
@@ -598,11 +610,21 @@ class WorkflowRunner:
                     said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
                     transcript.emit("decision_said", stage=work.stage, said=said)
                     moved = acted(work.stage, list(self.ctx.workspace.ledger.events())[before:])
-                    if stop in BUDGET_STOPS or stop is StopReason.WAITING:
+                    # a job of the study still running, whatever started it: the walk waits
+                    # until each has ended before it asks again
+                    live = list(pipeline.live_jobs(self.ctx.workspace))
+                    waits = stop is StopReason.WAITING or bool(live) and not moved
+                    if stop in BUDGET_STOPS or waits:
                         transcript.emit("decision_uncounted", stage=work.stage,
-                                        stop_reason=stop.value)
-                    if stop is StopReason.WAITING:  # the lead is asked again once it ends
-                        wait_on(result.lead_episodes[-1].waiting_on)
+                                        stop_reason=(stop or StopReason.WAITING).value)
+                    if waits or live:
+                        held = ([result.lead_episodes[-1].waiting_on]
+                                if stop is StopReason.WAITING else [])
+                        lost = wait_on([*held, *live])
+                        if lost:
+                            blocked(lost)
+                            return False
+                    if waits:  # the lead is asked again once they have ended
                         continue
                     if stop in BUDGET_STOPS and not moved:
                         blocked(f"the lead's turn at {work.stage} ended on its allowance "

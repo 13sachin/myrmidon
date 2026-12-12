@@ -1161,24 +1161,29 @@ def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its
 
 # (the lead's answers, the requests at the check before this run, those at another check,
 # whether the token ceiling is spent, the requests made in this run, whether the study
-# completes); a turn that measures is one of the requests; one that ends to wait on a running
-# job is not, nor one that ends on its token budget after measuring, while one that ends on
-# it having done nothing stops for the researcher; a turn that neither decides, measures,
-# runs a stage nor writes the protocol leaves the check to the researcher at once, in the
-# lead's words
+# completes); a turn that records a measurement is one of the requests; one that ends while
+# a job of the study runs is not (one it looked at, or a script it started), nor one that
+# ends on its token budget after measuring, while one that ends on it having done nothing
+# stops for the researcher; a job whose state cannot be read stops for the researcher; a
+# turn that neither decides, records a measurement, runs a stage nor writes the protocol
+# (one that only inspects) leaves the check to the researcher at once, in the lead's words
 @pytest.mark.parametrize(("answers", "before", "elsewhere", "spent", "asked", "completes"), [
     (["decides"], 0, 0, False, 1, True),
     (["reruns", "reruns", "decides"], 0, 0, False, 3, True),
     (["reruns"] * 3, 0, 0, False, 3, False),
     (["measures", "decides"], 0, 0, False, 2, True),
     (["waits"] * 4 + ["decides"], 0, 0, False, 5, True),
+    (["starts", "decides"], 0, 0, False, 2, True),
+    (["loses"], 0, 0, False, 1, False),
+    (["inspects"], 0, 0, False, 1, False),
     (["spends", "reruns", "reruns", "decides"], 0, 0, False, 4, True),
     (["idles"], 0, 0, False, 1, False),
     (["leaves"], 0, 0, False, 1, False),
     ([], 3, 0, False, 0, False),
     (["decides"], 0, 3, False, 1, True),
     ([], 0, 0, True, 0, False),
-], ids=["first", "third", "fourth", "measured", "waited-on-a-job", "spent-after-measuring",
+], ids=["first", "third", "fourth", "measured", "waited-on-a-job", "waited-on-its-script",
+        "lost-a-job", "only-inspected", "spent-after-measuring",
         "spent-having-done-nothing", "left-to-the-researcher",
         "after-three-before-a-resume", "another-checks-requests", "token-ceiling"])
 def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_researcher(
@@ -1186,6 +1191,7 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration import pipeline
     from myrmidon.server.agent.workflow import tokens_used
 
     ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
@@ -1199,9 +1205,28 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     monkeypatch.setattr(WorkflowRunner, "_episode_budget",
                         lambda self: next(budgets, 0) or budget(self))
 
+    from tests.conftest import script_writer
+
+    from myrmidon.execution import simulated
+
+    monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
+    ctx.backend = simulated.SimulatedBackend(writers=[  # a script writes what it declares
+        lambda spec, outcome: script_writer(["ok.txt"])(spec, outcome)
+        if spec.argv[-1].endswith("ok.py") else None, *simulated._writers()])
+    (ctx.workspace.root / "analysis").mkdir(exist_ok=True)
+    (ctx.workspace.root / "analysis" / "ok.py").write_text("open('ok.txt', 'w').write('1')\n")
+    script = {"kind": "glue", "script": "analysis/ok.py", "outputs": ["ok.txt"],
+              "walltime_min": 30}
+
     def measure():
         return ctx.workspace.ledger.append(ProvenanceEvent(
-            tool="stage_inspect", params={"stage": "nve_check"}, kind="observe"))
+            tool="observable_measure", measured={"conserved_energy": {"drift": 0.1}}))
+
+    def submitted() -> str:
+        """A job of the study queued, as a script booked on the backend leaves it: its id."""
+        from myrmidon.execution.scripts import ScriptRequest, run_script
+
+        return run_script(ctx, ScriptRequest.model_validate(script)).job_id
 
     look = calls("ledger_query", what="decisions")
     for stage, n in (("nve_check", before), ("other_check", elsewhere)):
@@ -1214,7 +1239,12 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     steps = {"decides": [PROCEEDS, FakeMessage(content="Heating.")],
              "reruns": [lambda _: (_rerun(ctx, "nve_check"), FakeMessage(content="Again."))[1]],
              "measures": [lambda _: (measure(), FakeMessage(content="Measured."))[1]],
-             "waits": [calls("job_status", job_id="j")],
+             "waits": [lambda _: calls("job_status", job_id=submitted())],
+             "starts": [calls("script_run", **script), FakeMessage(content="Started.")],
+             "loses": [calls("job_status", job_id="j")],
+             "inspects": [lambda _: (ctx.workspace.ledger.append(ProvenanceEvent(
+                 tool="stage_inspect", params={"stage": "nve_check"}, kind="observe")),
+                 FakeMessage(content="Inspected."))[1]],
              "spends": [lambda _: (measure(), look)[1]],
              "idles": [look],
              "leaves": [FakeMessage(content=left)]}
@@ -1227,6 +1257,7 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     assert (len(requests) - before, result.status) == (
         asked, "completed" if completes else "needs_researcher"), result.blocker
     assert "leaves" not in answers or left in result.blocker
+    assert not pipeline.live_jobs(ctx.workspace) or "loses" in answers
 
 
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):

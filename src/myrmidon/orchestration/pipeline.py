@@ -287,7 +287,8 @@ def _undecided(ws, spec, stage) -> Advance | None:
         f"stage={stage.name} state their measurements"))
 
 
-def _live(ws):
+def live_jobs(ws) -> tuple[str, ...]:
+    """The study's jobs not yet ended, of any kind: a stage's run, a script, a build."""
     store = existing_jobstore(ws)
     return tuple(j.job_id for j in store.list(pending_only=True)) if store else ()
 
@@ -396,7 +397,7 @@ def _recover_stage(ctx, stage, run, state, held):
     again = submit_stage(ctx, params, rules=held.locks, recovery={
         "root": root, "collection": run.source_event, "kind": "rerun" if retry else "continuation"})
     if not again.ok:
-        if again.error and again.error.code == "MANDATE_CEILING" and _live(ws):
+        if again.error and again.error.code == "MANDATE_CEILING" and live_jobs(ws):
             return Advance("running")
         return Advance("needs_researcher", stage.name, again.summary)
     state.reconcile_bookings(ws)
@@ -590,7 +591,7 @@ def _advance_once(ctx, mandate_digest):
     state.save()
     waiting = [q.question for q in inbox.open_questions() if q.entry_id in state.parked]
     if waiting or state.stopped or continuation._past_deadline(ws, held):
-        for job_id in _live(ws):
+        for job_id in live_jobs(ws):
             job_status_of(ctx, JobStatusRequest(job_id=job_id))
         reason = ("; ".join(waiting) or ("the researcher stopped this study" if state.stopped
                   else "the mandate deadline expired"))
@@ -670,7 +671,7 @@ def _advance_once(ctx, mandate_digest):
             if stopped:
                 if blocker:
                     continue  # only collect a sibling already in flight after a blocker
-                if stopped.error and stopped.error.code == "MANDATE_CEILING" and _live(ws):
+                if stopped.error and stopped.error.code == "MANDATE_CEILING" and live_jobs(ws):
                     deferred = True
                     continue
                 at = next(s for s in position(ws).stages if s.name == stage.name)
@@ -692,7 +693,7 @@ def _advance_once(ctx, mandate_digest):
         if deferred or any(s.present and s.present.state in LIVE for s in position(ws).stages
                if s.name in names):
             return Advance("running")
-    if _live(ws):
+    if live_jobs(ws):
         return Advance("running")
     # the workflow the pinned spec names evaluates once every stage is walked (its own
     # step, which opens what it seals); a step that fails is the researcher's
@@ -734,9 +735,9 @@ def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = 
         lock = continuation._lock(ctx.workspace.state_dir / continuation.LOCK_FILENAME)
         if lock is None:
             return Advance("running", blocker="another tick holds this study",
-                           job_ids=_live(ctx.workspace))
+                           job_ids=live_jobs(ctx.workspace))
         try:
-            result = replace(_advance_once(ctx, mandate_digest), job_ids=_live(ctx.workspace))
+            result = replace(_advance_once(ctx, mandate_digest), job_ids=live_jobs(ctx.workspace))
         finally:
             lock.close()
         if result.status != "running" or result.job_ids != seen:
