@@ -474,16 +474,50 @@ def measured_calibration(ws) -> dict | None:
                                           "candidate": [r[2] for r in residuals]}}}
 
 
+#: where the stage walk records what it has done under the mandate it holds
+#: (``orchestration/continuation.py::RECOVERY_FILE``)
+RECOVERY = "recovery.json"
+
+
+def pose_states(ws, design) -> dict[str, str | None]:
+    """The state of each candidate stage's latest run, as ``CryoEMPoseDesign.terminal``
+    reads it: ``live`` while a job of the stage is pending or its failed run may still be
+    recovered, ``failed`` once the walk recorded that run as the stage's end (as it last
+    recorded, under the mandate it held), else ``collected``; None for a stage never
+    run."""
+    from myrmidon.execution.jobs import existing_jobstore
+
+    store = existing_jobstore(ws)
+    live = {label.split(":")[1] for r in (store.list(pending_only=True) if store else [])
+            if (label := r.label or "").startswith("stage:")}
+    try:
+        recorded = json.loads((ws.state_dir / RECOVERY).read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    progress = recorded.get("progress") or {}
+    states = {}
+    for stage in design.stages():
+        runs = StageRun.all(ws, stage, include_failed=True)
+        run = runs[-1] if runs else None
+        states[stage] = (None if run is None else "live" if stage in live
+                         else run.status if run.status == "collected"
+                         or (progress.get(stage) or {}).get("ended") == run.segments[-1].submission
+                         else "live")
+    return states
+
+
 def _ligand_placement(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
-    """The protocol's pose screen as a script reads it, with the maps it is handed: the work
-    map, and the reserved half-map, named and handed, only once every candidate stage's
-    latest run is collected and succeeded (``reserved_sealed`` until then), so no pose is
-    scored on it while one can change."""
+    """The protocol's candidate placements as a script reads it, with the maps it is
+    handed: the work map, and the reserved half-map, named and handed, only once every
+    candidate has a terminal status (``CryoEMPoseDesign.terminal``: each stage completed,
+    failed, or missing after a failure before it, none running or waiting;
+    ``reserved_sealed`` until then), so no candidate is scored on it while one can
+    change."""
     design = spec.cryoem_pose if spec is not None else None
     if design is None:
         return None, []
-    settled = all((runs := StageRun.all(ws, stage, include_failed=True))
-                  and runs[-1].status == "collected" for stage in design.stages())
+    settled = all(c["status"] != "running"
+                  for c in design.terminal(pose_states(ws, design)).values())
     root = Path(ws.root)
     maps = [path for path in (design.work_map, design.reserved_map if settled else "")
             if path and (root / path).is_file()]

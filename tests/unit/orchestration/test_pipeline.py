@@ -579,3 +579,62 @@ def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
     monkeypatch.setattr(pipeline.time, "sleep", slept.append)
     result = pipeline.advance(ws_ctx, wait_seconds=float("inf"), poll_seconds=poll_seconds)
     assert (result.status, slept) == ("complete", pytest.approx(waits))
+
+
+# (the candidate stage whose run crashes, each candidate's terminal status and its stages')
+PLACEMENTS = [
+    (None, {"a": ("completed", ["completed"] * 3), "b": ("completed", ["completed"] * 3)}),
+    ("b_refine", {"a": ("completed", ["completed"] * 3),
+                  "b": ("failed", ["failed", "missing", "missing"])}),
+    ("a_release_2", {"a": ("failed", ["completed", "completed", "failed"]),
+                     "b": ("completed", ["completed"] * 3)}),
+]
+
+
+@pytest.mark.parametrize("crashed,terminal", PLACEMENTS)
+def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens(
+        ws_ctx, crashed, terminal):
+    from tests.conftest import sign
+
+    from myrmidon.execution.study_context import _ligand_placement, pose_states
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    for half in ("half_1", "half_2"):
+        (ws_ctx.workspace.root / f"{half}.mrc").write_bytes(b"a map")
+    stages, candidates = [NVT_STAGE], {}
+    for c in "ab":
+        releases = [f"{c}_release_{n}" for n in (1, 2)]
+        stages += [{**THEN, "name": f"{c}_refine", "starts_from": "nvt"},
+                   *({**THEN, "name": r, "starts_from": f"{c}_refine",
+                      "parallel_group": f"{c}_release"} for r in releases)]
+        candidates[c] = {"refine": f"{c}_refine", "release": releases}
+    assert write_study_protocol(ws_ctx, ProtocolStatement.model_validate({
+        "system_files": [{"path": files["structure"], "kind": "structure"},
+                         {"path": files["topology"], "kind": "topology"}],
+        "hamiltonian": {"mm": "amber"}, "stages": stages,
+        "cryoem_pose": {"candidates": candidates, "maps": "half_maps",
+                        "work_map": "half_1.mrc", "reserved_map": "half_2.mrc"}})).ok
+    assert write_mandate(ws_ctx, MandateStatement(question="Place the ligand",
+                                                  ceiling_core_h=5000.0, model_fixes=0)).ok
+    sign(ws_ctx)
+    ws_ctx.backend.outcomes = lambda spec: (
+        Failed(CRASHED) if spec.argv[spec.argv.index("-deffnm") + 1] == crashed
+        else Completed(elapsed_s=0.0))
+
+    seen = []
+    for _ in range(12):
+        result = pipeline.advance(ws_ctx)
+        ws = ws_ctx.workspace
+        design = read_protocol(ws).cryoem_pose
+        held = design.terminal(pose_states(ws, design))
+        seen.append((_ligand_placement(ws, read_protocol(ws))[0]["reserved_sealed"],
+                     any(c["status"] == "running" for c in held.values())))
+        if result.status != "running":
+            break
+    assert (result.status, {c: (h["status"], list(h["stages"].values()))
+                            for c, h in held.items()}) == ("complete", terminal)
+    # the reserved map stays sealed exactly while a candidate can still change
+    assert all(sealed == running for sealed, running in seen) and seen[-1] == (False, False)

@@ -761,18 +761,13 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     pose = spec.cryoem_pose
     if pose is not None:
         lines += [
-            f"{pad}pose screen: {len(pose.candidates)} poses of {pose.ligand} in "
-            f"{pose.pocket}, " + (f"refined on {pose.work_map}, scored on the reserved "
-                                  f"half-map {pose.reserved_map} once every candidate ran"
-                                  if pose.maps == "half_maps" else
-                                  f"refined and scored on the full map {pose.work_map} "
-                                  "(an in-sample fit)"),
-            f"{pad}  map correlation at {pose.resolution_a:g} Å within "
-            f"{pose.mask_radius_a:g} Å of every pose, differing by more than "
-            f"{pose.score_tolerance:g}; released displacement past "
-            f"{pose.displacement_tolerance_a:g} Å",
-            *(f"{pad}  {name}: {c.refine}, then density off in {', '.join(c.release)}"
-              for name, c in pose.candidates.items())]
+            f"{pad}candidate placements: {len(pose.candidates)}, "
+            + (f"refined on {pose.work_map}, the reserved half-map {pose.reserved_map} "
+               "opened once every candidate has a terminal status"
+               if pose.maps == "half_maps" else
+               f"refined and scored on the full map {pose.work_map} (an in-sample fit)"),
+            *(f"{pad}  {name}: " + ", ".join([*c.prepare, c.refine]) + ", then density off in "
+              + ", ".join(c.release) for name, c in pose.candidates.items())]
     return lines
 
 

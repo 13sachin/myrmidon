@@ -744,12 +744,26 @@ class ForceMatchingDesign(_Strict):
 
 
 class PoseCandidate(_Strict):
-    """One supplied ligand pose: the density-guided stage that refines it into the map
-    (``refine``) and the unrestrained continuations from it with the density forces off
-    that release it (``release``), each an independent start."""
+    """One supplied ligand pose: the stages that prepare it (``prepare``, in order), the
+    density-guided stage that refines it into the map (``refine``) and the unrestrained
+    continuations from it with the density forces off that release it (``release``), each
+    an independent start."""
 
+    prepare: list[str] = Field(default_factory=list, exclude_if=_unset)
     refine: str = Field(min_length=1)
     release: list[str] = Field(min_length=1)
+
+    def upstream(self, stage: str) -> list[str]:
+        """The stages of this candidate a stage of it continues from, in order."""
+        chain = [*self.prepare, self.refine]
+        return chain if stage in self.release else chain[:chain.index(stage)] \
+            if stage in chain else []
+
+
+#: what each stage of a candidate stands at, from its latest run's state (``collected``,
+#: ``failed``, ``live`` for one submitted and not yet collected, None for none): ``waiting``
+#: and ``running`` are not terminal, ``missing`` is a stage a failure before it left unrun
+STAGE_TERMINAL = {"collected": "completed", "failed": "failed", "live": "running"}
 
 
 def posix_path(path: Any) -> Any:
@@ -768,16 +782,16 @@ class CryoEMPoseDesign(_Strict):
     candidate's ligand atoms; ``score_tolerance`` is the difference of map correlation and
     ``displacement_tolerance_a`` the released ligand displacement that matter."""
 
-    ligand: str = Field(min_length=1)
-    pocket: str = Field(min_length=1)
+    ligand: str = Field(default="", exclude_if=_unset)
+    pocket: str = Field(default="", exclude_if=_unset)
     candidates: dict[str, PoseCandidate] = Field(min_length=2)
     maps: Literal["half_maps", "full_map"]
     work_map: Annotated[str, BeforeValidator(posix_path)] = Field(min_length=1)
     reserved_map: Annotated[str, BeforeValidator(posix_path)] = ""
-    resolution_a: float = Field(gt=0)
-    mask_radius_a: float = Field(gt=0)
-    score_tolerance: float = Field(gt=0)
-    displacement_tolerance_a: float = Field(gt=0)
+    resolution_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
+    mask_radius_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
+    score_tolerance: float | None = Field(default=None, gt=0, exclude_if=_unset)
+    displacement_tolerance_a: float | None = Field(default=None, gt=0, exclude_if=_unset)
 
     @model_validator(mode="after")
     def _maps(self) -> CryoEMPoseDesign:
@@ -794,8 +808,33 @@ class CryoEMPoseDesign(_Strict):
         return self
 
     def stages(self) -> list[str]:
-        """Every candidate's refinement and release stages, in the order stated."""
-        return [name for c in self.candidates.values() for name in (c.refine, *c.release)]
+        """Every candidate's preparation, refinement and release stages, in the order
+        stated."""
+        return [name for c in self.candidates.values()
+                for name in (*c.prepare, c.refine, *c.release)]
+
+    def candidate_of(self, stage: str) -> PoseCandidate | None:
+        return next((c for c in self.candidates.values()
+                     if stage in (*c.prepare, c.refine, *c.release)), None)
+
+    def terminal(self, states: dict[str, str | None]) -> dict[str, dict]:
+        """Each candidate's status and each of its stages' (``STAGE_TERMINAL``), from the
+        state of each stage's latest run: a stage with no run is ``missing`` where a stage
+        it continues from failed, else ``waiting``. A candidate is ``running`` while a
+        stage of it runs or waits, else ``completed`` where every stage completed and
+        ``failed`` where one failed; a failure is kept, never dropped."""
+        out = {}
+        for name, candidate in self.candidates.items():
+            held = {}
+            for stage in (*candidate.prepare, candidate.refine, *candidate.release):
+                state = states.get(stage)
+                broken = any(states.get(up) == "failed" for up in candidate.upstream(stage))
+                held[stage] = STAGE_TERMINAL.get(state or "", "missing" if broken else
+                                                 "waiting")
+            status = ("running" if {"running", "waiting"} & set(held.values()) else
+                      "completed" if set(held.values()) == {"completed"} else "failed")
+            out[name] = {"status": status, "stages": held}
+        return out
 
 
 class SimulationSpec(_Strict):

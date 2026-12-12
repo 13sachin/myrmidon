@@ -628,6 +628,23 @@ def _advance_once(ctx, mandate_digest):
     followup = _followup(ctx, spec, state, mandates.approved_protocol(ws, held))
     if followup:
         return Advance("needs_researcher", blocker=followup)
+    # a candidate placement's stage that failed past its recovery, with no model fix left to
+    # spend on it, is that stage's terminal status, kept and recorded: the walk goes on with
+    # every other candidate, and the stages after it are left unrun
+    # (``CryoEMPoseDesign.terminal``: missing)
+    pose = spec.cryoem_pose
+    ended = {name for name, held_at in state.progress.items() if held_at.get("ended")}
+
+    def recovered(stage, run) -> Advance | None:
+        result = _recover_stage(ctx, stage, run, state, held)
+        if (result.status == "needs_researcher" and pose is not None
+                and pose.candidate_of(stage.name)):
+            state.progress.setdefault(stage.name, {})["ended"] = run.submission
+            state.save()
+            ended.add(stage.name)
+            return None
+        return result
+
     for block in blocks:
         blocker = None
         deferred = False
@@ -635,11 +652,14 @@ def _advance_once(ctx, mandate_digest):
             at = next(s for s in position(ws).stages if s.name == stage.name)
             if blocker and not (at.present and at.present.state in LIVE):
                 continue
+            if pose is not None and (held_by := pose.candidate_of(stage.name)) \
+                    and ended & set(held_by.upstream(stage.name)):
+                continue
             if at.present and at.present.state == "collected, failed" and not at.prior_mandate:
-                result = _recover_stage(ctx, stage, at.present, state, held)
-                if result.status != "running":
+                result = recovered(stage, at.present)
+                if result is not None and result.status != "running":
                     blocker = result
-                else:
+                elif result is not None:
                     deferred = True
                 continue
             if at.present and at.present.state not in LIVE and not at.prior_mandate:
@@ -663,10 +683,10 @@ def _advance_once(ctx, mandate_digest):
                     continue
                 at = next(s for s in position(ws).stages if s.name == stage.name)
                 if at.present and at.present.state == "collected, failed" and not at.prior_mandate:
-                    result = _recover_stage(ctx, stage, at.present, state, held)
-                    if result.status != "running":
+                    result = recovered(stage, at.present)
+                    if result is not None and result.status != "running":
                         blocker = result
-                    else:
+                    elif result is not None:
                         deferred = True
                 else:
                     found = [f for f in stopped.findings if f.severity in ("warn", "block")]

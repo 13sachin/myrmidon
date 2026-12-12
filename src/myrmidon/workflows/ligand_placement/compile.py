@@ -248,7 +248,8 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
                  systems: dict[str, dict[str, str]], archived: str):
     """The protocol and mandate calls of a ligand placement over its built candidates
     (``systems``, by the candidate's name): each candidate's stages on its own system, its
-    refinement on the work map by the shift vector its build published; each refinement's
+    refinement on the work map by the shift vector its build published, and the record of
+    each candidate's stages and the maps' roles (``cryoem_pose``); each refinement's
     and release's engine keys, the lengths' and conditions' locks and the overrides; and the
     spec revision (``archived``), every candidate's files and both maps pinned."""
     from myrmidon.knowledge.methods import ProtocolStore
@@ -278,7 +279,16 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         + [{"path": systems[c]["topology"], "kind": "topology"} for c in others],
         "hamiltonian": {"mm": spec.system.model.force_field},
         "protocol": ProtocolStore.default().get(PREPARATION).ref,
-        "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages]})
+        "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
+        # what the walk keeps each candidate's terminal status by and the reserved map's
+        # seal opens on; the frozen evaluation block is the pinned spec's
+        "cryoem_pose": {
+            "candidates": {c: {"prepare": [f"{c}_{s.name}" for s in _prepared()],
+                               "refine": f"{c}_refine", "release": [
+                                   _release(c, n) for n in range(1, spec.releases.count + 1)]}
+                           for c in systems},
+            "maps": "half_maps" if maps.reserved else "full_map", "work_map": maps.work,
+            "reserved_map": maps.reserved or ""}})
     locks = [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's shift "
                       "vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
              for c, shift in shifts.items()]
