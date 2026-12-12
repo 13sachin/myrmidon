@@ -1672,8 +1672,9 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     candidate is prepared, refined on the work map and released twice with the density off,
     each release verified from its run input. The walk then has the workflow score every
     release's scored window on the work map and, the reserved map opened only then, on it;
-    the lead's script saves the three figures; the report states the three findings by the
-    frozen rule from the workflow's scores, and a referee shown the figures approves."""
+    the lead's script saves the three figures; the report states the three findings as
+    measurements from the workflow's scores, choosing no candidate, and a referee shown the
+    figures and the same record approves."""
     import yaml
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
@@ -1747,7 +1748,25 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         sorted((r, role) for r in releases for role in ("work", "reserved")), "held_out", [],
         {c: ["released", "released"] for c in ("placement_a", "placement_b")},
         "maps/half_2.mrc")
-    assert orientation["outcome"] in ("preferred", "indistinguishable")
+    # measurements alone: both releases of each candidate on each map, every pair once, no
+    # candidate chosen; the referee's snapshot binds the same record
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.orchestration.report import review_snapshot
+
+    by_map = orientation["by_map"]
+    assert (orientation["status"], sorted(by_map),
+            {role: {c: [r["run_id"] for r in row["releases"]]
+                    for c, row in held_map["candidates"].items()}
+             for role, held_map in by_map.items()},
+            [(p["left"], p["right"]) for p in by_map["reserved"]["pairs"]]) == (
+        "complete", ["reserved", "work"],
+        dict.fromkeys(("reserved", "work"), {c: [StageRun.all(ws, f"{c}_release_{n}")[-1].run_id
+                                                for n in (1, 2)]
+                                            for c in ("placement_a", "placement_b")}),
+        [("placement_a", "placement_b")])
+    assert not {"preferred", "set", "outcome"} & set(orientation)
+    assert review_snapshot(ctx, "post_analysis")["workflow_findings"][
+        "orientation_discrimination"] == orientation
     # a later assessment of another work map (a draft's) is not the approved one: no release
     # is scored by it
     from myrmidon.workflows.ligand_placement.evidence import agreed

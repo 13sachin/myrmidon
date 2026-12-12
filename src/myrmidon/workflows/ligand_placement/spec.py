@@ -92,14 +92,17 @@ class Releases(_Section):
 
 class Evaluation(_Section):
     """How the reserved map is read once: the scored window of each release (a fraction from
-    its end), the resolution of every calculated map, the named discrimination rule, and the
+    its end), the resolution of every calculated map, the criterion the researcher states
+    before the reserved map opens (None: the measurements are reported without one), and the
     retries a failed stage is allowed, priced in the ceiling."""
 
     frames: Annotated[float, Field(gt=0, le=1)]
     #: the resolution every calculated map is blurred to, Å, or the rule ``nyquist``: twice
     #: the work map's largest voxel spacing
     resolution_a: Literal["nyquist"] | Annotated[float, Field(gt=0)]
-    discrimination: Literal["within_candidate_spread"]
+    #: reported as arithmetic over each pair of candidates' reserved-map scores
+    #: (``evidence.CRITERIA``); it decides nothing in the study
+    criterion: Literal["gap_exceeds_both_ranges"] | None
     retry_allowance: int = Field(ge=0)
 
 

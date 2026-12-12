@@ -2464,7 +2464,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     - ``calibration``: under a calibration design, its scorecard as it stands
       (``calibration_scorecard``), None without one; for ``post_analysis`` the digest also
       binds every dataset, revision and frozen evaluation the ledger records, the frozen
-      bundle's manifest and the files of it that changed, and the recommendation."""
+      bundle's manifest and the files of it that changed, and the recommendation.
+    - ``workflow_findings``: the record of the workflow of the design's kind
+      (``workflow_rows``), None without one; for ``post_analysis`` the digest binds it
+      whole, so the referee reviews the measurements and references the report states."""
     import hashlib
     import json
 
@@ -2564,8 +2567,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     if checkpoint == "post_analysis" and spec.active_site and spec.force_matching:
         evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
     _, screened, kind = workflow_rows(ws, spec, view.events, digests, since)
-    if checkpoint == "post_analysis" and screened:
-        evidence[kind] = {k: screened[k] for k in ("score_kind", "orientation_discrimination")}
+    if checkpoint == "post_analysis" and screened:  # the whole record the referee reads
+        evidence[kind] = screened
     return {"checkpoint": checkpoint, "guides": guides,
             "approval": held.digest if held and not blocker else "", "execution_begun": begun,
             "work_outstanding": outstanding,

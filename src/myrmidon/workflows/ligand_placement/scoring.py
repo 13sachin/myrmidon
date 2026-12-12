@@ -163,8 +163,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
 
 
 def records(ws, events) -> list[tuple[int, dict]]:
-    """Every score record on the ledger, with the order of its event: a file whose bytes
-    are not the ones the ledger recorded is no record."""
+    """Every score record on the ledger, with the order of its event, its path and event
+    named in it: a file whose bytes are not the ones the ledger recorded is no record."""
     from myrmidon.core.artifacts import sha256_file
 
     out = []
@@ -176,7 +176,8 @@ def records(ws, events) -> list[tuple[int, dict]]:
             try:
                 if sha256_file(path) != artifact.sha256:
                     continue
-                out.append((n, json.loads(path.read_text())))
+                out.append((n, {**json.loads(path.read_text()), "record": artifact.path,
+                                "event": ev.event_id}))
             except (OSError, ValueError):
                 continue
     return out

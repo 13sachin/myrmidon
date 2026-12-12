@@ -10,8 +10,8 @@ placement of every candidate and decoy, each scored on the work map.
       ──► each scored on the site mask (correlation, the ligand's share of the calculated map)
 
 The calculated density is blurred to the work map's Nyquist resolution, twice its widest
-voxel: the finest detail its grid holds, chosen by no one. The rigid-decoy spread is
-descriptive; the decision rule is the approved one.
+voxel: the finest detail its grid holds, chosen by no one. The rigid-decoy scores are
+descriptive: they are reported beside the candidates' and decide nothing.
 """
 
 from __future__ import annotations
@@ -229,14 +229,21 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     path = run / "assessment.json"
     path.write_text(json.dumps(record, indent=1, sort_keys=True))
     # the reserved map is registered by its hash in the record alone: this step reads no
-    # byte of it as an input, so it opens nothing
+    # byte of it as an input, so it opens nothing; every file it read is an input, so an
+    # edited receptor or candidate at the same path is assessed anew, never reused
     inputs = [ArtifactRef.from_path(p, role, root=ws.root) for p, role in (
+        (ws.resolve(params.receptor), "structure"),
+        *((ws.resolve(path), "structure") for path in params.candidates.values()),
         (work_path, "density_map"), (script, "script"))]
-    best = max((n for n in candidates if scores[n].correlation is not None),
-               key=lambda n: scores[n].correlation, default=None)
+    kept = {n: sum(c == n for c, _, _ in made.values()) for n in candidates}
     return Observation(
         ok=True, summary=f"assessed {len(candidates)} candidates and {len(made)} decoys on "
-        f"the work map ({len(dropped)} duplicates dropped)"
-        + (f"; best-scoring candidate {best}" if best else ""),
+        f"the work map ({len(dropped)} duplicates dropped); work-map correlation and decoys "
+        "kept by candidate: " + ", ".join(
+            f"{n} {_score(scores[n].correlation)} ({kept[n]} decoys)" for n in candidates),
         artifacts=[ArtifactRef.from_path(path, "measurement_data", root=ws.root)],
         inputs=inputs)
+
+
+def _score(value) -> str:
+    return "unavailable" if value is None else f"{value:.3f}"

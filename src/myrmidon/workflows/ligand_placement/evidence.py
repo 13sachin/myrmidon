@@ -1,21 +1,25 @@
-"""The evidence check of a ligand placement, run once every candidate has a terminal status
-and the reserved map is opened: each release's per-frame map scores, read from the ledger as
-a script recorded them, and the three findings the approved evaluation block permits.
+"""The evidence of a ligand placement, read once every candidate has a terminal status and
+the reserved map is opened: each release's per-frame map scores, read from the ledger as the
+workflow's scoring step recorded them, summarised as measurements by map, candidate and
+release. No candidate is chosen here: the lead interprets the measurements and the referee
+checks the interpretation against the same record.
 
 ```text
 ledger ──► evidence: per release, its status (verified density-off from its run input) and
              the scores of its scored window on each map, as the workflow's own scoring step
              recorded them (``scoring.py``); when the candidates settled and when the
              reserved map was first cited
-       ──► findings (the frozen evaluation block): site support, orientation discrimination
-             by the named rule, release persistence; anything a script measured is
-             exploratory, listed and never cited by a finding
+       ──► findings: site support, the orientation comparison (by map: each candidate's
+             frame and release statistics, every pair's signed difference, the researcher's
+             stated criterion as arithmetic where one is stated), release persistence;
+             anything a script measured is exploratory, listed and never cited by a finding
 ```
 """
 
 from __future__ import annotations
 
 import math
+from itertools import combinations
 from statistics import fmean
 
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY
@@ -26,15 +30,18 @@ RELEASED = "released"
 #: the figures a placement's report rests on, each by its role, and what it shows of every
 #: candidate; the overlay waits for ``figures.contour``
 FIGURES = {
-    "pose_map_support": "each candidate's scores on the map it is judged by, every frame of "
-                        "the scored window, with the map's provenance",
-    "released_persistence": "each candidate's per-frame scores over every release, its "
-                            "spread marked, a failed or missing release named",
+    "pose_map_support": "each candidate's scores on each map, every frame of the scored "
+                        "window, with the map's provenance",
+    "released_persistence": "each candidate's per-frame scores over every release, a failed "
+                            "or missing release named",
     "pose_overlay": "every candidate's refined placement over the work map at the approved "
                     "contour",
 }
-#: what the orientation finding concludes
-OUTCOMES = ("preferred", "indistinguishable", "incomplete", "not_attempted")
+#: the arithmetic of each criterion ``evaluation.criterion`` may state, over one pair of
+#: candidates' reserved-map statistics
+CRITERIA = {"gap_exceeds_both_ranges": "abs(left_mean - right_mean) > max(left_range, "
+                                       "right_range), each range the maximum minus the minimum "
+                                       "of the candidate's frame scores over all its releases"}
 
 
 def figure_roles(spec) -> list[str]:
@@ -50,82 +57,169 @@ def scored(frames: list[float], fraction: float) -> list[float]:
     return frames[-max(1, math.ceil(fraction * len(frames))):] if frames else []
 
 
-def within_candidate_spread(scores: dict[str, list[float]]) -> dict:
-    """The named discrimination rule over each candidate's scored frames (all its releases
-    pooled): a candidate's spread is the maximum minus the minimum of its scores; the
-    difference of two candidates' mean scores counts only where it exceeds both spreads.
-    The best mean is ``preferred`` where it is discriminated from every other candidate;
-    else the candidates not discriminated from it are one ``indistinguishable`` set."""
-    means = {n: fmean(v) for n, v in scores.items()}
-    spreads = {n: max(v) - min(v) for n, v in scores.items()}
-    best = max(means, key=lambda n: (means[n], n))
-    pairs = {n: {"difference": means[best] - means[n],
-                 "discriminated": means[best] - means[n] > max(spreads[best], spreads[n])}
-             for n in scores if n != best}
-    tied = sorted([best, *(n for n, p in pairs.items() if not p["discriminated"])])
-    return {"outcome": "preferred" if len(tied) == 1 else "indistinguishable",
-            "preferred": best if len(tied) == 1 else "", "set": tied,
-            "means": means, "spreads": spreads, "against": pairs}
+def _finite(value) -> bool:
+    return isinstance(value, int | float) and not isinstance(value, bool) and math.isfinite(value)
 
 
-RULES = {"within_candidate_spread": within_candidate_spread}
+def statistics(values: list) -> dict:
+    """The count, mean, minimum, maximum and range of the finite values among ``values``
+    (each frame weighted once), with ``total`` the number of values given; None for each
+    statistic where none is finite."""
+    held = [float(v) for v in values if _finite(v)]
+    low, high = (min(held), max(held)) if held else (None, None)
+    return {"valid": len(held), "total": len(values), "mean": fmean(held) if held else None,
+            "min": low, "max": high, "range": high - low if held else None}
+
+
+def _by_map(role: str, candidates: dict[str, list[str]], releases: dict[str, dict],
+            parents: dict[str, str], seeds: dict[str, int]) -> tuple[dict, list[dict]]:
+    """(the measurements on one map, what keeps them incomplete): per candidate, each
+    release's run, status, parent, seed, scored frames and frame statistics; where every
+    release is released and every frame scored, the pooled frame statistics, the release
+    means and their range; and every pair of candidates in name order."""
+    rows, missing = {}, []
+    for name in sorted(candidates):
+        held = []
+        for stage in candidates[name]:
+            release = releases.get(stage, {})
+            status = release.get("status", "missing")
+            score = release.get(role)
+            values = (score or {}).get("correlation") or []
+            row = {"release": stage, "run_id": release.get("run_id"), "status": status,
+                   "parent": parents.get(name), "seed": seeds.get(stage),
+                   "frames": (score or {}).get("frames"), **statistics(values),
+                   "unavailable": (score or {}).get("unavailable", []),
+                   "record": (score or {}).get("record"), "event": (score or {}).get("event")}
+            held.append(row)
+            if status != RELEASED:
+                continue  # listed once, by its status, among the comparison's gaps
+            if score is None:
+                missing.append({"release": stage, "role": role, "reason":
+                                "scored_under_other_settings"
+                                if role in release.get("other_settings", ()) else "unscored"})
+            elif row["valid"] < row["total"] or not row["total"]:
+                missing.append({"release": stage, "role": role, "reason": "frames_unavailable",
+                                "frames": [f for f, v in zip(score.get("frames") or range(
+                                    len(values)), values, strict=False) if not _finite(v)],
+                                "unavailable": row["unavailable"]})
+        complete = all(r["status"] == RELEASED and r["total"] and r["valid"] == r["total"]
+                       for r in held)
+        pooled = (statistics([v for stage in candidates[name]
+                              for v in releases[stage][role]["correlation"]])
+                  if complete else statistics([]))
+        means = [r["mean"] for r in held] if complete else []
+        rows[name] = {"complete": complete, "releases": held, "pooled": pooled,
+                      "release_means": means,
+                      "between_release_range": max(means) - min(means) if len(means) > 1
+                      else None}
+    pairs = []
+    for left, right in combinations(sorted(candidates), 2):
+        a, b = rows[left], rows[right]
+        pair = {"left": left, "right": right,
+                "difference": a["pooled"]["mean"] - b["pooled"]["mean"]
+                if a["complete"] and b["complete"] else None,
+                "left_range": a["pooled"]["range"], "right_range": b["pooled"]["range"]}
+        if pair["difference"] is None:
+            pair["reason"] = "incomplete: " + ", ".join(
+                n for n, r in ((left, a), (right, b)) if not r["complete"])
+        pairs.append(pair)
+    return {"candidates": rows, "pairs": pairs}, missing
+
+
+def requested(criterion: str | None, reserved: dict | None, held_out: bool) -> dict | None:
+    """The researcher's stated criterion (``evaluation.criterion``) as arithmetic over each
+    pair's held-out reserved-map statistics: its definition, operands and whether the
+    inequality holds (equality does not); None per pair, with a reason, where an operand is
+    missing, and for every pair where the reserved-map scores are not held out. Absent
+    where no criterion is stated. It changes no status and no other field."""
+    if criterion is None:
+        return None
+    out = {"rule": criterion, "source": "evaluation.criterion, in the approved spec",
+           "definition": CRITERIA[criterion], "map": "reserved", "pairs": []}
+    if reserved is None or not held_out:
+        out["reason"] = "no reserved-map scores held out from every candidate's stages"
+        return out
+    for pair in reserved["pairs"]:
+        row = {k: pair[k] for k in ("left", "right", "difference", "left_range",
+                                    "right_range")}
+        if pair["difference"] is None:
+            row |= {"gap_exceeds_both_ranges": None, "reason": pair["reason"]}
+        else:
+            row["gap_exceeds_both_ranges"] = abs(pair["difference"]) > max(
+                pair["left_range"], pair["right_range"])
+        out["pairs"].append(row)
+    return out
 
 
 def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
-             frames: float, rule: str, maps: dict, held_out: bool,
-             exploratory: list[str] = (), regime: str | None = None,
-             site: dict | None = None) -> dict:
-    """The three findings of a placement from its evidence.
+             frames: float, maps: dict, held_out: bool, breached: bool = False,
+             criterion: str | None = None, exploratory: list[str] = (),
+             regime: str | None = None, site: dict | None = None,
+             parents: dict[str, str] | None = None, seeds: dict[str, int] | None = None
+             ) -> dict:
+    """The three findings of a placement from its evidence, measurements alone.
 
     ``candidates``: each candidate's release stages; ``releases``: each release's
-    ``status`` and the scores of its scored window (``frames`` of its run, from its end) on
-    the ``work`` and ``reserved`` maps (None where unscored); ``maps``: the provenance of
-    each map by role; ``held_out``: the reserved map was first read after every candidate
-    settled, so its scores judge (else the work map's, labelled ``in_sample``).
+    ``status``, ``run_id`` and its score record on the ``work`` and ``reserved`` maps
+    (``correlation`` per frame, None where unavailable, with its ``frames``,
+    ``unavailable`` reasons, ``record`` path and ``event``; None where unscored); ``maps``:
+    the provenance of each map by role; ``held_out``: the reserved map was first read
+    after every candidate settled; ``breached``: it was read before.
 
-    - ``site_support``: each candidate's mean score on the judging map over its scored
-      windows, the map's provenance and the score's label.
-    - ``orientation_discrimination``: by ``rule`` over the scored windows, only where the
-      comparison is complete (every candidate's every release completed and scored); else
-      ``incomplete``, with no preference stated and each release that keeps it so listed.
-    - ``release_persistence``: every candidate's releases, each with its status and its
-      scored-window mean.
+    - ``site_support``: each candidate's pooled mean on the reserved map where held out,
+      else on the work map (``in_sample``), with its frame counts and the map's provenance.
+    - ``orientation_discrimination``: ``status`` (``complete``, ``incomplete`` with each
+      gap listed, or ``not_attempted``), ``score_kind``, and ``by_map``: each map's
+      candidate statistics and pairwise signed differences (``_by_map``);
+      ``requested_calculation`` where the researcher stated a criterion.
+    - ``release_persistence``: every release of every candidate with its status and its
+      frame statistics on the map site support reads.
 
     A regime of ``SITE_ONLY`` stops at assessment: site support is the assessment's
-    work-map scores (``site``, by candidate), in sample, stated as limited site evidence,
-    and the other two findings are ``not_attempted``. No outcome depends on a candidate's
-    name beyond breaking an exact tie."""
+    work-map scores (``site``, by candidate), in sample and limited, and the other two
+    findings are ``not_attempted``."""
     if regime in SITE_ONLY:
-        return {"score_kind": "in_sample", "rule": rule, "frames": frames, "regime": regime,
+        return {"score_kind": "in_sample", "frames": frames, "regime": regime,
+                "criterion": criterion,
                 "site_support": {"map": "work", "maps": maps, "score_kind": "in_sample",
                                  "limited": True,
-                                 "candidates": {n: {"mean": (site or {}).get(n), "frames": 0}
-                                                for n in candidates}},
-                "orientation_discrimination": {"outcome": "not_attempted", "preferred": "",
-                                               "set": [], "incomplete": []},
-                "release_persistence": {"outcome": "not_attempted"},
+                                 "candidates": {n: {"mean": (site or {}).get(n), "valid": 0,
+                                                    "total": 0} for n in candidates}},
+                "orientation_discrimination": {"status": "not_attempted",
+                                               "score_kind": "in_sample", "incomplete": [],
+                                               "by_map": {}},
+                "release_persistence": {"status": "not_attempted"},
                 "exploratory": sorted(set(exploratory))}
-    judged = "reserved" if held_out else "work"
-    label = "held_out" if held_out else "in_sample"
-    window = {stage: r.get(judged) or [] for stage, r in releases.items()}
-    lacking = [f"{stage}: {releases.get(stage, {}).get('status', 'missing')}"
-               + ("" if window.get(stage) else
-                  ", scored under settings other than the approved ones"
-                  if judged in releases.get(stage, {}).get("other_settings", ()) else
-                  ", unscored")
-               for stages in candidates.values() for stage in stages
-               if releases.get(stage, {}).get("status") != RELEASED or not window.get(stage)]
-    pooled = {n: [v for s in stages for v in window.get(s, [])]
-              for n, stages in candidates.items()}
-    support = {n: {"mean": fmean(v) if v else None, "frames": len(v)} for n, v in pooled.items()}
-    if lacking:
-        orientation = {"outcome": "incomplete", "preferred": "", "set": [], "incomplete": lacking}
-    else:
-        orientation = {**RULES[rule](pooled), "incomplete": []}
-    persistence = {n: [{"stage": s, "status": releases.get(s, {}).get("status", "missing"),
-                        "mean": fmean(window[s]) if window.get(s) else None}
-                       for s in stages] for n, stages in candidates.items()}
-    return {"score_kind": label, "rule": rule, "frames": frames, "regime": regime,
+    judged = "reserved" if held_out and "reserved" in maps else "work"
+    label = "held_out" if judged == "reserved" else "in_sample"
+    incomplete = [{"release": stage, "reason": releases.get(stage, {}).get("status", "missing")}
+                  for name in sorted(candidates) for stage in candidates[name]
+                  if releases.get(stage, {}).get("status", "missing") != RELEASED]
+    if "reserved" in maps and not held_out:
+        incomplete.append({"role": "reserved", "reason": "reserved_map_opened_before_freeze"
+                           if breached else "reserved_map_not_scored_after_freeze"})
+    by_map = {}
+    for role in ("work", "reserved"):
+        if role not in maps:
+            continue
+        measured, missing = _by_map(role, candidates, releases, parents or {}, seeds or {})
+        by_map[role] = {"map": maps[role], **measured}
+        incomplete += missing
+    orientation = {"status": "incomplete" if incomplete else "complete", "score_kind": label,
+                   "incomplete": incomplete, "by_map": by_map}
+    calculation = requested(criterion, by_map.get("reserved"), held_out)
+    if calculation is not None:
+        orientation["requested_calculation"] = calculation
+    rows = by_map[judged]["candidates"]
+    support = {}
+    for name in sorted(candidates):
+        pooled = statistics([v for r in candidates[name]
+                             for v in ((releases.get(r, {}).get(judged) or {})
+                                       .get("correlation") or [])])
+        support[name] = {k: pooled[k] for k in ("mean", "valid", "total")}
+    persistence = {n: [{k: r[k] for k in ("release", "status", "mean", "valid", "total")}
+                       for r in rows[n]["releases"]] for n in sorted(candidates)}
+    return {"score_kind": label, "frames": frames, "regime": regime, "criterion": criterion,
             "site_support": {"map": judged, "maps": maps, "score_kind": label,
                              "candidates": support},
             "orientation_discrimination": orientation,
@@ -206,8 +300,10 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     (``design``, ``CryoEMPoseDesign``): each release's latest run, ``released`` where its
     run input states it applied neither density forces nor restraints, ``held`` where it
     applied either, ``unverified`` where it states neither, ``failed``, or ``missing``, with
-    the scores the workflow's scoring step recorded of that run by map role, a window with
-    an unavailable frame unscored, and so is a record not computed by ``computed_by``
+    the score record the workflow's scoring step wrote of that run by map role (its
+    per-frame scores, None where a frame is unavailable, its frames, the reasons, its path
+    and event); a record not computed by ``computed_by`` is listed under
+    ``other_settings`` instead
     (``expected``: its scored window, resolution, site mask and padding, and its map's
     pinned bytes). ``frozen_at``: the ledger
     order from which every candidate stands at a terminal status (None while one runs or
@@ -235,7 +331,6 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
 
     frames, other = {}, {}
     for _, held in records(ws, events):
-        values = held.get("correlation") or []
         agrees = computed_by is None or (
             all(held.get(k) == v for k, v in computed_by.items() if k != "maps")
             and (held.get("map") or {}).get("sha256")
@@ -244,8 +339,10 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
             continue
         if not agrees:
             other.setdefault(held["release"], set()).add(held["role"])
-        elif values and all(isinstance(v, int | float) for v in values):
-            frames.setdefault(held["release"], {})[held["role"]] = [float(v) for v in values]
+        else:
+            frames.setdefault(held["release"], {})[held["role"]] = {
+                k: held.get(k) for k in ("correlation", "frames", "unavailable", "record",
+                                         "event")}
     extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
              for m in measured_of(ev).get("measurements", []) if m.get("stage") in runs]
     found = {}
@@ -257,7 +354,8 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                   else "unverified" if not {"density_guided", "restrained_atoms"} <= set(record)
                   else RELEASED if not record["density_guided"]
                   and record["restrained_atoms"] == 0 else "held")
-        found[stage] = {"status": status, "work": frames.get(stage, {}).get("work"),
+        found[stage] = {"status": status, "run_id": latest.get(stage),
+                        "work": frames.get(stage, {}).get("work"),
                         "reserved": frames.get(stage, {}).get("reserved"),
                         "other_settings": sorted(other.get(stage, ()))}
     terminal = design.terminal(pose_states(ws, design))
@@ -293,23 +391,55 @@ def _site_only(ws, spec) -> tuple[list[str], dict]:
     scores = (agreed(ws, spec) or {}).get("scores") or {}
     site = {n: (scores.get(n) or {}).get("correlation") for n in spec.design.candidates}
     found = findings({n: [] for n in spec.design.candidates}, {}, frames=spec.evaluation.frames,
-                     rule=spec.evaluation.discrimination, maps=maps, held_out=False,
+                     maps=maps, held_out=False, criterion=spec.evaluation.criterion,
                      regime=spec.design.regime, site=site)
     lines = ["", "### Ligand placement", "",
              f"- regime {spec.design.regime}: limited site evidence, the study stopped at "
              "assessment; orientation and release persistence not attempted",
              f"- scores: in-sample, rigid placement on the work map `{spec.maps.work}`", "",
              "| candidate | work-map score |", "|---|---|",
-             *(f"| {n} | " + (f"{v:.3f}" if v is not None else "unavailable") + " |"
-               for n, v in site.items())]
+             *(f"| {n} | {_number(v)} |" for n, v in site.items())]
     return lines, found
+
+
+def _number(value) -> str:
+    return "unavailable" if value is None else f"{value:.3f}"
+
+
+def _map_lines(role: str, measured: dict) -> list[str]:
+    """One map's measurements as Markdown: each candidate's frames, pooled mean and frame
+    range, release means and their range, and every pair's signed difference."""
+    lines = ["", f"{role.capitalize()} map `{measured['map']['path']}` (sha256 "
+             f"{measured['map']['sha256'][:12]}), frames pooled over releases, each weighted "
+             "once:", "",
+             "| candidate | frames scored | mean | frame range | release means "
+             "| range of release means | releases |", "|---|---|---|---|---|---|---|"]
+    for name, row in measured["candidates"].items():
+        releases = row["releases"]
+        valid, total = (sum(r["valid"] for r in releases), sum(r["total"] for r in releases))
+        lines.append(
+            f"| {name} | {valid}/{total} | {_number(row['pooled']['mean'])} "
+            f"| {_number(row['pooled']['range'])} | "
+            + (", ".join(f"{m:.3f}" for m in row["release_means"]) or "-")
+            + f" | {_number(row['between_release_range'])} | "
+            + ", ".join(f"{r['release']} {r['status']}" for r in releases) + " |")
+    lines += ["", "| left | right | left mean − right mean | left range | right range |",
+              "|---|---|---|---|---|",
+              *(f"| {p['left']} | {p['right']} | "
+                + (f"{p['difference']:+.3f}" if p["difference"] is not None
+                   else f"unavailable ({p['reason']})")
+                + f" | {_number(p['left_range'])} | {_number(p['right_range'])} |"
+                for p in measured["pairs"])]
+    return lines
 
 
 def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
                 ) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a placement: its evidence and the three findings
-    under the pinned spec's frozen evaluation block; a regime of ``SITE_ONLY``, its site
-    evidence alone; nothing else without a candidate record."""
+    under the pinned spec; a regime of ``SITE_ONLY``, its site evidence alone; nothing else
+    without a candidate record. The lines state measurements and the stated criterion's
+    arithmetic; the interpretation is the lead's."""
+    from myrmidon.core.mandate import read_mandate
     from myrmidon.core.simulation import file_hash
 
     if spec.design.regime in SITE_ONLY:
@@ -324,30 +454,40 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
     maps = {role: {"path": path, "sha256": file_hash(ws, path) or ""}
             for role, path in (("work", design.work_map), ("reserved", design.reserved_map))
             if path}
+    mandate = read_mandate(ws)
+    seeds = {lock.target: lock.keys["gen-seed"] for lock in (mandate.locks if mandate else [])
+             if "gen-seed" in lock.keys}
+    breached = bool(design.reserved_map) and opened is not None and not sealed
     found = findings({n: c.release for n, c in design.candidates.items()}, held["releases"],
-                     frames=spec.evaluation.frames, rule=spec.evaluation.discrimination,
-                     maps=maps, held_out=sealed, exploratory=held["exploratory"],
-                     regime=spec.design.regime)
-    if design.reserved_map and opened is not None and not sealed:
+                     frames=spec.evaluation.frames, maps=maps, held_out=sealed,
+                     breached=breached, criterion=spec.evaluation.criterion,
+                     exploratory=held["exploratory"], regime=spec.design.regime,
+                     parents={n: c.refine for n, c in design.candidates.items()}, seeds=seeds)
+    if breached:
         found["reasons"] = ["reserved_map_opened_before_freeze"]
     orientation = found["orientation_discrimination"]
+    gaps = [f"{g.get('release') or g.get('role')}: {g['reason']}"
+            for g in orientation["incomplete"]]
+    calculation = orientation.get("requested_calculation")
     lines = ["", "### Ligand placement", "",
              f"- scores: {found['score_kind'].replace('_', '-')} on the "
-             f"{found['site_support']['map']} map `{maps[found['site_support']['map']]['path']}`"
-             f" (sha256 {maps[found['site_support']['map']]['sha256'][:12]})",
-             f"- orientation: {orientation['outcome']}"
-             + (f" ({orientation['preferred']})" if orientation["preferred"] else
-                f" ({', '.join(orientation['set'])})" if orientation["set"] else "")
-             + (f"; incomplete: {'; '.join(orientation['incomplete'])}"
-                if orientation["incomplete"] else ""),
+             f"{found['site_support']['map']} map; scored window: the last "
+             f"{spec.evaluation.frames:g} of each release's frames",
+             f"- comparison: {orientation['status']}"
+             + (f"; gaps: {'; '.join(gaps)}" if gaps else ""),
              *([f"- exploratory, cited by no finding: {', '.join(found['exploratory'])}"]
-               if found["exploratory"] else []), "",
-             "| candidate | mean score | spread | releases |", "|---|---|---|---|"]
-    for name, row in found["site_support"]["candidates"].items():
-        spread = orientation.get("spreads", {}).get(name)
-        lines.append(f"| {name} | " + (f"{row['mean']:.3f}" if row["mean"] is not None
-                                       else "unavailable")
-                     + " | " + (f"{spread:.3f}" if spread is not None else "-") + " | "
-                     + ", ".join(f"{r['stage']} {r['status']}"
-                                 for r in found["release_persistence"][name]) + " |")
+               if found["exploratory"] else [])]
+    for role, measured in orientation["by_map"].items():
+        lines += _map_lines(role, measured)
+    if calculation is not None:
+        lines += ["", f"Stated criterion `{calculation['rule']}` ({calculation['source']}): "
+                  f"{calculation['definition']}"
+                  + (f"; not calculated: {calculation['reason']}"
+                     if "reason" in calculation else ""), "",
+                  *(f"- {p['left']} vs {p['right']}: "
+                    + (f"|{p['difference']:+.4f}| > max({p['left_range']:.4f}, "
+                       f"{p['right_range']:.4f}) is {str(p['gap_exceeds_both_ranges']).lower()}"
+                       if p["gap_exceeds_both_ranges"] is not None
+                       else f"not calculated ({p['reason']})")
+                    for p in calculation["pairs"])]
     return lines, {**found, "evidence": held}

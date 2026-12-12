@@ -259,6 +259,15 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     # assessed again after a setting changed, the latest record is the one scoring reads
     again = assessment.assess(ws_ctx, request.model_copy(update={"mask_padding_nm": 0.4}))
     assert again.ok and scoring.assessed(ws)["mask"]["padding_nm"] == 0.4
+    # every file the assessment read is its input: a candidate edited at its path is not
+    # served the assessment of the file it replaced
+    from myrmidon.orchestration.spec import _reused
+
+    stated = request.model_copy(update={"mask_padding_nm": 0.4}).model_dump(mode="json")
+    reused = _reused(ws, "ligand_placement_assessment", stated)
+    (ws.root / "in" / "b.pdb").write_text((ws.root / "in" / "a.pdb").read_text())
+    assert (reused is not None, _reused(ws, "ligand_placement_assessment", stated)) == (
+        True, None)
 
 
 @pytest.mark.chimerax
@@ -283,56 +292,87 @@ def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
 
 
 A = ([0.62, 0.63, 0.61], [0.62, 0.64, 0.63])
-# (the regime; each candidate's reserved-map scores over the scored window of its two
-# releases, None for a release that failed; the orientation outcome, the preferred
-# candidate, the difference of means and the spreads where the comparison is complete, the
-# releases that keep it incomplete): a site-only regime attempts neither comparison
-ACCEPTANCE = [
-    ("R1", {"a": A, "b": ([0.50, 0.52, 0.51], [0.49, 0.51, 0.50])},
-     "preferred", "a", 0.12, {"a": 0.03, "b": 0.03}, []),
-    ("R2", {"a": ([0.60, 0.58, 0.62], [0.57, 0.61, 0.59]),
-            "b": ([0.58, 0.60, 0.56], [0.59, 0.57, 0.61])},
-     "indistinguishable", "", 0.01, {"a": 0.05, "b": 0.05}, []),
-    ("R2", {"a": A, "b": ([0.50, 0.52, 0.51], None)}, "incomplete", "", None, {},
-     ["b_2: failed, unscored"]),
-    ("R3", {"a": A, "b": A}, "not_attempted", "", None, {}, []),
+B = ([0.50, 0.52, 0.51], [0.49, 0.51, 0.50])
+HALVES = ([0.50, 0.75], [0.50, 0.75])
+# (each candidate's scores over the scored window of each release, None for a failed release
+# and None in a window for an unavailable frame; the reserved map: held out, opened before
+# the freeze, or absent; the regime; the stated criterion; the comparison's status and score
+# kind; each pair on the map site support reads as (left, right, left - right, both ranges);
+# the criterion's result per pair; each candidate's range of release means)
+ORIENTATION = [
+    ({"a": A, "b": B}, "held_out", "R1", "gap_exceeds_both_ranges", "complete", "held_out",
+     [("a", "b", 0.12, 0.03, 0.03)], [True], {"a": 0.01, "b": 0.01}),
+    ({"a": ([0.60, 0.58, 0.62], [0.57, 0.61, 0.59]),
+      "b": ([0.58, 0.60, 0.56], [0.59, 0.57, 0.61])}, "held_out", "R2",
+     "gap_exceeds_both_ranges", "complete", "held_out", [("a", "b", 0.01, 0.05, 0.05)],
+     [False], {"a": 0.01, "b": 0.01}),
+    ({"a": ([0.51],), "b": ([0.50],)}, "held_out", "R1", None, "complete", "held_out",
+     [("a", "b", 0.01, 0.0, 0.0)], None, {"a": None, "b": None}),
+    ({"a": HALVES, "b": ([0.25, 0.50], [0.25, 0.50])}, "held_out", "R1",
+     "gap_exceeds_both_ranges", "complete", "held_out", [("a", "b", 0.25, 0.25, 0.25)],
+     [False], {"a": 0.0, "b": 0.0}),
+    ({"a": (A[0], [*A[1], 0.40]), "b": B}, "held_out", "R1", "gap_exceeds_both_ranges",
+     "complete", "held_out", [("a", "b", 0.0879, 0.24, 0.03)], [False], {"a": 0.0475, "b": 0.01}),
+    ({"c": ([0.5],), "a": ([0.5],), "b": ([0.5],)}, "held_out", "R1", None, "complete",
+     "held_out", [("a", "b", 0.0, 0.0, 0.0), ("a", "c", 0.0, 0.0, 0.0),
+                  ("b", "c", 0.0, 0.0, 0.0)], None, {"a": None, "b": None, "c": None}),
+    ({"a": A, "b": B}, "absent", "R1", "gap_exceeds_both_ranges", "complete", "in_sample",
+     [("a", "b", 0.12, 0.03, 0.03)], [], {"a": 0.01, "b": 0.01}),
+    ({"a": A, "b": B}, "breached", "R1", "gap_exceeds_both_ranges", "incomplete",
+     "in_sample", [("a", "b", 0.12, 0.03, 0.03)], [], {"a": 0.01, "b": 0.01}),
+    ({"a": A, "b": (B[0], None)}, "held_out", "R2", "gap_exceeds_both_ranges", "incomplete",
+     "held_out", [("a", "b", None, 0.03, None)], [None], {"a": 0.01, "b": None}),
+    ({"a": A, "b": (B[0], [0.49, None, 0.50])}, "held_out", "R2", None, "incomplete",
+     "held_out", [("a", "b", None, 0.03, None)], None, {"a": 0.01, "b": None}),
+    ({"a": A, "b": B}, "held_out", "R3", "gap_exceeds_both_ranges", "not_attempted",
+     "in_sample", [], None, {}),
 ]
+VERDICTS = {"preferred", "set", "discriminated", "winner", "outcome"}
 
 
-@pytest.mark.parametrize("regime,scores,outcome,preferred,difference,spreads,incomplete",
-                         ACCEPTANCE, ids=["distinguishable", "completed-unresolved",
-                                          "missing-competitor", "site-only"])
-@pytest.mark.parametrize("reserved", [True, False], ids=["held-out", "in-sample"])
-def test_the_placement_findings_follow_the_approved_rule_in_the_acceptance_cases(
-        regime, scores, outcome, preferred, difference, spreads, incomplete, reserved):
+def _keys(value) -> set:
+    if isinstance(value, dict):
+        return set(value) | {k for v in value.values() for k in _keys(v)}
+    return {k for v in value for k in _keys(v)} if isinstance(value, list) else set()
+
+
+@pytest.mark.parametrize(
+    "scores,reserved,regime,criterion,status,kind,pairs,gaps,between", ORIENTATION,
+    ids=["separated", "overlapping", "one-frame", "equal-gap-and-range", "extreme-frame",
+         "three-tied", "work-only", "breached-seal", "failed-competitor", "missing-frame",
+         "site-only"])
+def test_orientation_reports_measurements_and_optional_arithmetic(
+        scores, reserved, regime, criterion, status, kind, pairs, gaps, between):
     from myrmidon.workflows.ligand_placement.evidence import findings
 
-    releases = {f"{c}_{n}": {"status": "failed", "work": None, "reserved": None}
-                if frames is None else {"status": "released", **dict.fromkeys(
-                    ("work", "reserved") if reserved else ("work",), frames)}
-                for c, held in scores.items() for n, frames in enumerate(held, 1)}
-    maps = {"work": {"path": "maps/work.mrc", "sha256": "w"},
-            **({"reserved": {"path": "maps/reserved.mrc", "sha256": "r"}} if reserved else {})}
-    found = findings({c: [f"{c}_1", f"{c}_2"] for c in scores}, releases, frames=0.5,
-                     rule="within_candidate_spread", maps=maps, held_out=reserved,
-                     regime=regime, site={"a": 0.4, "b": 0.3})
+    roles = ("work",) if reserved == "absent" else ("work", "reserved")
+    releases = {f"{c}_{n}": {"status": "failed"} if frames is None else {
+        "status": "released", "run_id": f"{c}_{n}@1",
+        **{role: {"correlation": frames, "frames": list(range(len(frames)))} for role in roles}}
+        for c, held in scores.items() for n, frames in enumerate(held, 1)}
+    maps = {role: {"path": f"maps/{role}.mrc", "sha256": role[0]} for role in roles}
+    found = findings({c: [f"{c}_{n}" for n in range(1, len(h) + 1)] for c, h in scores.items()},
+                     releases, frames=0.5, maps=maps, held_out=reserved == "held_out",
+                     breached=reserved == "breached", criterion=criterion, regime=regime,
+                     site={c: 0.4 for c in scores})
     held = found["orientation_discrimination"]
-    assert (held["outcome"], held["preferred"], held["incomplete"]) == (
-        outcome, preferred, incomplete)
-    if difference is not None:
-        best = held["preferred"] or held["set"][0]
-        against = next(iter(held["against"].values()))
-        assert (against["difference"], held["spreads"]) == (
-            pytest.approx(difference), pytest.approx(spreads))
-        assert best in scores
-    site_only = regime == "R3"
-    assert found["release_persistence"] == ({"outcome": "not_attempted"} if site_only else {
-        c: [{"stage": f"{c}_{n}", "status": "failed" if frames is None else "released",
-             "mean": None if frames is None else pytest.approx(sum(frames) / 3)}
-            for n, frames in enumerate(held_scores, 1)] for c, held_scores in scores.items()})
-    assert (found["site_support"]["maps"], found["site_support"]["score_kind"],
-            found["site_support"].get("limited", False)) == (
-        maps, "held_out" if reserved and not site_only else "in_sample", site_only)
+    judged = held["by_map"].get(found["site_support"]["map"], {"pairs": [], "candidates": {}})
+    calculated = held.get("requested_calculation")
+    assert (held["status"], held["score_kind"]) == (status, kind)
+    assert [(p["left"], p["right"], p["difference"], p["left_range"], p["right_range"])
+            for p in judged["pairs"]] == [
+        (left, right, None if d is None else pytest.approx(d, abs=1e-4),
+         None if lr is None else pytest.approx(lr), None if rr is None else pytest.approx(rr))
+        for left, right, d, lr, rr in pairs]
+    assert ([p["gap_exceeds_both_ranges"] for p in calculated["pairs"]]
+            if calculated else None) == gaps
+    assert {c: r["between_release_range"] for c, r in judged["candidates"].items()} == {
+        c: None if v is None else pytest.approx(v) for c, v in between.items()}
+    assert not _keys(found) & VERDICTS
+    # every release keeps its own measurements, a failed competitor's survivors too
+    assert sorted(r["release"] for rows in found["release_persistence"].values()
+                  if isinstance(rows, list) for r in rows) == (
+        [] if regime == "R3" else sorted(releases))
 
 
 def _cited(ws, runs, step):
@@ -435,7 +475,8 @@ def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidat
     held = evidence(ws, _screen(releases=1), ws.ledger.events())
     frozen, opened = held["frozen_at"], held["reserved_opened_at"]
     assert (frozen is not None, frozen is not None and opened is not None and opened > frozen,
-            held["releases"]["A_off1"]["reserved"]) == (settled, sealed, scores)
+            (held["releases"]["A_off1"]["reserved"] or {}).get("correlation")) == (
+        settled, sealed, scores)
     # a run the ledger shows scored is never scored again, whatever its file holds now
     since = len(steps) - (steps[::-1].index("run:A_off1") if "run:A_off1" in steps
                           else len(steps))
