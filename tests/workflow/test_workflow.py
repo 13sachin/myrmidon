@@ -1711,7 +1711,7 @@ class _Interrupted(BaseException):
 
 
 def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False,
-                   case: str = "", before_scores=None):
+                   case: str = "", before_scores=None, completes: bool = True):
     """The placement spec of ``_placements`` (its ``case``) carried through the workflow's
     own build, to its mandate, approved and resumed to a refereed report: the receptor
     selected, the candidates assessed and rigidly placed on the work map (ChimeraX
@@ -1720,6 +1720,7 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
     candidate need their programs: those two steps answer with the files they would write.
     ``interrupt``: the walk stops once right after its first successful score;
     ``before_scores``: called on the study once, before the first release is scored;
+    ``completes``: whether the resumed run must reach its report;
     ``missing_competitor``: the second candidate's second release crashes on every
     attempt. (the study, the build's systems, the proposal, the result, the referee)."""
     import yaml
@@ -1805,8 +1806,8 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
             calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(aim, resume=True)
 
-    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
-                                          result.lead_episodes[-1].error)
+    assert result.status == "completed" or not completes, (
+        result.blocker, result.lead_episodes[-1:] and result.lead_episodes[-1].error)
     return ws, held, proposed, result, referee
 
 
@@ -2032,6 +2033,32 @@ def _reassessed(ws):
                            if e.tool == "ligand_placement_assessment" for a in e.outputs
                            if a.path.endswith("assessment.json")))
     path.write_text(path.read_text() + " ")
+
+
+def _repinned(ws):
+    """The first candidate's pinned binding rewritten with another receptor atom."""
+    from myrmidon.workflows.ligand_placement.measures import BINDINGS
+
+    path = ws.stage(BINDINGS) / "placement_a.json"
+    held = json.loads(path.read_text())
+    path.write_text(json.dumps({**held, "receptor": held["receptor"][:-1]}))
+
+
+def test_a_release_is_scored_only_on_the_atoms_the_approval_pinned(placement_ctx, tmp_path,
+                                                                   monkeypatch):
+    """A candidate whose pinned binding changed after approval: its releases are refused
+    before any map is read, the other candidate's scored on the work map alone, and the
+    reserved map stays unread while a release stands unscored."""
+    from myrmidon.workflows.ligand_placement import scoring
+
+    ws = _placement_ran(placement_ctx, tmp_path, monkeypatch, before_scores=_repinned,
+                        completes=False)[0]
+    scores = [e for e in ws.ledger.events() if e.tool == scoring.STEP]
+    refused = [e for e in scores if not e.ok]
+    assert ([(e.params["release"], e.error.code, e.inputs) for e in refused][:1],
+            {e.params["role"] for e in scores if e.ok} <= {"work"},
+            any(e.tool == scoring.RIGID_STEP and e.ok for e in ws.ledger.events())) == (
+        [("placement_a_release_1", "RELEASE_UNBOUND", [])], True, False)
 
 
 # (what happens to the study, before its releases are scored or after its report; the

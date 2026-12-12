@@ -334,9 +334,13 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
             out.problems.append(f"design.candidates.{candidate}: {shift}")
         shifts[candidate] = shift
         receptor = (artifacts or {}).get("receptor")
+        if receptor is None:
+            out.problems.append(f"design.candidates.{candidate}: the build handed no selected "
+                                "receptor to bind its scored atoms through; build the spec "
+                                "again")
         # every scored atom resolved before any MD is approved, the ligand where its build
         # kept it
-        if receptor is not None and not isinstance(shift, str):
+        elif not isinstance(shift, str):
             binding, unbound = bind(ws, spec, receptor.path, files["structure"])
             out.problems += unbound
             if binding is not None:

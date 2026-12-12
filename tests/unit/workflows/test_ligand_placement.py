@@ -24,7 +24,8 @@ PREPARED = ("em", "nvt", "npt", "refine")
 #: the ligand's SMILES, its heavy atoms those of ``LIGAND``
 SMILES = "OC(=O)Cl"
 # (the candidates, releases of each, the reserved map, the candidate whose build moved an
-# atom of the ligand apart or swapped two atoms' places, the regime, the stages compiled,
+# atom of the ligand apart or swapped two atoms' places (or the receptor the build handed,
+# absent), the regime, the stages compiled,
 # the fields that kept it from compiling): a regime undecided or site-only compiles no
 # candidate stage, the site-only ones without the refinement and releases sections; atoms
 # swapped hold the same positions, but no atom its own
@@ -41,6 +42,9 @@ CASES = [
     (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, "R3", [], []),
     (["placement_a", "placement_b"], 2, None, {}, "R4", [], []),
     (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, None, [], []),
+    # a build that hands no selected receptor binds no scored atom: refused before approval
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {"receptor": "absent"}, "R1", [],
+     ["design.candidates.placement_a", "design.candidates.placement_b"]),
 ]
 
 
@@ -120,6 +124,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
                  "receptor": ArtifactRef.from_path(ws.root / "receptor.pdb", "structure",
                                                    root=ws.root)}
 
+    artifacts = {role: a for role, a in artifacts.items() if moved.get(role) != "absent"}
     out = compile_spec(ws_ctx, spec, systems, archived, artifacts)
     protocol = SimulationSpec.model_validate({
         "system": {"files": out.protocol.get("system_files", [])},
