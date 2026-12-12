@@ -540,8 +540,8 @@ class WorkflowRunner:
                     said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
                     transcript.emit("decision_said", stage=work.stage, said=said)
                     if not acted(work.stage, list(self.ctx.workspace.ledger.events())[before:]):
-                        blocked(f"the lead left the decision at {work.stage} to the "
-                                f"researcher: {said or 'it stated no reason'}")
+                        blocked(f"the lead neither decided nor acted successfully at {work.stage}; "
+                                f"the researcher decides: {said or 'it stated no reason'}")
                         return False
                     continue
                 incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
