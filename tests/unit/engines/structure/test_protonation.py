@@ -198,6 +198,8 @@ def _named(smiles: str, names: list[str]):
     return graph
 
 
+#: bromochloromethane's heavy atoms
+HALIDE = [("BR1", 35, (-1.9, 0.0, 0.0)), ("C1", 6, (0.0, 0.0, 0.0)), ("CL1", 17, (1.8, 0.0, 0.0))]
 #: formic acid's heavy atoms, its two oxygens interchangeable on its carbon
 FORMIC = [("C1", 6, (0.0, 0.0, 0.0)), ("O1", 8, (1.2, 0.0, 0.0)), ("O2", 8, (-0.6, 1.1, 0.0))]
 
@@ -213,6 +215,10 @@ FORMIC = [("C1", 6, (0.0, 0.0, 0.0)), ("O1", 8, (1.2, 0.0, 0.0)), ("O2", 8, (-0.
     (Chem.MolFromSmiles(NEUTRAL_JQ1.replace("[C@H]", "[C@@H]")), _rows("ccd/jq1_3mxf_A1.pdb"),
      "LIGAND_STEREO_DIFFERS"),
     (Chem.MolFromSmiles("CC=O"), FORMIC, "LIGAND_ATOMS_NOT_THE_STATES"),
+    # a chlorine and a bromine on one carbon, and the chlorine stated as a carbon
+    (Chem.MolFromSmiles("ClCBr"), HALIDE, "elements"),
+    (Chem.MolFromSmiles("ClCBr"), [(n, 6 if n == "CL1" else z, xyz) for n, z, xyz in HALIDE],
+     "LIGAND_ATOMS_NOT_THE_STATES"),
 ])
 def test_a_poses_heavy_atoms_are_ordered_as_the_molecules(graph, rows, laid):
     from myrmidon.engines.structure.protonation import heavy_atom_order

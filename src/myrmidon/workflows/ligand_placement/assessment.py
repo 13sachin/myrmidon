@@ -92,11 +92,26 @@ def site_atoms(ws, candidates: dict[str, str], order: dict[str, list[int]]) -> l
     return [_atoms(ws.resolve(candidates[n]))[1][order[n]] for n in sorted(candidates)]
 
 
-def elements_of(atoms) -> list[str]:
-    """An atom group's elements, each from the file's own column, else from its name."""
+def elements_of(atoms, named: dict[str, str] | None = None) -> list[str]:
+    """An atom group's elements, each from the file's own column, else the element of the
+    declared molecule's atom so named (``named``, by upper-case name), else MDAnalysis's
+    guess from its name, which reads two-letter elements (``CL1`` chlorine, ``BR2``
+    bromine) rather than the first letter alone."""
+    from MDAnalysis.guesser.default_guesser import DefaultGuesser
+
+    guess = DefaultGuesser(None).guess_atom_element
+    named = named or {}
     stated = list(atoms.elements) if hasattr(atoms, "elements") else []
-    return [e.strip().capitalize() if e.strip() else name.lstrip("0123456789")[:1].upper()
+    return [e.strip().capitalize() if e.strip() else
+            named.get(str(name).upper()) or str(guess(str(name))).capitalize()
             for e, name in zip(stated or [""] * len(atoms), atoms.names, strict=True)]
+
+
+def named_elements(graph) -> dict[str, str]:
+    """The element of each named atom of a declared molecule (``chemistry``: an .itp's), by
+    upper-case name; empty for a SMILES, which names none."""
+    return {info.GetName().strip().upper(): atom.GetSymbol() for atom in graph.GetAtoms()
+            if (info := atom.GetMonomerInfo()) is not None and info.GetName().strip()}
 
 
 def chemistry(ws, smiles: str | None, itp: str | None):
@@ -142,12 +157,14 @@ def heavy_order(graph, source: str, names: list[str], elements: list[str],
     return [heavy[k] for k in heavy_atom_order(graph, rows, source)]
 
 
-def ligand_atoms(path: Path) -> tuple[list[str], list[str], np.ndarray, list[str]]:
-    """A ligand file's atom names, elements, positions (Å) and residue names, in its order."""
+def ligand_atoms(path: Path, named: dict[str, str] | None = None
+                 ) -> tuple[list[str], list[str], np.ndarray, list[str]]:
+    """A ligand file's atom names, elements (``elements_of``, ``named`` the declared
+    molecule's), positions (Å) and residue names, in its order."""
     from myrmidon.analysis.trajectory import universe
 
     atoms = universe(path).atoms
-    return ([str(n) for n in atoms.names], elements_of(atoms),
+    return ([str(n) for n in atoms.names], elements_of(atoms, named),
             atoms.positions.astype(np.float64), [str(r) for r in atoms.resnames])
 
 
@@ -340,7 +357,8 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     work = poses.read_map(work_path)
     graph, source = chemistry(ws, params.smiles, params.itp)
     names = sorted(params.candidates)
-    read = {n: ligand_atoms(ws.resolve(params.candidates[n])) for n in names}
+    read = {n: ligand_atoms(ws.resolve(params.candidates[n]), named_elements(graph))
+            for n in names}
     try:
         order = {n: heavy_order(graph, source, read[n][0], read[n][1], read[n][2])
                  for n in names}
@@ -409,7 +427,9 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     path.write_text(json.dumps(record, indent=1, sort_keys=True))
     # the reserved map is registered by its hash in the record alone: this step reads no
     # byte of it as an input, so it opens nothing; every file it read is an input, so an
-    # edited receptor or candidate at the same path is assessed anew, never reused
+    # edited receptor or candidate at the same path is never served the earlier record: it
+    # is assessed again into the same directory, rewriting assessment.json, and a mandate
+    # pinning the earlier bytes then finds no record (``scoring.assessed`` gives None)
     inputs = [ArtifactRef.from_path(p, role, root=ws.root) for p, role in (
         (ws.resolve(params.receptor), "structure"),
         *((ws.resolve(path), "structure") for path in params.candidates.values()),

@@ -161,20 +161,26 @@ def _shift(ctx: ToolContext, spec: LigandPlacementSpec, candidate: str, structur
         elements_of,
         heavy_order,
         ligand_atoms,
+        named_elements,
     )
     from myrmidon_study.poses import automorphisms, heavy_atom_graph
 
     ws, ligand = ctx.workspace, spec.ligand
     state = spec.system.states[ligand]
     graph, source = chemistry(ws, state.smiles, state.itp)
-    names, elements, placed, _ = ligand_atoms(ws.resolve(spec.design.candidates[candidate]))
+    declared = named_elements(graph)
+    names, elements, placed, _ = ligand_atoms(ws.resolve(spec.design.candidates[candidate]),
+                                              declared)
     atoms = universe(ws.resolve(structure)).select_atoms(f"resname {ligand}")
     built = atoms.positions.astype(np.float64)
+    # a .gro states no elements: each built atom takes the declared molecule's element of
+    # its name, else the candidate's atom of that name
+    by_name = {**{n.upper(): e for n, e in zip(names, elements, strict=True)}, **declared}
     try:
         own = heavy_order(graph, f"{source}, design.candidates.{candidate}", names, elements,
                           placed)
         theirs = heavy_order(graph, f"{source}, the built {ligand}",
-                             [str(n) for n in atoms.names], elements_of(atoms), built)
+                             [str(n) for n in atoms.names], elements_of(atoms, by_name), built)
     except Refused as exc:
         return exc.findings[0].message
     given, boxed = placed[own], built[theirs]

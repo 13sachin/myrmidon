@@ -10,7 +10,7 @@ import yaml
 
 #: the template's undecided fields, as a researcher settles them
 DECIDED = {"design.regime": "R1", "refinement.force_constant": 1000.0,
-           "figures.contour": "1.5 sigma"}
+           "evaluation.criterion": "gap_exceeds_both_ranges", "figures.contour": "1.5 sigma"}
 #: the ligand's atoms as a candidate places them in the maps' frame (Å)
 LIGAND = [("C1", (16.0, 10.0, 10.0)), ("O1", (17.0, 10.7, 10.0)), ("O2", (17.0, 9.3, 10.0)),
           ("H1", (17.6, 11.4, 10.0))]
@@ -281,7 +281,8 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     held = spec_model(template).model_validate(template)
     assert ([p for p in spec_problems(held) if "undecided" in p],
             {at: placement.undecided(held, at) for at in ("build", "approval", "overlay")}) == (
-        [], {"build": [], "approval": ["design.regime", "refinement.force_constant"],
+        [], {"build": [], "approval": ["design.regime", "refinement.force_constant",
+                                       "evaluation.criterion"],
              "overlay": ["figures.contour"]})
 
     ws, calls = ws_ctx.workspace, []
@@ -342,6 +343,29 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     (ws.root / "in" / "b.pdb").write_text((ws.root / "in" / "a.pdb").read_text())
     assert (reused is not None, _reused(ws, "ligand_placement_assessment", stated)) == (
         True, None)
+
+
+# (a ligand file's atom names, the element column it states or none, the declared
+# molecule's elements by name): each atom's element from its column, else the declared
+# atom of its name, else read from its name with two-letter elements kept
+ELEMENTS = [
+    (["C1", "CL1", "BR1", "O1"], None, {}, ["C", "Cl", "Br", "O"]),
+    (["C1", "C2"], ["C", "Cl"], {}, ["C", "Cl"]),
+    (["C1", "C2"], None, {"C2": "Cl"}, ["C", "Cl"]),
+]
+
+
+@pytest.mark.parametrize("names,column,declared,elements", ELEMENTS)
+def test_a_ligand_files_elements_come_from_its_column_the_declared_molecule_or_its_names(
+        tmp_path, names, column, declared, elements):
+    from myrmidon.workflows.ligand_placement import assessment
+
+    path = tmp_path / "ligand.pdb"
+    path.write_text("".join(
+        f"HETATM{n:5d} {name:<4} LIG A   1    {n:8.3f}{0:8.3f}{0:8.3f}  1.00  0.00"
+        f"          {(column or [''] * len(names))[n - 1]:>2}\n"
+        for n, name in enumerate(names, 1)) + "END\n")
+    assert assessment.ligand_atoms(path, declared)[1] == elements
 
 
 def _fitted_by(rotation, shift, onto: dict[str, str]):
@@ -458,7 +482,7 @@ ORIENTATION = [
      [False], {"a": 0.0, "b": 0.0}),
     ({"a": (A[0], [*A[1], 0.40]), "b": B}, "held_out", "R1", "gap_exceeds_both_ranges",
      "complete", "held_out", [("a", "b", 0.0879, 0.24, 0.03)], [False], {"a": 0.0475, "b": 0.01}),
-    ({"c": ([0.5],), "a": ([0.5],), "b": ([0.5],)}, "held_out", "R1", None, "complete",
+    ({"c": ([0.5],), "a": ([0.5],), "b": ([0.5],)}, "held_out", "R1", "none", "complete",
      "held_out", [("a", "b", 0.0, 0.0, 0.0), ("a", "c", 0.0, 0.0, 0.0),
                   ("b", "c", 0.0, 0.0, 0.0)], None, {"a": None, "b": None, "c": None}),
     ({"a": A, "b": B}, "absent", "R1", "gap_exceeds_both_ranges", "complete", "in_sample",

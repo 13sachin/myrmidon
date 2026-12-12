@@ -132,7 +132,7 @@ def requested(criterion: str | None, reserved: dict | None, held_out: bool) -> d
     inequality holds (equality does not); None per pair, with a reason, where an operand is
     missing, and for every pair where the reserved-map scores are not held out. Absent
     where no criterion is stated. It changes no status and no other field."""
-    if criterion is None:
+    if criterion in (None, "none"):
         return None
     out = {"rule": criterion, "source": "evaluation.criterion, in the approved spec",
            "definition": CRITERIA[criterion], "map": "reserved", "pairs": []}

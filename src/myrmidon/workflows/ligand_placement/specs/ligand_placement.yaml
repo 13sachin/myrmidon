@@ -42,9 +42,9 @@ releases:
 evaluation:
   frames: 0.5                       # the scored window of each release, as a fraction from its end
   resolution_a: nyquist             # calculated maps' resolution, Å; nyquist: twice the work map's largest voxel spacing
-  criterion:                        # the criterion the reserved-map scores are read against, stated before the map opens:
-                                    # gap_exceeds_both_ranges (a pair's |difference of means| above both frame ranges),
-                                    # reported as arithmetic beside the measurements; empty: the measurements alone
+  criterion:                        # asked before approval: the criterion the reserved-map scores are read against, stated
+                                    # before the map opens: gap_exceeds_both_ranges (a pair's |difference of means| above
+                                    # both frame ranges), reported as arithmetic beside the measurements; or none
   retry_allowance: 1                # retries of a failed stage, priced in the ceiling
 figures:
   contour:                          # the overlay's contour, in map units or as "<n> sigma"

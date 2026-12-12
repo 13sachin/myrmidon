@@ -1657,6 +1657,7 @@ def _placements(ctx) -> dict:
     data["design"]["regime"] = "R2"
     data["refinement"]["force_constant"] = 1000.0
     data["figures"]["contour"] = "1.5 sigma"
+    data["evaluation"]["criterion"] = "none"
     # the work map spelled with a leading ./, as the mandate pins it without one
     data["maps"] = {"work": "./maps/half_1.mrc", "reserved": "maps/half_2.mrc"}
     data["budget"]["ceiling_core_h"] = 5000.0

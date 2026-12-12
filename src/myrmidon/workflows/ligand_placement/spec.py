@@ -93,16 +93,17 @@ class Releases(_Section):
 class Evaluation(_Section):
     """How the reserved map is read once: the scored window of each release (a fraction from
     its end), the resolution of every calculated map, the criterion the researcher states
-    before the reserved map opens (None: the measurements are reported without one), and the
-    retries a failed stage is allowed, priced in the ceiling."""
+    before the reserved map opens (``none``: the measurements are reported without one), and
+    the retries a failed stage is allowed, priced in the ceiling."""
 
     frames: Annotated[float, Field(gt=0, le=1)]
     #: the resolution every calculated map is blurred to, Å, or the rule ``nyquist``: twice
     #: the work map's largest voxel spacing
     resolution_a: Literal["nyquist"] | Annotated[float, Field(gt=0)]
     #: reported as arithmetic over each pair of candidates' reserved-map scores
-    #: (``evidence.CRITERIA``); it decides nothing in the study
-    criterion: Literal["gap_exceeds_both_ranges"] | None
+    #: (``evidence.CRITERIA``), ``none`` where the researcher states none; it decides
+    #: nothing in the study. Undecided, it is asked before approval
+    criterion: Literal["gap_exceeds_both_ranges", "none"] | None
     retry_allowance: int = Field(ge=0)
 
 
@@ -161,6 +162,9 @@ BLOCKS = {
     "refinement.force_constant": ("approval", "Which density-guided force constant "
                                   "(kJ/mol), verified from an engine input, does every "
                                   "refinement run? Set refinement.force_constant."),
+    "evaluation.criterion": ("approval", "Which criterion, stated before the reserved map "
+                             "opens, are its scores read against: gap_exceeds_both_ranges, "
+                             "or none? Set evaluation.criterion."),
     "figures.contour": ("overlay", "At which contour is the overlay drawn? Set "
                         "figures.contour."),
 }
@@ -169,11 +173,15 @@ BLOCKS = {
 def undecided(spec: LigandPlacementSpec, at: str | None = None) -> list[str]:
     """The placement's fields nobody has chosen (the regime, until assessment proposes it
     and the researcher approves it; the force constant, until it is verified from an
-    engine input, which a site-only regime never needs, refining nothing; the overlay's
-    contour), or those of them that stop the study ``at`` one point of ``BLOCKS``."""
+    engine input, which a site-only regime never needs, refining nothing; the criterion the
+    reserved-map scores are read against, which a site-only regime or a study without a
+    reserved map never reads; the overlay's contour), or those of them that stop the study
+    ``at`` one point of ``BLOCKS``."""
     held = {"design.regime": spec.design.regime,
             "refinement.force_constant": spec.refinement.force_constant
             if spec.design.regime not in SITE_ONLY else 0.0,
+            "evaluation.criterion": spec.evaluation.criterion
+            if spec.design.regime not in SITE_ONLY and spec.maps.reserved else "none",
             "figures.contour": spec.figures.contour}
     return [name for name, value in held.items()
             if value is None and at in (None, BLOCKS[name][0])]
