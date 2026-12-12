@@ -238,13 +238,39 @@ class Advance:
     blocker: str = ""
     job_ids: tuple[str, ...] = ()
     continue_run: bool = False
-    #: for ``needs_lead``: the ids of the findings the lead is to act on
-    findings: tuple[str, ...] = ()
 
 
 def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
     """A stage stopped on findings, each named with its message: the researcher's."""
     return Advance("needs_researcher", stage, "; ".join(f"{f.id}: {f.message}" for f in found))
+
+
+def _undecided(ws, spec, stage) -> Advance | None:
+    """The lead's decision a collected NVE check of an annealing waits on (``needs_lead``):
+    whether the structure the annealing left goes on to the stage after the check. A
+    ``decision_record`` whose subject is the check, recorded after the check's latest
+    collection, answers it; a check run again asks again. None for any other stage, a check
+    whose run is not collected or failed, and one decided on."""
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.orchestration.position import LedgerView
+
+    annealing = spec.checks_annealing(stage)
+    at = next(s for s in position(ws).stages if s.name == stage.name)
+    if (annealing is None or at.present is None or at.present.state in LIVE
+            or at.present.state == "collected, failed"):
+        return None
+    view = LedgerView.read(ws)
+    collection = view.collections.get(at.present.submission)
+    if collection is None:
+        return None
+    since = view.order[collection.event_id]
+    if any(decision.subject == stage.name and view.order[event] > since
+           for event, decision in study_decisions(view.events, forms=False)):
+        return None
+    return Advance("needs_lead", stage.name, (
+        f"NVE check {stage.name} of annealing {annealing.name} is collected, with no decision "
+        f"on it since: stage_inspect stage={annealing.name} and stage_inspect "
+        f"stage={stage.name} state their measurements"))
 
 
 def _live(ws):
@@ -621,6 +647,8 @@ def _advance_once(ctx, mandate_digest):
                     found = [f for f in stopped.findings if f.severity in ("warn", "block")]
                     blocker = (_held_by(stage.name, found) if stopped.ok and found else
                                Advance("needs_researcher", stage.name, stopped.summary))
+            elif not blocker:
+                blocker = _undecided(ws, spec, stage)
         if blocker:
             return blocker
         names = {m.name for m in block}
