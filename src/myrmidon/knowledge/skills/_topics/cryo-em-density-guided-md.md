@@ -37,48 +37,10 @@ The map is in the input coordinates' frame, and boxing moves the atoms. Where
 
 ## A fit is not a binding mode
 
-Density forces can hold a ligand or a loop in a pose the force field would leave. After
-every refinement run unrestrained NPT with the density off, from the fitted structure, and
-measure over it:
+Density forces can hold a ligand or a loop in a pose the force field would leave. After a
+refinement, release it with the density off, from the fitted structure, and measure over it
+(`rmsd` after superposing the pocket, `hydrogen_bonds`, `interaction_energy` with
+`energygrps`). Drift in one short release is an observation, not a verdict.
 
-- `rmsd` of the ligand's heavy atoms after superposing the pocket: a plateau, not a drift;
-- `hydrogen_bonds` between the ligand and the pocket: the contacts of the fit persist;
-- `interaction_energy` between the ligand and its surroundings: it needs `energygrps` on
-  the stage, or a rerun with them; short-range only, never a binding free energy.
-
-Drift in one short release is an observation, not a verdict: report the displacement,
-the window and the conditions it was seen under. Call a pose density-forced only with
-independent corroboration: it drifts or loses its contacts in repeated releases, and its
-support in a map it was not refined against is lower. Without that, the evidence is
-insufficient to assign it.
-
-## Screening candidate poses
-
-Map fit, ligand geometry and pocket contacts measure different properties; record each, so
-the source of a disagreement stays visible (Lawson et al., doi:10.1038/s41592-024-02321-7).
-State the screen as the protocol's `cryoem_pose` before any candidate is refined: every
-candidate's density-guided refinement and its density-off releases, the ligand and pocket
-selections, the maps, the mask radius, the resolution and the two tolerances. It stands
-once a candidate's stage is submitted.
-
-- **Maps.** With two independent half-maps, refine on the work map and score on the
-  reserved one; the script is handed the reserved map only once every candidate's stages
-  have run, and a score read before then counts as an in-sample fit. With the full map
-  alone, every score is an in-sample fit, which can make a set but never select one pose.
-- **Measurements.** One script scores every candidate on one grid over one mask with
-  `myrmidon_study.poses.local_map_correlation`, in the map's frame (`poses.map_frame` with
-  `map_shift_vector_nm`), and measures each release with `poses.ligand_rmsd` after fitting
-  the pocket. It records `pose_map_score` (statistic `correlation`, over the refinement
-  stage, the map among its sources) and `pose_displacement` (statistic `rmsd_a`, over the
-  release stage). A score `unavailable` stays unavailable; never substitute another.
-- **Figures.** Three, each saved with evidence naming every candidate under
-  `candidates`, a failed one too: `pose_map_support` (scores beside released contacts, the
-  map among its sources), `released_persistence` (displacement over time, every release
-  stage under `stages`), `pose_overlay` (the poses over the map in its frame).
-- **Outcome.** `report.json` `cryoem_pose` states it from the recorded evidence:
-  `preferred` (held-out support beyond the tolerance and persistence repeated over
-  releases), `indistinguishable` (the persisting poses within the tolerance of the best
-  score: report them as one set), or `insufficient_evidence` (a candidate lacks its score,
-  a verified release or its displacement; a pose within the tolerance drifted in a single
-  release; none within it persists; or the scores are in-sample or the release single). Both of the latter are results: report the measurements of every
-  candidate and what is missing, and never drop a candidate to produce a winner.
+Comparing supplied ligand placements against a map, with a reserved half-map and the
+findings that permit a preference: `skill_lookup(topic="cryo-em-ligand-placement")`.

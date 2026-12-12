@@ -30,6 +30,8 @@ decoys:
   flips: true                       # whether each candidate's symmetry-distinct flips are decoys
   translations_nm: [0.2]            # rigid translations of each candidate in the site
   cluster_rmsd_nm: 0.1              # symmetry-aware RMSD below which two placements are one
+# refinement and releases run NVT: the box keeps the size equilibration gave it, so every
+# frame stays in the map's frame and is scored without refitting it
 refinement:
   length_ns: 0.5                    # fixed length of each candidate's refinement on the work map
   force_constant:                   # density-guided force constant (kJ/mol), set from a verified engine input
