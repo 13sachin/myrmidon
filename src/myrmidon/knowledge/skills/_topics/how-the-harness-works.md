@@ -44,7 +44,8 @@ spec ──► harness builds protocol + mandate ──► critic reviews the pr
             ├── an NVE check of an annealing collected ──► you read its measurements and
             │     decide once: decision_record on the check goes on to heating; a continued
             │     anneal, or a new anneal and check, is run and asked about in turn. You are
-            │     asked at most three times at one check; the fourth waits for the researcher
+            │     asked at most three times at one check; the fourth, or a turn that ends
+            │     without acting, waits for the researcher
             ├── a finding that stops the walk ──► the researcher
             └── all collected ──► harness drafts the report ──► you write the interpretation
      ──► a referee reviews the report; one revision may be asked of you

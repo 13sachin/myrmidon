@@ -80,7 +80,8 @@ convergence elsewhere.
    that starts from it checks, before heating, that the settings conserve energy and that
    the QM region holds no strained contact. That check is where the approved walk pauses
    for you: once it is collected you are asked to decide, up to three times at one check;
-   the fourth time the study waits for the researcher. Read `stage_inspect` on the anneal
+   the fourth time the study waits for the researcher. A check whose anneal was continued
+   after it ran is run again by the walk before you are asked. Read `stage_inspect` on the anneal
    and on the check: `final_temperature_k`, wavefunction convergence,
    `eclassic_drift_ha_per_atom_ps` with `eclassic_fluctuation_ha`,
    `qm_temperature_first_k`/`_middle_k`/`_last_k` and `qm_late_temperature_drift_k_per_ps`
@@ -91,12 +92,12 @@ convergence elsewhere.
    | What the measurements show | Action |
    |---|---|
    | the anneal ended cold, every step converged, the drift is in the acceptable band, the QM region tracks the whole system; the whole-system temperature levels off or rises slowly | proceed: `decision_record category=protocol subject=<check>` with the measurements as basis; `heat` follows |
-   | the anneal was still cooling at its last step | continue it: `stage_run stage=<anneal> continue_run=true extend_ps=<ps>`, then `stage_run stage=<check>`; the check's new run is asked about in turn |
+   | the anneal was still cooling at its last step | continue it: `stage_run stage=<anneal> continue_run=true extend_ps=<ps>`; the walk runs the check again from where it ends and asks about that run |
    | the anneal stalled warm, or a small system's check keeps rising with the energy conserved | re-anneal nearer 1: `protocol_write` an anneal from the check with `annealing_factor` nearer 1, an NVE check from it, and `heat` from that check; then `decision_record subject=<check>` stating the re-anneal |
    | the drift is above the marginal band, or steps reach the iteration limit | fix the setup: change the check's input with `protocol_write` (orbital convergence, time step), then `stage_run stage=<check>`; annealing does not cure a drift |
    | the QM region climbs to several times the whole system | fix the setup: the boundary, the charges near the QM density, the charge and multiplicity; then re-anneal as above |
    | a large system rises again after a second anneal, with the drift and the QM region fine | proceed, as in the first row: a longer anneal cannot minimise it |
-   | a fix would change the QM region or the model chemistry, two rounds of fixes failed, or it would pass the ceiling | ask the researcher: end your turn stating what is unresolved, without a decision |
+   | a fix would change the QM region or the model chemistry, two rounds of fixes failed, or it would pass the ceiling | leave it to the researcher: end your turn without acting and state why; the study waits for the researcher |
 
    Each action is priced against the ceiling and may change an unlocked stage's length or
    factor; a stage the researcher locked stays as locked.
