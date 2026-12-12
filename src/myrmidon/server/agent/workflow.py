@@ -30,13 +30,20 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.core import mandate as mandates
+from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.lab import situation
-from myrmidon.orchestration.report import draft_report, execution_digest, review_snapshot
+from myrmidon.orchestration.report import (
+    criteria_lines,
+    criterion_value,
+    draft_report,
+    execution_digest,
+    review_snapshot,
+)
 from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import Episode, StopReason
 from myrmidon.server.agent.prompts import workflow_system_prompt
@@ -284,6 +291,17 @@ def workflow_guide(snapshot: dict) -> str:
     return "\n".join(snapshot["guides"])
 
 
+def stage_criteria(ctx: ToolContext, stage: str) -> str:
+    """The criteria of the study's set that govern a claim over ``stage``, one line each,
+    as the lead reads them at a check of that stage; "" where none does."""
+    spec = read_protocol(ctx.workspace)
+    governing = (spec.criteria.governing(spec.stage(stage))
+                 if spec is not None and spec.criteria is not None else {})
+    return "".join(f"\nApproved criterion of a claim over {stage}: {name} = "
+                   f"{criterion_value(c.value)} ({' '.join(c.means.split())})"
+                   for name, c in governing.items())
+
+
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                prompt: str = RECORDED_QUESTION, completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
@@ -305,6 +323,9 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                       **({} if images is None else {"images": images}),
                       **({} if token_budget is None else {"token_budget": token_budget}))
     prompt += "\nApplicable guidance:\n" + workflow_guide(snapshot)
+    if checkpoint == "pre_spend" and snapshot.get("criteria"):
+        prompt += "\n" + "\n".join(criteria_lines(CriteriaSet.model_validate(
+            snapshot["criteria"])))
     if checkpoint == "post_analysis":
         prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
     shown = []
@@ -531,7 +552,8 @@ class WorkflowRunner:
                     asked = ask(situation(self.ctx, PURPOSES["decision"])
                                 + _DECISION.format(
                                     stage=work.stage, blocker=work.blocker,
-                                    n=len(given) + 1, limit=MAX_ASKS))
+                                    n=len(given) + 1, limit=MAX_ASKS)
+                                + stage_criteria(self.ctx, work.stage))
                     if kept is not None:
                         lead._schemas = kept
                     if not asked:

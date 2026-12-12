@@ -14,7 +14,7 @@ from myrmidon.core.lineage import named_stage
 from myrmidon.core.observable import measurement_records
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.core.simulation import SimulationSpec, file_hash, read_protocol
+from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
@@ -267,7 +267,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     pinned = pinned_spec(ws)
     s["stages"], stages = stage_rows(spec, staged, segments, length_origins(
         pinned[1], [stage.name for stage in spec.stages]) if pinned else {})
-    s["methods"] = ["```", *method_lines(mandate, spec), "```"]
+    s["methods"] = ["```", *method_lines(mandate, spec), "```", *criteria_lines(spec.criteria)]
     s["decisions"], decided = decision_rows(events)
     review = mandates.proposal_review(ws, mandate)
     if review is not None and review["accepted"] is not None:
@@ -317,7 +317,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
               **({"force_matching": fit_record} if fit_record else {}),
-              **({kind: pose_record} if pose_record else {})}
+              **({kind: pose_record} if pose_record else {}),
+              **({"criteria": spec.criteria.model_dump(mode="json")} if spec.criteria else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
     return s, values, record
@@ -753,6 +754,28 @@ def method_lines(mandate, spec) -> list[str]:
     start = next(i for i, line in enumerate(rendered) if line.startswith("GUARDRAILS"))
     end = next(i for i, line in enumerate(rendered) if line.strip().startswith("deliverables:"))
     return [line for line in rendered[start:end] if not line.startswith("GUARDRAILS")]
+
+
+def criterion_value(value) -> str:
+    """A criterion's value as the report and the approval state it."""
+    import json
+
+    return "undecided" if value is None else (
+        value if isinstance(value, str) else json.dumps(value, separators=(", ", ": ")))
+
+
+def criteria_lines(criteria: CriteriaSet | None) -> list[str]:
+    """The Methods lines of the criteria set the claims are judged against, as approved: its
+    name, version and digest, then every criterion's value, whether the study set it, what
+    it means and what it governs."""
+    if criteria is None:
+        return []
+    return ["", f"Criteria the claims are judged against: {criteria.title or criteria.name} "
+            f"({criteria.name}@{criteria.version}, digest {criteria.digest[:12]})", "", *(
+                f"- {name} = {criterion_value(c.value)}"
+                + (" (valued for this study)" if c.origin == "researcher" else "")
+                + f": {' '.join(c.means.split())}; governs {c.governs.words()}"
+                for name, c in criteria.criteria.items())]
 
 
 def stage_rows(spec, staged, segments: dict[str, list], origins: dict[str, str]
@@ -2144,21 +2167,27 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
     """What the harness states of each claim's typed evidence, in the claims' order, for
     the report and its record alike: an observation as its measurement bears it out
     (``observation_evidence``), a contrast by its comparison's sentence (``evidence``, of
-    ``comparison_evidence``); a claim with neither states nothing. The words a model wrote
-    of the claim are no part of it."""
+    ``comparison_evidence``), each beside the approved criteria that govern its evidence
+    kind and stage (``criteria``, by name); a claim with neither states nothing. The words
+    a model wrote of the claim are no part of it."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
     out = []
     for at, c in enumerate(claims):
         cid = c.comparison or getattr(c.evidence, "comparison", "")
-        if getattr(c.evidence, "kind", "") == "within_state":
+        kind = getattr(c.evidence, "kind", "")
+        governing = spec.criteria.governing(spec.stage(getattr(c.evidence, "stage", None)),
+                                            kind or "contrast") if spec.criteria else {}
+        criteria = {name: held.value for name, held in governing.items()}
+        if kind == "within_state":
             out.append({"claim": at, **observation_evidence(ws, spec, view, digests, since,
-                                                            c.evidence)})
+                                                            c.evidence), "criteria": criteria})
         elif cid in evidence:
             out.append({"claim": at, "kind": "contrast", "comparison": cid,
                         "statement": evidence[cid]["statement"],
-                        "reading": getattr(c.evidence, "reading", "conformers")})
+                        "reading": getattr(c.evidence, "reading", "conformers"),
+                        "criteria": criteria})
     return out
 
 
@@ -2167,10 +2196,14 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     """(the Answer lines, their values): each claim as a block of a few lines, the primary
     ones first — the claim and its status, what its comparison's evidence bears out
     (``comparison_rows``, the values of a comparison stated once) or its observation's
-    sentence (``results``, of ``claim_results``), the deliverables it rests on, then its
+    sentence (``results``, of ``claim_results``) and the approved criteria that govern its
+    evidence, the deliverables it rests on, then its
     scope, competing explanation, next test and caveats where given."""
     lines, values, seen = [], [], set()
     observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
+    judged = {r["claim"]: "; ".join(f"{name} = {criterion_value(value)}" for name, value in
+                                    r["criteria"].items()) or "no approved criterion"
+              for r in results}
     for at, c in sorted(enumerate(claims), key=lambda found: found[1].kind != "primary"):
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
@@ -2181,7 +2214,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
             values += stated if cid not in seen else []
             seen.add(cid)
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
-            ("observed", observed.get(at, "")),
+            ("observed", observed.get(at, "")), ("approved criteria", judged.get(at, "")),
             ("reading", "the spread across the starts as they were made, not a variation "
              "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
              else ""),
@@ -2256,6 +2289,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     - ``figures``: each figure that stands as an artifact (``figure_references`` with no
       ``reason``): its ``path`` in the study, ``type``, ``sha256``, ``role`` and what it
       ``shows``.
+    - ``criteria``: the criteria set the claims are judged against, as the protocol holds
+      it (``SimulationSpec.criteria``), None without one; the digest binds it.
     - ``calibration``: under a calibration design, its scorecard as it stands
       (``calibration_scorecard``), None without one; for ``post_analysis`` the digest also
       binds every dataset, revision and frozen evaluation the ledger records, the frozen
@@ -2306,7 +2341,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                        "findings": [f.id for f in refused]}
     evidence = {"checkpoint": checkpoint, "protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
                 "mandate_digest": mandate.digest if mandate is not None else "",
-                "design": spec.guided_design()}
+                "design": spec.guided_design(),
+                "criteria": spec.criteria.model_dump(mode="json") if spec.criteria else None}
     scored = calibration_scorecard(ws, spec, view.events, since)
     if checkpoint == "post_analysis":
         evidence |= {"runs": [run.run_id for run in StageRun.all(ws, include_failed=True)],
@@ -2372,7 +2408,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                                            "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],
             "calibration": scored, "workflow_findings": screened or None,
-            "evidence": evidence}
+            "criteria": evidence["criteria"], "evidence": evidence}
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))

@@ -702,7 +702,8 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     coupled stage's length stated by its name compiles to its steps and is held by its lock,
     the stages not stated keep the protocol's, and a name the protocol lacks is refused. The
     protocol carries the criteria set the template names, resolved with its digest; a value
-    the study states changes the digest and leaves what is simulated as it is."""
+    the study states changes the digest and leaves what is simulated as it is; each criterion
+    governs the claims and stages its set attaches it to."""
     import yaml
     from tests.conftest import sign
 
@@ -788,6 +789,11 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
             protocol.model_copy(update={"criteria": None}).simulation_digest()) == (
         "qmmm-reporting", protocol.criteria.computed_digest(), 20, True,
         protocol.simulation_digest())
+    assert [sorted(protocol.criteria.governing(protocol.stage(name), claim)) for name, claim in (
+        ("production", ""), ("heat", ""), ("nve_check", ""), ("equilibrate", ""),
+        (None, "contrast"))] == [["qm_temperature"], [], [], [], [
+            "min_effective_samples", "min_independent_starts", "start_sign_agreement",
+            "window_match_fraction"]]
     assert mandates.pinned_changes(ws, mandate) == [archived]
 
 
