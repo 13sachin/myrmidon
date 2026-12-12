@@ -63,6 +63,30 @@ STATES["measure"]["shell"]["over"] = "each_arm"
 IONS = {**copy.deepcopy(STATES), "design": {**STATES["design"], "arms": {
     "dication": {"states": {"A:MG130": {"charge": 2}}},
     "cation": {"states": {"A:MG130": {"charge": 1}}}}}}
+#: one solute studied in its own state, the QM region the solute alone: no site, no residue
+SOLUTE = {**copy.deepcopy(SITE), "aim": "How long is the solute's carbonyl bond?",
+          "system": {**copy.deepcopy(SITE["system"]),
+                     "keep": {"chains": ["A"], "hetero": ["A:MOL1"]}, "states": {}},
+          "design": {"kind": "qmmm", "state": "neutral", "primary": "bond"},
+          "method": {"preset": "blyp_mt", "region": {"hetero": ["A:MOL1"]}},
+          "measure": {"bond": {"quantity": "pair_distance", "over": "coupled_production",
+                               "pairs": {"co": ["MOL:C", "MOL:O"]}}}}
+#: three charge states of the solute, each charged one contrasted with the neutral one
+CONTRASTED = {**copy.deepcopy(SOLUTE), "aim": "How does the charge change the carbonyl bond?",
+              "design": {"kind": "qmmm", "mode": "chemical_state", "primary": "bond",
+                         "arms": {arm: {"states": {"A:MOL1": {"charge": charge}}} for arm, charge
+                                  in (("neutral", 0), ("cation", 1), ("anion", -1))},
+                         "contrasts": [
+                             {"contrast": "cation_minus_neutral", "expected_sign": "negative",
+                              "hypothesis": "a positive charge shortens it",
+                              "competing_explanation": "the bond fluctuates as much"},
+                             {"contrast": "anion_minus_neutral", "meaningful_effect": 0.01,
+                              "hypothesis": "a negative charge lengthens it",
+                              "competing_explanation": "the solvent screens the charge"}]}}
+CONTRASTED["sampling"]["protocol"] = "qmmm_solvated_solute"
+CONTRASTED["measure"] = {name: {"quantity": "pair_distance", "over": "each_arm",
+                                "pairs": {name: ["MOL:C", pair]}}
+                         for name, pair in (("bond", "MOL:O"), ("ch", "MOL:H"))}
 
 
 def _with(path: str, value, base=SITE):
@@ -189,7 +213,23 @@ def test_a_spec_is_held_from_approval_by_each_field_it_cannot_compile(path, valu
     _held_by(_with(path, value), fields)
 
 
-@pytest.mark.parametrize("base,path,value,fields", COMPARISONS)
+#: (where the spec of several contrasts differs, the fields named as keeping it from compiling)
+CONTRAST_CHECKS = [
+    ("aim", "another question", set()),
+    ("design.hypothesis", "stated beside the contrasts", {"design"}),
+    ("design.kind", "comparison", {"design"}),
+    ("design.contrasts", [], {"design.contrasts"}),
+    ("design.contrasts", [{"contrast": "cation_minus_cation", "hypothesis": "h",
+                           "competing_explanation": "e"}], {"design"}),
+    ("design.contrasts", [{"contrast": "cation_minus_neutral", "hypothesis": " ",
+                           "competing_explanation": "e"}], {"design"}),
+    ("design.contrasts", 2 * [{"contrast": "cation_minus_neutral", "hypothesis": "h",
+                               "competing_explanation": "e"}], {"design"}),
+]
+
+
+@pytest.mark.parametrize("base,path,value,fields", COMPARISONS + [
+    (CONTRASTED, *row) for row in CONTRAST_CHECKS])
 def test_a_comparison_is_held_from_approval_by_each_field_it_cannot_compile(
         base, path, value, fields):
     _held_by(_with(path, value, base), fields)
@@ -274,16 +314,6 @@ def test_a_template_reads_to_the_same_study_under_its_older_kind_name_or_qmmm(te
     assert kind == "qmmm" or scientific_digest(read) == digest
 
 
-#: one solute studied in its own state, the QM region the solute alone: no site, no residue
-SOLUTE = {**copy.deepcopy(SITE), "aim": "How long is the solute's carbonyl bond?",
-          "system": {**copy.deepcopy(SITE["system"]),
-                     "keep": {"chains": ["A"], "hetero": ["A:MOL1"]}, "states": {}},
-          "design": {"kind": "qmmm", "state": "neutral", "primary": "bond"},
-          "method": {"preset": "blyp_mt", "region": {"hetero": ["A:MOL1"]}},
-          "measure": {"bond": {"quantity": "pair_distance", "over": "coupled_production",
-                               "pairs": {"co": ["MOL:C", "MOL:O"]}}}}
-
-
 def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
     from tests.conftest import planted_system
 
@@ -332,3 +362,39 @@ def test_a_study_compiles_from_the_template_it_names(ws_ctx, protocol):
     assert (held["protocol"], [s["name"] for s in held["stages"]]) == (
         published.ref, [s.name for s in published.stages])
 
+
+
+def _compiled(ctx, data) -> dict:
+    from tests.conftest import planted_system
+
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+
+    spec = spec_model(data).model_validate(data)
+    systems = {arm: planted_system(ctx, stage=arm) for arm in spec.design.arms}
+    out = compile_spec(ctx, spec, systems, archive_spec(ctx.workspace, "spec"))
+    assert (spec_problems(spec, ctx), out.problems) == ([], [])
+    return {"protocol": out.protocol, "mandate": out.mandate}
+
+
+def test_each_contrast_compiles_to_its_own_comparison(ws_ctx):
+    protocol = _compiled(ws_ctx, CONTRASTED)["protocol"]
+    stated = {(c["observable"], c["contrast"], c["hypothesis"], c.get("expected_sign"),
+               c.get("meaningful_effect"), bool(c.get("allowed_followups")))
+              for c in protocol["comparisons"].values()}
+    assert (sorted(protocol["comparisons"]), protocol["active_site"]["comparison"]) == (
+        ["bond", "bond_anion_minus_neutral", "ch", "ch_anion_minus_neutral"], "bond")
+    assert stated == {
+        ("bond", "cation_minus_neutral", "a positive charge shortens it", "negative", None, True),
+        ("ch", "cation_minus_neutral", "a positive charge shortens it", "negative", None, False),
+        ("bond", "anion_minus_neutral", "a negative charge lengthens it", None, 0.01, False),
+        ("ch", "anion_minus_neutral", "a negative charge lengthens it", None, None, False)}
+
+
+def test_one_contrast_compiles_as_before(ws_ctx):
+    first = CONTRASTED["design"]["contrasts"][0]
+    own = {**CONTRASTED["design"], **first}
+    own.pop("contrasts")
+    stated = _with("design.contrasts", [first], CONTRASTED)
+    as_before = _with("design", own, CONTRASTED)
+    assert _compiled(ws_ctx, stated) == _compiled(ws_ctx, as_before)

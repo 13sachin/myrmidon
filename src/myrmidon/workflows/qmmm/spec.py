@@ -1,7 +1,7 @@
 """The QM/MM study's spec: the framework's fields with its design, one schema whose two shapes
 are a single-state study and a comparison. Its design names the arms it compares, the
-contrast between them and the measurement the answer is read from; with no arms, it names the
-one chemical state studied and, where the QM region is a site, that site.
+contrasts between them and the measurement the answer is read from; with no arms, it names
+the one chemical state studied and, where the QM region is a site, that site.
 
 A spec stating ``kind: qmmm`` takes its shape from the arms it states; one stating the older
 names ``site`` (a single state and its site) or ``comparison`` (several arms) must have the
@@ -43,6 +43,18 @@ class Arm(_Spec):
     states: dict[Stated, State] = Field(min_length=1)
 
 
+class Contrast(_Spec):
+    """One contrast of a chemical-state comparison: the arm pair it takes
+    (``<arm>_minus_<arm>``), the hypothesis it tests and the explanation that competes with
+    it, the sign expected of it and the smallest effect that matters."""
+
+    contrast: str = Field(min_length=1)
+    hypothesis: str
+    competing_explanation: str
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+
+
 #: the arms a classical baseline compares: the coupled Hamiltonian and the classical one
 BASELINE_ARMS = ("qmmm", "mm")
 
@@ -54,7 +66,10 @@ class QMMMDesign(_Spec):
     classical one on the same system (``classical_baseline``), or two chemical states of the
     system (``chemical_state``), each sampled from ``starts`` independent starts, a further start
     left to the agent to add when the first leaves the contrast unclear
-    (``allow_followup_start``)."""
+    (``allow_followup_start``). A chemical-state comparison stated as ``kind: qmmm`` may state
+    several contrasts (``contrasts``) in place of its own ``contrast``, ``hypothesis``,
+    ``competing_explanation``, ``expected_sign`` and ``meaningful_effect``; the study's
+    result is read from the first."""
 
     kind: Literal["qmmm", "site", "comparison"]
     primary: str
@@ -70,6 +85,8 @@ class QMMMDesign(_Spec):
     allow_followup_start: bool = True
     hypothesis: str = ""
     competing_explanation: str = ""
+    contrasts: list[Contrast] | None = Field(default=None, min_length=1,
+                                             exclude_if=lambda v: v is None)
 
     @property
     def compares(self) -> bool:
@@ -80,7 +97,7 @@ class QMMMDesign(_Spec):
     def _of_shape(self) -> QMMMDesign:
         compared = {"mode", "arms", "contrast", "expected_sign", "meaningful_effect", "starts",
                     "allow_followup_start", "hypothesis",
-                    "competing_explanation"} & self.model_fields_set
+                    "competing_explanation", "contrasts"} & self.model_fields_set
         several = self.arms is not None if self.kind == "qmmm" else self.kind == "comparison"
         if not several:
             if self.state is None or (self.kind == "site" and self.site is None):
@@ -92,6 +109,8 @@ class QMMMDesign(_Spec):
             return self
         if self.mode is None or self.arms is None:
             raise ValueError("a comparison states its mode and its arms")
+        if self.contrasts is not None:
+            return self._of_contrasts()
         if not (self.hypothesis.strip() and self.competing_explanation.strip()):
             raise ValueError("a comparison states its hypothesis and the competing explanation")
         names = list(self.arms)
@@ -111,17 +130,52 @@ class QMMMDesign(_Spec):
                              f"arms of {', '.join(names)}")
         return self
 
-    def contrast_arms(self) -> tuple[str, str] | None:
-        """The two arms the contrast takes, minuend first: the first arm minus the second
-        where none is stated."""
+    def _of_contrasts(self) -> QMMMDesign:
+        """Several contrasts: of a chemical-state comparison stated as kind qmmm, in place of
+        the design's own contrast fields, each over two distinct arms of it with its
+        hypothesis and competing explanation."""
+        if self.kind != "qmmm" or self.mode != "chemical_state":
+            raise ValueError("contrasts are stated by a chemical-state comparison of kind qmmm")
+        own = {"contrast", "hypothesis", "competing_explanation", "expected_sign",
+               "meaningful_effect"} & self.model_fields_set
+        if own:
+            raise ValueError(f"contrasts are stated in place of {', '.join(sorted(own))}")
+        names = ", ".join(self.arms)
+        for n, held in enumerate(self.contrasts):
+            if self.contrast_arms(held.contrast) is None:
+                raise ValueError(f"contrasts[{n}]: {held.contrast!r} is no "
+                                 f"'<arm>_minus_<arm>' of two arms of {names}")
+            if not (held.hypothesis.strip() and held.competing_explanation.strip()):
+                raise ValueError(f"contrasts[{n}]: a contrast states its hypothesis and the "
+                                 "competing explanation")
+        if len({self.contrast_arms(held.contrast) for held in self.contrasts}) \
+                < len(self.contrasts):
+            raise ValueError("two contrasts take the same arm pair")
+        return self
+
+    def contrast_arms(self, contrast: str | None = None) -> tuple[str, str] | None:
+        """The two arms a contrast (the design's own where none is given) takes, minuend
+        first: the first arm minus the second where none is stated."""
         names = list(self.arms or [])
-        if not self.contrast:
+        contrast = self.contrast if contrast is None else contrast
+        if not contrast:
             return (names[0], names[1]) if len(names) >= 2 else None
         for first in names:
-            second = self.contrast.removeprefix(f"{first}_minus_")
-            if second != self.contrast and second in names and second != first:
+            second = contrast.removeprefix(f"{first}_minus_")
+            if second != contrast and second in names and second != first:
                 return first, second
         return None
+
+    def all_contrasts(self) -> list[Contrast]:
+        """The contrasts the comparison measures, the one its result is read from first: those
+        stated, else one from the design's own contrast fields."""
+        if self.contrasts is not None:
+            return self.contrasts
+        return [Contrast(contrast="_minus_".join(self.contrast_arms()),
+                         hypothesis=self.hypothesis,
+                         competing_explanation=self.competing_explanation,
+                         expected_sign=self.expected_sign,
+                         meaningful_effect=self.meaningful_effect)]
 
 
 class QMMMSpec(StudySpec):

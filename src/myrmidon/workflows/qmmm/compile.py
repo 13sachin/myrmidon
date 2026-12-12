@@ -50,7 +50,7 @@ LOCKABLE = ("sampling.classical.equilibration_ps", "sampling.classical.productio
 
 
 FROZEN_DESIGN = ("design.primary", "design.roles", "design.arms", "design.contrast",
-                 "design.meaningful_effect")
+                 "design.meaningful_effect", "design.contrasts")
 
 
 def stage_words(spec: QMMMSpec) -> set[str]:
@@ -426,37 +426,44 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
         independence = ("shared_start" if design.mode == "classical_baseline"
                         else "velocity_seed")
 
-        def compared(name: str) -> dict:
-            """The contrast of one measurement between the arms, each with the design's
-            expected sign; the primary's is the one the verdict is read from, with the
-            smallest effect and the follow-up."""
+        contrasts = design.all_contrasts()
+        leading = contrasts[0]
+
+        def compared(name: str, held) -> dict:
+            """One contrast of one measurement between the arms, with that contrast's
+            hypothesis and expected sign; the primary's in the first contrast is the one
+            the result is read from, with the follow-up, and the primary's in each contrast
+            carries that contrast's smallest effect."""
             primary = name == design.primary
             return ComparisonSpec.model_validate({
-                "hypothesis": design.hypothesis,
-                "competing_explanation": design.competing_explanation,
-                "observable": name, "arms": list(design.arms),
-                "contrast": "_minus_".join(design.contrast_arms()),
+                "hypothesis": held.hypothesis,
+                "competing_explanation": held.competing_explanation,
+                "observable": name, "arms": list(design.arms), "contrast": held.contrast,
                 "matched_starts": [{"id": start, "independence": independence,
                                     "stages": {arm: read_on[(arm, start)]
                                                for arm in design.arms}} for start in starts],
-                **({"expected_sign": design.expected_sign} if design.expected_sign else {}),
-                **({"meaningful_effect": design.meaningful_effect}
-                   if primary and design.meaningful_effect else {}),
+                **({"expected_sign": held.expected_sign} if held.expected_sign else {}),
+                **({"meaningful_effect": held.meaningful_effect}
+                   if primary and held.meaningful_effect else {}),
                 **({"roles": roles} if roles else {}),
-                "allowed_followups": followup if primary else []}).model_dump(
-                    mode="json", exclude_defaults=True)
+                "allowed_followups": followup if primary and held is leading else []}
+            ).model_dump(mode="json", exclude_defaults=True)
 
-        # every measurement over each arm is contrasted and reported; the primary decides
-        out.protocol["comparisons"] = {name: compared(name) for name, measure in
-                                       spec.measure.items() if measure.over == "each_arm"}
+        # every measurement over each arm is contrasted and reported, once per contrast:
+        # the first contrast under the measurement's name, each further one under
+        # <measurement>_<contrast>; the primary of the first is the result
+        out.protocol["comparisons"] = {
+            name if held is leading else f"{name}_{held.contrast}": compared(name, held)
+            for held in contrasts for name, measure in spec.measure.items()
+            if measure.over == "each_arm"}
         out.protocol["active_site"] = {
             "kind": f"{design.mode}_comparison", "comparison": design.primary,
             "bindings": {start: {arm: {"stage": read_on[(arm, start)],
                                        "deliverable": f"{design.primary}_{arm}_{start}"}
                                  for arm in design.arms} for start in starts},
-            **({"expected_sign": design.expected_sign} if design.expected_sign else {}),
-            **({"meaningful_effect": design.meaningful_effect}
-               if design.meaningful_effect else {})}
+            **({"expected_sign": leading.expected_sign} if leading.expected_sign else {}),
+            **({"meaningful_effect": leading.meaningful_effect}
+               if leading.meaningful_effect else {})}
     else:
         production = observables[design.primary]["over"]
         out.protocol["active_site"] = {
