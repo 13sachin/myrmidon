@@ -405,6 +405,20 @@ def test_one_contrast_compiles_as_before(ws_ctx):
     assert _compiled(ws_ctx, stated) == _compiled(ws_ctx, as_before)
 
 
+def test_a_field_an_override_names_outside_its_criterion_is_shown_on_its_row():
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import spec_problems, spec_rows
+
+    data = {**SITE, "criteria": {"set": "qmmm-reporting@1", "overrides": {
+        "qm_temperature": {"tail_fracton": 0.5}}}}
+    spec = spec_model(data).model_validate(data)
+    row = next(r for r in spec_rows(None, spec) if r["field"] == "criteria.qm_temperature")
+    assert row["origin"] == "researcher"
+    assert "field not in the criterion: tail_fracton" in row["basis"]
+    # a fact on the approval, never a stop
+    assert not [p for p in spec_problems(spec) if "tail_fracton" in p]
+
+
 def test_a_reason_on_one_contrast_is_shown_beside_that_contrasts_field():
     from myrmidon.core.study_spec import spec_model
     from myrmidon.orchestration.spec import spec_rows

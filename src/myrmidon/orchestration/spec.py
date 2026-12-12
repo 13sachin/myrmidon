@@ -118,25 +118,14 @@ def resolved_criteria(spec: StudySpec, preferred: str | None = None
     framework's (``knowledge/criteria/``); a criterion no value decides is undecided. A
     value of named fields the spec states in part keeps the set's value of each field it
     does not state."""
-    from myrmidon import knowledge
-    from myrmidon.text import YAML_LOADER
-
     ref, origin = criteria_source(spec, preferred)
     stated = spec.criteria.overrides if spec.criteria is not None else {}
     if not ref:
         return None, "", [f"criteria.overrides.{name}: no criteria set is named to hold it"
                           for name in stated]
-    held = workflow(spec.design.kind)
-    roots = [Path(held.__file__).parent] if held is not None else []
-    roots.append(Path(knowledge.__file__).parent)
-    found = next((path for root in roots
-                  if (path := root / CRITERIA / f"{ref}.yaml").is_file()), None)
-    if found is None:
-        return None, origin, [f"criteria.set: no criteria set {ref}"]
-    shipped = CriteriaSet.model_validate(yaml.load(found.read_text(), Loader=YAML_LOADER))
-    if f"{shipped.name}@{shipped.version}" != ref:
-        return None, origin, [f"criteria.set: {found.name} holds "
-                              f"{shipped.name}@{shipped.version}"]
+    shipped, missing = shipped_criteria(spec, ref)
+    if shipped is None:
+        return None, origin, [missing]
     problems = [f"criteria.overrides.{name}: no criterion of {ref}" for name in stated
                 if name not in shipped.criteria]
     out = shipped.model_copy(update={"criteria": {
@@ -148,6 +137,26 @@ def resolved_criteria(spec: StudySpec, preferred: str | None = None
     problems += [f"criteria.{name}: undecided" for name, c in out.criteria.items()
                  if c.value is None]
     return out, origin, problems
+
+
+def shipped_criteria(spec: StudySpec, ref: str) -> tuple[CriteriaSet | None, str]:
+    """(the criteria set ``ref`` (``<name>@<version>``) as it ships, read from the workflow
+    package of the design's kind first, then from the framework's; what keeps it from being
+    read, as ``criteria.set: cause``)."""
+    from myrmidon import knowledge
+    from myrmidon.text import YAML_LOADER
+
+    held = workflow(spec.design.kind)
+    roots = [Path(held.__file__).parent] if held is not None else []
+    roots.append(Path(knowledge.__file__).parent)
+    found = next((path for root in roots
+                  if (path := root / CRITERIA / f"{ref}.yaml").is_file()), None)
+    if found is None:
+        return None, f"criteria.set: no criteria set {ref}"
+    shipped = CriteriaSet.model_validate(yaml.load(found.read_text(), Loader=YAML_LOADER))
+    if f"{shipped.name}@{shipped.version}" != ref:
+        return None, f"criteria.set: {found.name} holds {shipped.name}@{shipped.version}"
+    return shipped, ""
 
 
 def bare_key(key: str) -> str:
@@ -411,11 +420,21 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
         row("criteria.set", f"{judged.name}@{judged.version}",
             "researcher" if origin == STATED else "default",
             f"{judged.title}; {origin}; digest {judged.digest[:12]}")
+    stated = spec.criteria.overrides if spec.criteria is not None and judged is not None else {}
+    shipped = (shipped_criteria(spec, f"{judged.name}@{judged.version}")[0]
+               if any(isinstance(v, dict) for v in stated.values()) else None)
     for name, c in judged.criteria.items() if judged is not None else ():
         if every_criterion or c.origin == "researcher" or c.value is None:
+            # a field the override names that the set's value of the criterion does not hold
+            # is a fact the approval shows: it is kept, and nothing reads it
+            set_value = (shipped.criteria[name].value
+                         if shipped is not None and name in shipped.criteria else None)
+            stray = ([key for key in stated[name] if key not in set_value]
+                     if isinstance(set_value, dict) and isinstance(stated.get(name), dict) else [])
             row(f"criteria.{name}", c.value, "undecided" if c.value is None else
                 "researcher" if c.origin == "researcher" else "default",
-                f"{' '.join(c.means.split())} (governs {c.governs.words()})")
+                "; ".join([f"{' '.join(c.means.split())} (governs {c.governs.words()})",
+                           *(f"field not in the criterion: {key}" for key in stray)]))
     for path, (value, means, inferred) in spec.readings().items():
         held = next((r for r in rows if path == r["field"] or path.startswith(r["field"] + ".")),
                     None)
