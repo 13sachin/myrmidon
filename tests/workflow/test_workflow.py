@@ -1697,9 +1697,13 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
         """Each candidate's system, and the assessment's record of what every score is
         computed by: the resolution by the spec's rule, the site mask's atoms and padding."""
         work = poses.read_map(ws.root / spec.maps.work)
+        graph, source = assessment.chemistry(ws, spec.system.states["JZ4"].smiles, None)
+        order = {n: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
+            ws.root / p)[:3]) for n, p in spec.design.candidates.items()}
         record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
+                  "chemistry": {"source": source, "order": order},
                   "mask_sha256": assessment.mask_sha256(
-                      assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
+                      assessment.site_atoms(ws, spec.design.candidates, order)),
                   "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {},
                   "maps": {"work": work.provenance()},
                   "receptor_source": receptor_source(ws, spec)}

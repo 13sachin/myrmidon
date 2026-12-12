@@ -272,6 +272,56 @@ def perceived(rows, source: str, bonds=None):
     return seen.GetMol()
 
 
+def heavy_atom_order(graph, rows, source: str) -> list[int]:
+    """Which of a pose's heavy atoms is each heavy atom of ``graph``, in the graph's order:
+    ``rows`` are the pose's heavy atoms (name, atomic number, Å) in any order. A graph
+    whose atoms are all named, by the names the rows carry, is laid on them by name, each
+    element and the rows' bonds as RDKit perceives them held to its own; any other graph
+    (a SMILES) is laid on elements and connectivity alone, any one of the matches its
+    symmetry allows, and held to the stereo it specifies, as ``_place`` lays a state on a
+    deposit. Refused as ``LIGAND_ATOMS_NOT_THE_STATES`` when the atoms or bonds are not the
+    graph's, ``LIGAND_STEREO_DIFFERS`` for another stereoisomer."""
+    from rdkit import Chem
+    from rdkit.Geometry import Point3D
+
+    state = (graph if all(a.GetAtomicNum() > 1 for a in graph.GetAtoms())
+             else _heavy_atoms(graph))
+    if state.GetNumAtoms() != len(rows):
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
+                       f"{source}: {len(rows)} heavy atoms, and the molecule "
+                       f"{state.GetNumAtoms()}: another molecule")
+    pose = perceived(rows, source)
+    bonds = {frozenset((b.GetBeginAtomIdx(), b.GetEndAtomIdx())) for b in pose.GetBonds()}
+    names = [atom_name(a).upper() for a in state.GetAtoms()]
+    given = [str(name).upper() for name, _, _ in rows]
+    if all(names) and sorted(names) == sorted(given) and len(set(given)) == len(given):
+        order = [given.index(n) for n in names]
+        wrong = sorted(names[i] for i, a in enumerate(state.GetAtoms())
+                       if rows[order[i]][1] != a.GetAtomicNum())
+        drawn = {frozenset((order[b.GetBeginAtomIdx()], order[b.GetEndAtomIdx()]))
+                 for b in state.GetBonds()}
+        unbonded = sorted("-".join(sorted(given[i] for i in pair)) for pair in drawn ^ bonds)
+        if wrong or unbonded:
+            raise _refused("LIGAND_ATOMS_NOT_THE_STATES",
+                           f"{source}: the atoms named as the molecule's are not its atoms "
+                           f"bonded as its own: {', '.join(wrong + unbonded)}",
+                           {"atoms": wrong + unbonded})
+        return order
+    match = next(iter(_skeleton(pose).GetSubstructMatches(
+        _skeleton(state), uniquify=False, maxMatches=1)), None)
+    if match is None:
+        raise _refused("LIGAND_ATOMS_NOT_THE_STATES", f"{source}: the atoms and bonds are not "
+                       "the molecule's: another molecule")
+    placed = Chem.Mol(state)
+    conformer = Chem.Conformer(placed.GetNumAtoms())
+    for i, j in enumerate(match):
+        conformer.SetAtomPosition(i, Point3D(*map(float, rows[j][2])))
+    placed.RemoveAllConformers()
+    placed.AddConformer(conformer, assignId=True)
+    _same_stereo(state, placed)
+    return list(match)
+
+
 def _deposit(deposited: Path) -> tuple[list, str, list[tuple[int, int]]]:
     """The deposit's heavy atoms, its residue name, and the bonds among them its CONECT
     records state, as index pairs."""

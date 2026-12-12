@@ -18,15 +18,16 @@ from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import Stage
 from myrmidon.core.tool import ToolContext
 from myrmidon.knowledge.methods import PS_PER
-from myrmidon.workflows.ligand_placement.assessment import AssessmentRequest, assess
+from myrmidon.workflows.ligand_placement.assessment import (
+    ROUNDING_A,
+    AssessmentRequest,
+    assess,
+)
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
 PREPARATION = "protein_ligand_complex_in_water"
 PS_PER_NS = 1e3 * PS_PER["ps"]
-#: how far a built atom moved back by the shift vector may sit from the candidate's own (Å):
-#: a few times the 0.01 Å a structure file written to 0.001 nm rounds each coordinate by
-ROUNDING_A = 0.05
 #: the engine keys a refinement on the work map sets (GROMACS, density-guided simulation)
 #: the key a refinement's lock moves the built atoms into the maps' frame by
 SHIFT_KEY = "density-guided-simulation-shift-vector"
@@ -143,25 +144,44 @@ def _named(spec: LigandPlacementSpec) -> dict[str, list[str]]:
     return out
 
 
-def _shift(ctx: ToolContext, ligand: str, given: str, structure: str
+def _shift(ctx: ToolContext, spec: LigandPlacementSpec, candidate: str, structure: str
            ) -> tuple[float, float, float] | str:
     """The shift vector of one candidate's build, −Δr in nm: the ligand's heavy atoms as the
-    candidate's file places them, in the maps' frame, against the same atoms of residue
-    ``ligand`` in the built structure, which the build translated into its box. A cause where
-    the atoms differ in number or were moved other than by one translation."""
-    from scipy.spatial import cKDTree
+    candidate's file places them, in the maps' frame, against the same atoms of the ligand's
+    residue in the built structure, which the build translated into its box; each heavy
+    atom paired one to one with its own through the declared molecule
+    (``assessment.heavy_order``), any pairing its symmetry allows. A cause where the atoms
+    are not the molecule's or were moved other than by one translation."""
+    import numpy as np
 
     from myrmidon.analysis.trajectory import universe
+    from myrmidon.core.tool import Refused
+    from myrmidon.workflows.ligand_placement.assessment import (
+        chemistry,
+        elements_of,
+        heavy_order,
+        ligand_atoms,
+    )
+    from myrmidon_study.poses import automorphisms, heavy_atom_graph
 
-    heavy = "not name H*"
-    placed = universe(ctx.workspace.resolve(given)).select_atoms(heavy).positions
-    built = universe(ctx.workspace.resolve(structure)).select_atoms(
-        f"resname {ligand} and {heavy}").positions
-    if len(placed) != len(built) or not len(placed):
-        return (f"the candidate holds {len(placed)} heavy atoms and the built {ligand} "
-                f"{len(built)}")
-    moved = built.mean(axis=0) - placed.mean(axis=0)
-    if cKDTree(placed).query(built - moved)[0].max() > ROUNDING_A:
+    ws, ligand = ctx.workspace, spec.ligand
+    state = spec.system.states[ligand]
+    graph, source = chemistry(ws, state.smiles, state.itp)
+    names, elements, placed, _ = ligand_atoms(ws.resolve(spec.design.candidates[candidate]))
+    atoms = universe(ws.resolve(structure)).select_atoms(f"resname {ligand}")
+    built = atoms.positions.astype(np.float64)
+    try:
+        own = heavy_order(graph, f"{source}, design.candidates.{candidate}", names, elements,
+                          placed)
+        theirs = heavy_order(graph, f"{source}, the built {ligand}",
+                             [str(n) for n in atoms.names], elements_of(atoms), built)
+    except Refused as exc:
+        return exc.findings[0].message
+    given, boxed = placed[own], built[theirs]
+    moved = boxed.mean(axis=0) - given.mean(axis=0)
+    mol = heavy_atom_graph([elements[i] for i in own], given)
+    if min(np.abs(boxed[list(m)] - moved - given).max() for m in automorphisms(mol)) \
+            > ROUNDING_A:
         return "the build moved the candidate's atoms other than by one translation"
     return tuple(round(-float(x) / 10.0, 3) + 0.0 for x in moved)
 
@@ -248,7 +268,8 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
         receptor=receptor, candidates=candidates, work_map=maps.work,
         reserved_sha256=sha256_file(ws.resolve(maps.reserved)) if maps.reserved else None,
         resolution_a=spec.evaluation.resolution_a, receptor_source=receptor_source(ws, spec),
-        mask_padding_nm=spec.site.mask_padding_nm, rotations_deg=decoys.rotations_deg,
+        mask_padding_nm=spec.site.mask_padding_nm, smiles=state.smiles, itp=state.itp,
+        rotations_deg=decoys.rotations_deg,
         flips=decoys.flips, translations_nm=decoys.translations_nm,
         cluster_rmsd_nm=decoys.cluster_rmsd_nm), "maps")
     return None if assessed is None else systems
@@ -272,7 +293,7 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
                      if path and not ws.resolve(path).is_file()]
     shifts = {}
     for candidate, files in systems.items():
-        shift = _shift(ctx, spec.ligand, candidates[candidate], files["structure"])
+        shift = _shift(ctx, spec, candidate, files["structure"])
         if isinstance(shift, str):
             out.problems.append(f"design.candidates.{candidate}: {shift}")
         shifts[candidate] = shift

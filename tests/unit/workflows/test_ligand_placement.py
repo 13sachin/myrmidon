@@ -19,18 +19,23 @@ BOXED_BY = (0.2, 0.3, 0.4)
 #: one candidate's stages after its preparation, its releases by number
 PREPARED = ("em", "nvt", "npt", "refine")
 
+#: the ligand's SMILES, its heavy atoms those of ``LIGAND``
+SMILES = "OC=O"
 # (the candidates, releases of each, the reserved map, the candidate whose build moved an
-# atom of the ligand apart, the regime, the stages compiled, the fields that kept it from
-# compiling): a site-only regime compiles no candidate stage
+# atom of the ligand apart or swapped two atoms' places, the regime, the stages compiled,
+# the fields that kept it from compiling): a site-only regime compiles no candidate stage;
+# atoms swapped hold the same positions, but no atom its own
 CASES = [
-    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", None, "R1",
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, "R1",
      [f"{c}_{s}" for c in ("placement_a", "placement_b")
       for s in (*PREPARED, "release_1", "release_2")], []),
-    (["a", "b", "c"], 1, None, None, "R2",
+    (["a", "b", "c"], 1, None, {}, "R2",
      [f"{c}_{s}" for c in "abc" for s in (*PREPARED, "release_1")], []),
-    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", "placement_b", "R1", [],
-     ["design.candidates.placement_b"]),
-    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", None, "R3", [], []),
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {"placement_b": "moved"}, "R1",
+     [], ["design.candidates.placement_b"]),
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {"placement_b": "swapped"}, "R1",
+     [], ["design.candidates.placement_b"]),
+    (["placement_a", "placement_b"], 2, "maps/half_2.mrc", {}, "R3", [], []),
 ]
 
 
@@ -41,12 +46,17 @@ def _set(data: dict, path: str, value) -> None:
     data[last] = value
 
 
-def _built(ws, candidate: str, moved: bool) -> dict[str, str]:
+def _built(ws, candidate: str, how: str | None) -> dict[str, str]:
     """A candidate built with one receptor atom and one water, every atom moved by
-    ``BOXED_BY`` into the box; with ``moved``, one ligand atom moved further."""
+    ``BOXED_BY`` into the box; ``moved``: one ligand atom moved further; ``swapped``: its
+    carbon and an oxygen in each other's places."""
+    at = {name: xyz for name, xyz in LIGAND}
+    if how == "swapped":
+        at["C1"], at["O1"] = at["O1"], at["C1"]
     rows = [("1ALA", "CA", (12.0, 10.0, 10.0)),
-            *(("1LIG", name, (x + 0.4 * (moved and n == 1), y, z))
-              for n, (name, (x, y, z)) in enumerate(LIGAND)), ("2SOL", "OW", (20.0, 12.0, 9.0))]
+            *(("1LIG", name, (x + 0.4 * (how == "moved" and n == 1), y, z))
+              for n, (name, (x, y, z)) in enumerate(at.items())),
+            ("2SOL", "OW", (20.0, 12.0, 9.0))]
     gro = f"built\n{len(rows):5d}\n" + "".join(
         f"{residue[0]:>5}{residue[1:]:<5}{name:>5}{n:5d}"
         + "".join(f"{a / 10 + d:8.3f}" for a, d in zip(at, BOXED_BY, strict=True)) + "\n"
@@ -74,7 +84,8 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     data = copy.deepcopy(template)
     for path, value in {**DECIDED, "design.candidates": {c: f"in/{c}.pdb" for c in candidates},
                         "releases.count": releases, "maps.work": "maps/half_1.mrc",
-                        "maps.reserved": reserved, "design.regime": regime}.items():
+                        "maps.reserved": reserved, "design.regime": regime,
+                        "system.states.LIG.smiles": SMILES}.items():
         _set(data, path, value)
     if regime == "R3":  # a site-only study refines nothing, so it needs no force constant
         _set(data, "refinement.force_constant", None)
@@ -86,7 +97,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
             + f"  1.00  0.00           {name[0]}\n" for n, (name, at) in enumerate(LIGAND, 1)))
     for path in filter(None, (data["maps"]["work"], reserved)):
         (ws.root / path).write_bytes(b"a map")
-    systems = {c: _built(ws, c, c == moved) for c in candidates}
+    systems = {c: _built(ws, c, moved.get(c)) for c in candidates}
     spec = spec_model(data).model_validate(data)
     archived = archive_spec(ws, yaml.safe_dump(data))
 
@@ -126,13 +137,17 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         write_mandate(ws, Mandate(question="q",
                                   system_pins=[Pin(path="maps/half_1.mrc", sha256="")]))
         held = ws.stage("ligand_placement_assessment") / "assessment.json"
+        graph, source = assessment.chemistry(ws, SMILES, None)
+        order = {c: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
+            ws.root / "in" / f"{c}.pdb")[:3]) for c in candidates}
         held.write_text(json.dumps({
             "resolution": {"a": 1.0, "basis": assessment.RESOLUTION_BASIS["nyquist"]},
             "mask": {"padding_nm": spec.site.mask_padding_nm},
             "receptor_source": receptor_source(ws, spec),
             "maps": {"work": {"sha256": sha256_file(ws.root / "maps/half_1.mrc")}},
-            "mask_sha256": assessment.mask_sha256(
-                assessment._atoms(ws.root / "in" / f"{c}.pdb")[1] for c in candidates),
+            "chemistry": {"source": f"smiles {SMILES}", "order": order},
+            "mask_sha256": assessment.mask_sha256(assessment.site_atoms(
+                ws, data["design"]["candidates"], order)),
             "scores": {c: {"correlation": 0.5} for c in candidates}}))
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[
             ArtifactRef.from_path(held, "measurement_data", root=ws.root)]))
@@ -179,20 +194,20 @@ def _fitted_as_given(calls: list):
 # carboxylate's flip is itself, so b is a, every decoy of b one of a's, and a quarter turn
 # about its symmetry axis either way is one placement
 DECOYS = [
-    (ASYMMETRIC, True, [
+    (ASYMMETRIC, "ONCSC", True, [
         "a_flip1", *(f"a_rot180_{k}{side}" for k in (1, 2, 3) for side in "pm"),
         "b_flip1", "b_flip2", "b_flip3", "b_rot90_1p", "b_rot90_1m",
         *(f"b_rot180_{k}{side}" for k in (1, 2, 3) for side in "pm")]),
-    (CARBOXYLATE, False, [
+    (CARBOXYLATE, "CC(=O)[O-]", False, [
         "a_rot90_1m", "a_rot180_1p", "a_rot180_1m", "a_rot180_2m", "a_rot180_3p",
         "a_rot180_3m", *(f"b_{move}_{k}{side}" for move in ("rot90", "rot180", "shift0.2")
                          for k in (1, 2, 3) for side in "pm")]),
 ]
 
 
-@pytest.mark.parametrize("ligand,flips,dropped", DECOYS)
+@pytest.mark.parametrize("ligand,smiles,flips,dropped", DECOYS)
 def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedure(
-        ws_ctx, ligand, flips, dropped):
+        ws_ctx, ligand, smiles, flips, dropped):
     import json
 
     import numpy as np
@@ -229,7 +244,7 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     request = assessment.AssessmentRequest(
         receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
         work_map="in/half_1.mrc", reserved_sha256="r" * 64, resolution_a="nyquist",
-        receptor_source="in/receptor.pdb",
+        receptor_source="in/receptor.pdb", smiles=smiles,
         mask_padding_nm=0.3,
         rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05)
     observed = assessment.assess(ws_ctx, request)
@@ -238,8 +253,8 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     mol = heavy_atom_graph(elements, a)
     kept = {name: np.array(assessment._atoms(ws.root / "in" / f"{name}.pdb")[1])
             for name in ("a", "b")}
-    kept |= {name: assessment._atoms(next(ws.root.glob("*_assessment")) / "given"
-                                     / f"{name}.pdb")[1] for name in record["decoys"]["of"]}
+    kept |= {name: assessment._atoms(ws.root / record["placement"]["fitted"][name]["path"])[1]
+             for name in record["decoys"]["of"]}
     closest = min(symmetric_rmsd(mol, kept[name], y)[0] for name in record["decoys"]["of"]
                   for other, y in kept.items() if other != name)
     scores = {name: s["correlation"] for name, s in record["scores"].items()}
@@ -270,6 +285,75 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
         True, None)
 
 
+def _fitted_by(rotation, shift, onto: dict[str, str]):
+    """A stand-in for ChimeraX that moves each placement it is given by ``rotation`` and
+    ``shift`` (Å), but lays each placement named in ``onto`` on another's given atoms."""
+    from myrmidon.engines.process import Completed
+    from myrmidon.workflows.ligand_placement import assessment
+
+    def run(name, argv, cwd, stdin, env, timeout):
+        source = None
+        for line in Path(argv[-1]).read_text().splitlines():
+            word, *rest = line.split()
+            if word == "open" and rest[0].endswith(".pdb"):
+                source = Path(rest[0])
+            if word == "save":
+                laid = source.with_name(f"{onto.get(source.stem, source.stem)}.pdb")
+                names, elements, xyz, resnames = assessment.ligand_atoms(laid)
+                assessment._write_pdb(Path(rest[0]), elements, rotation.apply(xyz) + shift,
+                                      names, resnames)
+        return Completed(args=argv, returncode=0)
+
+    return run
+
+
+def test_rigid_placement_preserves_atom_identity_and_counts_collapsed_decoys(ws_ctx):
+    """Two candidates of one ligand, the second's atoms in reverse order under another
+    residue name, each with a hydrogen; ChimeraX moves every placement by one known rigid
+    motion but lays two of the first candidate's decoys on it. Each fitted file keeps its
+    own atoms' names, order and residue name, its hydrogen carried by the motion fitted on
+    the heavy atoms; the two decoys stay named and count with their candidate as one."""
+    import json
+
+    import numpy as np
+    from scipy.spatial.transform import Rotation
+    from tests.unit.analysis.test_poses import write_map
+
+    from myrmidon.workflows.ligand_placement import assessment
+
+    ws = ws_ctx.workspace
+    rotation, shift = Rotation.from_euler("xyz", [20, -35, 50], degrees=True), \
+        np.array([0.7, -0.4, 0.3])
+    ws_ctx.process = _fitted_by(rotation, shift, {"a_rot180_1p": "a", "a_rot180_2p": "a"})
+    names = ["C1", "N1", "O1", "S1", "C2", "H1"]
+    elements = [n[0] for n in names]
+    a = np.array([at for _, at in ASYMMETRIC] + [(12.6, 12.0, 9.1)])
+    b = a[::-1] + (0.0, 0.0, 1.5)
+    (ws.root / "in").mkdir()
+    assessment._write_pdb(ws.root / "in" / "a.pdb", elements, a, names, ["LIG"] * 6)
+    assessment._write_pdb(ws.root / "in" / "b.pdb", elements[::-1], b, names[::-1],
+                          ["UNK"] * 6)
+    assessment._write_pdb(ws.root / "in" / "receptor.pdb", ["C"], a[:1] + 6.0)
+    write_map(ws.root / "in" / "half_1.mrc", list(a[:5]), noise=0.02)
+    observed = assessment.assess(ws_ctx, assessment.AssessmentRequest(
+        receptor="in/receptor.pdb", candidates={"b": "in/b.pdb", "a": "in/a.pdb"},
+        work_map="in/half_1.mrc", resolution_a="nyquist", receptor_source="in/receptor.pdb",
+        smiles="ONCSC", mask_padding_nm=0.3, rotations_deg=[180], flips=False,
+        translations_nm=[], cluster_rmsd_nm=0.05))
+    assert observed.ok, observed.summary
+    record = json.loads((ws.root / observed.artifacts[0].path).read_text())
+    fitted = record["placement"]["fitted"]
+    for name, given in (("a", a), ("b", b)):
+        held = assessment.ligand_atoms(ws.root / fitted[name]["path"])
+        source = assessment.ligand_atoms(ws.root / "in" / f"{name}.pdb")
+        assert (held[0], held[1], held[3]) == (source[0], source[1], source[3])
+        assert np.abs(held[2] - (rotation.apply(given) + shift)).max() < 2e-3
+    laid = {name for group in record["after_fit"]["groups"] if "a" in group for name in group}
+    assert (laid, record["after_fit"]["candidate_collisions"], record["chemistry"]["order"]) == (
+        {"a", "a_rot180_1p", "a_rot180_2p"}, [], {"a": [2, 1, 0, 3, 4], "b": [3, 4, 5, 2, 1]})
+    assert {"a_rot180_1p", "a_rot180_2p"} <= set(record["decoys"]["of"])
+
+
 @pytest.mark.chimerax
 def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
     import numpy as np
@@ -285,10 +369,12 @@ def test_chimerax_fits_a_displaced_placement_back_onto_its_density(ws_ctx):
     ws_ctx.process, ws_ctx.config.chimerax_bin = None, found.path
     a = np.array([at for _, at in ASYMMETRIC])
     work = write_map(ws_ctx.workspace.root / "work.mrc", list(a))
+    elements = [e for e, _ in ASYMMETRIC]
     placed, _ = assessment.rigid_placement(
-        ws_ctx, ws_ctx.workspace.stage("placement"), work, [e for e, _ in ASYMMETRIC],
-        {"moved": a + (0.8, -0.6, 0.4)})
-    assert np.abs(placed["moved"] - a).max() < 0.3
+        ws_ctx, ws_ctx.workspace.stage("placement"), work,
+        {"moved": ([f"{e}{n}" for n, e in enumerate(elements, 1)], elements,
+                   a + (0.8, -0.6, 0.4), ["LIG"] * len(a), list(range(len(a))))})
+    assert np.abs(placed["moved"]["positions"] - a).max() < 0.3
 
 
 A = ([0.62, 0.63, 0.61], [0.62, 0.64, 0.63])

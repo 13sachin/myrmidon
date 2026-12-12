@@ -176,3 +176,53 @@ def test_a_ph_state_given_back_by_its_mapped_smiles_lies_on_the_same_atoms():
     again = [_attached(state_mol(Chem.MolFromSmiles(mapped_smiles(s)), deposit, pep))
              for s in states]
     assert (len(states), again) == (2, [_attached(s) for s in states])
+
+
+def _rows(deposit: str) -> list:
+    """A deposit's heavy atoms as (name, atomic number, Å), in reverse file order."""
+    from myrmidon.knowledge.chemistry import ATOMIC_NUMBERS
+
+    atoms = [ln for ln in (FIXTURES / deposit).read_text().splitlines()
+             if ln.startswith(("ATOM", "HETATM")) and ln[76:78].strip() not in ("H", "D")]
+    return [(ln[12:16].strip(), ATOMIC_NUMBERS[ln[76:78].strip().capitalize()],
+             tuple(float(ln[i:i + 8]) for i in (30, 38, 46))) for ln in atoms][::-1]
+
+
+def _named(smiles: str, names: list[str]):
+    """``smiles``'s heavy atoms, each under one of ``names`` in turn."""
+    graph = Chem.MolFromSmiles(smiles)
+    for atom, name in zip(graph.GetAtoms(), names, strict=True):
+        info = Chem.AtomPDBResidueInfo()
+        info.SetName(name)
+        atom.SetMonomerInfo(info)
+    return graph
+
+
+#: formic acid's heavy atoms, its two oxygens interchangeable on its carbon
+FORMIC = [("C1", 6, (0.0, 0.0, 0.0)), ("O1", 8, (1.2, 0.0, 0.0)), ("O2", 8, (-0.6, 1.1, 0.0))]
+
+
+# (the molecule, a pose's heavy atoms in any order): the pose atom of each of the
+# molecule's heavy atoms laid on elements and bonds, or by the names a named molecule
+# carries; else the refusal
+@pytest.mark.parametrize("graph, rows, laid", [
+    (Chem.MolFromSmiles(NEUTRAL_JQ1), _rows("ccd/jq1_3mxf_A1.pdb"), "elements"),
+    (Chem.MolFromSmiles("OC=O"), FORMIC, "elements"),
+    (_named("C(O)O", ["O2", "C1", "O1"]), FORMIC, "LIGAND_ATOMS_NOT_THE_STATES"),
+    (_named("C(O)O", ["C1", "O2", "O1"]), FORMIC, [0, 2, 1]),
+    (Chem.MolFromSmiles(NEUTRAL_JQ1.replace("[C@H]", "[C@@H]")), _rows("ccd/jq1_3mxf_A1.pdb"),
+     "LIGAND_STEREO_DIFFERS"),
+    (Chem.MolFromSmiles("CC=O"), FORMIC, "LIGAND_ATOMS_NOT_THE_STATES"),
+])
+def test_a_poses_heavy_atoms_are_ordered_as_the_molecules(graph, rows, laid):
+    from myrmidon.engines.structure.protonation import heavy_atom_order
+
+    try:
+        order = heavy_atom_order(graph, rows, "pose")
+    except Refused as stopped:
+        order = stopped.findings[0].id
+    if laid == "elements":  # one to one, each atom on one of its own element
+        laid = order if sorted(order) == list(range(len(rows))) and all(
+            rows[j][1] == a.GetAtomicNum() for a, j in zip(graph.GetAtoms(), order,
+                                                           strict=True)) else "mislaid"
+    assert order == laid

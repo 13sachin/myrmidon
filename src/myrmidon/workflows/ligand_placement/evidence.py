@@ -265,13 +265,14 @@ def expected(ws, spec) -> dict:
 def agreed(ws, spec) -> dict | None:
     """The assessment's record (``scoring.assessed``) where the pinned spec made it: of the
     receptor the spec builds from (``receptor_source``), on the work map whose bytes the
-    mandate pins, over the site mask of the spec's candidates' atoms, at the resolution by
-    the rule or the number ``evaluation.resolution_a`` states and the mask padding
-    ``site.mask_padding_nm``; None otherwise, as for a draft's."""
+    mandate pins, of the ligand the spec declares (its SMILES, else its .itp), over the site
+    mask of the spec's candidates' heavy atoms in the order the record states, at the
+    resolution by the rule or the number ``evaluation.resolution_a`` states and the mask
+    padding ``site.mask_padding_nm``; None otherwise, as for a draft's."""
     from myrmidon.workflows.ligand_placement.assessment import (
         RESOLUTION_BASIS,
-        _atoms,
         mask_sha256,
+        site_atoms,
     )
     from myrmidon.workflows.ligand_placement.scoring import assessed
 
@@ -279,12 +280,15 @@ def agreed(ws, spec) -> dict | None:
     resolution = (record or {}).get("resolution") or {}
     pinned = pins(ws).get(pinned_as(ws, spec.maps.work))
     try:
-        mask = mask_sha256(_atoms(ws.resolve(path))[1]
-                           for path in spec.design.candidates.values())
-    except (OSError, ValueError):
+        mask = mask_sha256(site_atoms(ws, spec.design.candidates,
+                                      ((record or {}).get("chemistry") or {})["order"]))
+    except (OSError, ValueError, KeyError, IndexError, TypeError):
         mask = None
+    state = spec.system.states[spec.ligand]
+    declared = f"smiles {state.smiles}" if state.smiles else f"itp {state.itp}"
     if (record is None or pinned is None or mask is None
             or record.get("receptor_source") != receptor_source(ws, spec)
+            or (record.get("chemistry") or {}).get("source") != declared
             or ((record.get("maps") or {}).get("work") or {}).get("sha256") != pinned
             or record.get("mask_sha256") != mask
             or (record.get("mask") or {}).get("padding_nm") != spec.site.mask_padding_nm

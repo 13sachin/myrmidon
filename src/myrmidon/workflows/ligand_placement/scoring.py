@@ -79,8 +79,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     collected run's frames) scored on one map: each frame's ligand and receptor moved into
     the maps' frame by its refinement's shift vector, the masked correlation of the map with
     their calculated density (``myrmidon_study.poses.local_map_correlation``) over the site
-    mask (every candidate's supplied atoms, ``site.mask_padding_nm``, as the assessment
-    hashed them) at the resolution the assessment recorded. Refused for the reserved map
+    mask (every candidate's supplied heavy atoms, ``site.mask_padding_nm``, as the
+    assessment hashed them) at the resolution the assessment recorded. Refused for the reserved map
     until every candidate stands at a terminal status, for a run already scored on the map,
     and without an assessment record the approved spec made (``evidence.agreed``). Written
     to ``<release>_<role>_<submission>.json``."""
@@ -89,7 +89,11 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.stage_run import StageRun
     from myrmidon.orchestration.spec import pinned_spec
-    from myrmidon.workflows.ligand_placement.assessment import _atoms, elements_of, mask_sha256
+    from myrmidon.workflows.ligand_placement.assessment import (
+        elements_of,
+        mask_sha256,
+        site_atoms,
+    )
     from myrmidon.workflows.ligand_placement.evidence import scored
     from myrmidon_study import poses
 
@@ -126,7 +130,7 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
             ws, ws.ledger.events()):
         return failed("RELEASE_ALREADY_SCORED", f"{run.run_id} is already scored on the "
                       f"{params.role} map: each run is scored once on each map")
-    placements = [_atoms(ws.resolve(p))[1] for p in spec.design.candidates.values()]
+    placements = site_atoms(ws, spec.design.candidates, record["chemistry"]["order"])
     if mask_sha256(placements) != record["mask_sha256"]:
         return failed("SITE_MASK_CHANGED", "the candidates' atoms are not the ones the "
                       "assessment drew the site mask from")
