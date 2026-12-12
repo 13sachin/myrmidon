@@ -107,6 +107,15 @@ def windowed(series: Series, window: Window | None) -> tuple[np.ndarray, np.ndar
     return t[first:], y[first:], starts if first < len(t) else []
 
 
+def closing_window(series: Series, fraction: float) -> Window | None:
+    """The closing ``fraction`` of a series' N values as a window: its last
+    max(1, floor(N × fraction)) values; None for a series of none."""
+    if not series.values:
+        return None
+    count = max(1, int(len(series.values) * fraction))
+    return Window(from_ps=series.time_ps[-count])
+
+
 def statistical_inefficiency(a: np.ndarray, mintime: int = 3) -> float:
     """g = 1 + 2 sum_t (1 - t/N) C(t), summed until C first drops to zero after mintime."""
     n = len(a)

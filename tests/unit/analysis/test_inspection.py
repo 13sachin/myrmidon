@@ -228,3 +228,32 @@ def test_a_full_brief_lists_a_trajectorys_frames_and_span_and_the_energy_terms(w
     assert (trajectory["frames"], trajectory["time_span_ps"],
             "Density" in brief.available_energy_terms) == (1, [0.0, 0.0], True)
 
+
+
+_T_QM = [100.0, 100.0, 100.0, 100.0, 200.0, 200.0, 300.0, 300.0]
+
+
+# (the values, the fraction a criterion asks, the values the window takes, its first time
+# and mean): eight evenly spaced temperatures, the closing quarter and the closing half; one
+# value is a window of itself; no series, or a fraction outside (0, 1], is not measured
+@pytest.mark.parametrize(("values", "fraction", "used", "from_ps", "mean"), [
+    (_T_QM, 0.25, 2, 7.0, 300.0),
+    (_T_QM, 0.5, 4, 5.0, 250.0),
+    ([310.0], 0.5, 1, 1.0, 310.0),
+    (None, 0.5, None, None, None),
+    (_T_QM, 1.5, None, None, None),
+])
+def test_a_quantity_is_measured_over_the_closing_fraction_a_criterion_asks(
+        values, fraction, used, from_ps, mean):
+    from myrmidon.core.observable import Series
+
+    series = (Series(time_ps=[float(t) for t in range(1, len(values) + 1)], values=values)
+              if values is not None else None)
+    got = inspection.over_requested_window("qm_temperature", fraction, series, "K")
+    assert got["tail_fraction"] == fraction
+    assert (got.get("values_used"), got.get("from_ps"), got.get("mean")) == (used, from_ps,
+                                                                              mean)
+    assert ("not_measured" in got) is (used is None)
+    if used:
+        assert (got["values"], got["to_ps"], got["units"]["mean"]) == (len(values),
+                                                                       float(len(values)), "K")

@@ -675,19 +675,18 @@ def _subsystem_temperatures(prefix: str, values: list[float]) -> dict:
 
 def subsystem_tail(series: dict[str, Series], qm_atoms: int | None = None) -> dict:
     """``SUBSYSTEM_TAIL`` of a coupled run's subsystem temperature series (``log_series``),
-    each over the closing ``TAIL_FRACTION`` of its values, at least one, by the shared series
-    reducer; the statistical inefficiency is the values the tail window holds over its
+    each over the closing ``TAIL_FRACTION`` of its values (``closing_window``), by the shared
+    series reducer; the statistical inefficiency is the values the tail window holds over its
     effective samples, and the equipartition standard deviation is stated for two or more QM
     atoms."""
-    from myrmidon.analysis.series import summarize_series, windowed
+    from myrmidon.analysis.series import closing_window, summarize_series, windowed
 
     facts: dict = {}
     for prefix, name in (("t_qm", "qm_temperature"), ("t_mm", "mm_temperature")):
         held = series.get(name)
         if held is None or not held.values:
             continue
-        count = max(1, int(len(held.values) * TAIL_FRACTION))
-        tail = Window(from_ps=held.time_ps[-count])
+        tail = closing_window(held, TAIL_FRACTION)
         if prefix == "t_mm":
             facts["t_mm_tail_mean"] = summarize_series(held, ("mean",), "ps", tail)[0]["mean"]
             continue

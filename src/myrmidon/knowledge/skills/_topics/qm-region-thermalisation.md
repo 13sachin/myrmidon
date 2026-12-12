@@ -12,7 +12,15 @@ they got there is the lead's judgement, made from the measurements below; no cod
 ## What to read
 
 `stage_inspect` on a constant-temperature coupled stage states these facts (the report's stage
-headline states the same). The tail is the closing `tail_fraction` of the run's steps.
+headline states the same). Each `t_*_tail_*` fact is read from one log over the closing
+`tail_fraction` that the facts state, the engine's own fixed fraction.
+
+Where the study's approved criterion for the QM temperature states a `tail_fraction`,
+`stage_inspect` also states `over_requested_window`: T(QM) over that closing fraction of the
+run with every segment joined. It gives the fraction, the values held and used, the first and
+last time, the mean, SD, standard error, effective samples and drift with their units, and the
+run and log it was read from. A claim against that criterion reads this window. Where the two
+fractions differ, the two results describe different parts of the run.
 
 | Fact | What it tells you |
 |---|---|

@@ -21,14 +21,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.analysis.segments import engine_reading
+from myrmidon.analysis.observables import OBSERVABLES
+from myrmidon.analysis.segments import engine_reading, joined
+from myrmidon.analysis.series import closing_window, statistic_unit, summarize_series, windowed
 from myrmidon.analysis.snapshots import trajectory_span
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
 from myrmidon.core.lineage import COLLECTS, lineage, named_stage
 from myrmidon.core.manifest import read_manifest
-from myrmidon.core.observable import MeasurementContext, measurement_records
+from myrmidon.core.observable import MeasurementContext, Series, measurement_records
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -266,6 +268,8 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
         obs.warnings_not_inspected = unread
     if stage and not log:
         _over_segments(ctx, chosen, obs)
+        if chosen is not None:
+            _over_requested_windows(ctx, chosen, engine, obs)
         full = detail == "full"
         _stage_files(ctx, stage, chosen, obs, spans=full)
         if chosen is not None:
@@ -579,3 +583,59 @@ def _over_segments(ctx: ToolContext, run: StageRun | None, obs: Observation) -> 
     obs.segments = len(logs)
     obs.stage_md_steps = steps
     obs.summary += f"; stage {run.stage}: {steps} MD steps over its {len(logs)} segments"
+
+
+#: the statistics a quantity is stated with over the window a study's criterion asks
+WINDOW_STATISTICS = ("mean", "sd", "standard_error", "effective_samples", "drift")
+
+
+def over_requested_window(name: str, fraction, series: Series | None, unit: str) -> dict:
+    """``name`` measured over the closing ``fraction`` of its series (``closing_window``) by
+    the shared series reducer: the fraction asked, the values the series holds and the count
+    the window takes, its first and last time (ps), each statistic with its unit, and each
+    one the window does not give with its reason. A fraction that is no number in (0, 1], or
+    no series, is stated with why it is not measured."""
+    out: dict = {"quantity": name, "tail_fraction": fraction}
+    if (isinstance(fraction, bool) or not isinstance(fraction, int | float)
+            or not math.isfinite(fraction) or not 0 < fraction <= 1):
+        return {**out, "not_measured": "the fraction asked is no number in (0, 1]"}
+    if series is None or not series.values:
+        return {**out, "not_measured": f"the run's log states no {name} series"}
+    window = closing_window(series, fraction)
+    t, _, _ = windowed(series, window)
+    stated, absent = summarize_series(series, WINDOW_STATISTICS, "ps", window)
+    return {**out, "values": len(series.values), "values_used": len(t),
+            "from_ps": float(t[0]), "to_ps": float(t[-1]), **stated,
+            "units": {stat: statistic_unit(stat, unit, "ps") for stat in stated},
+            **({"not_given": absent} if absent else {})}
+
+
+def _over_requested_windows(ctx: ToolContext, run: StageRun, engine, obs: Observation
+                            ) -> None:
+    """Each quantity a criterion of the study governing the run's stage asks over a closing
+    fraction of the run (a criterion named for an observable whose value states
+    ``tail_fraction``), measured over that window of the run's log, every segment of it
+    joined, as ``over_requested_window`` states it, with the run and the log it was read
+    from. The engine's own facts over its fixed tail stand beside it, each labelled with its
+    own fraction."""
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(run.stage) if spec is not None else None
+    if stage is None or spec.criteria is None or engine.log_series is None:
+        return
+    asked = {name: c.value["tail_fraction"]
+             for name, c in spec.criteria.governing(stage).items()
+             if name in OBSERVABLES and isinstance(c.value, dict) and "tail_fraction" in c.value}
+    log = run.file("log")
+    if not asked or log is None:
+        return
+    found = joined(ctx, run, log.role)
+    if found.error:
+        obs.over_requested_window = [{"quantity": name, "tail_fraction": fraction,
+                                      "not_measured": found.error}
+                                     for name, fraction in asked.items()]
+        return
+    series = engine.log_series(ctx.workspace.resolve(found.path))
+    obs.over_requested_window = [
+        {**over_requested_window(name, fraction, *series.get(name, (None, ""))),
+         "run": run.run_id, "log": found.path}
+        for name, fraction in asked.items()]
