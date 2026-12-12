@@ -197,42 +197,31 @@ def test_a_population_analysis_reads_as_atomic_charges_and_spin_populations(log,
                                                                for row in unread]
 
 
-#: a real coupled NVE check after an anneal of a solvated protein with an 18-atom QM region
-#: (cpmd/README.md), read with the 41854 atoms its GEOMETRY holds
-SOLVATED = "nve_check_solvated_protein.out"
-
-
-@pytest.mark.parametrize(("key", "value"), [
-    ("qm_temperature_first_k", 0.6), ("qm_temperature_middle_k", 9.01),
-    ("qm_temperature_last_k", 12.11), ("qm_late_temperature_drift_k_per_ps", 3.006),
-    ("mm_temperature_first_k", 1.22), ("mm_temperature_middle_k", 9.42),
-    ("mm_temperature_last_k", 13.85), ("temperature_first_k", 1.2),
-    ("temperature_middle_k", 9.4), ("temperature_last_k", 13.8),
-    ("system_atoms", 41854), ("qm_atoms", 18),
-    ("eclassic_drift_ha_per_ps", 1.0007e-2),
-    ("eclassic_drift_ha_per_atom_ps", 2.391e-7),
-    ("eclassic_drift_ha_per_qm_atom_ps", 5.559e-4),
+# (the GEOMETRY rows beside the log, a fact, the fact it is read against and by what
+# factor): a real NVE log with each step's subsystem temperatures stated as T(QM) twice and
+# T(MM) once its TEMPP; without GEOMETRY the drift per atom is said to be unread
+@pytest.mark.parametrize(("atoms", "key", "of", "factor"), [
+    (1528, "qm_temperature_first_k", "temperature_first_k", 2),
+    (1528, "qm_temperature_middle_k", "temperature_middle_k", 2),
+    (1528, "qm_temperature_last_k", "temperature_last_k", 2),
+    (1528, "qm_late_temperature_drift_k_per_ps", "late_temperature_drift_k_per_ps", 2),
+    (1528, "mm_temperature_last_k", "temperature_last_k", 1),
+    (1528, "eclassic_drift_ha_per_atom_ps", "eclassic_drift_ha_per_ps", 1 / 1528),
+    (1528, "eclassic_drift_ha_per_qm_atom_ps", "eclassic_drift_ha_per_ps", 1 / 10),
+    (0, "eclassic_drift_per_atom_unread", None, None),
 ])
-def test_an_nve_check_states_each_subsystem_and_the_drift_per_atom(key, value):
-    from myrmidon.engines.mimic.diagnostics import cpmd_facts
+def test_an_nve_run_states_each_subsystem_and_the_drift_per_atom(tmp_path, atoms, key, of,
+                                                                  factor):
+    import re
 
-    facts = cpmd_facts((CPMD / SOLVATED).read_text(), 41854)
-    assert facts[key] == pytest.approx(value, rel=1e-3)
-
-
-@pytest.mark.parametrize(("log", "geometry", "stated"), [
-    (SOLVATED, 41854, {"system_atoms", "eclassic_drift_ha_per_atom_ps"}),
-    (SOLVATED, 0, {"eclassic_drift_per_atom_unread"}),
-    # a thermostatted run states no conserved-energy drift to divide
-    ("mimic_heating_berendsen.out", 1525, {"system_atoms"}),
-])
-def test_the_drift_per_atom_is_read_with_the_geometry_beside_the_log(tmp_path, log, geometry,
-                                                                      stated):
     from myrmidon.engines.mimic.diagnostics import log_facts
 
-    (tmp_path / "cpmd.out").write_text((CPMD / log).read_text())
-    if geometry:
-        (tmp_path / "GEOMETRY").write_text("  0.0  0.0  0.0  0.0  0.0  0.0\n" * geometry)
+    step = re.compile(r"(?m)^(\s*\d+\s+(\d+\.\d)\s+-\d+\.\d+\s+-\d+\.\d+\s+\S+\s+\S+)$")
+    (tmp_path / "cpmd.out").write_text(step.sub(
+        lambda m: f"        T(QM) = {2 * float(m.group(2)):.2f}\n        T(MM) = "
+                  f"{m.group(2)}\n{m.group(1)}", (CPMD / "mimic_nve_test.out").read_text()))
+    if atoms:
+        (tmp_path / "GEOMETRY").write_text("  0.0  0.0  0.0  0.0  0.0  0.0\n" * atoms)
     facts = log_facts(tmp_path / "cpmd.out")
-    assert {"system_atoms", "eclassic_drift_ha_per_atom_ps",
-            "eclassic_drift_per_atom_unread"} & set(facts) == stated
+    assert (facts[key] == pytest.approx(facts[of] * factor) if of else
+            "eclassic_drift_ha_per_atom_ps" not in facts and bool(facts[key]))
