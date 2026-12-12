@@ -225,6 +225,11 @@ CONTRAST_CHECKS = [
                            "competing_explanation": "e"}], {"design"}),
     ("design.contrasts", 2 * [{"contrast": "cation_minus_neutral", "hypothesis": "h",
                                "competing_explanation": "e"}], {"design"}),
+    ("design.contrasts", [{"contrast": pair, "hypothesis": "h", "competing_explanation": "e"}
+                          for pair in ("cation_minus_neutral", "neutral_minus_cation")],
+     {"design"}),
+    ("measure.bond_anion_minus_neutral", {"quantity": "pair_distance", "over": "each_arm",
+                                          "pairs": {"oh": ["MOL:O", "MOL:H"]}}, {"spec"}),
 ]
 
 
@@ -398,6 +403,19 @@ def test_one_contrast_compiles_as_before(ws_ctx):
     stated = _with("design.contrasts", [first], CONTRASTED)
     as_before = _with("design", own, CONTRASTED)
     assert _compiled(ws_ctx, stated) == _compiled(ws_ctx, as_before)
+
+
+def test_a_reason_on_one_contrast_is_shown_beside_that_contrasts_field():
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import spec_rows
+
+    reasons = {"design.contrasts.0.hypothesis": "the cation pulls on the oxygen",
+               "design.contrasts.2.hypothesis": "no third contrast"}
+    data = {**CONTRASTED, "reasons": reasons}
+    rows = spec_rows(None, spec_model(data).model_validate(data))
+    assert {r["field"]: (r["value"], r["origin"]) for r in rows if r["reason"]} == {
+        "design.contrasts.0.hypothesis": ("a positive charge shortens it", "researcher"),
+        "design.contrasts.2.hypothesis": (None, "no such field in the spec")}
 
 
 @pytest.mark.parametrize("path,value,same", [

@@ -463,9 +463,12 @@ def value_at(spec: StudySpec, path: str) -> Any:
     spec states none."""
     node: Any = spec.model_dump(mode="json", by_alias=True)
     for part in path.split("."):
-        if not isinstance(node, dict) or part not in node:
+        if isinstance(node, list) and part.isdigit() and int(part) < len(node):
+            node = node[int(part)]
+        elif isinstance(node, dict) and part in node:
+            node = node[part]
+        else:
             return None
-        node = node[part]
     return node
 
 

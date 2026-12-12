@@ -85,8 +85,10 @@ class QMMMDesign(_Spec):
     allow_followup_start: bool = True
     hypothesis: str = ""
     competing_explanation: str = ""
-    contrasts: list[Contrast] | None = Field(default=None, min_length=1,
-                                             exclude_if=lambda v: v is None)
+    contrasts: list[Contrast] | None = Field(
+        default=None, min_length=1, exclude_if=lambda v: v is None,
+        description="The contrasts between the arms: each is measured and shown to the referee, "
+                    "and the study's result is read from the first one listed.")
 
     @property
     def compares(self) -> bool:
@@ -148,9 +150,9 @@ class QMMMDesign(_Spec):
             if not (held.hypothesis.strip() and held.competing_explanation.strip()):
                 raise ValueError(f"contrasts[{n}]: a contrast states its hypothesis and the "
                                  "competing explanation")
-        if len({self.contrast_arms(held.contrast) for held in self.contrasts}) \
+        if len({frozenset(self.contrast_arms(held.contrast)) for held in self.contrasts}) \
                 < len(self.contrasts):
-            raise ValueError("two contrasts take the same arm pair")
+            raise ValueError("two contrasts take the same arm pair, in either order")
         return self
 
     def contrast_arms(self, contrast: str | None = None) -> tuple[str, str] | None:
@@ -200,6 +202,15 @@ class QMMMSpec(StudySpec):
             if measure.arm_pairs and not measure.pairs and set(measure.arm_pairs) != set(arms):
                 raise ValueError(f"measure.{name}: states no pairs for arm "
                                  f"{', '.join(sorted(set(arms) - set(measure.arm_pairs)))}")
+        contrasted = [name for name, measure in self.measure.items()
+                      if measure.over == "each_arm"]
+        for held in self.design.all_contrasts()[1:] if self.design.compares else ():
+            for name in contrasted:
+                if f"{name}_{held.contrast}" in contrasted:
+                    raise ValueError(
+                        f"measure.{name}_{held.contrast}: this name is also the one the "
+                        f"contrast {held.contrast} of measure {name} is reported under; "
+                        "rename the measurement")
         return self
 
 

@@ -422,7 +422,7 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
 
 def _holds_field(spec: StudySpec, path: str) -> bool:
     """Whether a dotted path names a field of the spec's models, stated or not (a key of a
-    mapping only where the spec states it)."""
+    mapping, or an index of a list, only where the spec states it)."""
     from typing import get_args
 
     from pydantic import BaseModel
@@ -438,6 +438,11 @@ def _holds_field(spec: StudySpec, path: str) -> bool:
             if part not in node:
                 return False
             node, kind = node[part], type(node[part])
+            continue
+        if isinstance(node, list):
+            if not (part.isdigit() and int(part) < len(node)):
+                return False
+            node, kind = node[int(part)], type(node[int(part)])
             continue
         cls = type(node) if isinstance(node, BaseModel) else model_of(kind)
         name = next((n for n, f in (cls.model_fields if cls else {}).items()
