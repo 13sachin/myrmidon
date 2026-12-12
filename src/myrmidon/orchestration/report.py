@@ -1436,7 +1436,7 @@ def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None
 
 
 def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
-                     runs: dict[str, list[StageRun]], stage: str) -> dict:
+                     runs: dict[str, list[StageRun]], stage: str, shared: dict) -> dict:
     """What a measurement over ``stage`` rests on upstream, back along the stages each one
     continues from (``starts_from``), each run the one the run after it continued from
     (``run_continued``; ``stage``'s own is its latest collected run). ``followed``: each
@@ -1448,11 +1448,12 @@ def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
     (``inspected_over_window``); None where the walk reached none. ``stopped_at``: the stage
     of another regime the walk stopped at, with its regime, so that ``followed`` names
     every run the walk read; "" where it did not stop there. No stage outside this one
-    chain and no run but the one continued from is read."""
+    chain and no run but the one continued from is read. ``shared``, one per report, keeps
+    what every arm's walk reads alike: the ledger's writers and each control's inspection."""
     from myrmidon.core.lineage import lineage
 
     root, out = spec.stage(stage), {"followed": [], "control": None, "stopped_at": ""}
-    at, run, seen, traced, writers = root, (runs.get(stage) or [None])[-1], set(), "", None
+    at, run, seen, traced = root, (runs.get(stage) or [None])[-1], set(), ""
     while at is not None and at.name not in seen:
         seen.add(at.name)
         if at.regime != root.regime:
@@ -1463,15 +1464,18 @@ def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,
         held = {"stage": at.name, "run": run.run_id if run is not None else "",
                 "criteria": criteria, **({"traced_by": traced} if at is not root else {})}
         if at is not root and at.holds_temperature:
-            out["control"] = {**held, **inspected_over_window(ws, view, at.name, run)}
+            key = ("inspected", at.name, run.run_id if run is not None else "")
+            if key not in shared:
+                shared[key] = inspected_over_window(ws, view, at.name, run)
+            out["control"] = {**held, **shared[key]}
             break
         out["followed"].append({**held, "regime": at.regime})
         at = spec.starts_from(at)
         if at is None:
             break
-        if writers is None:
-            writers = lineage(ws).writers
-        run, traced = run_continued(runs.get(at.name, []), run, view, writers)
+        if "writers" not in shared:
+            shared["writers"] = lineage(ws).writers
+        run, traced = run_continued(runs.get(at.name, []), run, view, shared["writers"])
     return out
 
 
@@ -1552,6 +1556,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     named = [(m.get("property") or "", m["stage"]) for ev in counted
              for m in measurement_records(measured_of(ev)) if m.get("stage")]
     out: dict[str, dict] = {}
+    shared: dict = {}  # what every arm's upstream walk reads alike (``lineage_controls``)
     for cid, comp in spec.comparisons.items():
         design = resolved_design(spec, cid, named)
         bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
@@ -1581,7 +1586,8 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                              "window": cell.get("window"), "frames": cell.get("frames"),
                              "reason": cell["reason"] or ("" if ran else "run_" + run.replace(
                                  " ", "_")),
-                             "controls": lineage_controls(ws, spec, view, ran_of, stage)})
+                             "controls": lineage_controls(ws, spec, view, ran_of, stage,
+                                                          shared)})
             rows.append(row)
         pair = comp.contrast_arms()
         units = {a["unit"] for a in arms if a["value"] is not None and a["arm"] in pair}
@@ -2302,7 +2308,7 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
     runs: dict[str, list[StageRun]] = {}
     for done in StageRun.all(ws):
         runs.setdefault(done.stage, []).append(done)
-    out = []
+    out, shared = [], {}  # ``shared``: what each claim's upstream walk reads alike
     for at, c in enumerate(claims):
         cid = c.comparison or getattr(c.evidence, "comparison", "")
         kind = getattr(c.evidence, "kind", "")
@@ -2315,7 +2321,7 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
             out.append({"claim": at, **observed, "criteria": criteria,
                         "measured": {"effective_samples": observed["effective_samples"]},
                         "controls": {c.evidence.state: lineage_controls(
-                            ws, spec, view, runs, stage)}})
+                            ws, spec, view, runs, stage, shared)}})
         elif cid in evidence:
             drawn = evidence[cid]
             out.append({"claim": at, "kind": "contrast", "comparison": cid,
