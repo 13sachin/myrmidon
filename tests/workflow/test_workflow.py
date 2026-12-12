@@ -1448,48 +1448,38 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         list(CALIBRATION_FIGURE_ROLES))
 
 
-POSE_QUESTION = "Which of the supplied acetone poses does the map support once released?"
-#: two candidate poses of one ligand, each refined against the work half-map and released
-#: twice with the density off; refinements run side by side, and so do each pose's releases
-POSES = ("A", "B")
-POSE_SCREEN = {"ligand": "solute", "pocket": "solute", "maps": "half_maps",
-               "work_map": "maps/half_1.mrc", "reserved_map": "maps/half_2.mrc",
-               "resolution_a": 3.0, "mask_radius_a": 2.5, "score_tolerance": 0.05,
-               "displacement_tolerance_a": 1.0,
-               "candidates": {p: {"refine": f"{p}_on", "release": [f"{p}_off1", f"{p}_off2"]}
-                              for p in POSES}}
-#: what the lead's script measures of each pose: its correlation with the reserved half-map,
-#: within the tolerance of the other's, and each release's displacement, both persisting
-POSE_SCORES = {"A": 0.81, "B": 0.79}
-POSE_MOVED = {"A_off1": 0.4, "A_off2": 0.6, "B_off1": 0.5, "B_off2": 0.7}
-#: the lead's analysis: both maps read in their own frames, every candidate scored and every
-#: release measured, and the screen's three figures, each naming every candidate
-POSE_ANALYSIS = """\
+#: what the lead's script reads of each release on each map: per-frame scores, the first
+#: half of every release outside the scored window; on the reserved map the first candidate
+#: is discriminated from the second by more than either's spread
+PLACEMENT_FRAMES = {"work": {"a": [0.1, 0.1, 0.70, 0.71], "b": [0.1, 0.1, 0.69, 0.70]},
+                    "reserved": {"a": [0.1, 0.1, 0.62, 0.63], "b": [0.1, 0.1, 0.50, 0.51]}}
+#: the lead's analysis once the reserved map is handed: every release of every candidate
+#: scored per frame on both maps, and the three figures, each naming every candidate
+PLACEMENT_ANALYSIS = """\
 import matplotlib
 matplotlib.use("Agg")
 import matplotlib.pyplot as plt
 
 import myrmidon_study
-from myrmidon_study import poses
 
 study = myrmidon_study.open()
-screen = study.context["cryoem_pose"]
-work, reserved = (study.root / screen[k] for k in ("work_map", "reserved_map"))
-assert poses.read_map(work).sha256 != poses.read_map(reserved).sha256
-candidates = sorted(screen["candidates"])
-for pose, score in {scores}.items():
-    study.record_measurement("pose_map_score", {{"correlation": score}},
-                             stage=screen["candidates"][pose]["refine"], sources=[reserved])
-releases = []
-for stage, moved in {moved}.items():
-    releases.append(stage)
-    study.record_measurement("pose_displacement", {{"rmsd_a": moved}}, unit="Å", stage=stage,
-                             sources=[study.stage(stage)["trajectory"]])
+placed = study.context["cryoem_pose"]
+assert not placed["reserved_sealed"]
+maps = {{"work": study.root / placed["work_map"],
+         "reserved": study.root / placed["reserved_map"]}}
+candidates = sorted(placed["candidates"])
+releases = [r for c in candidates for r in placed["candidates"][c]["release"]]
+for role, frames in {frames}.items():
+    for c in candidates:
+        for release in placed["candidates"][c]["release"]:
+            study.record_measurement("pose_frame_scores", {{
+                f"frame_{{n}}": v for n, v in enumerate(frames[c[-1]])}},
+                stage=release, sources=[maps[role]])
 for plot, sources, more in (
-        ("pose_map_support", [reserved], {{}}),
-        ("released_persistence", [study.stage(s)["trajectory"] for s in releases],
+        ("pose_map_support", [maps["reserved"]], {{}}),
+        ("released_persistence", [study.stage(r)["trajectory"] for r in releases],
          {{"stages": releases}}),
-        ("pose_overlay", [work], {{}})):
+        ("pose_overlay", [maps["work"]], {{}})):
     figure, axes = plt.subplots()
     axes.bar(candidates, [1.0] * len(candidates))
     study.save_figure(figure, f"{{plot}}.png", evidence={{
@@ -1498,24 +1488,16 @@ for plot, sources, more in (
 
 
 @pytest.fixture
-def pose_ctx(ws_ctx, engine):
-    """A study holding acetone in water, two independent half-maps of it, its classical
-    stages compiling, its booked runs simulated, and a script run as the program it is,
-    unconfined."""
-    import shutil
-
+def placement_ctx(ws_ctx, engine):
+    """A study with two independent half-maps, the complex's stages compiling, its booked
+    runs simulated, and a script run as the program it is, unconfined."""
     import mrcfile
     import numpy as np
-    from tests.conftest import ACETONE as SOLVATED_DIR
     from tests.conftest import GROMACS_FIXTURES, compiles
 
     from myrmidon.engines import process
 
     ws_ctx.config.sandbox.mode = "off"
-    held = ws_ctx.workspace.stage("input")
-    for name in ("acetone_equilibrated.top", "acetone.itp", "acetone_equilibrated.gro"):
-        (held / name).write_text((SOLVATED_DIR / name).read_text())
-    shutil.copytree(SOLVATED_DIR / "amber03.ff", held / "amber03.ff")
     maps = ws_ctx.workspace.root / "maps"
     maps.mkdir()
     for n, seed in ((1, 0), (2, 1)):
@@ -1523,25 +1505,122 @@ def pose_ctx(ws_ctx, engine):
             mrc.set_data(np.random.default_rng(seed).normal(size=(24, 24, 24))
                          .astype(np.float32))
             mrc.voxel_size = 1.0
-    compiles(engine, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
-    ws_ctx.process = lambda name, argv, cwd, stdin, env, timeout: (
-        process.run(None, name, argv, cwd, env=env, timeout=timeout) if name == "script"
-        else engine(name, argv, cwd, stdin, env, timeout))
+
+    def run(name, argv, cwd, stdin, env, timeout):
+        if name == "script":
+            return process.run(None, name, argv, cwd, env=env, timeout=timeout)
+        if argv[1:2] == ["grompp"]:  # the complex as the stage's defines preprocess it
+            mdp = (Path(cwd) / argv[argv.index("-f") + 1]).read_text()
+            restrained = "-DPOSRES" in mdp
+            compiles(engine, GROMACS_FIXTURES / ("grompp_pp_complex_posres_posres_lig.top"
+                                                 if restrained else "grompp_pp_complex_none.top"))
+        return engine(name, argv, cwd, stdin, env, timeout)
+
+    ws_ctx.process = run
     return ws_ctx
 
 
-def screens():
-    """The lead's protocol: the solvated system settled, each pose's refinement from it, both
-    run side by side, then two releases of each continuing from it, and the pose screen
-    over them."""
-    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
-    return calls(
-        "protocol_write", hamiltonian={"mm": "amber"}, cryoem_pose=POSE_SCREEN,
-        system_files=[{"path": SOLVATED["structure"], "kind": "structure"},
-                      {"path": SOLVATED["topology"], "kind": "topology"}],
-        selections={"solute": {"of": "ligand"}},
-        stages=[{"name": "settle", **md},
-                *({"name": f"{p}_on", **md, "starts_from": "settle", "parallel_group": "refine"}
-                  for p in POSES),
-                *({"name": f"{p}_off{n}", **md, "starts_from": f"{p}_on",
-                   "parallel_group": f"release_{p}"} for p in POSES for n in (1, 2))])
+def _placements(ctx) -> dict:
+    """The spec of two placements of the complex's ligand, the second moved rigidly from
+    the first, and each one's system as its build leaves it: the complex with the ligand
+    where the candidate placed it, so no shift lies between the build and the maps."""
+    import shutil
+
+    import yaml
+    from tests.conftest import ACETONE, COMPLEX_GRO, COMPLEX_TOP, complex_manifest, planted_system
+
+    from myrmidon import knowledge
+
+    ws = ctx.workspace
+    data = yaml.safe_load((Path(knowledge.__file__).parent / "specs"
+                           / "ligand_placement.yaml").read_text())
+    systems, inputs = {}, ws.root / "inputs"
+    inputs.mkdir()
+    for n, name in enumerate(("a", "b")):
+        rows = [line[:20] + "".join(f"{float(line[20 + 8 * k:28 + 8 * k]) + 0.01 * n:8.3f}"
+                                    for k in range(3))
+                if line[5:10].strip() == "JZ4" else line
+                for line in COMPLEX_GRO.splitlines()]
+        stage = f"build_{name}"
+        shutil.copytree(ACETONE / "amber03.ff", ws.stage(stage) / "amber03.ff")
+        systems[f"placement_{name}"] = planted_system(
+            ctx, complex_manifest(), COMPLEX_TOP, "\n".join(rows) + "\n", stage=stage)
+        (inputs / f"placement_{name}.pdb").write_text("".join(
+            f"HETATM{k:5d} {line[10:15].strip():<4} JZ4 A   1    " + "".join(
+                f"{10 * float(line[20 + 8 * j:28 + 8 * j]):8.3f}" for j in range(3))
+            + "  1.00  0.00\n" for k, line in enumerate(rows[2:-1], 1)
+            if line[5:10].strip() == "JZ4"))
+    (inputs / "receptor.gro").write_text(COMPLEX_GRO)
+    data["system"]["source"] = {"structure": "inputs/receptor.gro"}
+    data["system"]["states"] = {"JZ4": {"smiles": "CC", "net_charge": 0,
+                                        "atom_types": "gaff2", "charge_method": "bcc"}}
+    data["design"]["regime"] = "R2"
+    data["refinement"]["force_constant"] = 1000.0
+    data["figures"]["contour"] = "1.5 sigma"
+    data["maps"] = {"work": "maps/half_1.mrc", "reserved": "maps/half_2.mrc"}
+    data["budget"]["ceiling_core_h"] = 5000.0
+    return {"spec": data, "systems": systems}
+
+
+def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
+                                                                monkeypatch):
+    """A ligand placement spec carried from its file to a refereed report with no model
+    writing the setup. The workflow builds each candidate (its assessment aside), compiles
+    the same stages for both and the mandate the critic passes; approved and resumed, every
+    candidate is prepared, refined on the work map and released twice with the density off,
+    each release verified from its run input; the reserved map is handed only then. The
+    lead's script scores every frame on both maps and saves the three figures; the report
+    states the three findings by the frozen rule, and a referee shown the figures approves."""
+    import yaml
+    from tests.conftest import sign
+    from tests.unit.server.agent.test_workflow import Referee
+
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
+    from myrmidon.workflows import ligand_placement
+
+    ctx, eps, path = placement_ctx, tmp_path / "eps", tmp_path / "spec.yaml"
+    ws = ctx.workspace
+    held = _placements(ctx)
+    path.write_text(yaml.safe_dump(held["spec"]))
+    monkeypatch.setattr(ligand_placement, "build", lambda ctx, spec, deposit, step: {
+        name: dict(files) for name, files in held["systems"].items()})
+    aim, done = held["spec"]["aim"], FakeMessage(content="Done.")
+    proposed = WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                              critic_completion_fn=scripted(says("approve")), spec=path
+                              ).run(aim)
+    assert proposed.awaits_approval, (proposed.status, proposed.blocker)
+    assert not open_jobstore(ws).list()
+    sign(ctx)
+    referee = Referee()
+    result = WorkflowRunner(
+        "fake", ctx, transcript_dir=eps, images=True,
+        lead_completion_fn=led(
+            calls("script_run", walltime_min=2,
+                  code=PLACEMENT_ANALYSIS.format(frames=PLACEMENT_FRAMES)),
+            calls("study_report", claims=[]), done),
+        critic_completion_fn=referee.completion).run(aim, resume=True)
+
+    assert result.status == "completed", (result.blocker, result.lead_episodes[-1:] and
+                                          result.lead_episodes[-1].error)
+    record = json.loads((ws.root / "report.json").read_text())
+    placed, protocol = record["ligand_placement"], read_protocol(ws)
+    stages = [s for c in ("placement_a", "placement_b")
+              for s in (*(f"{c}_{p}" for p in ("em", "nvt", "npt", "refine")),
+                        f"{c}_release_1", f"{c}_release_2")]
+    assert (proposed.awaits_approval, result.guide,
+            sorted(job.label for job in open_jobstore(ws).list()),
+            [v.checkpoint for v in proposed.critic_verdicts + result.critic_verdicts]) == (
+        True, POSE_GUIDE, sorted(f"stage:{s}" for s in stages), ["pre_spend", "post_analysis"])
+    assert sorted(protocol.cryoem_pose.stages()) == sorted(stages)
+    orientation = placed["orientation_discrimination"]
+    assert (placed["score_kind"], orientation["outcome"], orientation["preferred"],
+            {c: [r["status"] for r in rows] for c, rows in placed["release_persistence"].items()},
+            placed["site_support"]["maps"]["reserved"]["path"]) == (
+        "held_out", "preferred", "placement_a",
+        {c: ["released", "released"] for c in ("placement_a", "placement_b")},
+        "maps/half_2.mrc")
+    assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
+    assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
+                                  for f in record["figures"]]
