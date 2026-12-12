@@ -130,13 +130,29 @@ def findings(candidates: dict[str, list[str]], releases: dict[str, dict], *,
             "exploratory": sorted(set(exploratory))}
 
 
-def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
+def expected(ws, spec) -> dict:
+    """What every score record must have been computed by: the approved scored window, and
+    the resolution and site mask the assessment recorded, its resolution the one the spec
+    states (None for both where no assessment agrees with the spec)."""
+    from myrmidon.workflows.ligand_placement.scoring import assessed
+
+    record, stated = assessed(ws) or {}, spec.evaluation.resolution_a
+    resolution = record.get("resolution")
+    if resolution is not None and stated != "nyquist" and resolution.get("a") != stated:
+        resolution = None
+    return {"fraction": spec.evaluation.frames, "resolution": resolution,
+            "mask_sha256": record.get("mask_sha256") if resolution is not None else None}
+
+
+def evidence(ws, design, events, digests=frozenset(), since=None,
+             computed_by: dict | None = None) -> dict:
     """What the findings read from the ledger, for the protocol's candidate record
     (``design``, ``CryoEMPoseDesign``): each release's latest run, ``released`` where its
     run input states it applied neither density forces nor restraints, ``held`` where it
     applied either, ``unverified`` where it states neither, ``failed``, or ``missing``, with
     the scores the workflow's scoring step recorded of that run by map role, a window with
-    an unavailable frame unscored. ``frozen_at``: the ledger
+    an unavailable frame unscored, and so is a record not computed by ``computed_by``
+    (``expected``: its scored window, resolution and site mask). ``frozen_at``: the ledger
     order from which every candidate stands at a terminal status (None while one runs or
     waits). ``reserved_opened_at``: where the reserved map was first cited: a measurement's
     source, kept or refused, or an input of a call other than those pinning it by its hash
@@ -163,7 +179,8 @@ def evidence(ws, design, events, digests=frozenset(), since=None) -> dict:
     frames = {}
     for _, held in records(ws, events):
         values = held.get("correlation") or []
-        if (held.get("run_id") == latest.get(held.get("release")) and values
+        agrees = computed_by is None or all(held.get(k) == v for k, v in computed_by.items())
+        if (held.get("run_id") == latest.get(held.get("release")) and values and agrees
                 and all(isinstance(v, int | float) for v in values)):
             frames.setdefault(held["release"], {})[held["role"]] = [float(v) for v in values]
     extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
@@ -241,7 +258,7 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
     design = protocol.cryoem_pose
     if design is None:
         return [], {}
-    held = evidence(ws, design, events, digests, since)
+    held = evidence(ws, design, events, digests, since, computed_by=expected(ws, spec))
     opened, frozen = held["reserved_opened_at"], held["frozen_at"]
     sealed = bool(design.reserved_map) and frozen is not None and opened is not None \
         and opened > frozen

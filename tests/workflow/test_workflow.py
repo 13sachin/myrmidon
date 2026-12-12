@@ -1554,7 +1554,8 @@ def _placements(ctx) -> dict:
 def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
                                                                 monkeypatch):
     """A ligand placement spec carried from its file to a refereed report with no model
-    writing the setup. The workflow builds each candidate (its assessment aside), compiles
+    writing the setup. The workflow builds each candidate (its assessment's record stood in
+    for), compiles
     the same stages for both and the mandate the critic passes; approved and resumed, every
     candidate is prepared, refined on the work map and released twice with the density off,
     each release verified from its run input. The walk then has the workflow score every
@@ -1569,13 +1570,26 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
     from myrmidon.workflows import ligand_placement
+    from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon_study import poses
 
     ctx, eps, path = placement_ctx, tmp_path / "eps", tmp_path / "spec.yaml"
     ws = ctx.workspace
     held = _placements(ctx)
     path.write_text(yaml.safe_dump(held["spec"]))
-    monkeypatch.setattr(ligand_placement, "build", lambda ctx, spec, deposit, step: {
-        name: dict(files) for name, files in held["systems"].items()})
+    def built(ctx, spec, deposit, step):
+        """Each candidate's system, and the assessment's record of what every score is
+        computed by: the resolution by the spec's rule and the site mask's atoms."""
+        work = poses.read_map(ws.root / spec.maps.work)
+        record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
+                  "mask_sha256": assessment.mask_sha256(
+                      assessment._atoms(ws.root / p)[1] for p in spec.design.candidates.values()),
+                  "scores": {}}
+        where = ws.stage("ligand_placement_assessment")
+        (where / "assessment.json").write_text(json.dumps(record))
+        return {name: dict(files) for name, files in held["systems"].items()}
+
+    monkeypatch.setattr(ligand_placement, "build", built)
     aim, done = held["spec"]["aim"], FakeMessage(content="Done.")
     proposed = WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                               critic_completion_fn=scripted(says("approve")), spec=path

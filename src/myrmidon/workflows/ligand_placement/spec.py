@@ -92,10 +92,13 @@ class Releases(_Section):
 
 class Evaluation(_Section):
     """How the reserved map is read once: the scored window of each release (a fraction from
-    its end), the named discrimination rule, and the retries a failed stage is allowed,
-    priced in the ceiling."""
+    its end), the resolution of every calculated map, the named discrimination rule, and the
+    retries a failed stage is allowed, priced in the ceiling."""
 
     frames: Annotated[float, Field(gt=0, le=1)]
+    #: the resolution every calculated map is blurred to, Å, or the rule ``nyquist``: twice
+    #: the work map's largest voxel spacing
+    resolution_a: Literal["nyquist"] | Annotated[float, Field(gt=0)]
     discrimination: Literal["within_candidate_spread"]
     retry_allowance: int = Field(ge=0)
 
@@ -143,12 +146,12 @@ class LigandPlacementSpec(StudySpec):
 
 SPEC = LigandPlacementSpec
 
-#: where each field the template leaves undecided stops the study, and what to ask: none
-#: holds the build, the assessment or the rigid placement, which cost nothing
 #: the regimes whose study stops at assessment: the map supports at most the site, so no
 #: candidate is refined or released
 SITE_ONLY = ("R3", "R4")
 
+#: where each field the template leaves undecided stops the study, and what to ask: none
+#: holds the build, the assessment or the rigid placement, which cost nothing
 BLOCKS = {
     "design.regime": ("approval", "Which evidence regime (R1-R4) does the assessment "
                       "support? Set design.regime."),
@@ -163,10 +166,11 @@ BLOCKS = {
 def undecided(spec: LigandPlacementSpec, at: str | None = None) -> list[str]:
     """The placement's fields nobody has chosen (the regime, until assessment proposes it
     and the researcher approves it; the force constant, until it is verified from an
-    engine input; the overlay's contour), or those of them that stop the study ``at`` one
-    point of ``BLOCKS``."""
+    engine input, which a site-only regime never needs, refining nothing; the overlay's
+    contour), or those of them that stop the study ``at`` one point of ``BLOCKS``."""
     held = {"design.regime": spec.design.regime,
-            "refinement.force_constant": spec.refinement.force_constant,
+            "refinement.force_constant": spec.refinement.force_constant
+            if spec.design.regime not in SITE_ONLY else 0.0,
             "figures.contour": spec.figures.contour}
     return [name for name, value in held.items()
             if value is None and at in (None, BLOCKS[name][0])]

@@ -34,8 +34,8 @@ is unlikely to decide orientation whatever the ranking.
 Candidates, map roles, the mask padding, the decoys, `refinement.length_ns` and
 `refinement.force_constant` (left empty in the template: set it only from a verified engine
 input; the mandate waits for it), `releases.count` and length, the scored window
-(`evaluation.frames`), the named rule (`evaluation.discrimination`) and the retry
-allowance. Refinement and releases are NVT, so every frame stays in the map's frame and is
+(`evaluation.frames`), the calculated maps' resolution (`evaluation.resolution_a`), the
+named rule (`evaluation.discrimination`) and the retry allowance. Refinement and releases are NVT, so every frame stays in the map's frame and is
 scored without refitting the box; pressure is equilibrated before refinement. The overlay's
 `figures.contour` blocks only the overlay figure.
 
@@ -49,10 +49,13 @@ refinement's shift vector and scored with `myrmidon_study.poses.local_map_correl
 the site mask (every candidate's supplied atoms, `site.mask_padding_nm`), first on the work
 map, then on the reserved map. That step is the one that opens the reserved map.
 
-Every calculated map is blurred to one resolution, derived and recorded in
-`assessment.json` with its basis: twice the work map's largest voxel spacing, its Nyquist
-limit. It is no spec field; a map whose features are coarser than its voxels is scored
-finer than it resolves, which lowers every correlation alike.
+Every calculated map is blurred to one resolution, `evaluation.resolution_a`, frozen at
+approval: the template's rule `nyquist` (twice the work map's largest voxel spacing) or a
+number in Å, such as the local resolution at the site. The assessment records the value
+used and its basis in `assessment.json` with a hash of the site mask's atoms, and each score
+record carries both with its scored window; a record computed otherwise counts as unscored,
+as does one whose file changed after the ledger recorded it. A resolution finer than the
+map resolves lowers every correlation alike.
 
 Anything a script measures afterwards (contacts, ligand RMSD, interaction energy, half-map
 local agreement, its own map scores) is exploratory: the report lists it and no finding

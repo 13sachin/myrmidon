@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel
@@ -42,6 +43,8 @@ class AssessmentRequest(BaseModel):
     #: the reserved map's hash, which the build registers: its path is no parameter, so the
     #: step is handed no byte of it
     reserved_sha256: str | None = None
+    #: ``evaluation.resolution_a``: Å, or the rule ``nyquist``
+    resolution_a: float | Literal["nyquist"]
     mask_padding_nm: float
     rotations_deg: list[float]
     flips: bool
@@ -55,11 +58,23 @@ def _atoms(path: Path) -> tuple[list[str], np.ndarray]:
     from myrmidon.analysis.trajectory import universe
 
     atoms = universe(path).atoms
+    return elements_of(atoms), atoms.positions.astype(np.float64)
+
+
+def mask_sha256(placements) -> str:
+    """The hash of the site mask's atoms (every candidate's supplied positions, Å, rounded
+    to 0.001 Å), so a score can be checked to be on the mask the assessment drew."""
+    import hashlib
+
+    held = np.round(np.concatenate([np.asarray(p, dtype=np.float64) for p in placements]), 3)
+    return hashlib.sha256(held.tobytes()).hexdigest()
+
+
+def elements_of(atoms) -> list[str]:
+    """An atom group's elements, each from the file's own column, else from its name."""
     stated = list(atoms.elements) if hasattr(atoms, "elements") else []
-    elements = [e.strip().capitalize() if e.strip() else
-                name.lstrip("0123456789")[:1].upper() for e, name in
-                zip(stated or [""] * len(atoms), atoms.names, strict=True)]
-    return elements, atoms.positions.astype(np.float64)
+    return [e.strip().capitalize() if e.strip() else name.lstrip("0123456789")[:1].upper()
+            for e, name in zip(stated or [""] * len(atoms), atoms.names, strict=True)]
 
 
 def decoys(mol, heavy: list[int], candidates: dict[str, np.ndarray], *,
@@ -142,13 +157,17 @@ def rigid_placement(ctx: ToolContext, run: Path, work_map: Path, elements: list[
     return out, script
 
 
-#: how the resolution of every calculated map is chosen, no spec field holding it
-RESOLUTION_BASIS = "twice the work map's largest voxel spacing (its Nyquist limit)"
+#: the basis of each way ``evaluation.resolution_a`` states the calculated maps' resolution
+RESOLUTION_BASIS = {"nyquist": "nyquist: twice the work map's largest voxel spacing",
+                    "stated": "evaluation.resolution_a, as the researcher stated it"}
 
 
-def model_resolution(work) -> float:
-    """The resolution every calculated map is blurred to, Å (``RESOLUTION_BASIS``)."""
-    return 2 * float(work.spacing_a.max())
+def model_resolution(work, stated) -> dict:
+    """The resolution every calculated map is blurred to, Å, and its basis: the rule
+    ``nyquist`` applied to the work map, or the number ``evaluation.resolution_a`` states."""
+    if stated == "nyquist":
+        return {"a": 2 * float(work.spacing_a.max()), "basis": RESOLUTION_BASIS["nyquist"]}
+    return {"a": float(stated), "basis": RESOLUTION_BASIS["stated"]}
 
 
 @recorded("ligand_placement_assessment")
@@ -183,10 +202,10 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     except (OSError, RuntimeError) as exc:
         return failed("RIGID_PLACEMENT_FAILED", f"the rigid placement failed: {exc}")
     receptor = _atoms(ws.resolve(params.receptor))
-    resolution = model_resolution(work)
+    resolution = model_resolution(work, params.resolution_a)
     scores = poses.local_map_correlation(
         work, {name: (elements, xyz) for name, xyz in placed.items()},
-        resolution_a=resolution, mask_radius_a=10 * params.mask_padding_nm,
+        resolution_a=resolution["a"], mask_radius_a=10 * params.mask_padding_nm,
         receptor=receptor, mask_atoms=np.concatenate(list(candidates.values())))
     record = {
         "maps": {"work": {"path": params.work_map, **work.provenance()},
@@ -203,7 +222,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
                           **({"unavailable": score.unavailable} if score.unavailable else {})}
                    for name, score in scores.items()},
         "model": dict(next(iter(scores.values())).model),
-        "resolution": {"a": resolution, "basis": RESOLUTION_BASIS}}
+        "resolution": resolution, "mask_sha256": mask_sha256(candidates.values())}
     path = run / "assessment.json"
     path.write_text(json.dumps(record, indent=1, sort_keys=True))
     # the reserved map is registered by its hash in the record alone: this step reads no

@@ -41,6 +41,7 @@ releases:
   length_ns: 1.0                    # length of each release
 evaluation:
   frames: 0.5                       # the scored window of each release, as a fraction from its end
+  resolution_a: nyquist             # calculated maps' resolution, Å; nyquist: twice the work map's largest voxel spacing
   discrimination: within_candidate_spread   # a difference counts only beyond each candidate's spread over its releases' frames
   retry_allowance: 1                # retries of a failed stage, priced in the ceiling
 figures:

@@ -75,6 +75,8 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
                         "releases.count": releases, "maps.work": "maps/half_1.mrc",
                         "maps.reserved": reserved, "design.regime": regime}.items():
         _set(data, path, value)
+    if regime == "R3":  # a site-only study refines nothing, so it needs no force constant
+        _set(data, "refinement.force_constant", None)
     (ws.root / "in").mkdir()
     (ws.root / "maps").mkdir()
     for c in candidates:
@@ -112,6 +114,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
         *(path for c in candidates[1:] for path in systems[c].values())}
         if not problems else set())
     assert ("cryoem_pose" in out.protocol) == bool(stages)
+    assert out.mandate.get("questions", []) == []
 
 
 #: a ligand of five distinct heavy atoms and one of two equivalent oxygens on one carbon
@@ -198,7 +201,8 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
         write_map(ws.root / "in" / f"{half}.mrc", list(a), noise=noise)
     observed = assessment.assess(ws_ctx, assessment.AssessmentRequest(
         receptor="in/receptor.pdb", candidates={"a": "in/a.pdb", "b": "in/b.pdb"},
-        work_map="in/half_1.mrc", reserved_sha256="r" * 64, mask_padding_nm=0.3,
+        work_map="in/half_1.mrc", reserved_sha256="r" * 64, resolution_a="nyquist",
+        mask_padding_nm=0.3,
         rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05))
     assert observed.ok, observed.summary
     record = json.loads((ws.root / observed.artifacts[0].path).read_text())
@@ -221,7 +225,8 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
     # the reserved map is registered by its hash alone: no byte of it is an input of the step
     assessed = next(e for e in ws.ledger.events() if e.tool == "ligand_placement_assessment")
     assert not any("half_2" in a.path for a in assessed.inputs)
-    assert record["resolution"] == {"a": 2 * 0.5, "basis": assessment.RESOLUTION_BASIS}
+    assert record["resolution"] == {"a": 2 * 0.5,
+                                    "basis": assessment.RESOLUTION_BASIS["nyquist"]}
 
 
 @pytest.mark.chimerax
@@ -296,3 +301,102 @@ def test_the_placement_findings_follow_the_approved_rule_in_the_acceptance_cases
     assert (found["site_support"]["maps"], found["site_support"]["score_kind"],
             found["site_support"].get("limited", False)) == (
         maps, "held_out" if reserved and not site_only else "in_sample", site_only)
+
+
+def _cited(ws, runs, step):
+    """One step of a pose screen's ledger: a run, a protocol write naming the reserved map
+    among its inputs, the workflow's scores of a release's latest run on it (or of a run
+    superseded since), a script's own per-frame scores citing it (``measure``), a script's
+    measurement citing it refused, or a script it is an input of: declared by the script
+    (``input``, spelled ``./maps/half_2.mrc``), its bytes under another path (``copy``), or
+    handed by the study context (``handed``); or the assessment, which registers it by its
+    hash alone (``assess``)."""
+    import hashlib
+    import json
+
+    from tests.unit.orchestration.test_report import _ran
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.validation import Finding
+
+    act, _, stage = step.partition(":")
+    reserved = ["./maps/half_2.mrc"]
+    if act == "run":
+        runs[stage] = _ran(ws, stage)
+        return
+    if act == "copy":
+        (ws.root / "maps").mkdir(exist_ok=True)
+        (ws.root / "maps/half_2.mrc").write_bytes(b"half-map")
+    outputs = []
+    if act == "tamper":  # a score file's bytes changed after the ledger recorded them
+        held = ws.stage("scores") / f"{stage}.json"
+        held.write_text(held.read_text().replace("0.8", "0.9"))
+        return
+    if act == "score":
+        scored = ws.stage("scores") / f"{stage}.json"
+        scored.write_text(json.dumps({"release": stage, "role": "reserved", "correlation": [0.8],
+                                      "run_id": runs.get(stage, f"{stage}@old")}))
+        outputs = [ArtifactRef.from_path(scored, "measurement_data", root=ws.root)]
+    declared = {"input": ("./maps/half_2.mrc", "input", "0" * 64),
+                "copy": ("scratch/half.mrc", "input", hashlib.sha256(b"half-map").hexdigest()),
+                "handed": ("maps/half_2.mrc", "density_map", "0" * 64),
+                "write": ("maps/half_2.mrc", "input", "0" * 64),
+                "score": ("maps/half_2.mrc", "density_map", "0" * 64),
+                "assess": ("maps/half_1.mrc", "density_map", "1" * 64)}.get(act)
+    ws.ledger.append(ProvenanceEvent(
+        tool={"write": "protocol_write", "assess": "ligand_placement_assessment",
+              "score": "ligand_placement_scores"}.get(act, "script_run"),
+        params={"reserved_sha256": "0" * 64} if act == "assess" else {},
+        inputs=[ArtifactRef(path=declared[0], role=declared[1], sha256=declared[2],
+                            size_bytes=1)] if declared else [], outputs=outputs,
+        measured={"measurements": [{
+            "name": "pose_frame_scores", "stage": stage, "statistics": {"frame_0": 0.8},
+            "sources": reserved, "context": {"run_id": runs.get(stage, f"{stage}@old")}}]}
+        if act == "measure" else {},
+        findings=[Finding(id="SCRIPT_NOT_OF_THIS_STUDY", message="not kept",
+                          details={"sources": reserved})] if act == "refused" else []))
+
+
+EVERY_RUN = ["run:A_on", "run:A_off1", "run:B_on", "run:B_off1"]
+BEFORE_B = ["run:A_on", "run:A_off1"]
+# (the ledger's steps; whether every candidate stands at a terminal status, whether the
+# reserved map was first cited after they did, A's reserved per-frame scores): a score, or a
+# script handed the map, after every run is held out, whatever protocol naming the map is
+# written before or after, an assessment registering its hash before; a script's own
+# scores, or a score file changed since, are read by no finding; a stage run again
+# after a score or after a script received the map, or a refused citation or a script's own
+# input naming the map or holding its bytes before the last run, unseals it; a score of a
+# run since superseded is none; a stage not run leaves nothing settled
+POSE_LEDGERS = [
+    ([*EVERY_RUN, "score:A_off1"], True, True, [0.8]),
+    (["assess", *EVERY_RUN, "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "tamper:A_off1"], True, True, None),
+    ([*EVERY_RUN, "measure:A_off1"], True, True, None),
+    ([*EVERY_RUN, "score:A_off1", "write"], True, True, [0.8]),
+    ([*BEFORE_B, "write", "run:B_on", "run:B_off1", "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "run:B_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "refused", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "input", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*BEFORE_B, "copy", "run:B_on", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*EVERY_RUN, "handed", "score:A_off1"], True, True, [0.8]),
+    ([*EVERY_RUN, "handed", "run:B_off1", "score:A_off1"], True, False, [0.8]),
+    ([*EVERY_RUN, "score:A_off1", "run:A_off1"], True, False, None),
+    (EVERY_RUN[:3], False, False, None),
+]
+
+
+@pytest.mark.parametrize(("steps", "settled", "sealed", "scores"), POSE_LEDGERS)
+def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidate_settled(
+        ws_ctx, steps, settled, sealed, scores):
+    from tests.unit.orchestration.test_report import _screen
+
+    from myrmidon.workflows.ligand_placement.evidence import evidence
+
+    ws, runs = ws_ctx.workspace, {}
+    for step in steps:
+        _cited(ws, runs, step)
+    held = evidence(ws, _screen(releases=1), ws.ledger.events())
+    frozen, opened = held["frozen_at"], held["reserved_opened_at"]
+    assert (frozen is not None, frozen is not None and opened is not None and opened > frozen,
+            held["releases"]["A_off1"]["reserved"]) == (settled, sealed, scores)

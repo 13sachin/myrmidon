@@ -27,11 +27,12 @@ PS_PER_NS = 1000.0
 #: the rounding of a structure file written to 0.001 nm
 ROUNDING_A = 0.05
 #: the engine keys a refinement on the work map sets (GROMACS, density-guided simulation)
+#: the key a refinement's lock moves the built atoms into the maps' frame by
+SHIFT_KEY = "density-guided-simulation-shift-vector"
 REFINE_KEYS = ("density-guided-simulation-active", "density-guided-simulation-group",
                "density-guided-simulation-reference-density-filename",
                "density-guided-simulation-force-constant",
-               "density-guided-simulation-adaptive-force-scaling",
-               "density-guided-simulation-shift-vector")
+               "density-guided-simulation-adaptive-force-scaling", SHIFT_KEY)
 #: the engine keys a release sets: the density forces off, velocities drawn from its seed
 RELEASE_KEYS = ("density-guided-simulation-active", "gen-vel", "gen-seed", "continuation")
 
@@ -244,6 +245,7 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step
     assessed = step(assess, AssessmentRequest(
         receptor=receptor, candidates=candidates, work_map=maps.work,
         reserved_sha256=sha256_file(ws.resolve(maps.reserved)) if maps.reserved else None,
+        resolution_a=spec.evaluation.resolution_a,
         mask_padding_nm=spec.site.mask_padding_nm, rotations_deg=decoys.rotations_deg,
         flips=decoys.flips, translations_nm=decoys.translations_nm,
         cluster_rmsd_nm=decoys.cluster_rmsd_nm), "maps")
