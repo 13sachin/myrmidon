@@ -412,6 +412,20 @@ class StudySpec(_Spec):
             raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
         return self
 
+    def scientific_payload(self) -> dict[str, Any]:
+        """What the spec decides, its prose aside, as ``scientific_digest`` reads it: the
+        locks by the fields they hold. A workflow states here a choice its spec leaves to be
+        inferred but its result depends on, so two specs that decide alike digest alike."""
+        body = self.model_dump(mode="json", by_alias=True, exclude=PROSE)
+        body["locks"] = sorted(lock["field"] for lock in body["locks"])
+        return body
+
+    def readings(self) -> dict[str, tuple[Any, str, bool]]:
+        """How the approval reads a field whose value alone does not say what it means, by
+        its dotted path: the value in effect, what it means, and whether it is inferred
+        rather than stated. None here; a workflow's spec adds its own."""
+        return {}
+
 
 #: the package whose subpackages are the workflows, each named by the design kind it answers
 WORKFLOWS = "myrmidon.workflows"
@@ -522,7 +536,7 @@ PROSE = {"aim": True, "reasons": True, "design": {**ARGUED, "contrasts": {"__all
 def scientific_digest(spec: StudySpec) -> str:
     """The digest of what the spec decides, its prose aside: the aim, a comparison's
     hypothesis and competing explanation, the reasons and the words of each lock change no
-    built atom, engine input, measurement or budget."""
-    body = spec.model_dump(mode="json", by_alias=True, exclude=PROSE)
-    body["locks"] = sorted(lock["field"] for lock in body["locks"])
+    built atom, engine input, measurement or budget. A choice the spec leaves to be inferred
+    digests as what it resolves to (``StudySpec.scientific_payload``)."""
+    body = spec.scientific_payload()
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()

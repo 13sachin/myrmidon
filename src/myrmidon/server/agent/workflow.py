@@ -414,7 +414,9 @@ class WorkflowRunner:
         recorded = transcript.path.exists()
         if resume and not recorded:
             raise MyrmidonError(f"{transcript.path}: no lead session to resume")
-        if recorded and not resume:  # a setup the endpoint stalled is asked again
+        # a setup the endpoint stalled is asked again; a spec that decides otherwise than the
+        # pinned one is built again, resumed or not
+        if recorded and (not resume or self.spec is not None):
             done = StopReason.COMPLETED.value
             resume = self._spec_built() if self.spec is not None else any(
                 e.get("kind") == "episode_end" and e.get("stop_reason") == done

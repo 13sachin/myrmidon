@@ -10,7 +10,7 @@ shape its name gives."""
 from __future__ import annotations
 
 import json
-from typing import Literal
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
@@ -212,6 +212,46 @@ class QMMMSpec(StudySpec):
                         f"contrast {held.contrast} of measure {name} is reported under; "
                         "rename the measurement")
         return self
+
+    def _inferred_contrast(self) -> tuple[str, str] | None:
+        """The arm pair of a comparison that states no contrast, minuend first: the first arm
+        minus the second, in the order the arms are listed; None where a contrast is stated."""
+        design = self.design
+        if not design.compares or design.contrasts is not None or design.contrast:
+            return None
+        return design.contrast_arms()
+
+    def scientific_payload(self) -> dict[str, Any]:
+        """The framework's payload with a contrast inferred from the order of the arms stated
+        as the pair it resolves to: the arms a mapping lists are sorted by name in the digest,
+        so reversing them changes the identity only through the contrast, and a spec stating
+        that contrast digests as one that leaves it to the order."""
+        body = super().scientific_payload()
+        pair = self._inferred_contrast()
+        if pair is not None:
+            body["design"]["contrast"] = "_minus_".join(pair)
+        return body
+
+    def readings(self) -> dict[str, tuple[Any, str, bool]]:
+        """Each contrast of a comparison as the subtraction it is, of the primary measurement:
+        A minus B of +1 means A exceeds B by one unit, and whether the contrast is stated or
+        inferred from the order of the arms."""
+        design = self.design
+        if not design.compares:
+            return {}
+        inferred = self._inferred_contrast() is not None
+        held = ([("design.contrast", design.all_contrasts()[0])] if design.contrasts is None
+                else [(f"design.contrasts.{n}.contrast", c)
+                      for n, c in enumerate(design.contrasts)])
+        out = {}
+        for path, contrast in held:
+            first, second = design.contrast_arms(contrast.contrast)
+            out[path] = (contrast.contrast,
+                         f"{first} minus {second} of {design.primary}: +1 means {first} exceeds "
+                         f"{second} by one unit"
+                         + ("; inferred: the first arm listed minus the second" if inferred
+                            else ""), inferred)
+        return out
 
 
 SPEC = QMMMSpec

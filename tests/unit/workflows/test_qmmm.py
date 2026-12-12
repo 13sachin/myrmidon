@@ -421,7 +421,10 @@ def test_a_reason_on_one_contrast_is_shown_beside_that_contrasts_field():
 @pytest.mark.parametrize("path,value,same", [
     ("design.contrasts.1.hypothesis", "reworded", True),
     ("design.contrasts.1.competing_explanation", "reworded", True),
-    ("design.contrasts.1.contrast", "cation_minus_anion", False)])
+    ("design.contrasts.1.contrast", "cation_minus_anion", False),
+    ("design.contrasts.1.contrast", "neutral_minus_anion", False),
+    ("design.contrasts", CONTRASTED["design"]["contrasts"][::-1], False),
+    ("design.arms", dict(reversed(CONTRASTED["design"]["arms"].items())), True)])
 def test_a_contrasts_prose_stays_out_of_the_digest_and_its_arms_in_it(path, value, same):
     from myrmidon.core.study_spec import scientific_digest, spec_model
 
@@ -433,3 +436,31 @@ def test_a_contrasts_prose_stays_out_of_the_digest_and_its_arms_in_it(path, valu
     node[last] = value
     digests = {scientific_digest(spec_model(d).model_validate(d)) for d in (CONTRASTED, data)}
     assert (len(digests) == 1) == same
+
+
+def test_scientific_identity_follows_the_effective_contrast():
+    """A comparison stating no contrast reads the first arm listed minus the second: it is
+    the study that states that contrast, and listing its arms the other way round is another
+    study of the opposite sign. Stated, the contrast holds whatever order the arms are listed
+    in. The approval shows the contrast in effect, an inferred one as a default."""
+    from myrmidon.core.study_spec import scientific_digest, spec_model
+    from myrmidon.orchestration.spec import spec_rows
+
+    def read(contrast=None, reverse=False):
+        data = copy.deepcopy(STATES)
+        if reverse:
+            data["design"]["arms"] = dict(reversed(data["design"]["arms"].items()))
+        if contrast:
+            data["design"]["contrast"] = contrast
+        spec = spec_model(data).model_validate(data)
+        row = next(r for r in spec_rows(None, spec) if r["field"] == "design.contrast")
+        return (scientific_digest(spec), spec.design.all_contrasts()[0].contrast,
+                row["value"], row["origin"])
+
+    implicit, stated = read(), read("asp_minus_ash")
+    assert [implicit[1:], stated[1:], read(reverse=True)[1:]] == [
+        ("asp_minus_ash", "asp_minus_ash", "default"),
+        ("asp_minus_ash", "asp_minus_ash", "researcher"),
+        ("ash_minus_asp", "ash_minus_asp", "default")]
+    assert implicit[0] == stated[0] == read("asp_minus_ash", reverse=True)[0] != read(
+        reverse=True)[0]

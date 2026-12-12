@@ -983,6 +983,34 @@ def ran(ctx) -> None:
             knowledge_refs=[f"collects:{submitted}"]))
 
 
+def test_reversed_implicit_contrast_cannot_resume_the_old_comparison(ws_ctx, tmp_path):
+    """A comparison whose contrast follows the order of its arms, approved, then resumed from
+    a spec that lists them the other way round: the reversed spec is another study, so it is
+    built again with the opposite subtraction and stops for the researcher's approval before
+    anything runs."""
+    import yaml
+    from tests.conftest import sign
+
+    from myrmidon.core.simulation import read_protocol
+
+    ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
+    path.write_text(yaml.safe_dump(BASELINE_SPEC))
+    aim = BASELINE_SPEC["aim"]
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                   critic_completion_fn=scripted(says("approve")), spec=path).run(aim)
+    sign(ctx)
+    before = read_protocol(ctx.workspace).comparisons["hold"].contrast_arms()
+    path.write_text(yaml.safe_dump({**BASELINE_SPEC, "design": {
+        **BASELINE_SPEC["design"], "arms": BASELINE_SPEC["design"]["arms"][::-1]}}))
+    result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                            critic_completion_fn=scripted(says("approve")), spec=path
+                            ).run(aim, resume=True)
+    ws = ctx.workspace
+    assert (before, read_protocol(ws).comparisons["hold"].contrast_arms(), result.status,
+            result.awaits_approval, [e for e in ws.ledger.events() if e.tool == "stage_run"]
+            ) == (("qmmm", "mm"), ("mm", "qmmm"), "needs_researcher", True, [])
+
+
 def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
         ws_ctx, tmp_path, monkeypatch):
     """A spec comparing the coupled and the classical Hamiltonian, carried from its file to

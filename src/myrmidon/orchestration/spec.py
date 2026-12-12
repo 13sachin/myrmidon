@@ -341,7 +341,10 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
     (a decision whose subject is the field's path) is the agent's, with its basis. The
     criteria set is one row (its name, version, where it comes from and its digest), then
     a row for each criterion the study values itself and each left undecided; every
-    criterion of the set where ``every_criterion``. The reason the spec gives for a field
+    criterion of the set where ``every_criterion``. A field the spec's workflow reads for the
+    approval (``StudySpec.readings``), such as a contrast, says what its value means, and one
+    the spec leaves to be inferred shows the value in effect as a default. The reason the
+    spec gives for a field
     stands beside its row, or the first row within it; a reason for a field that has no row
     is a row of its own."""
     from myrmidon.core.evidence import study_decisions
@@ -409,6 +412,15 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
             row(f"criteria.{name}", c.value, "undecided" if c.value is None else
                 "researcher" if c.origin == "researcher" else "default",
                 f"{' '.join(c.means.split())} (governs {c.governs.words()})")
+    for path, (value, means, inferred) in spec.readings().items():
+        held = next((r for r in rows if path == r["field"] or path.startswith(r["field"] + ".")),
+                    None)
+        if held is None:
+            row(path, value, "default" if inferred else "researcher")
+            held = rows[-1]
+        elif inferred:
+            held.update(value=value, origin="default")
+        held["basis"] = "; ".join(filter(None, [held["basis"], means]))
     for path, reason in spec.reasons.items():
         held = (next((r for r in rows if r["field"] == path), None)
                 or next((r for r in rows if r["field"].startswith(path + ".")), None))
