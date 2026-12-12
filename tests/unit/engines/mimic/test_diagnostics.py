@@ -222,7 +222,7 @@ def test_an_nve_check_states_each_subsystem_and_the_drift_per_atom(key, value):
 
 @pytest.mark.parametrize(("log", "geometry", "stated"), [
     (SOLVATED, 41854, {"system_atoms", "eclassic_drift_ha_per_atom_ps"}),
-    (SOLVATED, 0, set()),
+    (SOLVATED, 0, {"eclassic_drift_per_atom_unread"}),
     # a thermostatted run states no conserved-energy drift to divide
     ("mimic_heating_berendsen.out", 1525, {"system_atoms"}),
 ])
@@ -234,4 +234,5 @@ def test_the_drift_per_atom_is_read_with_the_geometry_beside_the_log(tmp_path, l
     if geometry:
         (tmp_path / "GEOMETRY").write_text("  0.0  0.0  0.0  0.0  0.0  0.0\n" * geometry)
     facts = log_facts(tmp_path / "cpmd.out")
-    assert {"system_atoms", "eclassic_drift_ha_per_atom_ps"} & set(facts) == stated
+    assert {"system_atoms", "eclassic_drift_ha_per_atom_ps",
+            "eclassic_drift_per_atom_unread"} & set(facts) == stated
