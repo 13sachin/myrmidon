@@ -23,6 +23,7 @@ from myrmidon.workflows.ligand_placement.assessment import (
     AssessmentRequest,
     assess,
 )
+from myrmidon.workflows.ligand_placement.measures import bind, measure_problems
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY, LigandPlacementSpec, questions
 
 #: the published sequence whose minimisation and restrained equilibration every candidate runs
@@ -55,19 +56,17 @@ def stage_words() -> list[str]:
 
 def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps a ligand placement from compiling, each as ``field: cause``: a QM method, a
-    measurement or a sampling block it does not run, retries stated outside the evaluation
-    block, and an override on no stage word or setting a length or a key the refinement or
-    the releases set. A regime that simulates the candidates also needs the refinement and
-    releases sections and a pressure for the equilibration; one still undecided or stopping
-    at assessment needs neither."""
+    measurement it does not take (``measures.measure_problems``) or a sampling block it does
+    not run, retries stated outside the evaluation block, and an override on no stage word
+    or setting a length or a key the refinement or the releases set. A regime that
+    simulates the candidates also needs the refinement and releases sections and a pressure
+    for the equilibration; one still undecided or stopping at assessment needs neither."""
     from myrmidon.orchestration.spec import bare_key, length_keys
 
     out = []
     if spec.method is not None:
         out.append("method: a ligand placement runs no QM region")
-    if spec.measure:
-        out.append("measure: a ligand placement's measurements are its own, taken once "
-                   "every candidate's stages end")
+    out += measure_problems(spec)
     if spec.sampling is not None:
         out.append(f"sampling: a ligand placement states its lengths in refinement and "
                    f"releases, its preparation is {PREPARATION}'s")
@@ -334,6 +333,9 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         if isinstance(shift, str):
             out.problems.append(f"design.candidates.{candidate}: {shift}")
         shifts[candidate] = shift
+        receptor = (artifacts or {}).get("receptor")
+        if receptor is not None and (spec.measure or spec.site.alignment_atoms):
+            out.problems += bind(ws, spec, receptor.path, files["structure"])[1]  # before MD
     if out.problems:
         return out
     # a study stopping at assessment states the selected receptor and runs nothing

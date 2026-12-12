@@ -10,7 +10,8 @@ placement of every candidate and decoy, each scored on the work map.
           duplicates within cluster_rmsd_nm (symmetry-aware) of a kept placement dropped
       ──► every candidate and decoy rigidly placed by one ChimeraX ``fitmap`` script on its
           heavy atoms, the rigid transform recovered and applied to all its atoms
-      ──► each scored on the site mask (correlation, the ligand's share of the calculated map);
+      ──► each scored on the site mask (correlation, the ligand's share of the calculated map,
+          the receptor's heavy atoms in every calculated map), and the receptor alone on it;
           the placements within cluster_rmsd_nm of one another after the fit counted
 
 The calculated density is blurred to the work map's Nyquist resolution, twice its widest
@@ -317,6 +318,29 @@ def after_fit(mol, heavy: dict[str, np.ndarray], candidates: list[str],
             "groups_count": len(groups), "candidate_collisions": collisions}
 
 
+def receptor_heavy(elements: list[str], xyz: np.ndarray) -> tuple[list[str], np.ndarray]:
+    """A receptor's heavy atoms: its elements and positions without hydrogens, so every
+    calculated map adds the same receptor atoms whether its file states hydrogens or not."""
+    kept = [i for i, e in enumerate(elements) if e not in ("H", "D")]
+    return [elements[i] for i in kept], np.asarray(xyz, dtype=np.float64)[kept]
+
+
+def element_counts(elements: list[str]) -> dict[str, int]:
+    """How many atoms of each element, by element."""
+    return {e: elements.count(e) for e in sorted(set(elements))}
+
+
+def receptor_only(density, receptor, resolution_a: float, mask_radius_a: float, mask_atoms):
+    """The correlation of ``density`` with the receptor's calculated density alone over the
+    site mask (``myrmidon_study.poses.local_map_correlation``, the receptor in place of a
+    ligand): what the mask reads with no ligand in it, beside every score with one."""
+    from myrmidon_study import poses
+
+    return poses.local_map_correlation(density, {"receptor": receptor},
+                                       resolution_a=resolution_a, mask_radius_a=mask_radius_a,
+                                       mask_atoms=mask_atoms)["receptor"]
+
+
 #: the basis of each way ``evaluation.resolution_a`` states the calculated maps' resolution
 RESOLUTION_BASIS = {"nyquist": "nyquist: twice the work map's largest voxel spacing",
                     "stated": "evaluation.resolution_a, as the researcher stated it"}
@@ -389,12 +413,14 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
         _write_pdb(path, atom_elements, placed[name]["positions"], atom_names, resnames)
         fitted[name] = path
         moved[name] = poses.symmetric_rmsd(mol, xyz[own], placed[name]["positions"][own])[0]
-    receptor = _atoms(ws.resolve(params.receptor))
+    receptor = receptor_heavy(*_atoms(ws.resolve(params.receptor)))
     resolution = model_resolution(work, params.resolution_a)
+    site = np.concatenate([heavy[n] for n in names])
     scores = poses.local_map_correlation(
         work, {name: (placements[name][1], held["positions"]) for name, held in placed.items()},
         resolution_a=resolution["a"], mask_radius_a=10 * params.mask_padding_nm,
-        receptor=receptor, mask_atoms=np.concatenate([heavy[n] for n in names]))
+        receptor=receptor, mask_atoms=site)
+    alone = receptor_only(work, receptor, resolution["a"], 10 * params.mask_padding_nm, site)
     record = {
         "maps": {"work": {"path": params.work_map, **work.provenance()},
                  "reserved": ({"sha256": params.reserved_sha256}
@@ -420,6 +446,11 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
                           "correlation": score.correlation, "ligand_share": score.ligand_share,
                           **({"unavailable": score.unavailable} if score.unavailable else {})}
                    for name, score in scores.items()},
+        "receptor_only": {"correlation": alone.correlation,
+                          **({"unavailable": alone.unavailable} if alone.unavailable else {})},
+        "receptor": {"path": params.receptor,
+                     "sha256": sha256_file(ws.resolve(params.receptor)),
+                     "heavy_elements": element_counts(receptor[0])},
         "model": dict(next(iter(scores.values())).model),
         "resolution": resolution, "mask_sha256": mask_sha256(heavy[n] for n in names),
         "receptor_source": params.receptor_source}

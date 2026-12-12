@@ -191,6 +191,14 @@ def _says(params: dict[str, str], key: str, *words: str) -> bool:
     return str(params.get(key, "")).strip().lower() in words
 
 
+def drawn_velocities(params: dict[str, str]) -> dict:
+    """Whether the mdp draws fresh velocities (``gen_vel``) and the seed it draws them from
+    (``gen_seed``, None where unset or not an integer)."""
+    seed = str(params.get("gen_seed", "")).strip()
+    return {"generated": _says(params, "gen_vel", "yes", "true", "on"),
+            "seed": int(seed) if seed.lstrip("-").isdigit() else None}
+
+
 def density_guided(params: dict[str, str]) -> bool:
     """Whether the mdp turns the density-guided forces on."""
     return _says(params, "density_guided_simulation_active", "yes", "true", "on")

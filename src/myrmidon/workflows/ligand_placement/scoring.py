@@ -4,9 +4,11 @@ frames, on the work map and then on the reserved map. Scoring the reserved map i
 step that opens it.
 
 ```text
-every candidate terminal ──► each release: score_release(work) ──► each release:
-  score_release(reserved), the map read here for the first time ──► one record per
-  (release run, map role), the findings' only source
+every candidate terminal ──► compare_refined: the candidates where refinement ended
+  ──► each release: score_release(work), with its geometry ──► each release:
+  score_release(reserved), the map read here for the first time ──► score_rigid: the
+  assessment's rigid placements on the reserved map ──► one record per (release run, map
+  role), one geometry record per release run, the findings' only source
 ```
 """
 
@@ -79,28 +81,61 @@ def settled(ws, design) -> bool:
     return all(c["status"] != "running" for c in design.terminal(pose_states(ws, design)).values())
 
 
+def _receptor(ws, record: dict) -> str | None:
+    """The selected receptor the assessment record names, where the file still holds the
+    bytes it recorded; None otherwise."""
+    from myrmidon.core.artifacts import sha256_file
+
+    held = record.get("receptor") or {}
+    try:
+        return held["path"] if sha256_file(ws.resolve(held["path"])) == held["sha256"] else None
+    except (OSError, KeyError, TypeError):
+        return None
+
+
+def _joined(u, segments: int) -> list[int]:
+    """The frames of a run read as one universe of its segments' trajectories, each once
+    (``measures.kept_frames``): a restart's frames written again kept as the later segment
+    wrote them."""
+    from myrmidon.workflows.ligand_placement.measures import kept_frames
+
+    counts = ([r.n_frames for r in u.trajectory.readers] if segments > 1
+              else [len(u.trajectory)])
+    times = [float(ts.time) for ts in u.trajectory]
+    starts = np.cumsum([0, *counts])
+    split = [times[a:b] for a, b in zip(starts[:-1], starts[1:], strict=True)]
+    return [int(starts[s]) + f for s, f in kept_frames(split)]
+
+
 @recorded(STEP)
 def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     """A release's scored window (the pinned spec's ``evaluation.frames`` of its latest
-    collected run's frames) scored on one map: each frame's ligand and receptor moved into
-    the maps' frame by its refinement's shift vector, the masked correlation of the map with
-    their calculated density (``myrmidon_study.poses.local_map_correlation``) over the site
-    mask (every candidate's supplied heavy atoms, ``site.mask_padding_nm``, as the
-    assessment hashed them) at the resolution the assessment recorded. Refused for the reserved map
-    until every candidate stands at a terminal status, for a run already scored on the map,
-    and without an assessment record the approved spec made (``evidence.agreed``). Written
-    to ``<release>_<role>_<submission>.json``."""
+    collected run's frames, every segment's trajectory joined, a restart's repeated frames
+    once) scored on one map: each frame's ligand and the scored receptor (the selected
+    receptor's heavy atoms as the build kept them, ``measures.bind``) moved into the maps'
+    frame by its refinement's shift vector, the masked correlation of the map with their
+    calculated density (``myrmidon_study.poses.local_map_correlation``) over the site mask
+    (every candidate's supplied heavy atoms, ``site.mask_padding_nm``, as the assessment
+    hashed them) at the resolution the assessment recorded, with the ligand's share of the
+    calculated density and the receptor's correlation alone on the same mask. On the work
+    map, the release's geometry too (``measures.release_geometry``), once per run whatever
+    the map: against the end of its parent refinement, written to its own record. Refused
+    for the reserved map until every candidate stands at a terminal status, for a run
+    already scored on the map, and without an assessment record the approved spec made
+    (``evidence.agreed``). Written to ``<release>_<role>_<submission>.json``."""
     from myrmidon.analysis.trajectory import universe
-    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.stage_run import StageRun
     from myrmidon.orchestration.spec import pinned_spec
     from myrmidon.workflows.ligand_placement.assessment import (
         elements_of,
         mask_sha256,
+        receptor_only,
         site_atoms,
     )
-    from myrmidon.workflows.ligand_placement.evidence import scored
+    from myrmidon.workflows.ligand_placement.evidence import agreed, scored
+    from myrmidon.workflows.ligand_placement.measures import bind
     from myrmidon_study import poses
 
     ws = ctx.workspace
@@ -117,19 +152,21 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     if params.role == "reserved" and not settled(ws, design):
         return failed("RESERVED_MAP_SEALED", "a candidate has no terminal status yet: the "
                       "reserved map stays sealed")
-    from myrmidon.workflows.ligand_placement.evidence import agreed
-
     record = agreed(ws, spec)
     if record is None or "resolution" not in record or "mask_sha256" not in record:
         return failed("ASSESSMENT_UNRECORDED", "the study holds no assessment record the "
                       "approved spec made: its resolution and site mask are what every score "
                       "is computed by", "build the approved spec again so its assessment runs")
+    receptor_file = _receptor(ws, record)
+    if receptor_file is None:
+        return failed("RECEPTOR_CHANGED", "the selected receptor the assessment read is gone "
+                      "or changed", "build the approved spec again so its assessment runs")
     resolution = record["resolution"]
     runs = StageRun.all(ws, params.release)
     run = runs[-1] if runs else None
-    trajectory = run.file("trajectory") if run is not None else None
+    trajectories = run.files("trajectory") if run is not None else []
     structure = run.file("structure") if run is not None else None
-    if trajectory is None or structure is None:
+    if not trajectories or structure is None:
         return failed("RELEASE_UNSCORABLE", f"{params.release} has no collected run with a "
                       "trajectory and a structure")
     if (params.release, params.role, run.root_submission) in scored_runs(
@@ -140,36 +177,242 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
     if mask_sha256(placements) != record["mask_sha256"]:
         return failed("SITE_MASK_CHANGED", "the candidates' atoms are not the ones the "
                       "assessment drew the site mask from")
+    binding, unbound = bind(ws, spec, receptor_file, structure.path)
+    if binding is None:
+        return failed("RELEASE_UNBOUND", f"{params.release}: " + "; ".join(unbound))
     density = poses.read_map(ws.resolve(path))
     shift = _shift(ws, design.candidates[name].refine)
     mask = np.concatenate(placements)
-    u = universe(ws.resolve(structure.path), ws.resolve(trajectory.path))
-    ligand, receptor = u.select_atoms(f"resname {spec.ligand}"), u.select_atoms("protein")
-    frames = scored(list(range(len(u.trajectory))), spec.evaluation.frames)
-    held = []
+    u = universe(ws.resolve(structure.path), *(ws.resolve(t.path) for t in trajectories))
+    ligand, receptor = u.select_atoms(f"resname {spec.ligand}"), u.atoms[binding.receptor]
+    held_elements = elements_of(receptor)
+    frames = scored(_joined(u, len(trajectories)), spec.evaluation.frames)
+    radius = 10 * spec.site.mask_padding_nm
+    held, alone, times, geometry_frames = [], [], [], []
     for frame in frames:
-        u.trajectory[frame]
-        score = poses.local_map_correlation(
+        ts = u.trajectory[frame]
+        times.append(float(ts.time))
+        background = (held_elements, poses.map_frame(receptor.positions / 10, shift))
+        held.append(poses.local_map_correlation(
             density, {name: (elements_of(ligand), poses.map_frame(ligand.positions / 10, shift))},
-            resolution_a=resolution["a"], mask_radius_a=10 * spec.site.mask_padding_nm,
-            receptor=(elements_of(receptor), poses.map_frame(receptor.positions / 10, shift))
-            if len(receptor) else None, mask_atoms=mask)[name]
-        held.append(score)
+            resolution_a=resolution["a"], mask_radius_a=radius, receptor=background,
+            mask_atoms=mask)[name])
+        alone.append(receptor_only(density, background, resolution["a"], radius, mask))
+        geometry_frames.append((u.atoms.positions.astype(np.float64),
+                                None if ts.dimensions is None else np.array(ts.dimensions)))
+    segments = [{"path": t.path, "sha256": t.sha256} for t in trajectories]
     record = {"release": params.release, "role": params.role, "run_id": run.run_id,
               "map": {"path": path, "sha256": density.sha256}, "frames": frames,
+              "times_ps": times, "segments": segments,
               "fraction": spec.evaluation.frames, "mask_sha256": record["mask_sha256"],
               "correlation": [s.correlation for s in held],
+              "ligand_share": [s.ligand_share for s in held],
+              "receptor_only": [s.correlation for s in alone],
+              "unavailable_by_frame": [s.unavailable or None for s in held],
               "unavailable": sorted({s.unavailable for s in held if s.unavailable}),
-              "resolution": resolution, "mask_radius_a": 10 * spec.site.mask_padding_nm}
+              "voxels": held[0].voxels if held else None,
+              "model": dict(held[0].model) if held else {},
+              "receptor": {"heavy_atoms": len(binding.receptor),
+                           "components": binding.components},
+              "resolution": resolution, "mask_radius_a": radius}
     # the run's submission names the file, so no record an earlier event points to changes
     out = ws.stage(STEP) / f"{params.release}_{params.role}_{run.root_submission}.json"
     out.write_text(json.dumps(record, indent=1))
+    written = [ArtifactRef.from_path(out, "measurement_data", root=ws.root)]
+    inputs = [ArtifactRef.from_path(ws.resolve(path), "density_map", root=ws.root),
+              *(ArtifactRef.from_path(ws.resolve(t.path), "trajectory", root=ws.root)
+                for t in trajectories)]
+    if params.role == "work":
+        parents = StageRun.all(ws, design.candidates[name].refine)
+        parent = parents[-1].file("structure") if parents else None
+        if parent is None:
+            return failed("RELEASE_UNSCORABLE", f"{params.release}: its parent refinement has "
+                          "no collected structure to measure its geometry from")
+        reference = universe(ws.resolve(parent.path))
+        if len(reference.atoms) != len(u.atoms):
+            return failed("RELEASE_UNSCORABLE", f"{params.release}: its parent refinement's "
+                          f"structure holds {len(reference.atoms)} atoms, the release "
+                          f"{len(u.atoms)}")
+        geometry = _geometry(spec, binding, reference, geometry_frames, shift)
+        geometry |= {"release": params.release, "role": "geometry", "run_id": run.run_id,
+                     "frames": frames, "times_ps": times, "segments": segments,
+                     "fraction": spec.evaluation.frames,
+                     "parent": {"stage": design.candidates[name].refine,
+                                "run_id": parents[-1].run_id, "path": parent.path,
+                                "sha256": sha256_file(ws.resolve(parent.path))},
+                     "binding": binding.record()}
+        traced = ws.stage(STEP) / f"{params.release}_geometry_{run.root_submission}.json"
+        traced.write_text(json.dumps(geometry, indent=1))
+        written.append(ArtifactRef.from_path(traced, "measurement_data", root=ws.root))
+        inputs.append(ArtifactRef.from_path(ws.resolve(parent.path), "structure",
+                                            root=ws.root))
     return Observation(
         ok=True, summary=f"scored {len(frames)} frames of {params.release} on the "
-        f"{params.role} map",
+        f"{params.role} map", artifacts=written, inputs=inputs)
+
+
+def _geometry(spec, binding, reference, frames: list[tuple], shift) -> dict:
+    """A release's geometry (``measures.release_geometry``) against the parent refinement's
+    end (``reference``, a universe), with what it was computed by."""
+    from myrmidon.workflows.ligand_placement.measures import geometry_sha256, release_geometry
+    from myrmidon_study import poses
+
+    positions = reference.atoms.positions.astype(np.float64)
+    box = reference.trajectory.ts.dimensions
+    mol = poses.heavy_atom_graph(binding.elements, positions[binding.ligand])
+    cutoffs = {n: m.distance.cutoff_angstrom if m.distance else None
+               for n, m in spec.measure.items()}
+    return {"geometry_sha256": geometry_sha256(spec),
+            **release_geometry(mol, binding, (positions, None if box is None else np.array(box)),
+                               frames, 10 * np.asarray(shift), cutoffs)}
+
+
+#: the recorded step that scores the assessment's rigid placements on the reserved map
+RIGID_STEP = "ligand_placement_rigid_scores"
+#: the recorded step that compares the candidates where their refinements ended
+REFINED_STEP = "ligand_placement_refined_poses"
+
+
+class RigidRequest(BaseModel):
+    """The assessment record whose rigid placements are scored on the reserved map, by its
+    hash."""
+
+    assessment: str
+
+
+class RefinedRequest(BaseModel):
+    """The refinement runs compared, by candidate."""
+
+    runs: dict[str, str]
+
+
+@recorded(RIGID_STEP)
+def score_rigid(ctx: ToolContext, params: RigidRequest) -> Observation:
+    """Every rigid placement of the assessment (each candidate's and decoy's, as fitted to the
+    work map) scored on the reserved map once every candidate stands at a terminal status:
+    the same masked correlation, ligand share and receptor-alone correlation as the
+    assessment's on the work map, at its resolution over its site mask; a null at no
+    simulation cost, beside the releases' scores. Written to ``rigid_reserved.json``."""
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.spec import pinned_spec
+    from myrmidon.workflows.ligand_placement.assessment import (
+        _atoms,
+        receptor_heavy,
+        receptor_only,
+        site_atoms,
+    )
+    from myrmidon.workflows.ligand_placement.evidence import agreed
+    from myrmidon_study import poses
+
+    ws = ctx.workspace
+    protocol, pinned = read_protocol(ws), pinned_spec(ws)
+    design = protocol.cryoem_pose if protocol is not None else None
+    if design is None or pinned is None or not design.reserved_map:
+        return failed("PLACEMENT_UNSCORABLE", "the study holds no approved placement with a "
+                      "reserved map")
+    if not settled(ws, design):
+        return failed("RESERVED_MAP_SEALED", "a candidate has no terminal status yet: the "
+                      "reserved map stays sealed")
+    spec, record = pinned[1], agreed(ws, pinned[1])
+    receptor_file = _receptor(ws, record or {})
+    if record is None or receptor_file is None:
+        return failed("ASSESSMENT_UNRECORDED", "the study holds no assessment record the "
+                      "approved spec made, or its receptor changed")
+    fitted = (record.get("placement") or {}).get("fitted") or {}
+    if not fitted:
+        return failed("RIGID_PLACEMENTS_UNRECORDED", "the assessment record lists no rigid "
+                      "placement to score")
+    changed = [n for n, f in fitted.items() if sha256_file(ws.resolve(f["path"])) != f["sha256"]]
+    if changed:
+        return failed("ASSESSMENT_UNRECORDED", "the rigid placements of "
+                      f"{', '.join(changed)} are not the files the assessment wrote")
+    density = poses.read_map(ws.resolve(design.reserved_map))
+    receptor = receptor_heavy(*_atoms(ws.resolve(receptor_file)))
+    mask = np.concatenate(site_atoms(ws, spec.design.candidates, record["chemistry"]["order"]))
+    radius = 10 * spec.site.mask_padding_nm
+    placed = {name: _atoms(ws.resolve(held["path"])) for name, held in fitted.items()}
+    scores = poses.local_map_correlation(density, placed, resolution_a=record["resolution"]["a"],
+                                         mask_radius_a=radius, receptor=receptor,
+                                         mask_atoms=mask)
+    alone = receptor_only(density, receptor, record["resolution"]["a"], radius, mask)
+    out = ws.stage(RIGID_STEP) / "rigid_reserved.json"
+    out.write_text(json.dumps({
+        "assessment": params.assessment,
+        "map": {"path": design.reserved_map, "sha256": density.sha256},
+        "scores": {n: {"kind": record["scores"].get(n, {}).get("kind"),
+                       "correlation": s.correlation, "ligand_share": s.ligand_share,
+                       **({"unavailable": s.unavailable} if s.unavailable else {})}
+                   for n, s in scores.items()},
+        "receptor_only": {"correlation": alone.correlation,
+                          **({"unavailable": alone.unavailable} if alone.unavailable else {})},
+        "resolution": record["resolution"], "mask_radius_a": radius}, indent=1))
+    return Observation(
+        ok=True, summary=f"scored {len(scores)} rigid placements on the reserved map",
         artifacts=[ArtifactRef.from_path(out, "measurement_data", root=ws.root)],
-        inputs=[ArtifactRef.from_path(ws.resolve(path), "density_map", root=ws.root),
-                ArtifactRef.from_path(ws.resolve(trajectory.path), "trajectory", root=ws.root)])
+        inputs=[ArtifactRef.from_path(ws.resolve(design.reserved_map), "density_map",
+                                      root=ws.root),
+                *(ArtifactRef.from_path(ws.resolve(f["path"]), "structure", root=ws.root)
+                  for f in fitted.values())])
+
+
+@recorded(REFINED_STEP)
+def compare_refined(ctx: ToolContext, params: RefinedRequest) -> Observation:
+    """Where each candidate's ligand stands at the end of its refinement (the run named in
+    ``params``, its structure moved into the maps' frame by its shift vector):
+    ``measures.refined_poses``, each candidate's drift from its supplied coordinates and
+    every pair's RMSD; a candidate whose refinement left no structure is listed with the
+    reason. Written to ``refined_<hash of the runs>.json``."""
+    import hashlib
+
+    from myrmidon.analysis.trajectory import universe
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.orchestration.spec import pinned_spec
+    from myrmidon.workflows.ligand_placement.assessment import ligand_atoms
+    from myrmidon.workflows.ligand_placement.evidence import agreed
+    from myrmidon.workflows.ligand_placement.measures import bind, refined_poses
+    from myrmidon_study import poses
+
+    ws = ctx.workspace
+    protocol, pinned = read_protocol(ws), pinned_spec(ws)
+    design = protocol.cryoem_pose if protocol is not None else None
+    spec = pinned[1] if pinned is not None else None
+    record = agreed(ws, spec) if spec is not None else None
+    receptor_file = _receptor(ws, record or {})
+    if design is None or record is None or receptor_file is None:
+        return failed("ASSESSMENT_UNRECORDED", "the study holds no approved placement with "
+                      "the assessment record its spec made")
+    order = record["chemistry"]["order"]
+    supplied, refined, held, inputs, elements = {}, {}, {}, [], []
+    for name, candidate in sorted(design.candidates.items()):
+        runs = [r for r in StageRun.all(ws, candidate.refine) if r.run_id == params.runs.get(name)]
+        structure = runs[0].file("structure") if runs else None
+        if structure is None:
+            held[name] = {"unavailable": "refinement_left_no_structure"}
+            continue
+        binding, unbound = bind(ws, spec, receptor_file, structure.path)
+        if binding is None:
+            held[name] = {"unavailable": "; ".join(unbound)}
+            continue
+        xyz = universe(ws.resolve(structure.path)).atoms.positions.astype(np.float64)
+        refined[name] = xyz[binding.ligand] + 10 * np.asarray(_shift(ws, candidate.refine))
+        supplied[name] = ligand_atoms(ws.resolve(spec.design.candidates[name]))[2][order[name]]
+        held[name] = {"run_id": runs[0].run_id, "path": structure.path,
+                      "sha256": structure.sha256}
+        inputs.append(ArtifactRef.from_path(ws.resolve(structure.path), "structure",
+                                            root=ws.root))
+        elements = binding.elements
+    compared = (refined_poses(poses.heavy_atom_graph(elements, next(iter(supplied.values()))),
+                              supplied, refined) if refined else {"drift_a": {}, "pairs": []})
+    out = ws.stage(REFINED_STEP) / ("refined_" + hashlib.sha256(json.dumps(
+        params.runs, sort_keys=True).encode()).hexdigest()[:12] + ".json")
+    out.write_text(json.dumps({"candidates": held, **compared}, indent=1))
+    return Observation(
+        ok=True, summary=f"compared {len(refined)} refined candidates",
+        artifacts=[ArtifactRef.from_path(out, "measurement_data", root=ws.root)],
+        inputs=inputs)
 
 
 def records(ws, events) -> list[tuple[int, dict]]:
@@ -195,9 +438,12 @@ def records(ws, events) -> list[tuple[int, dict]]:
 
 def evaluate(ctx: ToolContext) -> Observation | None:
     """The walk's hook once every stage is walked: with every candidate at a terminal
-    status, each release's latest collected run scored on the work map, then on the
-    reserved map, each (run, map role) once; None where nothing is left to score or a
-    candidate has no terminal status yet, else the first step that failed or the last."""
+    status, the candidates compared where their refinements ended (``compare_refined``,
+    once per set of refinement runs), each release's latest collected run scored on the
+    work map, then on the reserved map, each (run, map role) once, and the assessment's
+    rigid placements on the reserved map, tried once per assessment record (``score_rigid``,
+    whose failure stops nothing); None where nothing is left to do or a candidate has no
+    terminal status yet, else the first step that failed or the last."""
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.stage_run import StageRun
 
@@ -206,8 +452,16 @@ def evaluate(ctx: ToolContext) -> Observation | None:
     design = protocol.cryoem_pose if protocol is not None else None
     if design is None or not settled(ws, design):
         return None
-    done = scored_runs(ws, ws.ledger.events())
+    events = list(ws.ledger.events())
+    done = scored_runs(ws, events)
     last = None
+    refines = {n: runs[-1].run_id for n, c in design.candidates.items()
+               if (runs := StageRun.all(ws, c.refine))}
+    if not any(ev.tool == REFINED_STEP and ev.ok and ev.params.get("runs") == refines
+               for ev in events):
+        last = compare_refined(ctx, RefinedRequest(runs=refines))
+        if not last.ok:
+            return last
     for role in ("work", "reserved") if design.reserved_map else ("work",):
         for candidate in design.candidates.values():
             for release in candidate.release:
@@ -217,4 +471,34 @@ def evaluate(ctx: ToolContext) -> Observation | None:
                 last = score_release(ctx, ScoreRequest(release=release, role=role))
                 if not last.ok:
                     return last
+    from myrmidon.workflows.ligand_placement.evidence import pins
+
+    written = [sha for path, sha in pins(ws).items() if path.endswith("assessment.json")]
+    if design.reserved_map and written and not any(
+            ev.tool == RIGID_STEP and ev.params.get("assessment") == written[0]
+            for ev in events):
+        # a measurement beside the others, tried once: where it fails, its event records
+        # why and nothing else stops
+        rigid = score_rigid(ctx, RigidRequest(assessment=written[0]))
+        last = rigid if rigid.ok else last
     return last
+
+
+def latest(ws, events, step: str) -> dict | None:
+    """The record the latest successful event of ``step`` wrote, where its file still holds
+    the bytes the ledger recorded; None where none does."""
+    from myrmidon.core.artifacts import sha256_file
+
+    for ev in reversed(list(events)):
+        if ev.tool != step or not ev.ok:
+            continue
+        for artifact in ev.outputs:
+            try:
+                path = ws.resolve(artifact.path)
+                if sha256_file(path) == artifact.sha256:
+                    return {**json.loads(path.read_text()), "record": artifact.path,
+                            "event": ev.event_id}
+            except (OSError, ValueError):
+                continue
+        return None
+    return None

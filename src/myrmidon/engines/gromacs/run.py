@@ -218,6 +218,7 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
     from myrmidon.engines.gromacs.mdp import (
         density_guided,
         density_map_findings,
+        drawn_velocities,
         parse_mdp_file,
         validate_mdp,
     )
@@ -250,16 +251,19 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
                  files.get("restraint_reference"), tpr, stage_dir, max_warn, preprocessed=pp)
     out.findings = [*found, *out.findings]
     if out.ok and system is not None:
-        return _held_to_manifest(ctx, out, tpr, pp, system, density_guided(values))
+        return _held_to_manifest(ctx, out, tpr, pp, system, density_guided(values),
+                                 drawn_velocities(values))
     return out
 
 
 def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
-                      system: dict, guided: bool) -> Observation:
+                      system: dict, guided: bool, velocities: dict | None = None
+                      ) -> Observation:
     """The compiled run input as its preprocessed topology stands to the system's manifest,
     written beside it (``<tpr>.myrmidon.json``) with whether it applies density-guided
-    forces (``density_guided``) and how many atoms its restraints hold
-    (``restrained_atoms``): a release from a density fit is a run input with neither.
+    forces (``density_guided``), how many atoms its restraints hold (``restrained_atoms``)
+    and whether it draws fresh velocities and from which seed (``velocities``): a release
+    from a density fit is a run input with neither force, drawing from its own seed.
     Refused when its atoms are not the manifest's or its restraints hold other atoms than
     the stage asks."""
     from myrmidon.engines.gromacs.restraints import preprocessed_check
@@ -267,7 +271,8 @@ def _held_to_manifest(ctx: ToolContext, out: Observation, tpr: Path, pp: Path,
     record, refused = preprocessed_check(pp.read_text(errors="replace"), system["manifest"],
                                          system.get("restrained"))
     record = {"written_by": "stage_prepare", "preprocessed": ctx.workspace.relpath(pp),
-              "density_guided": guided, **record}
+              "density_guided": guided, **({"velocities": velocities} if velocities else {}),
+              **record}
     sidecar = write_sidecar(tpr, **record)
     out.artifacts.append(ArtifactRef.from_path(sidecar, "provenance", root=ctx.workspace.root))
     if refused:

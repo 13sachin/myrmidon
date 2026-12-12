@@ -531,12 +531,14 @@ def test_a_stages_run_input_is_held_to_its_system(ws_ctx, engine, max_warn, pp, 
 # rows grompp preprocessed; what refuses the run input, what its sidecar states of it):
 # a density-guided stage's map is read as GROMACS reads it, and a transposed one refuses
 # before grompp; a released stage's run input states it applies neither density forces
-# nor restraints, and a release restraining atoms its stage does not ask is refused
+# nor restraints and the seed it draws fresh velocities from, and a release restraining
+# atoms its stage does not ask is refused
+DRAWN = {"generated": True, "seed": 3}
 DENSITY_STAGES = [
     ("yes", (3, 1, 2), "", "DENSITY_MAP_AXES", None),
-    ("yes", (1, 2, 3), "", None, (True, 0)),
-    ("no", (3, 1, 2), "", None, (False, 0)),
-    ("", None, "", None, (False, 0)),
+    ("yes", (1, 2, 3), "", None, (True, 0, DRAWN)),
+    ("no", (3, 1, 2), "", None, (False, 0, DRAWN)),
+    ("", None, "", None, (False, 0, DRAWN)),
     ("", None, "1 1 1000 1000 1000\n", "RESTRAINT_COVERAGE", None),
 ]
 
@@ -552,7 +554,7 @@ def test_density_guided_stage_refuses_transposed_mrc_axes_and_verifies_off_relea
     stage = ws_ctx.workspace.stage("fit")
     keys = f"density-guided-simulation-active = {active}\n" if active else ""
     (stage / "fit.mdp").write_text(
-        "integrator = md\nnsteps = 10\n" + keys
+        "integrator = md\nnsteps = 10\ngen-vel = yes\ngen-seed = 3\n" + keys
         + "density-guided-simulation-reference-density-filename = map.mrc\n")
     if axes is not None:
         with mrcfile.new(stage / "map.mrc") as mrc:
@@ -567,5 +569,6 @@ def test_density_guided_stage_refuses_transposed_mrc_axes_and_verifies_off_relea
     sidecar = stage / "fit.tpr.myrmidon.json"
     assert (made.error.code if made.error else None) == code
     assert (tuple(json.loads(sidecar.read_text())[k] for k in ("density_guided",
-                                                                "restrained_atoms"))
+                                                                "restrained_atoms",
+                                                                "velocities"))
             if made.ok else None) == stated

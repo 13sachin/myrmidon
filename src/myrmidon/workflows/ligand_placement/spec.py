@@ -12,7 +12,7 @@ from typing import Annotated, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from myrmidon.core.study_spec import StudySpec
+from myrmidon.core.study_spec import Atom, StudySpec
 
 #: a candidate's name, as it names the candidate's stages
 CandidateName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
@@ -58,9 +58,14 @@ class Maps(_Section):
 
 
 class SiteMask(_Section):
-    """The common site mask: the candidates' union, padded by ``mask_padding_nm``."""
+    """The common site mask: the candidates' union, padded by ``mask_padding_nm``; and the
+    receptor atoms each frame's pocket is superposed on before the ligand's motion relative
+    to it is measured (three or more distinct heavy atoms off one line; unstated, that
+    motion is reported unavailable)."""
 
     mask_padding_nm: Positive
+    #: the one optional field: the starting spec states it only as a commented example
+    alignment_atoms: list[Atom] | None = None
 
 
 class Decoys(_Section):

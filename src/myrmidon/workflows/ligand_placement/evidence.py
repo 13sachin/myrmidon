@@ -253,9 +253,13 @@ def expected(ws, spec) -> dict:
     """What every score record must have been computed by: the approved scored window and
     mask padding, the resolution and site mask of the assessment record the pinned spec
     agrees with (``agreed``; None for both where none does), and each map by role as the
-    mandate pins its bytes."""
+    mandate pins its bytes; and what a geometry record must have been computed by, the hash
+    of the measurements, alignment atoms and window (``measures.geometry_sha256``)."""
+    from myrmidon.workflows.ligand_placement.measures import geometry_sha256
+
     record, held = agreed(ws, spec) or {}, pins(ws)
     return {"fraction": spec.evaluation.frames, "resolution": record.get("resolution"),
+            "geometry_sha256": geometry_sha256(spec),
             "mask_sha256": record.get("mask_sha256"),
             "mask_radius_a": 10 * spec.site.mask_padding_nm,
             "maps": {role: held.get(pinned_as(ws, path)) for role, path in (
@@ -299,11 +303,11 @@ def agreed(ws, spec) -> dict | None:
 
 
 def evidence(ws, design, events, digests=frozenset(), since=None,
-             computed_by: dict | None = None) -> dict:
+             computed_by: dict | None = None, seeds: dict[str, int] | None = None) -> dict:
     """What the findings read from the ledger, for the protocol's candidate record
-    (``design``, ``CryoEMPoseDesign``): each release's latest run, ``released`` where its
-    run input states it applied neither density forces nor restraints, ``held`` where it
-    applied either, ``unverified`` where it states neither, ``failed``, or ``missing``, with
+    (``design``, ``CryoEMPoseDesign``): each release's latest run with its status from
+    every segment's run input (``measures.release_status``, ``seeds`` each release's locked
+    velocity seed), ``failed``, or ``missing``, with its geometry record and
     the score record the workflow's scoring step wrote of that run by map role (its
     per-frame scores, None where a frame is unavailable, its frames, the reasons, its path
     and event); a record not computed by ``computed_by`` is listed under
@@ -316,7 +320,9 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     (the protocol and mandate writes, the approval), by path or by its bytes, a script's
     declared input and the map the study context hands it alike, the scoring step that
     opens it among them. ``exploratory``: whatever a call measured of a candidate's stages,
-    which no finding reads."""
+    which no finding reads. ``refined`` and ``rigid_reserved``: the candidates compared
+    where their refinements ended, and the rigid placements' reserved-map scores, as their
+    steps last recorded them (``scoring.latest``)."""
     from myrmidon.analysis.inspection import run_input_record
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
@@ -325,6 +331,7 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     from myrmidon.orchestration.mandate import write_mandate
     from myrmidon.orchestration.protocol import write_study_protocol
     from myrmidon.orchestration.report import measured_of, recorded_measurements
+    from myrmidon.workflows.ligand_placement.measures import release_status
 
     events = list(events)
     order = {ev.event_id: n for n, ev in enumerate(events)}
@@ -335,32 +342,38 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
 
     frames, other = {}, {}
     for _, held in records(ws, events):
-        agrees = computed_by is None or (
-            all(held.get(k) == v for k, v in computed_by.items() if k != "maps")
-            and (held.get("map") or {}).get("sha256")
-            == (computed_by.get("maps") or {}).get(held.get("role")))
+        if held.get("role") == "geometry":
+            agrees = computed_by is None or held.get("geometry_sha256") == computed_by.get(
+                "geometry_sha256")
+        else:
+            agrees = computed_by is None or (
+                all(held.get(k) == v for k, v in computed_by.items()
+                    if k not in ("maps", "geometry_sha256"))
+                and (held.get("map") or {}).get("sha256")
+                == (computed_by.get("maps") or {}).get(held.get("role")))
         if held.get("run_id") != latest.get(held.get("release")):
             continue
         if not agrees:
             other.setdefault(held["release"], set()).add(held["role"])
         else:
             frames.setdefault(held["release"], {})[held["role"]] = {
-                k: held.get(k) for k in ("correlation", "frames", "unavailable", "record",
-                                         "event")}
+                k: held.get(k) for k in (
+                    "correlation", "ligand_share", "receptor_only", "frames", "times_ps",
+                    "unavailable", "unavailable_by_frame", "record", "event",
+                    "pocket_rmsd_a", "map_displacement_a", "summary", "pairs", "parent")
+                if k in held}
     extra = [m.get("name", "") for ev in recorded_measurements(events, digests, since)
              for m in measured_of(ev).get("measurements", []) if m.get("stage") in runs]
     found = {}
     for stage in released:
         run = runs[stage][-1] if runs[stage] else None
-        record = (run_input_record(ws, run.segments[0].file("run_input"))
-                  if run is not None and run.status == "collected" else {})
         status = ("missing" if run is None else "failed" if run.status != "collected"
-                  else "unverified" if not {"density_guided", "restrained_atoms"} <= set(record)
-                  else RELEASED if not record["density_guided"]
-                  and record["restrained_atoms"] == 0 else "held")
+                  else release_status([run_input_record(ws, seg.file("run_input"))
+                                       for seg in run.segments], (seeds or {}).get(stage)))
         found[stage] = {"status": status, "run_id": latest.get(stage),
                         "work": frames.get(stage, {}).get("work"),
                         "reserved": frames.get(stage, {}).get("reserved"),
+                        "geometry": frames.get(stage, {}).get("geometry"),
                         "other_settings": sorted(other.get(stage, ()))}
     terminal = design.terminal(pose_states(ws, design))
     settled = [order.get(seg.collection, -1) for held in runs.values() if held
@@ -381,8 +394,13 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                         for a in ev.inputs))
 
     opened = next((order[ev.event_id] for ev in events if reserved and cites(ev)), None)
+    from myrmidon.workflows.ligand_placement.scoring import REFINED_STEP, RIGID_STEP
+    from myrmidon.workflows.ligand_placement.scoring import latest as latest_record
+
     return {"releases": found, "terminal": terminal, "frozen_at": frozen,
-            "reserved_opened_at": opened, "exploratory": extra}
+            "reserved_opened_at": opened, "exploratory": extra,
+            "refined": latest_record(ws, events, REFINED_STEP),
+            "rigid_reserved": latest_record(ws, events, RIGID_STEP)}
 
 
 def _site_only(ws, spec) -> tuple[list[str], dict]:
@@ -451,16 +469,17 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
     design = protocol.cryoem_pose
     if design is None:
         return [], {}
-    held = evidence(ws, design, events, digests, since, computed_by=expected(ws, spec))
+    mandate = read_mandate(ws)
+    seeds = {lock.target: lock.keys["gen-seed"] for lock in (mandate.locks if mandate else [])
+             if "gen-seed" in lock.keys}
+    held = evidence(ws, design, events, digests, since, computed_by=expected(ws, spec),
+                    seeds=seeds)
     opened, frozen = held["reserved_opened_at"], held["frozen_at"]
     sealed = bool(design.reserved_map) and frozen is not None and opened is not None \
         and opened > frozen
     maps = {role: {"path": path, "sha256": file_hash(ws, path) or ""}
             for role, path in (("work", design.work_map), ("reserved", design.reserved_map))
             if path}
-    mandate = read_mandate(ws)
-    seeds = {lock.target: lock.keys["gen-seed"] for lock in (mandate.locks if mandate else [])
-             if "gen-seed" in lock.keys}
     breached = bool(design.reserved_map) and opened is not None and not sealed
     found = findings({n: c.release for n, c in design.candidates.items()}, held["releases"],
                      frames=spec.evaluation.frames, maps=maps, held_out=sealed,

@@ -5,6 +5,7 @@ import copy
 import json
 from pathlib import Path
 
+import numpy as np
 import pytest
 import yaml
 
@@ -686,3 +687,207 @@ def test_a_ligand_placement_reads_the_reserved_map_as_cited_after_every_candidat
                           else len(steps))
     assert (("A_off1", "reserved", runs.get("A_off1", "@").partition("@")[2])
             in scored_runs(ws, ws.ledger.events())) == ("score:A_off1" in steps[since:])
+
+
+def _placement_spec(**fields):
+    """The template with its undecided fields settled, the ligand ``SMILES`` and ``fields``
+    (dotted paths) set."""
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.workflows import ligand_placement
+
+    data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
+                           / "ligand_placement.yaml").read_text())
+    for path, value in {**DECIDED, "system.states.LIG.smiles": SMILES, **fields}.items():
+        _set(data, path, value)
+    return spec_model(data).model_validate(data)
+
+
+#: a pocket of four atoms off one plane, and a carboxyl's heavy atoms beside it (Å)
+POCKET = [(10.0, 10.0, 10.0), (12.0, 10.0, 10.0), (10.0, 12.0, 10.0), (10.0, 10.0, 12.0)]
+HEAVY = [xyz for name, xyz in LIGAND if name in ("C1", "O1", "O2")]
+
+
+def _frame(how: str) -> list:
+    """The pocket and ligand of one release frame: moved together or the ligand alone by
+    1 Å, the ligand's two oxygens in each other's places, or the pocket collapsed onto one
+    line."""
+    pocket, ligand = np.array(POCKET), np.array(HEAVY)
+    if how in ("together", "unaligned"):
+        pocket, ligand = pocket + (1, 0, 0), ligand + (1, 0, 0)
+    if how == "ligand":
+        ligand = ligand + (0, 1, 0)
+    if how == "swapped":
+        ligand = ligand[[0, 2, 1]]
+    if how == "degenerate":
+        pocket = np.array([(10.0 + k, 10.0, 10.0) for k in range(4)])
+    return np.vstack([pocket, ligand])
+
+
+# (how the frame differs from the end of refinement; the pocket-relative RMSD, the
+# displacement in the maps' frame (Å), the mapping, why the RMSD is unavailable)
+MOTIONS = [
+    ("together", 0.0, 1.0, [0, 1, 2], None),
+    ("ligand", 1.0, 1.0, [0, 1, 2], None),
+    ("swapped", 0.0, 0.0, [0, 2, 1], None),
+    ("unaligned", None, 1.0, None, "alignment_atoms_unspecified"),
+    ("degenerate", None, 0.0, None, "pocket_degenerate"),
+]
+
+
+@pytest.mark.parametrize("how,pocket,shown,mapping,reason", MOTIONS)
+def test_release_geometry_separates_pocket_and_map_motion(how, pocket, shown, mapping, reason):
+    from myrmidon.workflows.ligand_placement.measures import Binding, release_geometry
+    from myrmidon_study.poses import heavy_atom_graph
+
+    binding = Binding(receptor=[0, 1, 2, 3], components={}, ligand=[4, 5, 6],
+                      elements=["C", "O", "O"], pairs={},
+                      alignment=None if how == "unaligned" else [0, 1, 2, 3])
+    reference = np.vstack([POCKET, HEAVY])
+    held = release_geometry(heavy_atom_graph(["C", "O", "O"], HEAVY), binding,
+                            (reference, None), [(_frame(how), None)], (1.0, 2.0, 3.0), {})
+    assert (None if held["pocket_rmsd_a"][0] is None else
+            pytest.approx(held["pocket_rmsd_a"][0], abs=1e-4)) == pocket
+    assert held["map_displacement_a"][0] == pytest.approx(shown, abs=1e-4)
+    assert held["mapping"][0] == mapping
+    assert [u["reason"] for u in held["unavailable"]] == ([reason] if reason else [])
+    # an unavailable frame counts as no valid frame, never as a zero
+    assert held["summary"]["pocket_rmsd_a"]["valid"] == (0 if reason else 1)
+
+
+# (how the ligand lies across the periodic box in the frame): as at the end of refinement,
+# moved whole by one box vector, or with one atom wrapped apart from the others
+WRAPS = ["none", "molecule", "atom"]
+
+
+@pytest.mark.parametrize("wrap", WRAPS)
+def test_release_contacts_preserve_coverage_and_periodicity(wrap):
+    from myrmidon.workflows.ligand_placement.measures import Binding, release_geometry, summary
+    from myrmidon_study.poses import heavy_atom_graph
+
+    box = np.array([30.0, 30.0, 30.0, 90.0, 90.0, 90.0])
+    reference = np.vstack([POCKET, HEAVY]) - (9.0, 0, 0)  # the ligand near the cell's face
+    frame = reference.copy()
+    if wrap == "molecule":
+        frame[4:] += (-30.0, 0, 0)
+    if wrap == "atom":
+        frame[5] += (-30.0, 0, 0)
+    binding = Binding(receptor=[0, 1, 2, 3], components={}, ligand=[4, 5, 6],
+                      elements=["C", "O", "O"], pairs={"polar": {"oxygen": (5, 1)}},
+                      alignment=[0, 1, 2, 3])
+    held = release_geometry(heavy_atom_graph(["C", "O", "O"], HEAVY), binding,
+                            (reference, box), [(frame, box)], (0, 0, 0), {"polar": 3.5})
+    assert held["pocket_rmsd_a"][0] == pytest.approx(0.0, abs=1e-4)
+    assert held["pairs"]["polar"]["oxygen"]["distance_a"][0] == pytest.approx(
+        float(np.linalg.norm(reference[5] - reference[1])), abs=1e-4)
+    # distances of 3, 3.5 and 4 Å and a missing frame against a 3.5 Å cutoff
+    assert {k: v for k, v in summary([3.0, 3.5, 4.0, None], 3.5).items()
+            if k in ("hits", "valid", "total", "occupancy", "coverage")} == {
+        "hits": 2, "valid": 3, "total": 4, "occupancy": pytest.approx(2 / 3),
+        "coverage": "partial"}
+    assert summary([None], 3.5)["occupancy"] is None
+
+
+#: the selected receptor: a residue, a kept zinc and a kept water, chain A
+RECEPTOR = [("ALA", 1, "N", (10.0, 10.0, 10.0), "N"), ("ALA", 1, "CA", (11.4, 10.0, 10.0), "C"),
+            ("ALA", 1, "C", (12.0, 11.4, 10.0), "C"), ("ALA", 1, "O", (13.2, 11.6, 10.0), "O"),
+            ("ALA", 1, "CB", (11.9, 9.2, 11.2), "C"), ("ZN", 2, "ZN", (14.0, 8.0, 10.0), "ZN"),
+            ("HOH", 3, "O", (8.0, 12.0, 10.0), "O")]
+#: the built system: the residue with hydrogens in the force field's order, the zinc, the
+#: kept water, the ligand, then bulk water and an ion
+BUILT = [("1ALA", "N"), ("1ALA", "H"), ("1ALA", "CA"), ("1ALA", "HA"), ("1ALA", "CB"),
+         ("1ALA", "HB1"), ("1ALA", "C"), ("1ALA", "O"), ("2ZN", "ZN"), ("3SOL", "OW"),
+         ("3SOL", "HW1"), ("3SOL", "HW2"), *(("4LIG", n) for n, _ in LIGAND),
+         ("5SOL", "OW"), ("5SOL", "HW1"), ("5SOL", "HW2"), ("6NA", "NA")]
+# (the run inputs of a release's segments, what each states; its status): density off and
+# no restraint on every segment with fresh velocities from its seed on the first, a density
+# force or a restraint on the second segment, another seed, a segment that states nothing
+SEGMENTS = [
+    ([{"velocities": {"generated": True, "seed": 2}}, {}], "released"),
+    ([{"velocities": {"generated": True, "seed": 2}}, {"density_guided": True}], "held"),
+    ([{"velocities": {"generated": True, "seed": 2}}, {"restrained_atoms": 4}], "held"),
+    ([{"velocities": {"generated": True, "seed": 7}}, {}], "seed_differs"),
+    ([{"velocities": {"generated": False, "seed": 2}}, {}], "seed_differs"),
+    ([{"velocities": {"generated": True, "seed": 2}}, None], "unverified"),
+]
+
+
+@pytest.mark.parametrize("segments,status", SEGMENTS)
+def test_scoring_preserves_receptor_membership_and_segment_identity(ws_ctx, segments, status):
+    from myrmidon.workflows.ligand_placement import assessment
+    from myrmidon.workflows.ligand_placement.measures import (
+        bind,
+        geometry_sha256,
+        kept_frames,
+        release_status,
+    )
+
+    ws = ws_ctx.workspace
+    (ws.root / "receptor.pdb").write_text("".join(
+        f"{'ATOM  ' if resname == 'ALA' else 'HETATM'}{n:5d} {name:<4} {resname:>3} A"
+        f"{number:4d}    " + "".join(f"{x:8.3f}" for x in xyz)
+        + f"  1.00  0.00          {element:>2}\n"
+        for n, (resname, number, name, xyz, element) in enumerate(RECEPTOR, 1)) + "END\n")
+    at = {name: xyz for _, _, name, xyz, _ in RECEPTOR}
+    ligand = dict(LIGAND)
+    rows = [(r, n, ligand.get(n) if r == "4LIG" else at.get(n, (20.0, 20.0, 20.0)))
+            for r, n in BUILT]
+    (ws.root / "conf.gro").write_text(f"built\n{len(rows):5d}\n" + "".join(
+        f"{r[0]:>5}{r[1:]:<5}{name:>5}{k:5d}" + "".join(f"{v / 10:8.3f}" for v in xyz) + "\n"
+        for k, (r, name, xyz) in enumerate(rows, 1)) + "   3.00000   3.00000   3.00000\n")
+    spec = _placement_spec(**{
+        "site.alignment_atoms": ["A:ALA1:N", "A:ALA1:CA", "A:ALA1:CB"],
+        "measure": {"polar": {"quantity": "pair_distance", "over": "release",
+                              "pairs": {"oxygen": ["LIG:O1", "A:ALA1:O"]},
+                              "distance": {"cutoff_angstrom": 3.5}}}})
+    binding, problems = bind(ws, spec, "receptor.pdb", "conf.gro")
+    assert problems == []
+    # the scored receptor: the kept residue's, zinc's and water's heavy atoms, the same
+    # elements the assessment's receptor holds; no hydrogen, bulk water or ion
+    assert binding.receptor == [0, 2, 4, 6, 7, 8, 9]
+    assert binding.components == {"polymer": {"N": 1, "C": 3, "O": 1}, "hetero": {"Zn": 1},
+                                  "water": {"O": 1}}
+    held = assessment.receptor_heavy(*assessment._atoms(ws.root / "receptor.pdb"))[0]
+    assert assessment.element_counts(held) == {"C": 3, "N": 1, "O": 2, "Zn": 1}
+    # the ligand's heavy atoms in the declared molecule's order (O1, C1, O2, CL1 of SMILES)
+    assert (binding.ligand, binding.pairs, binding.alignment) == (
+        [13, 12, 14, 15], {"polar": {"oxygen": (13, 7)}}, [0, 2, 4])
+    # a label naming no atom of its residue is refused with the atoms it holds
+    wrong = _placement_spec(**{"site.alignment_atoms": ["A:ALA1:N", "A:ALA1:CA", "A:ALA1:CG"]})
+    assert bind(ws, wrong, "receptor.pdb", "conf.gro")[1][0].startswith(
+        "site.alignment_atoms: the built residue of A:ALA1 holds 0 atoms named CG")
+    # a resumed run's overlapping restart frame is kept once, as the later segment wrote it
+    assert kept_frames([[0.0, 1.0, 2.0, 3.0], [3.0, 4.0]]) == [(0, 0), (0, 1), (0, 2),
+                                                                (1, 0), (1, 1)]
+    off = {"density_guided": False, "restrained_atoms": 0}
+    assert release_status([{**off, **s} if s is not None else {} for s in segments],
+                          2) == status
+    # a changed cutoff is another definition: a geometry recorded before it disagrees
+    moved = spec.model_copy(deep=True)
+    moved.measure["polar"].distance.cutoff_angstrom = 4.0
+    assert geometry_sha256(moved) != geometry_sha256(spec)
+
+
+POLAR = {"quantity": "pair_distance", "over": "release",
+         "pairs": {"oxygen": ["LIG:O1", "A:SER12:OG"]}}
+# (the measurement, the regime, the alignment atoms; the fields refused): a pair distance
+# over every release binds; another quantity or stage, another field, two receptor atoms,
+# any measurement under a site-only regime, or fewer than three distinct alignment atoms
+MEASURES = [
+    (POLAR, "R1", ["A:ALA10:CA", "A:GLY11:CA", "A:SER12:CA"], []),
+    ({**POLAR, "over": "refine"}, "R1", None, ["measure.polar.over"]),
+    ({**POLAR, "reference": "x"}, "R1", None, ["measure.polar.reference"]),
+    ({**POLAR, "pairs": {"oxygen": ["A:SER12:OG", "A:SER13:OG"]}}, "R1", None,
+     ["measure.polar.pairs.oxygen"]),
+    (POLAR, "R3", None, ["measure.polar"]),
+    (POLAR, "R1", ["A:ALA10:CA", "A:ALA10:CA", "A:SER12:CA"], ["site.alignment_atoms"]),
+]
+
+
+@pytest.mark.parametrize("measure,regime,alignment,refused", MEASURES)
+def test_a_placements_measurements_bind_pair_distances_over_releases_alone(
+        measure, regime, alignment, refused):
+    from myrmidon.workflows.ligand_placement.measures import measure_problems
+
+    spec = _placement_spec(**{"measure": {"polar": measure}, "design.regime": regime,
+                              "site.alignment_atoms": alignment})
+    assert [p.split(": ")[0] for p in measure_problems(spec)] == refused

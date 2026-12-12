@@ -1697,8 +1697,15 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     path.write_text(yaml.safe_dump(held["spec"]))
     def built(ctx, spec, deposit, step):
         """Each candidate's system, and the assessment's record of what every score is
-        computed by: the resolution by the spec's rule, the site mask's atoms and padding."""
+        computed by: the resolution by the spec's rule, the site mask's atoms and padding,
+        the selected receptor (the complex's residues before the ligand)."""
+        from myrmidon.analysis.trajectory import universe
+        from myrmidon.core.artifacts import sha256_file
+
         work = poses.read_map(ws.root / spec.maps.work)
+        complex_ = universe(ws.resolve(next(iter(held["systems"].values()))["structure"]))
+        ligand = complex_.select_atoms("resname JZ4").residues[0]
+        complex_.residues[:ligand.ix].atoms.write(ws.root / "inputs/selected.pdb")
         graph, source = assessment.chemistry(ws, spec.system.states["JZ4"].smiles, None)
         order = {n: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
             ws.root / p)[:3]) for n, p in spec.design.candidates.items()}
@@ -1708,7 +1715,9 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
                       assessment.site_atoms(ws, spec.design.candidates, order)),
                   "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {},
                   "maps": {"work": work.provenance()},
-                  "receptor_source": receptor_source(ws, spec)}
+                  "receptor_source": receptor_source(ws, spec),
+                  "receptor": {"path": "inputs/selected.pdb",
+                               "sha256": sha256_file(ws.root / "inputs/selected.pdb")}}
         where = ws.stage("ligand_placement_assessment") / "assessment.json"
         where.write_text(json.dumps(record))
         written = ArtifactRef.from_path(where, "measurement_data", root=ws.root)

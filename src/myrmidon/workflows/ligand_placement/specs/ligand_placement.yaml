@@ -25,6 +25,15 @@ maps:
   reserved: inputs/half_map_2.mrc   # the other half-map, opened once after every candidate's stages end; empty: scores in-sample
 site:
   mask_padding_nm: 0.5              # padding of the common site mask around the candidates' union
+  # alignment_atoms: ["A:ALA10:CA", "A:GLY11:CA", "A:SER12:CA"]   # pocket atoms each frame is superposed on
+  #                                 # before the ligand's motion relative to them is measured; an example
+  #                                 # of the syntax, no default for another receptor
+# measure:                          # optional: named atom pairs, one ligand atom and one receptor atom, measured over
+#   polar_contact:                  # every release; the atom names and the cutoff illustrate syntax only
+#     quantity: pair_distance
+#     over: release
+#     pairs: {oxygen: ["LIG:O1", "A:SER12:OG"]}
+#     distance: {cutoff_angstrom: 3.5}   # optional: frames at or below it are counted
 decoys:
   rotations_deg: [90, 180]          # rigid rotations of each candidate in the site
   flips: true                       # whether each candidate's symmetry-distinct flips are decoys
