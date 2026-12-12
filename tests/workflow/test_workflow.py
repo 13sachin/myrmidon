@@ -1666,9 +1666,10 @@ def _placements(ctx) -> dict:
     return {"spec": data, "systems": systems}
 
 
-def _placement_ran(placement_ctx, tmp_path, monkeypatch):
+def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False):
     """The placement spec of ``_placements`` carried to its mandate, approved and resumed to a
-    refereed report: (the study, the build's systems, the proposal, the result, the
+    refereed report, the walk interrupted once after its first successful score where
+    ``interrupt``: (the study, the build's systems, the proposal, the result, the
     referee)."""
     import yaml
     from tests.conftest import sign
@@ -1701,18 +1702,30 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch):
         graph, source = assessment.chemistry(ws, spec.system.states["JZ4"].smiles, None)
         order = {n: assessment.heavy_order(graph, source, *assessment.ligand_atoms(
             ws.root / p)[:3]) for n, p in spec.design.candidates.items()}
+        # the rigid placements: each candidate where it was given, and one decoy of the
+        # first laid on the second
+        where = ws.stage("ligand_placement_assessment")
+        rigid = {**spec.design.candidates, "placement_a_flip1": spec.design.candidates[
+            "placement_b"]}
+        for name, given in rigid.items():
+            (where / f"{name}.pdb").write_bytes((ws.root / given).read_bytes())
         record = {"resolution": assessment.model_resolution(work, spec.evaluation.resolution_a),
                   "chemistry": {"source": source, "order": order},
                   "mask_sha256": assessment.mask_sha256(
                       assessment.site_atoms(ws, spec.design.candidates, order)),
-                  "mask": {"padding_nm": spec.site.mask_padding_nm}, "scores": {},
+                  "mask": {"padding_nm": spec.site.mask_padding_nm},
+                  "scores": {n: {"kind": "decoy" if n.endswith("flip1") else "candidate",
+                                 "correlation": None} for n in rigid},
+                  "placement": {"fitted": {n: {
+                      "path": ws.relpath(where / f"{n}.pdb"), "displacement_a": 0.0,
+                      "sha256": sha256_file(where / f"{n}.pdb")} for n in rigid}},
                   "maps": {"work": work.provenance()},
                   "receptor_source": receptor_source(ws, spec),
                   "receptor": {"path": "inputs/selected.pdb",
                                "sha256": sha256_file(ws.root / "inputs/selected.pdb")}}
-        where = ws.stage("ligand_placement_assessment") / "assessment.json"
-        where.write_text(json.dumps(record))
-        written = ArtifactRef.from_path(where, "measurement_data", root=ws.root)
+        (where / "assessment.json").write_text(json.dumps(record))
+        written = ArtifactRef.from_path(where / "assessment.json", "measurement_data",
+                                        root=ws.root)
         ws.ledger.append(ProvenanceEvent(tool="ligand_placement_assessment", outputs=[written]))
         return WorkflowBuild(systems={name: dict(files) for name, files in held["systems"].items()},
                              artifacts={"placement_assessment": written,
@@ -1728,6 +1741,22 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch):
     assert proposed.awaits_approval, (proposed.status, proposed.blocker)
     assert not open_jobstore(ws).list()
     sign(ctx)
+    if interrupt:  # the walk stopped right after its first successful score
+        from myrmidon.workflows.ligand_placement import scoring
+
+        real = scoring.score_release
+
+        def interrupted(ctx, params):
+            observed = real(ctx, params)
+            if observed.ok:
+                monkeypatch.setattr(scoring, "score_release", real)
+                raise KeyboardInterrupt
+            return observed
+
+        monkeypatch.setattr(scoring, "score_release", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                           critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
     referee = Referee()
     result = WorkflowRunner(
         "fake", ctx, transcript_dir=eps, images=True,
@@ -1858,6 +1887,41 @@ def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tm
     assert [json.loads(json.dumps({k: held[k] for k in ("approved", "release_measurements")},
                                   default=str)) for held in (snapshot, reread)] == [
         {"approved": approved, "release_measurements": measured}] * 2
+
+
+def test_placement_preserves_the_comparison_through_resume(placement_ctx, tmp_path,
+                                                          monkeypatch):
+    """A placement whose walk is interrupted after its first successful score and resumed on
+    the same ledger: every release run is scored once on each map and measured once, the
+    report's comparison reads each release's latest run, the rigid placements (a decoy
+    among them) are scored on the reserved map once every candidate settled, and the
+    referee's snapshot states the same comparison."""
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.orchestration.report import review_snapshot
+    from myrmidon.workflows.ligand_placement import scoring
+
+    ws, held = _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt=True)[:2]
+    events = list(ws.ledger.events())
+    releases = [r for c in held["systems"] for r in (f"{c}_release_1", f"{c}_release_2")]
+    scored = sorted((e.params["release"], e.params["role"]) for e in events
+                    if e.tool == scoring.STEP and e.ok)
+    measured = [a.path for e in events if e.tool == scoring.STEP and e.ok
+                for a in e.outputs if "_geometry_" in a.path]
+    placed = json.loads((ws.root / "report.json").read_text())["ligand_placement"]
+    rigid = placed["approved"]["assessment"]["placements"]
+    assert (scored, len(measured), sorted(
+        {r["run_id"] for rows in placed["orientation_discrimination"]["by_map"].values()
+         for c in rows["candidates"].values() for r in c["releases"]})) == (
+        sorted((r, role) for r in releases for role in ("work", "reserved")), len(releases),
+        sorted(StageRun.all(ws, r)[-1].run_id for r in releases))
+    assert (placed["orientation_discrimination"]["status"],
+            sum(e.tool == scoring.RIGID_STEP and e.ok for e in events),
+            all(r["reserved"] is not None for r in rigid.values()),
+            sorted(r["kind"] for r in rigid.values())) == (
+        "complete", 1, True, ["candidate", "candidate", "decoy"])
+    snapshot = review_snapshot(placement_ctx, "post_analysis")["workflow_findings"]
+    assert json.loads(json.dumps(snapshot["orientation_discrimination"], default=str)) == \
+        placed["orientation_discrimination"]
 
 
 @pytest.mark.parametrize("regime", ["R3", "R4"])
