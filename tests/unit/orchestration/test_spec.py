@@ -38,12 +38,29 @@ def test_the_approval_shows_the_criteria_set_in_one_row_and_each_criterion_the_s
             if r["field"].startswith("criteria.")] == rows
 
 
+def test_the_approval_shows_the_reason_beside_each_choice():
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import render_rows, spec_rows
+
+    reasons = {"method.region": "the metal and its first shell",
+               "sampling.coupled.production_ps": "the shell exchanges within it",
+               "measure.shell.identity": "no row holds it"}
+    data = {**SITE, "reasons": reasons}
+    rows = spec_rows(None, spec_model(data).model_validate(data))
+    assert {r["field"]: r["reason"] for r in rows if r["reason"]} == {
+        "method.region.residues": reasons["method.region"],
+        "sampling.coupled.production_ps": reasons["sampling.coupled.production_ps"],
+        "measure.shell.identity": reasons["measure.shell.identity"]}
+    assert "reason: the shell exchanges within it" in render_rows(rows)
+
+
 # (where a revision of the comparison differs; whether it decides anything else). The aim,
-# the hypothesis, the competing explanation and a lock's words are prose: a revision that
-# changes them alone is not built again. A length, where it is measured, a lock's field
-# is decided
+# the hypothesis, the competing explanation, the reasons and a lock's words are prose: a
+# revision that changes them alone is not built again. A length, where it is measured, a
+# lock's field is decided
 REWORDED = [
     ("aim", "the same question, put another way", False),
+    ("reasons", {"method.region": "the ligand and the residue it binds"}, False),
     ("design.hypothesis", "stated otherwise", False),
     ("design.competing_explanation", "stated otherwise", False),
     ("locks", [{"field": "budget", "said": "other words"}], False),

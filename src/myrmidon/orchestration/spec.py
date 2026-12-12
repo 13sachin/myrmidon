@@ -330,7 +330,9 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
     (a decision whose subject is the field's path) is the agent's, with its basis. The
     criteria set is one row (its name, version, where it comes from and its digest), then
     a row for each criterion the study values itself and each left undecided; every
-    criterion of the set where ``every_criterion``."""
+    criterion of the set where ``every_criterion``. The reason the spec gives for a field
+    stands beside its row, or the first row within it; a reason for a field that has no row
+    is a row of its own."""
     from myrmidon.core.evidence import study_decisions
 
     decided = {}
@@ -346,7 +348,8 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
         lock = next((said for f, said in locked.items()
                      if path == f or path.startswith(f + ".")), None)
         rows.append({"field": path, "value": value, "origin": origin,
-                     "basis": f"\"{lock}\"" if lock else basis, "lock": lock is not None})
+                     "basis": f"\"{lock}\"" if lock else basis, "lock": lock is not None,
+                     "reason": ""})
 
     def walk(path: str, value):
         if value in ({}, []):
@@ -359,7 +362,7 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
             row(path, value, "researcher", STATED if length else "")
 
     data = spec.model_dump(mode="json", by_alias=True, exclude_none=True,
-                           exclude={"aim", "locks", "schema_", "criteria"})
+                           exclude={"aim", "locks", "schema_", "criteria", "reasons"})
     for key, value in data.items():
         walk(key, value)
     if spec.method is not None or spec.sampling is not None:  # it runs the coupled stages
@@ -394,6 +397,13 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
             row(f"criteria.{name}", c.value, "undecided" if c.value is None else
                 "researcher" if c.origin == "researcher" else "default",
                 f"{' '.join(c.means.split())} (governs {c.governs.words()})")
+    for path, reason in spec.reasons.items():
+        held = (next((r for r in rows if r["field"] == path), None)
+                or next((r for r in rows if r["field"].startswith(path + ".")), None))
+        if held is None:
+            row(path, value_at(spec, path), "researcher")
+            held = rows[-1]
+        held["reason"] = "; ".join(filter(None, [held["reason"], reason]))
     return rows
 
 
@@ -427,7 +437,8 @@ def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
 
 
 def render_rows(rows: list[dict]) -> str:
-    """The table of the spec's rows: field, value, origin, basis, lock."""
+    """The table of the spec's rows: field, value, origin, basis with the reason given,
+    lock."""
     import json
 
     def cell(value) -> str:
@@ -437,7 +448,8 @@ def render_rows(rows: list[dict]) -> str:
 
     lines = [("field", "value", "origin", "basis")] + [
         (r["field"], cell(r["value"]), r["origin"],
-         (r["basis"] + "  LOCK") if r["lock"] else r["basis"]) for r in rows]
+         "; ".join(filter(None, [r["basis"], r["reason"] and f"reason: {r['reason']}"]))
+         + ("  LOCK" if r["lock"] else "")) for r in rows]
     widths = [min(max(len(line[i]) for line in lines), 48) for i in range(3)]
     return "\n".join(f"{a:<{widths[0]}}  {b[:48]:<{widths[1]}}  {c:<{widths[2]}}  {d}".rstrip()
                      for a, b, c, d in lines)

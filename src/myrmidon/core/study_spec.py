@@ -3,9 +3,9 @@ values a biochemist states. It sits above the protocol: compiling it writes the 
 the mandate (orchestration/spec.py), and the revision the researcher approves is pinned
 among the mandate's files.
 
-Prose is allowed in the aim, a lock's words, and a comparison's hypothesis and competing
-explanation; nothing reads any of them to decide what is built, run or measured
-(``scientific_digest``)."""
+Prose is allowed in the aim, a lock's words, a comparison's hypothesis and competing
+explanation, and the reason given for each choice; nothing reads any of them to decide what
+is built, run or measured (``scientific_digest``)."""
 
 from __future__ import annotations
 
@@ -388,6 +388,8 @@ class StudySpec(_Spec):
     budget: Budget | None = None
     locks: list[SpecLock] = Field(default_factory=list)
     criteria: Criteria | None = Field(default=None, exclude_if=lambda v: v is None)
+    #: the reason for each choice, by the dotted path of the field it is given for
+    reasons: dict[str, str] = Field(default_factory=dict, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def _bound(self) -> StudySpec:
@@ -506,13 +508,13 @@ def read_spec(path: Path) -> StudySpec:
 
 
 #: the spec's prose: what it asks and argues, which nothing built, run or measured reads
-PROSE = {"aim": True, "design": {"hypothesis", "competing_explanation"}}
+PROSE = {"aim": True, "reasons": True, "design": {"hypothesis", "competing_explanation"}}
 
 
 def scientific_digest(spec: StudySpec) -> str:
     """The digest of what the spec decides, its prose aside: the aim, a comparison's
-    hypothesis and competing explanation, and the words of each lock change no built atom,
-    engine input, measurement or budget."""
+    hypothesis and competing explanation, the reasons and the words of each lock change no
+    built atom, engine input, measurement or budget."""
     body = spec.model_dump(mode="json", by_alias=True, exclude=PROSE)
     body["locks"] = sorted(lock["field"] for lock in body["locks"])
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
