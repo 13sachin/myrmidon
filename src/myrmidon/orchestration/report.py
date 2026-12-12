@@ -969,9 +969,7 @@ def stage_rows(spec, staged, segments: dict[str, list], origins: dict[str, str]
                      "jobs": len(jobs), "core_h_booked": core_h,
                      # read from runs nothing ran: every number of them is invented
                      "synthetic": any(rec.backend == SIMULATED for rec in done)})
-        begins = spec.starts_from(stage)
-        if (done and stage.ensemble == "NVE" and begins is not None
-                and begins.annealing_factor is not None):
+        if done and spec.checks_annealing(stage) is not None:
             cycles += 1
             rows[-1]["cycle"] = cycles
     if any(stage.annealing_factor is not None for stage in spec.stages):

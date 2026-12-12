@@ -882,6 +882,16 @@ class SimulationSpec(_Strict):
         at = names.index(name)
         return self.stages[at - 1] if at else None
 
+    def checks_annealing(self, stage: Stage | str) -> Stage | None:
+        """The annealing an NVE stage checks: the stage it starts from, where that one
+        anneals; None for any other stage."""
+        name = stage if isinstance(stage, str) else stage.name
+        found, begins = self.stage(name), self.starts_from(name)
+        if (found is None or found.ensemble != "NVE" or begins is None
+                or begins.annealing_factor is None):
+            return None
+        return begins
+
     def pins(self) -> list[Pin]:
         """Every auxiliary or supplied content pin; system roots are held separately."""
         return [*self.system.pins(), *(file.pin for stage in self.stages

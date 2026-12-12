@@ -52,9 +52,9 @@ CRITIC_PROFILE = "critic"
 LEAD_EPISODE = "lead"
 #: revisions a critic may ask of the lead at one checkpoint
 MAX_REVISIONS = 1
-#: times the lead is handed a stop of the approved walk before the next stops the study for
-#: the researcher
-MAX_HANDOFFS = 3
+#: times the lead is asked at one NVE check of an annealing (``pipeline._undecided``) before
+#: the next stops the study for the researcher
+MAX_ASKS = 3
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
 
@@ -107,21 +107,23 @@ interpretation is missing. First write the report from what exists: study_report
 claims, each with its status, evidence, scope and caveats (the study's limits), and the prose
 interpreting them. Only after that, and only where a claim needs it, measure further or run a
 script, then write the report again."""
-#: what the lead is told where an approved stage stopped on a finding its skill answers
-_FINDING = """Stage {stage} stopped the approved work on a finding, which is yours to act on \
-within the approved mandate, as the study's skill states its response (skill_lookup the \
-study's workflow skill). This is hand-off {n} of {limit}; the next after it stops the study \
-for the researcher: {blocker}
-Act once (a continuation of the stage, or the stages the response adds with protocol_write, \
-each priced against the ceiling and recorded with decision_record), then end your turn: the \
-approved work goes on from it."""
+#: what the lead is told at an NVE check of an annealing: the check before heating
+_DECISION = """Stage {stage} is the NVE check of an annealing: the check before heating, \
+where the study decides whether the structure the annealing left goes on. Read the \
+annealing's and the check's measurements (stage_inspect on each) and the annealing section \
+of the qmmm-simulation skill (skill_lookup). Then decide once: decision_record with \
+subject={stage} and its basis goes on to the stage after the check; a continued annealing \
+or a new annealing and check, as the skill states them, is run before the walk asks at a \
+check again. This is request {n} of {limit} at this check; the next after it waits for the \
+researcher. {blocker}
+End your turn after acting: the approved work goes on from it."""
 #: what each request to the lead is for, said in the situation block that heads it, with
 #: what it is not to redo
 PURPOSES = {
     "setup": "build the study up to its mandate proposal; book nothing and run no stage",
-    "finding": "answer the one finding below within the approved mandate; the harness has "
-               "built, priced, run and collected everything else: do not rebuild, re-run or "
-               "re-measure it",
+    "decision": "decide at the one check below within the approved mandate; the harness has "
+                "built, priced, run and collected everything else: do not rebuild, re-run or "
+                "re-measure it",
     "outstanding": "make the scripted measurements and figures still outstanding; every "
                    "stage is collected and every protocol deliverable measured by the "
                    "harness: do not run or measure them again",
@@ -476,10 +478,10 @@ class WorkflowRunner:
             result.blocker = proposal["approval_blocker"]
             return self._closed(result)
 
-        def handed() -> list[dict]:
-            """The hand-offs the lead has had, in this run and in any before it."""
-            return [e for e in transcript.events()
-                    if e.get("kind") == "phase" and e.get("phase") == "finding"]
+        def asked_at(stage: str) -> list[dict]:
+            """The requests the lead has had at one check, in this run and in any before it."""
+            return [e for e in transcript.events() if e.get("kind") == "phase"
+                    and e.get("phase") == "decision" and e.get("stage") == stage]
 
         def execute():
             phase("execute", mandate_digest=proposal["approval"])
@@ -496,18 +498,17 @@ class WorkflowRunner:
                     if not self._allowance()[0]:  # the lead's turn waits for the ceiling
                         blocked(self._allowance()[1])
                         return False
-                    given = handed()
-                    if len(given) >= MAX_HANDOFFS:  # the lead has had its turns
+                    given = asked_at(work.stage)
+                    if len(given) >= MAX_ASKS:  # the lead has had its turns at this check
                         blocked("; ".join(dict.fromkeys(
                             [*(e["blocker"] for e in given if e.get("blocker")), work.blocker])))
                         return False
-                    phase("finding", stage=work.stage, findings=list(work.findings),
-                          blocker=work.blocker)
+                    phase("decision", stage=work.stage, blocker=work.blocker)
                     kept, lead._schemas = lead._schemas, None  # the response may run a stage
-                    asked = ask(situation(self.ctx, PURPOSES["finding"])
-                                + _FINDING.format(
+                    asked = ask(situation(self.ctx, PURPOSES["decision"])
+                                + _DECISION.format(
                                     stage=work.stage, blocker=work.blocker,
-                                    n=len(given) + 1, limit=MAX_HANDOFFS))
+                                    n=len(given) + 1, limit=MAX_ASKS))
                     if kept is not None:
                         lead._schemas = kept
                     if not asked:
