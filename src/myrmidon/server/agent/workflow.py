@@ -82,13 +82,13 @@ MAX_REFRESH_FAILURES = 5
 
 @dataclass(frozen=True)
 class WaitOutcome:
-    reason: Literal["terminal", "refresh_failed", "running_watch"]
+    reason: Literal["terminal", "collection_pending", "refresh_failed", "running_watch"]
     blocker: str = ""
     watch: dict | None = None
 
 
 def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> WaitOutcome:
-    """Wait in passes over live jobs, returning a pending watch or a refresh failure."""
+    """Wait in passes over live jobs, surfacing watch events and collection or poll failures."""
     failures = dict.fromkeys(job_ids, 0)
     previous: set[str] = set()
     store = pipeline.existing_jobstore(ctx.workspace)
@@ -97,6 +97,7 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
         watched = set(pipeline.watch_jobs(ctx, digest=mandate_digest))
         observations = {}
         lost = ""
+        missing = ""
         jobs = tuple(failures)
         for job_id in jobs:
             request = pipeline.JobStatusRequest(job_id=job_id)
@@ -107,6 +108,7 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
                 status = pipeline.job_status_of(ctx, request)
             # A terminal failure can still have a confirmed scheduler state.
             if status.state in set(JobState) and JobState(status.state).terminal:
+                missing = missing or pipeline.collection_blocker(status)
                 del failures[job_id]
                 continue
             observations[job_id] = status
@@ -117,6 +119,8 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
             if failures[job_id] >= MAX_REFRESH_FAILURES and not lost:
                 lost = (f"the walk waited on job {job_id}, and {failures[job_id]} refreshes "
                         f"in a row did not read its state: {status.summary}")
+        if missing:
+            return WaitOutcome("collection_pending", blocker=missing)
         if lost:
             return WaitOutcome("refresh_failed", blocker=lost)
         for status in observations.values():
@@ -751,7 +755,7 @@ class WorkflowRunner:
                                 return False
                             settled = wait_on(self.ctx, [*held, *live],
                                               mandate_digest=proposal["approval"])
-                        if settled.reason == "refresh_failed":
+                        if settled.blocker:
                             blocked(settled.blocker)
                             return False
                     if waits:  # the lead is asked again once they have ended

@@ -69,6 +69,45 @@ def test_an_ended_job_whose_billing_is_not_known_holds_its_booking(tmp_path):
     assert reopened.get(job).meta["core_h_billed"] == 0.0
 
 
+def test_partial_accounting_preserves_a_conflicting_terminal_exit(tmp_path, monkeypatch):
+    from subprocess import CompletedProcess
+
+    from myrmidon.execution import slurm
+    from myrmidon.execution.jobs import refresh
+
+    ws = NS(root=tmp_path, state_dir=tmp_path / ".myrmidon")
+    ws.state_dir.mkdir()
+    ctx = NS(workspace=ws, backend=slurm.SlurmBackend())
+    store = open_jobstore(ws)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path)
+    job, _ = store.reserve("slurm", spec, "stage:test",
+                           {"mandate": DIGEST, "core_h_estimate": 1.0}, "key", 1.0, {DIGEST})
+    store.attach(job, "42")
+    elapsed = ""
+
+    def scheduler(argv, **kwargs):
+        if argv[0] == "squeue":
+            return CompletedProcess(argv, 0, stdout=f"42|{job}|CANCELLED|0:00|1:00:00|1")
+        assert argv[0] == "sacct"
+        return CompletedProcess(argv, 0, stdout=f"42|42|{job}|FAILED|1:0|{elapsed}|1")
+
+    monkeypatch.setattr(slurm.subprocess, "run", scheduler)
+    assert refresh(ctx, job)[1] is JobState.CANCELLED
+    for _ in range(2):
+        assert spent_under_mandates(ws, {DIGEST}, ctx.backend, COMPUTE) == Spend(used=1.0)
+        partial = open_jobstore(ws).get(job)
+        assert partial.state is JobState.CANCELLED and partial.exit_code is None
+        assert "core_h_billed" not in partial.meta
+        conflict, = partial.meta["terminal_conflicts"]
+        assert (conflict["state"], conflict["exit_code"], conflict["scheduler_exit_source"]) == (
+            "FAILED", 1, "sacct.ExitCode")
+        assert conflict["accounting"]["source"] == "sacct"
+    elapsed = "36"
+    assert spent_under_mandates(ws, {DIGEST}, ctx.backend, COMPUTE) == Spend(used=0.01)
+    settled = open_jobstore(ws).get(job)
+    assert settled.state is JobState.CANCELLED and conflict in settled.meta["terminal_conflicts"]
+
+
 @pytest.mark.parametrize("resources,seconds,charge", [
     (Resources(ntasks=128, walltime_min=5), 18, 0.64),
     (Resources(ntasks=1, walltime_min=1), 16, 0.004),
@@ -2000,35 +2039,92 @@ def test_replayed_scheduled_script_keeps_its_inputs_and_standing_command(ws_ctx)
     assert store.get(after.job_id).spec.argv == after.command
 
 
+@pytest.mark.parametrize("receipt", ["staged", "alias", "backend-alias", "ambiguous"])
 def test_reconciled_stage_recovers_its_original_submission_before_collection(
-        ws_ctx, nvt_system, monkeypatch):
+        ws_ctx, nvt_system, monkeypatch, receipt):
+    import hashlib
+    import json
+
     from tests.conftest import wait_for
 
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.stage_run import StageRun
     from myrmidon.core.workspace import Workspace
+    from myrmidon.execution import gate, jobs
     from myrmidon.execution.jobs import StageRunRequest, submit_stage
     from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
     from myrmidon.orchestration.pipeline import advance
 
-    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt"))
+    assert prepared.ok
+    ws = ws_ctx.workspace
+    source = ws.resolve(prepared.files["tpr"])
+    alias = source.with_name("alias.tpr")
+    params = StageRunRequest(stage="nvt")
+    if receipt != "staged":
+        alias.symlink_to(source)
+        sidecar = source.with_name(source.name + ".myrmidon.json")
+        alias.with_name(alias.name + ".myrmidon.json").symlink_to(sidecar)
+        params = StageRunRequest(stage="nvt", inputs={"tpr": str(alias.relative_to(ws.root))})
     dispatch = ws_ctx.backend.submit
+    submit = jobs.submit_job
     handles = {}
 
     class Interrupted(BaseException):
         pass
 
     def accepted(spec):
+        assert not handles, "replay submitted a second allocation"
         handles[spec.attempt_id] = dispatch(spec)
         raise Interrupted
 
+    def shared_input(ctx, spec, **kwargs):
+        spec.cwd = source.parent
+        spec.argv[spec.argv.index("-s") + 1] = str(alias)
+        kwargs["outputs"] = [ArtifactRef.from_path(alias, "tpr", root=ws.root)]
+        spec.receipt_inputs = sorted({str(ws.resolve(a.path)) for a in [
+            *jobs.CALL_INPUTS.get(), *kwargs["outputs"]]})
+        return submit(ctx, spec, **kwargs)
+
     monkeypatch.setattr(ws_ctx.backend, "submit", accepted)
-    with pytest.raises(Interrupted):
-        submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    with monkeypatch.context() as initial:
+        if receipt != "staged":
+            initial.setattr(jobs, "submit_job", shared_input)
+        if receipt == "backend-alias":
+            initial.setattr(jobs, "request_identity", lambda **_: gate.request_identity(
+                legacy_backend=ws_ctx.backend.name))
+        with pytest.raises(Interrupted):
+            submit_stage(ws_ctx, params)
     ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
-    job, = open_jobstore(ws_ctx.workspace).list()
+    store = open_jobstore(ws_ctx.workspace)
+    job, = store.list()
     original = job.meta["event_id"]
     assert ws_ctx.workspace.ledger.get(original) is None
-    monkeypatch.setattr(ws_ctx.backend, "reconcile", lambda key, at: handles[key], raising=False)
+    if receipt != "staged":
+        assert {str(alias), str(source)} <= set(job.meta["input_hashes"])
+    if receipt == "ambiguous":
+        staged = sorted((Path(p).name, sha) for p, sha in job.meta["input_hashes"].items()
+                        if p != str(source))
+        identity = [job.meta["request_key"], staged, [], None]
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        _, owner = store.reserve(job.backend, job.spec, job.label, job.meta, key,
+                                 float("inf"), set())
+        assert owner
+        monkeypatch.setattr(ws_ctx.backend, "reconcile", lambda *_: pytest.fail("ambiguous lookup"))
+        refused = submit_stage(ws_ctx, params)
+        assert not refused.ok and refused.error.code == "JOB_RESERVATION_AMBIGUOUS"
+        assert len(store.list()) == 2 and len(handles) == 1
+        return
+    monkeypatch.setattr(ws_ctx.backend, "reconcile", lambda key, at: handles[key])
+    if receipt != "staged":
+        with monkeypatch.context() as unavailable:
+            unavailable.setattr(ws_ctx.backend, "reconcile", lambda key, at: None)
+            pending = submit_stage(ws_ctx, params)
+        assert not pending.ok and pending.job_id == job.job_id and pending.state == "UNKNOWN"
+        recovered = submit_stage(ws_ctx, params)
+        assert recovered.ok and recovered.job_id == job.job_id
+        assert recovered.provenance_id == original
+        assert store.get(job.job_id).meta["input_hashes"] == job.meta["input_hashes"]
     from myrmidon.core.lineage import COLLECTS
     from myrmidon.core.provenance import ProvenanceLedger
 

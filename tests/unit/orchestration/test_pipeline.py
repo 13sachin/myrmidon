@@ -19,6 +19,7 @@ from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.workspace import Workspace
+from myrmidon.execution import receipt
 from myrmidon.execution.backend import JobStatus
 from myrmidon.execution.jobs import (
     JobStatusRequest,
@@ -228,7 +229,8 @@ def test_a_scientific_successor_waits_for_verified_collection(two_stages, monkey
     assert (reopened.ok, reopened.stopped_at, reopened.error.code) == (
         False, "nvt", "GMX_MDRUN_OUTPUTS_MISSING")
     result = pipeline.advance(ctx)
-    assert result.status == "running"
+    assert (result.status, result.stage, result.job_ids) == ("needs_researcher", "nvt", ())
+    assert reopened.error.code in result.blocker and reopened.error.hint in result.blocker
     directory, = submitted
     assert spent_under_mandates(ctx.workspace, digests, ctx.backend, compute) == before
 
@@ -242,6 +244,50 @@ def test_a_scientific_successor_waits_for_verified_collection(two_stages, monkey
     collections = [ev for ev in ctx.workspace.ledger.events()
                    if f"{COLLECTS}{predecessor.meta['event_id']}" in ev.knowledge_refs]
     assert len(collections) == 1 and collections[0].ok
+
+
+@pytest.mark.parametrize("empty", [False, True], ids=["absent", "empty"])
+def test_a_terminal_replacement_holds_the_walk_until_receipt_collection(
+        two_stages, monkeypatch, empty):
+    from myrmidon.server.agent.workflow import wait_on
+
+    ctx = two_stages
+    running = pipeline.advance(ctx)
+    job_id, = running.job_ids
+    store = open_jobstore(ctx.workspace)
+    store.set_meta(job_id, recovery_parent="prior-submission")
+    job = store.get(job_id)
+    node = Path(job.spec.receipt) / receipt.BEFORE
+    saved = node.rename(node.with_suffix(".saved"))
+    if empty:
+        node.touch()
+
+    def unexpected_wait(seconds):
+        pytest.fail("the terminal job is still being polled")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(pipeline.time, "sleep", unexpected_wait)
+        held = pipeline.advance(ctx, wait_seconds=float("inf"))
+    assert (held.status, held.stage, held.job_ids) == ("needs_researcher", "nvt", ())
+    ended = store.get(job_id)
+    assert ended.state is JobState.COMPLETED and not ended.meta.get("collected")
+    assert _calls(ctx, "stage_run") == [("stage_run", "nvt")]
+    pending = next(ev for ev in reversed(list(ctx.workspace.ledger.events()))
+                   if ev.tool == "job_status" and ev.params.get("job_id") == job_id)
+    assert pending.kind == "observe" and pending.error.code == "RECEIPT_INPUT_UNAVAILABLE"
+    assert all(field in held.blocker for field in (
+        job_id, pending.error.code, pending.error.message, pending.error.hint))
+
+    ctx.workspace = Workspace.open(ctx.workspace.root)
+    assert pipeline.advance(ctx).blocker == held.blocker
+    waiting = wait_on(ctx, [job_id])
+    assert (waiting.reason, waiting.blocker) == ("collection_pending", held.blocker)
+    saved.replace(node)
+    collected = job_status_of(ctx, JobStatusRequest(job_id=job_id))
+    assert collected.ok and collected.kind == "call"
+    assert store.get(job_id).meta["collection_event"] == collected.provenance_id
+    assert pipeline.advance(ctx, wait_seconds=5).status == "complete"
+    assert _calls(ctx, "stage_run") == [("stage_run", "nvt"), ("stage_run", "longer")]
 
 
 def test_a_walk_stopped_at_the_walltime_names_the_continuation(two_stages):

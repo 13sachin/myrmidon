@@ -236,17 +236,25 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     dependencies = [store.get(job_id) for job_id in after or []]
     ceiling, digests = booking_limit(ctx)
     request_key = request_identity()
+    shared_receipts = None
     if request_key:
         receipts = sorted((Path(path).name, sha) for path, sha in hashes.items())
         identity = [request_key, identity_data if identity_data is not None else receipts,
                     sorted((a.role, a.sha256) for a in inputs), after]
+        if identity_data is None and not spec.coupled and parent is None:
+            shared_receipts = _shared_tpr_receipts(ctx.workspace, outputs, hashes)
     else:
         identity = [CALL_MANDATE.get(), kind, label, after,
                     spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}), hashes, meta]
 
-    def legacy_key(backend: str) -> str:
+    def legacy_key(backend: str) -> str | tuple[str, ...]:
         if request_key:
-            return _booking_key([request_identity(legacy_backend=backend), *identity[1:]])
+            old_request = request_identity(legacy_backend=backend)
+            old_key = _booking_key([old_request, *identity[1:]])
+            if shared_receipts:
+                return (old_key, _booking_key([request_key, shared_receipts, *identity[2:]]),
+                        _booking_key([old_request, shared_receipts, *identity[2:]]))
+            return old_key
         return _booking_key([identity[0], backend, *identity[1:]])
 
     key = _booking_key(identity)
@@ -361,6 +369,25 @@ def _check_staged_revision(ctx, spec, revision: dict, hashes: dict, outputs) -> 
                 id="RECEIPT_INPUT_CHANGED",
                 message=f"{name} does not match the replacement's submitted {role}",
                 suggestion="verify the published revision and its staged inputs")])
+
+
+def _shared_tpr_receipts(ws, outputs, hashes):
+    """Reconstruct the receipt of a job that launched a shared TPR through a symlink."""
+    inputs = CALL_INPUTS.get() or ()
+    original = next((a for a in inputs if a.role == "inputs.tpr"), None)
+    if original is None:
+        return None
+    source = ws.resolve(original.path)
+    resolved = source.resolve()
+    if source == resolved or not any(
+        a.role == "tpr" and Path(a.path).name == source.name
+        and hashes.get(str(ws.root / a.path)) == original.sha256 for a in outputs
+    ):
+        return None
+    # The shared launch hashed both the call's paths and the resolved output artifact.
+    paths = {ws.resolve(a.path): a.sha256 for a in inputs}
+    paths[resolved] = original.sha256
+    return sorted((path.name, digest) for path, digest in paths.items())
 
 
 def _booking_key(identity: list) -> str:
@@ -788,6 +815,12 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
             return None
     except (OSError, subprocess.SubprocessError, MyrmidonError):
         return None
+    if status is not None:
+        allocation = status.model_dump(mode="json", exclude_none=True)
+        record, _ = store.observe(
+            record.job_id, status.state, status.exit_code, expected_revision=record.revision,
+            accounting=allocation, exit_signal=status.exit_signal,
+            **_exit_fields(status, record.backend))
     if elapsed is None or not isfinite(elapsed) or elapsed < 0:
         return None
 
@@ -804,12 +837,7 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
         billed = spec_core_h(record.spec, compute, minutes=elapsed / 60)
     fields = {"accounting": {"execution_s": elapsed, "source": backend.name}}
     if status is not None:
-        allocation = status.model_dump(mode="json", exclude_none=True)
         fields["accounting"] = allocation
-        record, _ = store.observe(
-            record.job_id, status.state, status.exit_code, expected_revision=record.revision,
-            accounting=allocation, exit_signal=status.exit_signal,
-            **_exit_fields(status, record.backend))
         if booking is not None and (
             (status.requested_cpus is not None
              and status.requested_cpus != booking["requested_cpus"])

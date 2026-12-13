@@ -205,7 +205,7 @@ class JobStore:
         return job_id
 
     def reserve(self, backend, spec, label, meta, key, ceiling, digests, *,
-                legacy_key: Callable[[str], str] | None = None,
+                legacy_key: Callable[[str], str | tuple[str, ...]] | None = None,
                 recovery_parent: JobRecord | None = None) -> tuple[str, bool]:
         """Resolve existing reservations and charge a new attempt in one transaction."""
         with self._write() as conn:
@@ -216,7 +216,9 @@ class JobStore:
             if legacy_key is not None:
                 backends = conn.execute("SELECT DISTINCT backend FROM jobs "
                                         "WHERE attempt_key IS NOT NULL")
-                keys.extend(legacy_key(name) for (name,) in backends)
+                for (name,) in backends:
+                    prior = legacy_key(name)
+                    keys.extend((prior,) if isinstance(prior, str) else prior)
             standing, predecessors = [], []
             for root in dict.fromkeys(keys):
                 candidate = root
@@ -383,7 +385,14 @@ class JobStore:
             return current
         conflicts = current.meta.get("terminal_conflicts", [])
         evidence = {**fields, "state": state.value, "exit_code": exit_code}
-        if evidence in conflicts:
+        if "accounting" in evidence:
+            # Repeated accounting queries can report the same conflict at a later time.
+            def facts(entry):
+                return {k: v for k, v in entry.get("accounting", {}).items() if k != "observed_at"}
+
+            if any(facts(entry) == facts(evidence) for entry in conflicts):
+                return current
+        elif evidence in conflicts:
             return current
         return self._save(conn, current, fields={"terminal_conflicts": [*conflicts, evidence]})
 

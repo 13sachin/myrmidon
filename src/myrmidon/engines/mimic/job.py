@@ -67,7 +67,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     root = ctx.workspace.root
     run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
     if ctx.recovery is not None:
-        _check_recovery_copy("cpmd_input", inputs["cpmd_input"])
+        _check_input_copy(ctx, "cpmd_input", inputs["cpmd_input"])
     checked_launch(ctx, inputs["cpmd_input"], run_dir)
     run_input, aligned = align_mimic_paths(inputs["cpmd_input"], run_dir)
     if request.continue_run:
@@ -92,8 +92,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     with source_tpr.open("rb") as source, run_tpr.open("xb") as target:
         shutil.copyfileobj(source, target)
     tpr_artifact = ArtifactRef.from_path(run_tpr, "tpr", root=root)
-    if ctx.recovery is not None:
-        _check_recovery_copy("tpr", run_tpr, digest=tpr_artifact.sha256)
+    _check_input_copy(ctx, "tpr", run_tpr, digest=tpr_artifact.sha256)
     artifacts = [ArtifactRef.from_path(run_input, "cpmd_input", root=root),
                  ArtifactRef.from_path(provenance, "provenance", root=root), tpr_artifact]
     source_sidecar = sidecar_path(source_tpr.parent, source_tpr.name)
@@ -104,10 +103,10 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         artifacts.append(ArtifactRef.from_path(run_sidecar, "provenance", root=root))
     staged_inputs = [run_input, run_tpr, *staged.values()]
     if ctx.recovery is not None:
-        _check_recovery_copy("cpmd_input", inputs["cpmd_input"])
+        _check_input_copy(ctx, "cpmd_input", inputs["cpmd_input"])
         for role, path in staged.items():
             if role in inputs:
-                _check_recovery_copy(role, path)
+                _check_input_copy(ctx, role, path)
             artifacts.append(ArtifactRef.from_path(path, "submitted_input", root=root))
         staged_inputs.extend(root / a.path for a in artifacts if a.role == "provenance")
     threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
@@ -128,13 +127,17 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
 
 
-def _check_recovery_copy(role: str, path: Path, *, digest: str | None = None) -> None:
-    approved = next((a for a in CALL_INPUTS.get() or () if a.role == f"inputs.{role}"), None)
+def _check_input_copy(ctx: ToolContext, role: str, path: Path, *,
+                      digest: str | None = None) -> None:
+    recorded = CALL_INPUTS.get()
+    if recorded is None and ctx.recovery is None:
+        return  # Standalone job construction outside a recorded submission.
+    approved = next((a for a in recorded or () if a.role == f"inputs.{role}"), None)
     if approved is None or approved.sha256 != (digest or sha256_file(path)):
         raise Refused([Precondition(
-            id="RECOVERY_INPUT_UNBOUND",
-            message=f"{path.name} does not match the recorded recovery input {role}",
-            suggestion="verify the assigned stage's inputs before submitting")])
+            id="RECOVERY_INPUT_UNBOUND" if ctx.recovery is not None else "RECEIPT_INPUT_CHANGED",
+            message=f"{path.name} does not match the recorded input {role}",
+            suggestion="verify the stage inputs before submitting again")])
 
 
 def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,

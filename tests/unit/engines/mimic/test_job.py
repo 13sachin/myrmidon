@@ -73,6 +73,40 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
     assert written["pseudopotentials"] == prepared["pseudopotentials"]
 
 
+def test_a_coupled_launch_refuses_a_tpr_replaced_after_admission(ws_ctx, monkeypatch):
+    from tests.conftest import GROMACS_FIXTURES
+
+    from myrmidon.execution.jobs import existing_jobstore
+
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
+                            "ensemble": "NVE", "steps": 5, "qm_region": REGION}])
+    ws_ctx.process.answer("gromacs", "grompp", writes={
+        "-o": FIXTURES / "cpmd" / "native_state.tpr",
+        "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
+        "-pp": GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top",
+    })
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "md"})
+    assert prepared.ok, prepared.summary
+    ws = ws_ctx.workspace
+    source = ws.resolve(prepared.files["tpr"])
+    replacement = (FIXTURES / "mimic_stage" / "production.tpr").read_bytes()
+    assert source.read_bytes() != replacement
+    run_dir = ws.run_dir
+
+    def replace_before_copy(stage, label):
+        directory = run_dir(stage, label)
+        source.chmod(0o644)
+        source.write_bytes(replacement)
+        return directory
+
+    monkeypatch.setattr(ws, "run_dir", replace_before_copy)
+    submitted = REGISTRY.call("stage_run", ws_ctx, {"stage": "md"})
+    assert source.read_bytes() == replacement
+    assert not submitted.ok and submitted.error.code == "RECEIPT_INPUT_CHANGED"
+    store = existing_jobstore(ws)
+    assert store is None or not store.list()
+
+
 def test_a_compiled_seed_job_stages_its_bundle_as_approved(ws_ctx):
     import json
 

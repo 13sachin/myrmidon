@@ -313,6 +313,17 @@ def live_jobs(ws) -> tuple[str, ...]:
     return tuple(j.job_id for j in store.list(pending_only=True)) if store else ()
 
 
+def collection_blocker(status: Observation) -> str:
+    """Surface missing terminal evidence while leaving the job open for collection."""
+    if not status.collection_pending:
+        return ""
+    error = status.error
+    reason = f"{status.job_id} ({error.code}) {error.message}" if error else status.summary
+    hint = error.hint if error and error.hint else (
+        f"Retry job_status job_id={status.job_id} when the evidence is available.")
+    return f"{reason} {hint}"
+
+
 def _blocks(ws, spec, baseline):
     """Contiguous siblings with a common approved grouping and private output paths."""
     explicit = spec.parallel_groups()
@@ -992,6 +1003,8 @@ def _advance_once(ctx, mandate_digest, polls, previous):
                 or collection_recorded(ws, record)):
             continue
         observed = job_status_of(ctx, JobStatusRequest(job_id=record.job_id))
+        if missing := collection_blocker(observed):
+            return Advance("needs_researcher", blocker=missing)
         if not record.handle and not store.get(record.job_id).handle:
             return Advance("needs_researcher", blocker=observed.summary)
         if (record.label or "").startswith("stage:") and not ws.ledger.get(
@@ -1052,8 +1065,8 @@ def _advance_once(ctx, mandate_digest, polls, previous):
             if stopped:
                 if blocker:
                     continue  # only collect a sibling already in flight after a blocker
-                if getattr(stopped, "collection_pending", False):
-                    deferred = True
+                if missing := collection_blocker(stopped):
+                    blocker = Advance("needs_researcher", stage.name, missing)
                     continue
                 if stopped.error and stopped.error.code == "MANDATE_CEILING" and live_jobs(ws):
                     deferred = True

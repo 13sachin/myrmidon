@@ -35,7 +35,7 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.manifest import Component, Correspondence, Manifest, TemplateAtom
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.engines.discovery import EngineInfo
-from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+from myrmidon.execution.jobs import JobStatusRequest, existing_jobstore, job_status_of
 
 
 def test_auto_frame_camera_selects_open_hemisphere_and_occluders():
@@ -422,6 +422,9 @@ END
 def test_viz_open_focus_and_expected_revision(ws_ctx, engine, nvt_system, tmp_path):
     _, run = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
     wait_for(ws_ctx, run.job_id)
+    ws = ws_ctx.workspace
+    attempt = existing_jobstore(ws).get(run.job_id).spec.cwd.relative_to(ws.root)
+    expected = [("structure", str(attempt / "nvt.gro")), ("trajectory", str(attempt / "nvt.xtc"))]
     collected = {(a.role, a.path): a.sha256 for a in job_status_of(
         ws_ctx, JobStatusRequest(job_id=run.job_id)).artifacts}
     unseen = open_viz(ws_ctx, VizOpenRequest(stage="nvt", focus="ligand"))
@@ -445,8 +448,7 @@ def test_viz_open_focus_and_expected_revision(ws_ctx, engine, nvt_system, tmp_pa
             stale.error.code, stale.scene["revision"],
             (styled.ok, styled.revision, styled.verified)) == (
         "VIZ_RENDERER_UNAVAILABLE", True, 0, {"focus": [(3, 4)]},
-        {key: collected[key] for key in [("structure", "02_nvt/nvt.gro"),
-                                         ("trajectory", "02_nvt/nvt.xtc")]},
+        {key: collected[key] for key in expected},
         ["bonds", "panel", "panel_manifest", "scene", "snapshot", "structure"],
         "VIZ_SCENE_REVISION_STALE", 0, (True, 1, True))
 
