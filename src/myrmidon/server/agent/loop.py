@@ -32,7 +32,12 @@ from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContex
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
-from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
+from myrmidon.orchestration.continuation import (
+    LOCK_FILENAME,
+    OPERATOR_TURN_LIMIT,
+    _lock,
+    claim_operator_turn,
+)
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
@@ -147,6 +152,9 @@ CLOSING_NOTE = ("This is your last turn and no tool can be called. Answer now fr
                 "have read and done, and say what remains open.")
 
 
+OPERATOR_TOKEN_LIMIT = 250_000
+
+
 class StopReason(StrEnum):
     COMPLETED = "COMPLETED"
     MAX_TURNS = "MAX_TURNS"
@@ -220,7 +228,7 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
             if fn["name"] == "stage_prepare":
                 params["properties"]["recovery"] = {"type": "boolean", "const": True}
                 params["required"] = [*allowed]
-                fn["description"] = "Prepare private inputs for the assigned watch-stopped stage."
+                fn["description"] = "Prepare verified inputs for the assigned watch-stopped stage."
             else:
                 fn["description"] = "Run the assigned stopped stage once under its mandate."
     return schemas
@@ -284,8 +292,8 @@ class AgentLoop:
             unattended = True
         if self.tool_profile == "operator":
             opening = None
-            max_turns = min(max_turns, 20)
-            token_budget = min(token_budget, 250_000)
+            max_turns = min(max_turns, OPERATOR_TURN_LIMIT)
+            token_budget = min(token_budget, OPERATOR_TOKEN_LIMIT)
             wall_clock_s = min(wall_clock_s, 900)
         self.ctx = ctx
         self.assigned_stage = assigned_stage
@@ -590,6 +598,13 @@ class AgentLoop:
                 episode.stop_reason = StopReason.WALL_CLOCK
                 break
 
+            if (self.tool_profile == "operator" and self.ctx.workspace is not None
+                    and self.assigned_submission and self.mandate_digest
+                    and not claim_operator_turn(self.ctx.workspace, self.mandate_digest,
+                                                self.assigned_submission)):
+                episode.stop_reason = StopReason.MAX_TURNS
+                break
+
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
             opening, self._opening_due = self._opening_due, False
@@ -742,7 +757,7 @@ class AgentLoop:
                         if self.tool_profile == "operator":
                             if name in OPERATOR_STAGE_FIELDS and self.ctx.workspace:
                                 lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
-                                assignment = self._recovery_assignment(name, lock)
+                                assignment = self._recovery_assignment(name, args, lock)
                             reason = self._operator_refusal(
                                 name, args, assignment, episode, started)
                             if reason:
@@ -784,7 +799,7 @@ class AgentLoop:
             episode.stop_reason = StopReason.MAX_TURNS if closing else StopReason.COMPLETED
             break
 
-    def _recovery_assignment(self, name, lock) -> RecoveryAssignment | None:
+    def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
         if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):
             return None
         stage, submission, mandate_digest = (
@@ -795,7 +810,8 @@ class AgentLoop:
             if lock.closed:
                 return "recovery requires the assigned lock to be held"
             return pipeline.operator_blocker(
-                ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare")
+                ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare",
+                continuing=args.get("continue_run", False), walltime_min=args.get("walltime_min"))
 
         return RecoveryAssignment(stage, submission, mandate_digest, check)
 

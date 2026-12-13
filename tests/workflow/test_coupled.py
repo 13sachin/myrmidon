@@ -194,21 +194,24 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     from myrmidon.analysis import live
     from myrmidon.core import mandate
     from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import recovery_revision
     from myrmidon.core.observation import JobState
+    from myrmidon.core.stage_run import StageRun
     from myrmidon.core.workspace import Workspace
     from myrmidon.engines.mimic.diagnostics import cpmd_facts
     from myrmidon.execution import collect, jobs
     from myrmidon.execution.accounting import spec_core_h
     from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.execution.simulated import SimulatedBackend
-    from myrmidon.orchestration import pipeline
+    from myrmidon.execution.simulated import Completed, SimulatedBackend
+    from myrmidon.orchestration import continuation, pipeline
     from myrmidon.orchestration.report import StudyReportRequest, write_study_report
+    from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.transcript import Transcript
     from myrmidon.server.agent.workflow import LEAD_EPISODE, WorkflowRunner
 
     ws = ws_ctx.workspace
-    stage = "sample"
+    stage, successor = "sample", "followup"
     inputs = ws.stage("input")
     top = inputs / "acetone_equilibrated.top"
     gro = inputs / "acetone_equilibrated.gro"
@@ -241,7 +244,8 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                          {"path": ws.relpath(top), "kind": "topology"}],
         "selections": {"solute": {"of": "ligand"}},
         "hamiltonian": QM_HAMILTONIAN,
-        "stages": [_qmmm("reference"), _qmmm(stage, steps=20, starts_from=stage)],
+        "stages": [_qmmm("reference"), _qmmm(stage, steps=20, starts_from=stage),
+                   _qmmm(successor, starts_from=stage)],
         "observables": {"solute_rmsd": {"property": "rmsd", "target": "solute",
                                        "over": stage}},
         "active_site": {"kind": "single_state", "state": "solvated", "production": [stage],
@@ -312,7 +316,10 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     polls = []
     sends = []
     billed_seconds = None
+    completed_seconds = 11
+    recovering = False
     accounting_reads = []
+    replacement_launches = []
 
     class Clock(datetime):
         @classmethod
@@ -325,19 +332,36 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     def advance_clock(delay):
         nonlocal seconds
         assert delay > 0
+        if recovering:
+            seconds += delay
+            if seconds - queue_s - stopped_s > 60:
+                pytest.fail("the simulated replacement or successor did not finish")
+            return
         elapsed = seconds - queue_s
         if elapsed >= checkpoint:
             raise PauseReplay
         seconds = queue_s + min(t for t in samples if t > elapsed)
 
     class Scheduler(SimulatedBackend):
+        def submit(self, spec):
+            if recovering and spec.cwd.parent == ws.stage(stage):
+                replacement = store.get(spec.attempt_id)
+                replacement_launches.append(replacement.job_id)
+                assert replacement.meta["recovery_parent"] == submission
+                assert replacement.spec.attempt_id != job_id
+                assert not replacement.meta.get("watch")
+                assert not store.cancellations(replacement.job_id)
+                assert replacement.meta.get("core_h_billed") is None
+                assert spend().in_flight == replacement.meta["core_h_estimate"]
+            return super().submit(spec)
+
         def poll(self, handle, spec, *, timeout=60):
             elapsed = seconds - queue_s
             polls.append(elapsed)
             if elapsed < 0:
                 return JobStatus(state=JobState.QUEUED, observed_at=Clock.now(UTC).isoformat())
             status = super().poll(handle, spec, timeout=timeout)
-            if status.state == JobState.RUNNING:
+            if status.state == JobState.RUNNING and not recovering:
                 log = spec.cwd / spec.stdout
                 previous = log.read_text() if log.exists() else ""
                 if not previous:
@@ -358,9 +382,11 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
 
         def elapsed_s(self, handle, spec):
             accounting_reads.append(handle)
-            return billed_seconds
+            return (billed_seconds if sends and handle == sends[0][0]
+                    else super().elapsed_s(handle, spec))
 
-    ws_ctx.backend = Scheduler(clock=lambda: Clock.now(UTC), run_for_s=limit_s,
+    ws_ctx.backend = Scheduler(lambda spec: Completed(elapsed_s=completed_seconds),
+                               clock=lambda: Clock.now(UTC), run_for_s=limit_s,
                                cancel_delay_polls=1)
     ws_ctx.config.compute.unmeasured_walltime_min = walltime_min
     for module in (jobs, collect, live):
@@ -462,80 +488,229 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     assert cancellation["incident"]["collection"] is None
     assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
 
-    incidents = []
-
-    def operator(model, messages, tools, **kwargs):
-        incident = json.loads(messages[-1]["content"].rsplit("\n", 1)[-1])
-        incidents.append(incident)
-        return FakeResponse(FakeMessage(content="The stopped stage needs authorized preparation."))
-
-    seconds = queue_s + stopped_s
-    checkpoint = stopped_s
-    result = run(operator=operator)
-    (incident,) = incidents
-    assert len(result.operator_episodes) == 1
-    assert (incident["job_id"], incident["submission"], incident["trigger"]["cause"],
-            incident["trigger"]["event_id"]) == (
-        job_id, submission, "watch_cancelled", cancellation["event_id"])
-    terminal = incident["terminal"]
-    assert terminal["state"] == "CANCELLED" and terminal["log"]["status"] == "available"
-    assert terminal["facts"]["inner"]["iteration"] == 4
-    assert ws.resolve(terminal["log"]["path"]).is_file() and incident["log_tail"]
-    assert prepared.provenance_id in {event["event_id"]
-                                      for event in incident["preparation"]}
-    (earlier_stage,) = incident["earlier_stages"]
-    (earlier_attempt,) = earlier_stage["attempts"]
-    assert earlier_attempt["job_id"] == earlier.job_id
-    assert {row["path"] for row in earlier_attempt["outputs"]} >= {reference_log}
-    assert incident["budget"]["reserved_core_h"] == 0
-    assert incident["budget"]["used_core_h"] == round(
-        prior_spend + attempt.meta["core_h_estimate"], 3)
-    assert {row["path"]: row["sha256"] for row in incident["attempt"]["receipt_inputs"]} == {
-        ws.relpath(Path(path)): digest for path, digest in hashes.items()
-    }
-    assert incident["same_stage_siblings"] == []
-    assert incident["recovery"]["requires_authorized_preparation"]
-    assert incident["recovery"]["operator_wakes_remaining"] == 0
-    assert terminal["charge"] == {"billed_core_h": None,
-                                  "estimated_core_h": attempt.meta["core_h_estimate"]}
-    assert ws.ledger.get(incident["collection"]).ok is False
-    assert [e for e in transcript.events() if e.get("phase") == "decision"] == asks_before
-    assert len([e for e in transcript.events() if e.get("phase") == "operator"]) == 1
-    assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
-    assert all(sha256_file(Path(path)) == digest for path, digest in hashes.items())
-
-    assert sends == [(attempt.handle, stop_s)]
-    assert not store.pending_watch(job_id)
-    final_wake, final_stop = jobs.watch_records(ws, job_id=job_id)
-    assert final_stop["cancellation"]["confirmed"]
-    assert final_stop["incident"]["collection"] == incident["collection"]
-    assert final_wake["decision"] == decision
-    estimate = attempt.meta["core_h_estimate"]
-    assert (final_stop["charge"]["status"], final_stop["charge"]["core_h"]) == (
-        "estimated", estimate)
-
     def spend():
         return jobs.spent_under_mandates(ws, {held.digest}, ws_ctx.backend, ws_ctx.config.compute)
 
-    assert (spend().used, spend().in_flight) == (round(prior_spend + estimate, 3), 0)
-    billed_seconds = stopped_s
-    settled = spec_core_h(attempt.spec, ws_ctx.config.compute, minutes=billed_seconds / 60)
-    reads = accounting_reads.count(attempt.handle)
-    assert spend().used == round(prior_spend + settled, 3)
-    assert spend().used == round(prior_spend + settled, 3)
-    assert accounting_reads.count(attempt.handle) == reads + 1
+    def check_handoff(incident):
+        nonlocal billed_seconds
+        assert (incident["job_id"], incident["submission"], incident["trigger"]["cause"],
+                incident["trigger"]["event_id"]) == (
+            job_id, submission, "watch_cancelled", cancellation["event_id"])
+        terminal = incident["terminal"]
+        assert terminal["state"] == "CANCELLED" and terminal["log"]["status"] == "available"
+        assert terminal["facts"]["inner"]["iteration"] == 4
+        assert ws.resolve(terminal["log"]["path"]).is_file() and incident["log_tail"]
+        assert prepared.provenance_id in {event["event_id"]
+                                          for event in incident["preparation"]}
+        (earlier_stage,) = incident["earlier_stages"]
+        (earlier_attempt,) = earlier_stage["attempts"]
+        assert earlier_attempt["job_id"] == earlier.job_id
+        assert {row["path"] for row in earlier_attempt["outputs"]} >= {reference_log}
+        assert incident["budget"]["reserved_core_h"] == 0
+        assert incident["budget"]["used_core_h"] == round(
+            prior_spend + attempt.meta["core_h_estimate"], 3)
+        assert {row["path"]: row["sha256"] for row in incident["attempt"]["receipt_inputs"]} == {
+            ws.relpath(Path(path)): digest for path, digest in hashes.items()
+        }
+        assert incident["same_stage_siblings"] == []
+        assert incident["recovery"]["requires_authorized_preparation"]
+        assert incident["recovery"]["operator_wakes_remaining"] == 0
+        assert terminal["charge"] == {"billed_core_h": None,
+                                      "estimated_core_h": attempt.meta["core_h_estimate"]}
+        assert ws.ledger.get(incident["collection"]).ok is False
+        assert [e for e in transcript.events() if e.get("phase") == "decision"] == asks_before
+        assert len([e for e in transcript.events() if e.get("phase") == "operator"]) == 1
+        assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
+        assert all(sha256_file(Path(path)) == digest for path, digest in hashes.items())
 
+        assert sends == [(attempt.handle, stop_s)]
+        assert not store.pending_watch(job_id)
+        final_wake, final_stop = jobs.watch_records(ws, job_id=job_id)
+        assert final_stop["cancellation"]["confirmed"]
+        assert final_stop["incident"]["collection"] == incident["collection"]
+        assert final_wake["decision"] == decision
+        estimate = attempt.meta["core_h_estimate"]
+        assert (final_stop["charge"]["status"], final_stop["charge"]["core_h"]) == (
+            "estimated", estimate)
+
+        assert (spend().used, spend().in_flight) == (round(prior_spend + estimate, 3), 0)
+        billed_seconds = stopped_s
+        settled = spec_core_h(attempt.spec, ws_ctx.config.compute, minutes=billed_seconds / 60)
+        reads = accounting_reads.count(attempt.handle)
+        assert spend().used == round(prior_spend + settled, 3)
+        assert spend().used == round(prior_spend + settled, 3)
+        assert accounting_reads.count(attempt.handle) == reads + 1
+
+        return settled
+
+    def check_watch_report(settled):
+        report = write_study_report(ws_ctx, StudyReportRequest(), drafted=True)
+        data = json.loads(ws.resolve(report.data_path).read_text())
+        reported_wake, reported_stop = data["watch_events"]
+        assert reported_wake["event_id"] == wake["event_id"]
+        assert reported_wake["job_id"] == job_id
+        assert reported_wake["incident"]["submission"] == submission
+        assert reported_wake["decision"] == decision
+        assert reported_stop["event_id"] == cancellation["event_id"]
+        assert reported_stop["charge"]["status"] == "settled"
+        assert reported_stop["charge"]["billed_core_h"] == settled
+        assert reported_wake["incident"]["final_measurement"] is None
+        assert {row["event"] for row in data["provisional_observations"]
+                if row["attempt_id"] == job_id and row["provisional"]} == set(observations)
+        delivered = [e["event_id"] for e in transcript.events()
+                     if e.get("phase") == "running_watch"]
+        assert delivered == [wake["event_id"]]
+
+    original_tpr = ws.resolve(prepared.files["tpr"])
+    original_tpr_hash = sha256_file(original_tpr)
+
+    def inputs_unchanged():
+        assert sha256_file(original_tpr) == original_tpr_hash
+        assert all(sha256_file(Path(path)) == digest for path, digest in hashes.items())
+
+    prepare_call = {"stage": stage, "recovery": True}
+    run_call = {"stage": stage}
+    operator_turns = 0
+    incident = revision = None
+    settled = 0.0
+
+    def operator(model, messages, tools, **kwargs):
+        nonlocal incident, operator_turns, recovering, revision, settled
+        operator_turns += 1
+        phase = next(e for e in transcript.events() if e.get("phase") == "operator")
+        diagnostic = Transcript(episodes, episode_id=phase["episode_id"])
+        results = [e for e in diagnostic.events() if e["kind"] == "tool_result"]
+        if operator_turns == 1:
+            incident = json.loads(messages[-1]["content"].rsplit("\n", 1)[-1])
+            settled = check_handoff(incident)
+            check_watch_report(settled)
+            inputs_unchanged()
+
+            # Vary only the compiler version label in the TPR header.
+            generated = (FIXTURES / "cpmd" / "native_state.tpr").read_bytes()
+            regenerated = tmp_path / "regenerated.tpr"
+            regenerated.write_bytes(generated.replace(b"VERSION 2021.6", b"VERSION 2021.7", 1))
+            ws_ctx.process.answer("gromacs", "grompp", writes={
+                "-o": regenerated,
+                "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
+                "-pp": GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top",
+            })
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("stage_prepare", prepare_call, call_id="prepare_replacement")]))
+        if operator_turns == 2:
+            (preparation,) = results
+            assert preparation["ok"], preparation["obs"]
+            inputs_unchanged()
+            assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
+
+            revision = recovery_revision(ws, stage=stage, submission=submission,
+                                         mandate_digest=held.digest)
+            assert revision is not None
+            assert revision["collection"] == incident["collection"]
+            assert revision["source_preparation"] == prepared.provenance_id
+            revised_tpr = revision["files"]["tpr"]
+            assert revision["hashes"][revised_tpr] != original_tpr_hash
+            assert revision["hashes"][revised_tpr] == sha256_file(ws.resolve(revised_tpr))
+            assert ws.resolve(revised_tpr).is_relative_to(ws.resolve(revision["directory"]))
+            assert spend().total == round(prior_spend + settled, 3)
+            assert held.ceiling_core_h - spend().total >= attempt.meta["core_h_estimate"]
+            recovering = True
+            ws_ctx.backend.run_for_s = 0
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("stage_run", run_call, call_id="submit_replacement")]))
+        pytest.fail("unexpected operator turn after submission")
+
+    def synthesize(model, messages, tools, **kwargs):
+        assert [e for e in transcript.events() if e.get("phase") == "decision"] == asks_before
+        return FakeResponse(FakeMessage(content="The completed runs are ready for analysis."))
+
+    seconds = queue_s + stopped_s
+    checkpoint = stopped_s
+    result = run(lead=synthesize, operator=operator, critic=scripted(FakeMessage(
+        content='{"decision":"needs_researcher","issues":["Analysis remains open."]}')))
+    (episode,) = result.operator_episodes
+    assert (episode.stop_reason, episode.n_turns, episode.n_tool_calls) == (
+        StopReason.COMPLETED, operator_turns, 2), episode.error or result.blocker
+    assert episode.n_turns == 2
+    assert episode.tokens_known
+    assert (episode.prompt_tokens, episode.completion_tokens) == (200, 100)
+    diagnostic = Transcript(episodes, episode_id=episode.episode_id)
+    assert [(e["tool"], e["args"]) for e in diagnostic.events() if e["kind"] == "tool_call"] == [
+        ("stage_prepare", prepare_call), ("stage_run", run_call),
+    ]
+    prep_result, submitted = [e for e in diagnostic.events() if e["kind"] == "tool_result"]
+    assert prep_result["ok"] and submitted["ok"], submitted["obs"]
+    replacement_id = submitted["obs"]["job_id"]
+    assert replacement_launches == [replacement_id]
+    assert len([e for e in transcript.events() if e.get("phase") == "operator"]) == 1
+
+    settled_spend = spend()
+    account_reads = list(accounting_reads)
     ws_ctx.workspace = ws = Workspace.open(ws.root)
-    report = write_study_report(ws_ctx, StudyReportRequest(), drafted=True)
-    data = json.loads(ws.resolve(report.data_path).read_text())
-    reported_wake, reported_stop = data["watch_events"]
-    assert reported_wake["event_id"] == wake["event_id"]
-    assert reported_wake["decision"] == decision
-    assert reported_stop["event_id"] == cancellation["event_id"]
-    assert reported_stop["charge"]["status"] == "settled"
-    assert reported_stop["charge"]["billed_core_h"] == settled
-    assert reported_wake["incident"]["final_measurement"] is None
-    assert {row["event"] for row in data["provisional_observations"]
-            if row["attempt_id"] == job_id and row["provisional"]} == set(observations)
-    delivered = [e["event_id"] for e in transcript.events() if e.get("phase") == "running_watch"]
-    assert delivered == [wake["event_id"]]
+    store = open_jobstore(ws)
+    original, replacement = store.get(job_id), store.get(replacement_id)
+    assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [
+        job_id, replacement_id,
+    ]
+    (next_job,) = [rec for rec in store.list() if rec.label == f"stage:{successor}"]
+    assert original.state == JobState.CANCELLED
+    assert replacement.state == next_job.state == JobState.COMPLETED, result.blocker
+    assert original.meta["input_hashes"] == hashes
+    assert replacement.meta["recovery_parent"] == submission
+    assert original.spec.cwd != replacement.spec.cwd
+    inputs_unchanged()
+
+    publication = ws.ledger.get(prep_result["provenance_id"])
+    (manifest,) = [a for a in publication.outputs if a.role == "recovery_revision"]
+    assert sha256_file(ws.resolve(manifest.path)) == manifest.sha256
+    assert json.loads(ws.resolve(manifest.path).read_text()) == revision
+    assert all(sha256_file(ws.resolve(path)) == digest
+               for path, digest in revision["hashes"].items())
+    prior_run = StageRun.resolve(ws, stage=stage, run=submission)
+    assert prior_run.status == "failed"
+    (prior_segment,) = prior_run.segments
+    assert prior_segment.collection == incident["collection"]
+    assert prior_run.artifact("log").path == incident["terminal"]["log"]["path"]
+
+    replacement_submission = replacement.meta["event_id"]
+    recovered_run = StageRun.resolve(ws, stage=stage, run=replacement_submission)
+    assert recovered_run.status == "collected"
+    (recovered_segment,) = recovered_run.segments
+    revised_tpr = revision["files"]["tpr"]
+    compiled = next(a for a in recovered_segment.inputs if a.role == "inputs.tpr")
+    assert recovered_run.verified(compiled).path == revised_tpr
+    for job, tpr_hash in ((original, original_tpr_hash), (replacement, compiled.sha256)):
+        argv = job.spec.coupled[0].argv
+        tpr = Path(argv[argv.index("-s") + 1])
+        assert tpr.is_relative_to(job.spec.cwd)
+        assert sha256_file(tpr) == job.meta["input_hashes"][str(tpr)] == tpr_hash
+
+    for job, collected_run, steps in (
+        (replacement, recovered_run, 20), (next_job, StageRun.of(ws, successor), 10),
+    ):
+        (segment,) = collected_run.segments
+        assert segment.submission == job.meta["event_id"]
+        assert ws.ledger.get(segment.collection).ok
+        log = ws.resolve(collected_run.artifact("log").path)
+        assert cpmd_facts(log.read_text())["md_steps_completed"] == steps
+        collected_run.artifact("trajectory")
+        collected_run.artifact("restart")
+        assert not jobs.watch_records(ws, job_id=job.job_id)
+
+    next_submission = ws.ledger.get(next_job.meta["event_id"])
+    restart = recovered_run.artifact("restart")
+    assert any(a.path == restart.path and a.sha256 == restart.sha256
+               for a in next_submission.inputs)
+    state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+    assert state.fixes == 1 and set(state.operator_reservations) == {submission}
+    assert state.operator_reservations[submission]["turns"] == episode.n_turns
+    assert state.reruns == {submission: 1}
+    charges = [spec_core_h(job.spec, ws_ctx.config.compute, minutes=completed_seconds / 60)
+               for job in (replacement, next_job)]
+    assert [job.meta["core_h_billed"] for job in (original, replacement, next_job)] == [
+        settled, *charges,
+    ]
+    assert spend() == settled_spend == (round(prior_spend + settled + sum(charges), 3), 0)
+    assert accounting_reads == account_reads
+    assert sends == [(original.handle, stop_s)]
+    check_watch_report(settled)

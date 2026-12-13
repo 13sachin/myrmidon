@@ -813,6 +813,183 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
         job.meta["input_hashes"])
 
 
+@pytest.mark.parametrize("change, code", [
+    ("repeat", None),
+    ("race", "RECOVERY_ASSIGNMENT"),
+    ("stale_parent", "RECOVERY_ASSIGNMENT"),
+    ("intervening_run", "RECOVERY_ASSIGNMENT"),
+    ("stale_mandate", "RECOVERY_ASSIGNMENT"),
+    ("manual_stop", "RECOVERY_ASSIGNMENT"),
+    ("unscoped_watch", "RECOVERY_ASSIGNMENT"),
+    ("old_receipt", "RECOVERY_INPUT_UNBOUND"),
+    ("old_node_receipt", "RECOVERY_INPUT_UNBOUND"),
+    ("new_sidecar", "RECOVERY_INPUT_UNBOUND"),
+    ("staged_sidecar", "RECEIPT_INPUT_CHANGED"),
+    ("changed_ranks", "RECOVERY_ASSIGNMENT"),
+    ("unscoped", "RECOVERY_CANDIDATE_UNBOUND"),
+    ("budget", "MANDATE_CEILING"),
+    ("late_charge", "MANDATE_CEILING"),
+])
+def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
+        ws_ctx, monkeypatch, change, code):
+    from dataclasses import replace
+
+    from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import recovery_revision
+    from myrmidon.core.stage_run import StageAttemptError, tracked_attempt
+    from myrmidon.core.tool import RecoveryAssignment, Refused
+    from myrmidon.execution import jobs, receipt
+    from myrmidon.execution.jobs import (
+        JobRequest,
+        JobStatusRequest,
+        StageRunRequest,
+        cancel_job,
+        existing_jobstore,
+        job_status_of,
+        submit_stage,
+    )
+    from myrmidon.execution.jobstore import JobStore
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    held = coupled_study(ws_ctx, [{
+        "name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
+        "ensemble": "NVE", "steps": 5, "qm_region": REGION,
+    }], ceiling_core_h=100.0)
+    ws = ws_ctx.workspace
+    failure = Failed(FIXTURES / "cpmd" / "multiplicity_without_lsd.out")
+    ws_ctx.backend.outcomes = lambda spec: failure
+    _, first = prepare_and_run(ws_ctx, "md", walltime_min=1)
+    if change == "manual_stop":
+        assert cancel_job(ws_ctx, JobRequest(job_id=first.job_id)).ok
+    elif change == "unscoped_watch":
+        stopped = jobs.request_cancel(ws_ctx, first.job_id, request_key="watch-stop",
+                                      actor="watch", reason="no steps observed")
+        assert stopped.ok
+    assert not wait_for(ws_ctx, first.job_id).ok
+    store = existing_jobstore(ws)
+    parent = store.get(first.job_id)
+    old_hashes = dict(parent.meta["input_hashes"])
+    assignment = RecoveryAssignment("md", first.provenance_id, held.digest, lambda: "")
+    ctx = replace(ws_ctx, recovery=assignment)
+    prepared = prepare_stage(ctx, StagePrepareRequest(stage="md", recovery=True))
+    assert prepared.ok, prepared.summary
+    revision = recovery_revision(ws, stage="md", submission=first.provenance_id,
+                                 mandate_digest=held.digest)
+    assert revision is not None
+    tpr = ws.root / revision["files"]["tpr"]
+
+    def append(path):
+        path.chmod(0o644)
+        path.write_bytes(path.read_bytes() + b"\0")
+
+    params = StageRunRequest(stage="md", walltime_min=2)
+    if change == "stale_parent":
+        ctx = replace(ctx, recovery=replace(assignment, submission="missing"))
+    elif change == "stale_mandate":
+        ctx = replace(ctx, recovery=replace(assignment, mandate_digest="stale"))
+    elif change == "intervening_run":
+        ws_ctx.backend.outcomes = lambda spec: Completed()
+        intervening = submit_stage(ws_ctx, params)
+        assert intervening.ok
+        assert wait_for(ws_ctx, intervening.job_id).ok
+    elif change == "old_receipt":
+        path = next(p for p in old_hashes if p.endswith(".tpr"))
+        append(Path(path))
+    elif change == "old_node_receipt":
+        node = Path(parent.spec.receipt) / receipt.BEFORE
+        node.write_text(node.read_text().replace(next(iter(old_hashes.values())), "0" * 64))
+    elif change == "new_sidecar":
+        append(tpr.with_name(tpr.name + ".myrmidon.json"))
+    elif change == "staged_sidecar":
+        submit = jobs.submit_job
+
+        def submit_changed_copy(ctx, spec, **kwargs):
+            path = next(Path(p) for p in spec.receipt_inputs
+                        if p.endswith(tpr.name + ".myrmidon.json"))
+            append(path)
+            return submit(ctx, spec, **kwargs)
+
+        monkeypatch.setattr(jobs, "submit_job", submit_changed_copy)
+    elif change == "changed_ranks":
+        submit = jobs.submit_job
+
+        def submit_changed_ranks(ctx, spec, **kwargs):
+            spec.resources.ntasks += 1
+            return submit(ctx, spec, **kwargs)
+
+        monkeypatch.setattr(jobs, "submit_job", submit_changed_ranks)
+    elif change == "unscoped":
+        params = StageRunRequest(stage="md", inputs={"tpr": revision["files"]["tpr"]})
+        ctx = ws_ctx
+    elif change == "unscoped_watch":
+        ctx = ws_ctx
+    elif change == "budget":
+        params = StageRunRequest(stage="md", walltime_min=60_000)
+    elif change == "late_charge":
+        reserve = JobStore.reserve
+
+        def reserve_after_charge(self, *args, **kwargs):
+            # A second writer settles the parent after the gate priced this request.
+            JobStore(self.path).set_meta(parent.job_id, core_h_billed=held.ceiling_core_h)
+            return reserve(self, *args, **kwargs)
+
+        monkeypatch.setattr(JobStore, "reserve", reserve_after_charge)
+    elif change == "race":
+        reserve = JobStore.reserve
+
+        def reserve_after_competitor(self, backend, spec, label, meta, key, ceiling, digests,
+                                     **kwargs):
+            other = JobStore(self.path)
+            competing_spec = spec.model_copy(update={"resources": spec.resources.model_copy(
+                update={"walltime_min": 1})})
+            _, owner = reserve(other, backend, competing_spec, label, meta, "another-key",
+                               ceiling, digests, **kwargs)
+            assert owner
+            return reserve(self, backend, spec, label, meta, key, ceiling, digests, **kwargs)
+
+        monkeypatch.setattr(JobStore, "reserve", reserve_after_competitor)
+
+    if change == "repeat":
+        with pytest.raises(Refused) as refused:
+            jobs.submit_job(ctx, parent.spec, kind=parent.meta["kind"], label=parent.label)
+        assert refused.value.findings[0].id == "RECOVERY_ASSIGNMENT"
+    before = len(store.list())
+    result = submit_stage(ctx, params)
+    assert result.ok is (code is None), result.summary
+    if code:
+        assert code in {f.id for f in result.findings}
+    assert len(store.list()) == before + (change in {"repeat", "race"})
+    assert store.get(parent.job_id).meta["input_hashes"] == old_hashes
+    if change == "race":
+        claimed = store.list()[-1]
+        assert claimed.meta["recovery_parent"] == first.provenance_id
+        assert not claimed.handle
+        assert claimed.spec.resources.walltime_min == 1
+    if change == "repeat":
+        replacement = store.get(result.job_id)
+        assert replacement.meta["recovery_parent"] == first.provenance_id
+        assert replacement.meta["recovery_revision"] == revision
+        assert replacement.meta["core_h_estimate"] > 0
+        assert replacement.meta.get("core_h_billed") is None
+        assert all(Path(path).parent == Path(replacement.spec.cwd)
+                   for path in replacement.meta["input_hashes"])
+        argv = replacement.spec.coupled[0].argv
+        staged_tpr = Path(argv[argv.index("-s") + 1])
+        assert sha256_file(staged_tpr) == revision["hashes"][ws.relpath(tpr)]
+        assert all(sha256_file(Path(path)) == digest for path, digest in old_hashes.items())
+        duplicate = submit_stage(ctx, StageRunRequest(stage="md", walltime_min=3))
+        assert not duplicate.ok and len(store.list()) == before + 1
+        assert job_status_of(ws_ctx, JobStatusRequest(job_id=result.job_id)).state == "RUNNING"
+        live = tracked_attempt(ws, job_id=result.job_id, verify=True)
+        assert live.submission in live.preparation
+        append(staged_tpr.with_name(staged_tpr.name + ".myrmidon.json"))
+        with pytest.raises(StageAttemptError) as changed:
+            tracked_attempt(ws, job_id=result.job_id, verify=True)
+        assert changed.value.code == "LIVE_RECEIPT_MISMATCH"
+
+
 def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):
     from myrmidon.execution.jobs import BuildRequest, build_system
 

@@ -151,6 +151,7 @@ class Inbox(_Jsonl):
 
 LOCK_FILENAME = "tick.lock"
 RECOVERY_FILE = "recovery.json"
+OPERATOR_TURN_LIMIT = 20
 WAKES_DIR = "wakes"
 #: the most turns one wake may take: a session's, as `myrmidon run` allows
 WAKE_TURNS = 40
@@ -251,16 +252,26 @@ class State:
 
         store = existing_jobstore(ws)
         for job in store.list() if store else ():
-            action = job.meta.get("recovery")
             event = job.meta.get("event_id")
-            if (not action or not event or event in self.chain or job.meta.get("rejected")
+            if (not event or event in self.chain or job.meta.get("rejected")
                     or job.meta.get("mandate") != self.digest):
                 continue
-            root = action["root"]
+            parent = job.meta.get("recovery_parent")
+            reservation = self.operator_reservations.get(parent, {})
+            if action := job.meta.get("recovery"):
+                root = action["root"]
+                collection = action["collection"]
+                rerun = action["kind"] == "rerun"
+            elif parent and reservation.get("watch"):
+                root = self.chain.get(parent, parent)
+                collection = reservation["collection"]
+                rerun = True
+            else:
+                continue
             self.chain[event] = root
-            if action["collection"] not in self.handled:
-                self.handled.append(action["collection"])
-            if action["kind"] == "rerun":
+            if collection and collection not in self.handled:
+                self.handled.append(collection)
+            if rerun:
                 self.reruns[root] = self.reruns.get(root, 0) + 1
 
     def save(self) -> None:
@@ -278,6 +289,26 @@ def _lock(path: Path, *, wait: bool = False):
         handle.close()
         return None
     return handle
+
+
+def claim_operator_turn(ws, digest: str, submission: str) -> bool:
+    """Charge a turn before inference so interrupted and concurrent episodes share the limit."""
+    lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
+    if lock is None:
+        return False
+    try:
+        state = State(ws.state_dir / RECOVERY_FILE, digest)
+        reserved = state.operator_reservations.get(submission)
+        if reserved is None:
+            return True  # diagnostic calls have no authority without a reservation
+        used = reserved.get("turns", 0)
+        if used >= OPERATOR_TURN_LIMIT:
+            return False
+        reserved["turns"] = used + 1
+        state.save()
+        return True
+    finally:
+        lock.close()
 
 
 def tick(ctx: ToolContext, *, wake: Wake | None = None, rerun: Rerun | None = None,

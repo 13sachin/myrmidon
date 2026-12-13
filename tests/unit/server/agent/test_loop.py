@@ -94,8 +94,9 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
                                       "uncollected", "deadline-during-inference",
                                       "changed-input-after-collection", "watch-stopped",
                                       "watch-input-race", "watch-without-retry",
-                                      "watch-without-model-fix", "reservation-revoked",
-                                      "manual-stop", "dependency-stop"])
+                                      "watch-without-model-fix", "watch-without-budget",
+                                      "watch-turn-limit",
+                                      "reservation-revoked", "manual-stop", "dependency-stop"])
 def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         ws_ctx, tmp_path, monkeypatch, incident):
     from tests.conftest import (
@@ -114,6 +115,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
     from myrmidon.core.workspace import PROTOCOL_FILE
     from myrmidon.execution.jobs import (
         JobRequest,
+        Spend,
         StageRunRequest,
         cancel_job,
         request_cancel,
@@ -126,6 +128,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 
     ws = ws_ctx.workspace
     watch_stop = incident.startswith("watch-")
+    published = incident in {"watch-stopped", "watch-turn-limit"}
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE],
@@ -191,10 +194,14 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         lead.run("Review the study.")
         return offered
 
+    if incident == "watch-without-budget":
+        monkeypatch.setattr(pipeline, "spent_under_mandates",
+                            lambda *args: Spend(used=held.ceiling_core_h))
     reservation = pipeline.reserve_operator(
         ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)
     assert bool(reservation) is (incident not in {
         "uncollected", "manual-stop", "dependency-stop", "watch-without-model-fix",
+        "watch-without-retry", "watch-without-budget",
     })
     assert not pipeline.reserve_operator(
         ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)
@@ -277,9 +284,15 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                 receipt = store.get(original.job_id).meta["input_hashes"]
                 ws.resolve(next(iter(receipt))).write_bytes(b"changed after collection")
             before_recovery = state()
+            prepare = FakeToolCall("stage_prepare", {"stage": "nvt", "recovery": True}, "prepare")
+            if published:
+                return FakeResponse(FakeMessage(tool_calls=[
+                    FakeToolCall("stage_run", {"stage": "nvt"}, "too-early"), prepare]))
+            args = {"stage": "nvt"} if watch_stop else {"stage": "nvt", "walltime_min": 7}
             return FakeResponse(FakeMessage(tool_calls=[
-                FakeToolCall("stage_prepare", {"stage": "nvt", "recovery": True}, "prepare"),
-                FakeToolCall("stage_run", {"stage": "nvt", "walltime_min": 7}, "recovery")]))
+                prepare, FakeToolCall("stage_run", args, "recovery")]))
+        if published:
+            raise KeyboardInterrupt
         return FakeResponse(FakeMessage(content="Recovery request processed."))
 
     operator = build_loop(ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
@@ -287,28 +300,79 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                           allow_continuation=False, opening=None, completion_fn=operator_model,
                           transcript_dir=tmp_path / "operator")
     operator.start(messages=[{"role": "system", "content": "Recovery resumed."}])
-    operator.ask("Recover the assigned stage.")
+    episode = operator.ask("Recover the assigned stage.")
 
     results = {m["tool_call_id"]: json.loads(m["content"])
                for m in operator.messages if m["role"] == "tool"}
     assert all(results[call_id]["ok"] is False for call_id in denied_ids)
     assert protocol.read_bytes() == approved_protocol
     assert not (ws.root / "forged.txt").exists()
-    assert results["prepare"]["ok"] is (incident == "watch-stopped")
+    assert results["prepare"]["ok"] is published
     assert operator.ctx.recovery is ws_ctx.recovery is None
     assert operator.max_turns == 20
-    if incident in {"watch-stopped", "watch-input-race"}:
+    if published or incident == "watch-input-race":
         (assignment,) = assignments
         assert (assignment.stage, assignment.submission, assignment.mandate_digest) == (
             "nvt", original.provenance_id, held.digest)
         assert assignment.check()
         assert not any(e["kind"] == "operator_action" for e in operator.transcript.events())
+        assert len(store.list()) == len(dispatches) == 1
         if incident == "watch-input-race":
             assert results["prepare"]["error"]["code"] == "RECOVERY_PREPARATION_DENIED"
+            assert not results["recovery"]["ok"]
         else:
+            assert episode.stop_reason == StopReason.INTERRUPTED
+            assert not results["too-early"]["ok"]
+            work = pipeline.advance(ws_ctx, wait_seconds=0)
+            assert (work.status, work.submission) == ("needs_operator", original.provenance_id)
+            resumed = pipeline.reserve_operator(ws_ctx, work, held.digest)
+            assert resumed["recovery"]["revision_published"]
+            assert resumed["recovery"]["operator_wakes_remaining"] == 0
+            assert resumed["recovery"]["operator_turns_used"] == 3
+
+            if incident == "watch-turn-limit":
+                saved = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+                saved.operator_reservations[original.provenance_id]["turns"] = (
+                    continuation.OPERATOR_TURN_LIMIT)
+                saved.save()
+
+            def resume_model(**kwargs):
+                assert incident != "watch-turn-limit"
+                if any(m["role"] == "tool" for m in kwargs["messages"]):
+                    return FakeResponse(FakeMessage(content="Recovery request processed."))
+                return FakeResponse(FakeMessage(tool_calls=[
+                    FakeToolCall("stage_run", {"stage": "nvt", "walltime_min": 7}, "walltime"),
+                    FakeToolCall("stage_run", {"stage": "nvt"}, "replacement"),
+                    FakeToolCall("stage_run", {"stage": "nvt"}, "duplicate"),
+                ]))
+
+            next_operator = build_loop(
+                ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
+                assigned_submission=original.provenance_id, mandate_digest=held.digest,
+                allow_continuation=False, completion_fn=resume_model,
+                transcript_dir=tmp_path / "operator")
+            next_operator.start()
+            resumed_episode = next_operator.ask("Submit the verified revision.")
+            if incident == "watch-turn-limit":
+                assert resumed_episode.stop_reason == StopReason.MAX_TURNS
+                assert resumed_episode.n_turns == 0
+                assert len(store.list()) == len(dispatches) == 1
+                return
+            replies = {m["tool_call_id"]: json.loads(m["content"])
+                       for m in next_operator.messages if m["role"] == "tool"}
+            assert not replies["walltime"]["ok"] and not replies["duplicate"]["ok"]
+            assert replies["replacement"]["ok"], replies["replacement"].get("error")
+            assert resumed_episode.n_turns == 1
+            job_id = replies["replacement"]["data"]["job_id"]
+            assert store.get(job_id).meta["recovery_parent"] == original.provenance_id
+            assert len(store.list()) == len(dispatches) == 2
             assert {path: ws.resolve(path).read_bytes() for path in receipt} == original_bytes
-        assert not results["recovery"]["ok"]
-        assert len(store.list()) == len(dispatches) == 1
+            assert not pipeline.reserve_operator(ws_ctx, work, held.digest)
+            saved = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+            assert saved.fixes == 1
+            saved.reconcile_bookings(ws)
+            saved.reconcile_bookings(ws)
+            assert saved.reruns == {original.provenance_id: 1}
     elif incident == "stopped":
         assert turns == 2
         assert results["recovery"]["ok"] is True

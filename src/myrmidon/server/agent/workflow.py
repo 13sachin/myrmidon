@@ -40,6 +40,7 @@ from myrmidon.errors import MyrmidonError
 from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
 from myrmidon.orchestration.lab import situation
 from myrmidon.orchestration.report import (
     criteria_lines,
@@ -49,7 +50,7 @@ from myrmidon.orchestration.report import (
     review_snapshot,
 )
 from myrmidon.orchestration.spec import pinned_spec, spec_view
-from myrmidon.server.agent.loop import Episode, StopReason
+from myrmidon.server.agent.loop import OPERATOR_TOKEN_LIMIT, Episode, StopReason
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
@@ -359,13 +360,17 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
 def tokens_used(directory: Path) -> int:
     """The model tokens every session recorded in ``directory`` spent, as its transcripts
     state them: the lead's across every resume, each review, each diagnosis."""
+    return sum(_model_tokens(Transcript(path.parent, episode_id=path.stem))
+               for path in Path(directory).glob("*.jsonl"))
+
+
+def _model_tokens(transcript: Transcript) -> int:
     total = 0
-    for path in Path(directory).glob("*.jsonl"):
-        for event in Transcript(path.parent, episode_id=path.stem).events():
-            if event.get("kind") == "model_call":
-                reply = event.get("response") or event.get("held_response") or {}
-                usage = reply.get("usage") or {}
-                total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
+    for event in transcript.events():
+        if event.get("kind") == "model_call":
+            reply = event.get("response") or event.get("held_response") or {}
+            usage = reply.get("usage") or {}
+            total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
     return total
 
 
@@ -761,40 +766,75 @@ class WorkflowRunner:
                                 f"{said or 'it stated no reason'}")
                         return False
                     continue
-                incident = (pipeline.reserve_operator(self.ctx, work, proposal["approval"])
-                            if work.status == "needs_operator" else None)
+                if work.status != "needs_operator":
+                    blocked(work.blocker)
+                    return False
+                left, reached = self._allowance()
+                if not left:
+                    blocked(reached)
+                    return False
+                approval = proposal["approval"]
+                incident = pipeline.reserve_operator(self.ctx, work, approval)
                 if not incident:
                     blocked(work.blocker)
                     return False
                 from uuid import uuid4
-                if not self._allowance()[0]:
-                    blocked(self._allowance()[1])
+
+                submission = incident["submission"]
+                recovery = incident["recovery"]
+                turns_left = OPERATOR_TURN_LIMIT - recovery["operator_turns_used"]
+                previous = {entry["episode_id"] for entry in transcript.events()
+                            if entry.get("phase") == "operator"
+                            and entry.get("submission") == submission
+                            and entry.get("mandate_digest") == approval}
+                used = sum(_model_tokens(Transcript(self.transcript_dir, episode_id=key))
+                           for key in previous)
+                token_budget = min(left, min(self.ctx.config.session.max_episode_tokens,
+                                             OPERATOR_TOKEN_LIMIT) - used)
+                if turns_left <= 0 or token_budget <= 0:
+                    limit = "turn" if turns_left <= 0 else "token"
+                    blocked(f"The operator's {limit} allowance for {work.stage} is exhausted.")
                     return False
+                watch_recovery = recovery["requires_authorized_preparation"]
+                stage_arg = json.dumps(work.stage)
+                run_call = f"stage_run(stage={stage_arg})"
+                if watch_recovery:
+                    prepare_call = f"stage_prepare(stage={stage_arg}, recovery=true)"
+                    if recovery["revision_published"]:
+                        action = f"The verified revision is ready. Submit it with {run_call}."
+                    else:
+                        action = (f"Regenerate the approved inputs with {prepare_call}. "
+                                  f"After it succeeds, submit with {run_call}.")
+                    action += (" Use exactly these arguments. If recovery requires a change "
+                               "to the approved science, explain it for researcher approval.")
+                else:
+                    if work.continue_run:
+                        run_call = f"stage_run(stage={stage_arg}, continue_run=true)"
+                    action = (f"If the recorded inputs support retrying, call {run_call}. "
+                              "Explain any change that requires researcher approval.")
                 loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
                                   completion_fn=self.operator_completion_fn,
-                                  tool_profile="operator", token_budget=self._episode_budget(),
-                                  assigned_stage=work.stage, allow_continuation=work.continue_run,
-                                  assigned_submission=incident["submission"],
-                                  mandate_digest=proposal["approval"],
+                                  tool_profile="operator", token_budget=token_budget,
+                                  max_turns=turns_left, assigned_stage=work.stage,
+                                  allow_continuation=work.continue_run and not watch_recovery,
+                                  assigned_submission=submission, mandate_digest=approval,
                                   transcript_dir=self.transcript_dir)
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
                 loop.start(transcript=diagnostic)
-                phase("operator", stage=work.stage, episode_id=diagnostic.episode_id)
-                action = ("Use recovery preparation for the assigned stage if the incident "
-                          "supports regenerating its authorized inputs. Report the result."
-                          if incident["trigger"]["cause"] == "watch_cancelled" else
-                          "State any preparation that requires research authorization.")
+                phase("operator", stage=work.stage, episode_id=diagnostic.episode_id,
+                      submission=submission, mandate_digest=approval)
                 episode = loop.ask(f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
                                    f"Use the incident evidence below. {action}\n"
                                    + json.dumps(incident))
                 result.operator_episodes.append(episode)
-                events = diagnostic.events()
-                if not any(e["kind"] == "operator_action" for e in events):
-                    prepared = any(e["kind"] == "tool_result" and e["tool"] == "stage_prepare"
-                                   and e["ok"] for e in events)
-                    binding = (f"Recovery inputs for {work.stage} need a verified revision "
-                               f"bound to submission {incident['submission']}.")
-                    blocked(binding if prepared else work.blocker)
+                phase("operator_finished", stage=work.stage, submission=submission,
+                      episode_id=diagnostic.episode_id, n_turns=episode.n_turns,
+                      prompt_tokens=episode.prompt_tokens,
+                      completion_tokens=episode.completion_tokens,
+                      stop_reason=episode.stop_reason.value)
+                if not any(e["kind"] == "operator_action" for e in diagnostic.events()):
+                    detail = episode.error or episode.final_answer or episode.stop_reason.value
+                    blocked(f"{work.blocker}. Operator stopped at {work.stage} ({detail}).")
                     return False
 
         fresh = {"due": resume or self.spec is not None}

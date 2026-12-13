@@ -13,8 +13,13 @@ from what the submission read.
 
 from __future__ import annotations
 
+import json
 from collections.abc import Collection
 from dataclasses import dataclass
+from hashlib import sha256
+from pathlib import Path
+
+from myrmidon.core.artifacts import sha256_file
 
 #: how a collection names the submission it collects, in its event's knowledge_refs
 COLLECTS = "collects:"
@@ -27,6 +32,7 @@ RECEIPT_CHANGED = "RECEIPT_INPUT_CHANGED"
 #: private preparation evidence has no standing as stage inputs
 RECOVERY_CANDIDATE = "recovery-candidate"
 RECOVERY_CANDIDATE_PREFIX = ".recovery-candidate-"
+RECOVERY_MANIFEST = "revision.json"
 #: the call that changes what the researcher approved, as a stop at the gate names it
 REVISION = "a revised mandate (mandate_write revise=true)"
 
@@ -55,13 +61,20 @@ def _param(role: str) -> str:
 class Lineage:
     """The ledger read once: every call that wrote each file's bytes, and what it read."""
 
-    def __init__(self, ws, kind_of, identity: set[str], parameters: set[str]):
+    def __init__(self, ws, kind_of, identity: set[str], parameters: set[str], *, inputs=()):
         self.kind_of = kind_of  # (tool, parameter) -> the kind its contract reads, or None
         self.identity, self.parameters = identity, parameters
         # a failed or timed-out run's files are still its submission's — the checkpoint a
         # continuation reads — unless the node read other inputs than were submitted
-        calls = [ev for ev in ws.ledger.events()
-                 if ev.kind == "call" and RECOVERY_CANDIDATE not in ev.knowledge_refs]
+        calls = [ev for ev in ws.ledger.events() if ev.kind == "call"]
+        if any(RECOVERY_CANDIDATE in ev.knowledge_refs for ev in calls):
+            submitted = {(ref.path, ref.sha256) for ev in calls
+                         if ev.ok and ev.tool == "stage_run" for ref in ev.inputs}
+            submitted.update((ref.path, ref.sha256) for ref in inputs)
+            calls = [ev for ev in calls if RECOVERY_CANDIDATE not in ev.knowledge_refs or (
+                any(ref.role == "recovery_revision" and (ws.root / ref.path).is_file()
+                    for ref in ev.outputs)
+                and any((ref.path, ref.sha256) in submitted for ref in ev.outputs))]
         by_id = {ev.event_id: ev for ev in calls if ev.ok}
         events = [ev for ev in calls if ev.ok or (
             any(ref.startswith(COLLECTS) for ref in ev.knowledge_refs)
@@ -321,11 +334,11 @@ def prepared_forms(ws, paths) -> list[tuple[object, object]]:
     return list(found.values())
 
 
-def lineage(ws) -> Lineage:
+def lineage(ws, *, inputs=()) -> Lineage:
     """The study's ledger read for descent, with the kinds the engines declared."""
     from myrmidon.core.contracts import IDENTITY, parameter_kinds
 
-    return Lineage(ws, kind_read, set(IDENTITY), parameter_kinds())
+    return Lineage(ws, kind_read, set(IDENTITY), parameter_kinds(), inputs=inputs)
 
 
 TRUE, FALSE = {"yes", "true", "on"}, {"no", "false", "off"}
@@ -508,6 +521,148 @@ def stage_files(ws, stage: str) -> dict[str, str]:
     return out
 
 
+def recovery_directory(ws, *, stage: str, submission: str, mandate_digest: str) -> Path | None:
+    """The assignment's publication path, without creating a stage directory."""
+    key = sha256(json.dumps([stage, submission, mandate_digest]).encode()).hexdigest()
+    for folder in ws.stages():
+        if folder.partition("_")[2] == stage:
+            path = ws.root / folder / "revisions" / key
+            try:
+                if path.resolve() == path:
+                    return path
+            except (OSError, RuntimeError) as exc:
+                raise ValueError(f"{path.relative_to(ws.root)} cannot be resolved") from exc
+            raise ValueError(f"{path.relative_to(ws.root)} uses a linked revision path")
+    return None
+
+
+def check_recovery_hashes(root: Path, hashes: dict, *, directory: Path | None = None) -> None:
+    """Rehash recovery evidence, refusing path aliases and missing or changed bytes."""
+    for name, digest in hashes.items():
+        if not isinstance(name, str) or not name or not isinstance(digest, str):
+            raise ValueError("a recovery file path or hash is malformed")
+        path = root / name
+        try:
+            if path.resolve() != path or (directory is not None and (
+                    Path(name).is_absolute() or not path.is_relative_to(directory))):
+                raise ValueError(f"{name} is an unsafe recovery file path")
+            if not path.is_file() or sha256_file(path) != digest:
+                raise ValueError(f"{name} is missing or changed. Restore the recorded bytes")
+            if directory is not None and path.stat().st_nlink != 1:
+                raise ValueError(f"{name} has a hard link. Restore the private revision file")
+        except (OSError, RuntimeError) as exc:
+            raise ValueError(f"{name} cannot be verified. Restore the recorded file") from exc
+
+
+def recovery_evidence(ws, *, stage: str, submission: str, mandate_digest: str) -> tuple:
+    """The stopped submission, its failed collection and its original preparation."""
+    from myrmidon.core.evidence import StagePreparation
+    from myrmidon.core.mandate import holding
+
+    try:
+        held = holding(ws)
+    except AttributeError as exc:
+        raise ValueError("the mandate is malformed. Restore the approved mandate") from exc
+    if held is None or held.digest != mandate_digest:
+        raise ValueError("the approved mandate digest changed. Renew the recovery assignment")
+    events = list(ws.ledger.events())
+    active = [ev for ev in events if ev.kind == "call" and ev.ok and ev.tool == "stage_run"
+              and ev.params.get("stage") == stage
+              and not any(ref.startswith(COLLECTS) for ref in ev.knowledge_refs)]
+    if not active or active[-1].event_id != submission or active[-1].mandate != mandate_digest:
+        raise ValueError(f"submission {submission} is stale for stage {stage}. "
+                         "Check its latest run")
+    prior = active[-1]
+    collections = [ev for ev in events if ev.kind == "call"
+                   and f"{COLLECTS}{submission}" in ev.knowledge_refs]
+    if len(collections) != 1 or collections[0].ok or (
+            RECEIPT_CHANGED in collections[0].knowledge_refs
+            or any(f.id == RECEIPT_CHANGED for f in collections[0].findings)):
+        raise ValueError(f"submission {submission} needs one failed collection "
+                         "with verified inputs")
+    submitted = {(ref.path, ref.sha256) for ref in prior.inputs}
+    source = next((ev for ev in reversed(stage_preparations(ws, stage, events=events))
+                   if ev.timestamp <= prior.timestamp and isinstance(ev.result, StagePreparation)
+                   and any((ref.path, ref.sha256) in submitted for ref in ev.outputs)), None)
+    if source is None:
+        raise ValueError(f"submission {submission} has no linked stage preparation. Restore it")
+    return prior, collections[0], source
+
+
+def recovery_revision(ws, *, stage: str, submission: str, mandate_digest: str) -> dict | None:
+    """Read and verify the immutable publication for this stopped attempt, if one exists."""
+    publication = recovery_publication(ws, stage=stage, submission=submission,
+                                       mandate_digest=mandate_digest)
+    return publication[0] if publication else None
+
+
+def recovery_publication(ws, *, stage: str, submission: str, mandate_digest: str) -> tuple | None:
+    """The validated revision and the ledger evidence for its preparation."""
+    assignment = dict(stage=stage, submission=submission, mandate_digest=mandate_digest)
+    directory = recovery_directory(ws, **assignment)
+    refs = {RECOVERY_CANDIDATE, f"{STAGE}{stage}", f"recovery-submission:{submission}",
+            f"recovery-mandate:{mandate_digest}"}
+    anchors = [(ev, ref) for ev in ws.ledger.events() if ev.ok and ev.tool == "stage_prepare"
+               and refs.issubset(ev.knowledge_refs)
+               for ref in ev.outputs if ref.role == "recovery_revision"]
+    if directory is None:
+        if anchors:
+            raise ValueError(f"the directory for stage {stage} is missing. Restore the revision")
+        return None
+    manifest = directory / RECOVERY_MANIFEST
+    name = str(manifest.relative_to(ws.root))
+    try:
+        if not directory.exists():
+            for event, ref in anchors:
+                staging = next((r.removeprefix("recovery-staged:") for r in event.knowledge_refs
+                                if r.startswith("recovery-staged:")), "")
+                pending = directory.parent / staging / RECOVERY_MANIFEST
+                if (not staging.startswith(RECOVERY_CANDIDATE_PREFIX)
+                        or Path(staging).name != staging or pending.resolve() != pending
+                        or not pending.is_file() or sha256_file(pending) != ref.sha256):
+                    raise ValueError("restore the missing published revision")
+            return None
+        if manifest.resolve() != manifest or manifest.stat().st_nlink != 1:
+            raise ValueError("linked manifest")
+        data = manifest.read_bytes()
+        digest = sha256(data).hexdigest()
+        anchor = next((ev for ev, ref in reversed(anchors)
+                       if ref.path == name and ref.sha256 == digest), None)
+        if anchor is None:
+            raise ValueError("manifest differs from its ledger record")
+        revision = json.loads(data)
+        if not isinstance(revision, dict) or set(revision) != {
+                *assignment, "directory", "collection", "source_preparation", "files",
+                "hashes", "receipts"}:
+            raise ValueError("malformed manifest fields")
+        if any(revision[k] != v for k, v in assignment.items()):
+            raise ValueError("manifest assignment differs from the requested assignment")
+        if revision["directory"] != str(directory.relative_to(ws.root)):
+            raise ValueError("manifest directory differs from its publication path")
+        hashes = {ref.path: ref.sha256 for ref in anchor.outputs if ref.path != name}
+        if revision["hashes"] != hashes or not isinstance(revision["files"], dict) or not (
+                revision["files"] and all(isinstance(p, str) and p in hashes
+                                          for p in revision["files"].values())):
+            raise ValueError("manifest file bindings differ from its ledger record")
+        if not isinstance(revision["receipts"], dict) or not revision["receipts"]:
+            raise ValueError("missing original submission receipts")
+        check_recovery_hashes(ws.root, hashes, directory=directory)
+        for path in directory.rglob("*"):
+            if path != manifest and (path.is_symlink() or (
+                    not path.is_dir() and str(path.relative_to(ws.root)) not in hashes)):
+                raise ValueError(f"{path.relative_to(ws.root)} is not bound to the revision")
+        check_recovery_hashes(ws.root, revision["receipts"])
+        check_recovery_hashes(ws.root, {ref.path: ref.sha256 for ref in anchor.inputs
+                                        if ref.path not in hashes})
+        _, collection, source = recovery_evidence(ws, **assignment)
+        if revision["collection"] != collection.event_id or (
+                revision["source_preparation"] != source.event_id):
+            raise ValueError("collection or source preparation changed")
+        return revision, anchor
+    except (OSError, RuntimeError, ValueError) as exc:
+        raise ValueError(f"{name}: {exc}") from exc
+
+
 def _runs(ev) -> bool:
     """Whether a call submitted a job: what it wrote is what the job read, not its output."""
     from myrmidon.core.tool import REGISTRY, books
@@ -680,7 +835,6 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     from myrmidon.core.mandate import fitted_pins
     from myrmidon.core.validation import Finding, Precondition
 
-    lin = lineage(ws)
     # the approved system: its files, the files of this stage's compiled seed, which is a
     # system of its own, by their pins, and its one frozen force-matching candidate's
     stage = spec.stage(params.get("stage")) if spec is not None else None
@@ -691,6 +845,7 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
                                      *(f.pin.path for f in seeded)])) or "none"
     inputs = consumed_inputs(params, ws.root, ws.origin)
+    lin = lineage(ws, inputs=inputs)
     findings: list[Finding] = []
     if stage is not None and stage.seed is not None and stage.seed.compiled:
         findings += _supplied_identity(ws, stage, params)

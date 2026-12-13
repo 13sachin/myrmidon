@@ -9,7 +9,7 @@ import sys
 from collections.abc import Sequence
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.tool import CALL_INPUTS, Refused, ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import read_sidecar, rewrite_for_run, sidecar_path
@@ -66,21 +66,23 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         return scan_job(ctx, stage, inputs, layout, request)
     root = ctx.workspace.root
     run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)
+    if ctx.recovery is not None:
+        _check_recovery_copy("cpmd_input", inputs["cpmd_input"])
     checked_launch(ctx, inputs["cpmd_input"], run_dir)
     run_input, aligned = align_mimic_paths(inputs["cpmd_input"], run_dir)
     if request.continue_run:
         run_input = _continuing(run_input, run_dir, ctx, request, stage)
     if request.snapshot:
         run_input = _reads_geometry(run_input, run_dir)
-    staged = []
+    staged = {}
     if "restart" in inputs:
-        staged.append(stage_restart(inputs["restart"], run_dir))
+        staged["restart"] = stage_restart(inputs["restart"], run_dir)
     sections = parse_cpmd(run_input.read_text(errors="replace"))
     if any(line.strip().upper().startswith("RESTART") and "GEOFILE" in line.upper()
            for line in sections.get("CPMD", [])):
         geometry = inputs.get("geometry") or coupled_geometry(
             ctx, None, ctx.workspace.relpath(inputs["restart"]) if "restart" in inputs else None)
-        staged.append(stage_geometry(geometry, run_dir))
+        staged["geometry"] = stage_geometry(geometry, run_dir)
     checked = checked_launch(ctx, run_input, run_dir)
     if run_input.parent != run_dir:
         run_input = rewrite_for_run(run_input, run_dir / run_input.name, run_input.read_text())
@@ -91,12 +93,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         shutil.copyfileobj(source, target)
     tpr_artifact = ArtifactRef.from_path(run_tpr, "tpr", root=root)
     if ctx.recovery is not None:
-        approved = next((a for a in CALL_INPUTS.get() or () if a.role == "inputs.tpr"), None)
-        if approved is None or approved.sha256 != tpr_artifact.sha256:
-            raise Refused([Precondition(
-                id="RECOVERY_INPUT_UNBOUND",
-                message=f"{source_tpr.name} does not match the recorded recovery input",
-                suggestion="verify the assigned stage's recorded TPR before submitting")])
+        _check_recovery_copy("tpr", run_tpr, digest=tpr_artifact.sha256)
     artifacts = [ArtifactRef.from_path(run_input, "cpmd_input", root=root),
                  ArtifactRef.from_path(provenance, "provenance", root=root), tpr_artifact]
     source_sidecar = sidecar_path(source_tpr.parent, source_tpr.name)
@@ -105,6 +102,14 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         with source_sidecar.open("rb") as source, run_sidecar.open("xb") as target:
             shutil.copyfileobj(source, target)
         artifacts.append(ArtifactRef.from_path(run_sidecar, "provenance", root=root))
+    staged_inputs = [run_input, run_tpr, *staged.values()]
+    if ctx.recovery is not None:
+        _check_recovery_copy("cpmd_input", inputs["cpmd_input"])
+        for role, path in staged.items():
+            if role in inputs:
+                _check_recovery_copy(role, path)
+            artifacts.append(ArtifactRef.from_path(path, "submitted_input", root=root))
+        staged_inputs.extend(root / a.path for a in artifacts if a.role == "provenance")
     threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
     spec = JobSpec(
         argv=[ctx.engines["cpmd"].path, str(run_input), str(checked.lookup.library)],
@@ -112,7 +117,7 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         stderr="cpmd.err", mpi_ranks=layout.ntasks, env=threads,
         # what the node reads: the run input as aligned into the run directory, the tpr, and
         # the restart and geometry staged beside them
-        receipt_inputs=[str(run_input), str(run_tpr), *map(str, staged)],
+        receipt_inputs=list(map(str, staged_inputs)),
         resources=request.resources(),
         coupled=[partner_command(ctx, run_tpr, stage.name, layout.partner_ntasks)])
     return StageJob(
@@ -123,12 +128,20 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
 
 
+def _check_recovery_copy(role: str, path: Path, *, digest: str | None = None) -> None:
+    approved = next((a for a in CALL_INPUTS.get() or () if a.role == f"inputs.{role}"), None)
+    if approved is None or approved.sha256 != (digest or sha256_file(path)):
+        raise Refused([Precondition(
+            id="RECOVERY_INPUT_UNBOUND",
+            message=f"{path.name} does not match the recorded recovery input {role}",
+            suggestion="verify the assigned stage's inputs before submitting")])
+
+
 def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,
                   request) -> StageJob:
     """A coupled compiled seed as a job: its CPMD input and tpr copied into a run directory of
     their own, each held to its pin (``core/lineage.py::supplied_identity``), the CPMD input's
     &MIMIC PATHS its one recorded execution edit; its companions follow (``stage_companions``)."""
-    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.supplied import supplied_identity
     from myrmidon.engines.file_origin import copy_supplied
 

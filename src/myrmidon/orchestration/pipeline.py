@@ -15,6 +15,7 @@ from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
+from myrmidon.core import lineage
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.lineage import stage_files, stage_preparations
@@ -249,6 +250,7 @@ class Advance:
     job_ids: tuple[str, ...] = ()
     continue_run: bool = False
     watch: dict | None = None
+    submission: str = ""
 
 
 def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
@@ -366,24 +368,43 @@ def _recover_stage(ctx, stage, run, state, held):
     collection = ws.ledger.get(run.source_event)
     authority = (state.fixes < held.recovery.model_fixes + state.granted)
     diagnosis = "needs_operator" if authority else "needs_researcher"
+
+    def diagnose(message):
+        return Advance(diagnosis, stage.name, message, submission=run.submission)
+
     reason = run.error.message if run.error else f"{stage.name} ended {job.state.value}"
     if collection and any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
         return Advance("needs_researcher", stage.name, reason)
     if job.state is JobState.CANCELLED:
-        if (_dependency_cancelled(job, {}, store.cancellation(job.job_id))
-                or not _watch_stop(ws, held, job, run.submission)):
+        cancellation = store.cancellation(job.job_id)
+        if (_dependency_cancelled(job, {}, cancellation)
+                or not _watch_stop(ws, held, job, run.submission, cancellation)):
             return Advance("needs_researcher", stage.name, reason)
-        return Advance(diagnosis, stage.name, reason)
+        try:
+            revision = _watch_revision(ws, stage.name, run, held)
+        except ValueError as exc:
+            return Advance("needs_researcher", stage.name, str(exc))
+        if blocker := _watch_recovery_blocker(ctx, held, state, run.submission):
+            return Advance("needs_researcher", stage.name, blocker)
+        reserved = state.operator_reservations.get(run.submission)
+        status = diagnosis
+        if reserved or run.source_event in state.handled:
+            if not (reserved and revision):
+                return Advance("needs_researcher", stage.name, reason)
+            if blocker := operator_blocker(ctx, held.digest, stage.name, run.submission):
+                return Advance("needs_researcher", stage.name, blocker)
+            status = "needs_operator"
+        return Advance(status, stage.name, reason, submission=run.submission)
     if _dependency_cancelled(job, {}, None):
         return Advance("needs_researcher", stage.name, reason)
     if continuing:
         tracks = StageRun.all(ws, stage.name, include_failed=True)
         if not tracks or tracks[-1].segments[-1].collection != run.source_event:
-            return Advance(diagnosis, stage.name, "this attempt has no recorded restart segment")
+            return diagnose("this attempt has no recorded restart segment")
         track = tracks[-1]
         checkpoint = track.file("checkpoint") or track.file("restart")
         if not checkpoint:
-            return Advance(diagnosis, stage.name, "walltime reached without a restart")
+            return diagnose("walltime reached without a restart")
         try:
             track.verified(checkpoint)
         except StageRunError as exc:
@@ -399,7 +420,7 @@ def _recover_stage(ctx, stage, run, state, held):
             elif end is not None:
                 advanced = end > previous.get("end", 0)
             elif not previous.get("checkpoint"):
-                return Advance(diagnosis, stage.name, "restart progress cannot be verified")
+                return diagnose("restart progress cannot be verified")
             else:
                 advanced = checkpoint.sha256 != previous.get("checkpoint")
             stalls = 0 if advanced else previous.get("stalls", 0) + 1
@@ -408,11 +429,11 @@ def _recover_stage(ctx, stage, run, state, held):
             state.progress[stage.name] = previous
             state.save()
         if previous["stalls"] >= 2 or (stage.steps and steps is not None and steps >= stage.steps):
-            return Advance(diagnosis, stage.name, "walltime segments have no verified steps left")
+            return diagnose("walltime segments have no verified steps left")
         if stage.duration_ps and end is not None and end >= stage.duration_ps:
-            return Advance(diagnosis, stage.name, "requested sampling time already reached")
+            return diagnose("requested sampling time already reached")
     elif not retry or state.reruns.get(root, 0) >= held.recovery.reruns:
-        return Advance(diagnosis, stage.name, reason)
+        return diagnose(reason)
     prior = ws.ledger.get(run.submission)
     if prior is None:
         return Advance("needs_researcher", stage.name, "submission is missing from the ledger")
@@ -539,22 +560,21 @@ def _followup(ctx, spec, state, baseline):
     return ""
 
 
-def _watch_stop(ws, held, job, submission):
+def _watch_stop(ws, held, job, submission, cancellation_request):
     """The confirmed cancellation issued under this attempt's approved watch term."""
+    grant = held.recovery.watch
     if (job.state is not JobState.CANCELLED or job.meta.get("mandate") != held.digest
-            or held.recovery.watch is None):
+            or grant is None or grant.cancel_no_step_share is None or cancellation_request is None
+            or cancellation_request.actor != "watch" or not cancellation_request.result
+            or cancellation_request.result.disposition != "accepted"
+            or cancellation_request.approved_term != "cancel_no_step_share"):
         return None
     for event in watch_records(ws, job_id=job.job_id):
-        cancellation = event.get("cancellation") or {}
-        if (not cancellation.get("confirmed") or event["digest"] != held.digest
-                or event["action"] != "cancel"
-                or event["incident"].get("submission") != submission):
-            continue
-        request = cancellation["attempts"][-1]
-        term = request.get("approved_term")
-        if (request["actor"] == "watch" and term == "cancel_no_step_share"
-                and held.recovery.watch.cancel_no_step_share is not None
-                and term in event["terms"]):
+        if (event["event_id"] == cancellation_request.observation_ref
+                and (event.get("cancellation") or {}).get("confirmed")
+                and event["digest"] == held.digest and event["action"] == "cancel"
+                and event["incident"].get("submission") == submission
+                and cancellation_request.approved_term in event["terms"]):
             return event["event_id"]
     return None
 
@@ -570,7 +590,17 @@ def _watch_recovery_blocker(ctx, held, state, submission):
     return ""
 
 
-def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False):
+def _watch_revision(ws, stage, run, held):
+    revision = lineage.recovery_revision(ws, stage=stage, submission=run.submission,
+                                        mandate_digest=held.digest)
+    if revision is not None and revision["collection"] != run.source_event:
+        raise ValueError(f"Recovery revision for {stage} names a different collection. "
+                         f"Review the collected attempt {run.submission}.")
+    return revision
+
+
+def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
+                     continuing=False, walltime_min=None):
     """Recheck a reserved diagnostic under the tick lock immediately before its action."""
     ws = ctx.workspace
     held = mandates.holding(ws)
@@ -591,28 +621,51 @@ def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False)
             or not 0 < state.fixes <= held.recovery.model_fixes + state.granted):
         return "the assigned operator wake has no active reservation"
     store = existing_jobstore(ws)
-    job = store.get(at.present.job_id)
+    job = store.get(at.present.job_id) if store else None
+    if job is None or not job.state.terminal or job.meta.get("rejected"):
+        return "the assigned attempt has no confirmed terminal job record"
     receipts = reserved.get("receipts")
     if receipts != job.meta.get("input_hashes", {}):
         return "the assigned submission's input receipt changed"
     if changed := continuation.changed_receipts(job):
         return "submitted input bytes changed: " + ", ".join(changed)
     collection = ws.ledger.get(at.present.source_event)
-    if not collection or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
+    if (not collection or collection.ok
+            or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings)):
         return "the assigned collection has no verified input receipt"
-    if _dependency_cancelled(job, {}, store.cancellation(job.job_id)):
+    cancellation = store.cancellation(job.job_id)
+    records = store.list()
+    dependencies = {record.job_id: record for record in records} if job.meta.get("after") else {}
+    if _dependency_cancelled(job, dependencies, cancellation):
         return "the stopped dependency needs researcher authorization"
     if not preparing and job.state is not JobState.CANCELLED:
-        return ""
-    if not (event := _watch_stop(ws, held, job, submission)) or reserved.get("watch") != event:
+        try:
+            revision = _watch_revision(ws, stage, at.present, held)
+        except ValueError as exc:
+            return str(exc)
+        return ("a replacement revision requires a confirmed stop under the assigned watch grant"
+                if revision else "")
+    event = _watch_stop(ws, held, job, submission, cancellation)
+    if not event or reserved.get("watch") != event:
         return "watch recovery requires a confirmed stop under the assigned watch grant"
     if not receipts:
         return "the assigned submission has no recorded input hashes"
+    if continuing or walltime_min is not None:
+        return "use stage_run with only the assigned stage for the watch replacement"
+    if any(record.meta.get("recovery_parent") == submission
+           and record.meta.get("mandate") == held.digest for record in records):
+        return "a replacement is already reserved for this submission; inspect its job status"
     state.reconcile_bookings(ws)
     if blocker := _watch_recovery_blocker(ctx, held, state, submission):
         return blocker
-    if not preparing:
-        return "a stopped watch attempt needs a verified replacement bound to its submission"
+    try:
+        revision = _watch_revision(ws, stage, at.present, held)
+    except ValueError as exc:
+        return str(exc)
+    if revision and revision["receipts"] != receipts:
+        return f"verify the original input receipt for submission {submission}"
+    if revision is None and not preparing:
+        return f"call stage_prepare with stage={stage!r} and recovery=true before stage_run"
     return ""
 
 
@@ -777,7 +830,7 @@ def _dependency_cancelled(job, jobs, request):
 
 
 def reserve_operator(ctx, outcome, mandate_digest):
-    """Reserve one operator wake and return the collected attempt's incident."""
+    """Reserve a diagnostic or reopen the original reservation for a published revision."""
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
     if lock is None:
@@ -785,7 +838,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
     try:
         held = mandates.holding(ws)
         if held is None or held.digest != mandate_digest or continuation._past_deadline(ws, held):
-            return False
+            return None
         state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
         inbox = continuation.Inbox(ws.root)
         continuation._read_answers(inbox, state)
@@ -793,23 +846,42 @@ def reserve_operator(ctx, outcome, mandate_digest):
         view = LedgerView.read(ws)
         stages = position(ws, view).stages
         at = next((s for s in stages if s.name == outcome.stage), None)
-        if (state.stopped or parked
-                or state.fixes >= held.recovery.model_fixes + state.granted
-                or not at or not at.present or at.present.state != "collected, failed"
-                or at.prior_mandate or at.present.source_event in state.handled):
-            return False
+        if (state.stopped or parked or not at or not at.present
+                or at.present.state != "collected, failed" or at.prior_mandate
+                or (outcome.submission and at.present.submission != outcome.submission)):
+            return None
         run = at.present
+        reserved = state.operator_reservations.get(run.submission)
+        if not reserved and (state.fixes >= held.recovery.model_fixes + state.granted
+                             or run.source_event in state.handled):
+            return None
         store = existing_jobstore(ws)
         jobs = {job.job_id: job for job in store.list()} if store else {}
         job = jobs.get(run.job_id)
         collection = view.by_id.get(run.source_event)
-        if (job is None or not job.state.terminal or collection is None
+        if (job is None or not job.state.terminal or job.meta.get("rejected")
+                or collection is None or collection.ok
                 or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings)
-                or _dependency_cancelled(job, jobs, store.cancellation(job.job_id))
                 or continuation.changed_receipts(job)):
             return None
-        watch_stop = _watch_stop(ws, held, job, run.submission)
-        if job.state is JobState.CANCELLED and not watch_stop:
+        cancellation = store.cancellation(job.job_id)
+        if _dependency_cancelled(job, jobs, cancellation):
+            return None
+        watch_stop = _watch_stop(ws, held, job, run.submission, cancellation)
+        revision = None
+        if watch_stop:
+            state.reconcile_bookings(ws)
+            if (not job.meta.get("input_hashes")
+                    or _watch_recovery_blocker(ctx, held, state, run.submission)):
+                return None
+            try:
+                revision = _watch_revision(ws, at.name, run, held)
+            except ValueError:
+                return None
+        elif job.state is JobState.CANCELLED:
+            return None
+        if reserved and (not revision or operator_blocker(ctx, mandate_digest, at.name,
+                                                          run.submission)):
             return None
         submission = view.by_id[run.submission]
         receipt_inputs = {ws.relpath(Path(path)): digest
@@ -830,12 +902,13 @@ def reserve_operator(ctx, outcome, mandate_digest):
         spent = spent_under_mandates(ws, mandates.approved_digests(ws), None, ctx.config.compute)
         remaining = round(held.ceiling_core_h - spent.used - spent.in_flight, 3)
         root = state.chain.get(run.submission, run.submission)
-        state.fixes += 1
-        state.handled.append(run.source_event)
-        state.operator_reservations[run.submission] = {
-            "collection": run.source_event, "watch": watch_stop,
-            "receipts": job.meta.get("input_hashes", {}),
-        }
+        if reserved is None:
+            state.fixes += 1
+            state.handled.append(run.source_event)
+            reserved = state.operator_reservations[run.submission] = {
+                "collection": run.source_event, "watch": watch_stop,
+                "receipts": job.meta.get("input_hashes", {}),
+            }
         state.save()
         return {
             "stage": outcome.stage, "submission": run.submission, "collection": run.source_event,
@@ -857,7 +930,9 @@ def reserve_operator(ctx, outcome, mandate_digest):
             "recovery": {"operator_wakes_remaining": held.recovery.model_fixes + state.granted
                          - state.fixes, "reruns_remaining": max(0, held.recovery.reruns
                          - state.reruns.get(root, 0)), "deadline_h": held.recovery.deadline_h,
-                         "requires_authorized_preparation": job.state is JobState.CANCELLED},
+                         "requires_authorized_preparation": bool(watch_stop),
+                         "revision_published": revision is not None,
+                         "operator_turns_used": reserved.get("turns", 0)},
         }
     finally:
         lock.close()

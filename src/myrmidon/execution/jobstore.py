@@ -205,9 +205,13 @@ class JobStore:
         return job_id
 
     def reserve(self, backend, spec, label, meta, key, ceiling, digests, *,
-                legacy_key: Callable[[str], str] | None = None) -> tuple[str, bool]:
+                legacy_key: Callable[[str], str] | None = None,
+                recovery_parent: JobRecord | None = None) -> tuple[str, bool]:
         """Resolve existing reservations and charge a new attempt in one transaction."""
         with self._write() as conn:
+            if recovery_parent is not None:
+                key = self._recovery_key(conn, label, recovery_parent)
+                legacy_key = None
             keys = [key]
             if legacy_key is not None:
                 backends = conn.execute("SELECT DISTINCT backend FROM jobs "
@@ -245,6 +249,19 @@ class JobStore:
             # the stage reserved until the attempt being stopped actually ends.
             if label and label.startswith("stage:"):
                 stage = label.split(":", 2)[1]
+                if recovery_parent is None:
+                    latest = conn.execute(
+                        "SELECT job_id, state, meta FROM jobs WHERE label=? "
+                        "ORDER BY rowid DESC LIMIT 1", (f"stage:{stage}",)).fetchone()
+                    if (latest and latest[1] == JobState.CANCELLED.value
+                            and json.loads(latest[2]).get("mandate") == CALL_MANDATE.get()
+                            and (cancel := self._last_cancel(conn, latest[0]))
+                            and cancel.actor == "watch" and cancel.result
+                            and cancel.result.disposition == "accepted"):
+                        raise Refused([Precondition(
+                            id="RECOVERY_ASSIGNMENT",
+                            message=f"stage {stage} has a watch-stopped attempt {latest[0]}",
+                            suggestion="use its assigned operator to prepare and run a revision")])
                 stopping = conn.execute(
                     "SELECT job_id, label FROM jobs WHERE state IN (?, ?, ?) "
                     "AND label LIKE 'stage:%' AND EXISTS (SELECT 1 FROM job_cancellations "
@@ -269,6 +286,32 @@ class JobStore:
                     f"job needs {estimate:g} core-h and the mandate has {left:g} left"),
                     suggestion="wait for collection or ask the researcher to revise the ceiling")])
             return self._insert(conn, backend, "", spec, label, meta, key), True
+
+    def _recovery_key(self, conn, label: str, parent: JobRecord) -> str:
+        """Claim a stopped submission once, regardless of the replacement's booking shape."""
+        submission, mandate = parent.meta.get("event_id"), parent.meta.get("mandate")
+        key = f"recovery:{mandate}:{submission}"
+        claimed = conn.execute("SELECT job_id FROM jobs WHERE attempt_key=?", (key,)).fetchone()
+        latest = conn.execute("SELECT job_id FROM jobs WHERE label=? ORDER BY rowid DESC LIMIT 1",
+                              (label,)).fetchone()
+        if claimed:
+            raise Refused([Precondition(
+                id="RECOVERY_ASSIGNMENT",
+                message=f"submission {submission} already has replacement {claimed[0]}",
+                suggestion=f"use job_status job_id={claimed[0]} to verify the replacement")])
+        if latest == (parent.job_id,) and parent.label == label:
+            current = self._current(conn, parent.job_id)
+            keys = ("event_id", "mandate", "input_hashes", "collected", "collection_event")
+            if (submission and mandate == CALL_MANDATE.get()
+                    and current.state == parent.state
+                    and current.state.terminal and current.spec == parent.spec
+                    and current.meta.get("collected")
+                    and all(current.meta.get(k) == parent.meta.get(k) for k in keys)):
+                return key
+        raise Refused([Precondition(
+            id="RECOVERY_ASSIGNMENT",
+            message=f"submission {submission} or its input receipt changed before reservation",
+            suggestion="check the latest stage submission and collection before recovering")])
 
     def attach(self, job_id: str, handle: str, *, expected_revision: int | None = None) -> None:
         with self._write() as conn:
