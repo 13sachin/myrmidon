@@ -32,8 +32,10 @@ REVISION = {"ceiling_core_h": 600.0, "revise": True, "reason": "more"}
 # than schema 4 is read as the history it is and never written over, nor written under
 WRITTEN = [
     (4, "mandate", {**REVISION, "reason": "a longer production"}, None),
-    (4, "mandate", {"question": "Run 2 ns of production", "ceiling_core_h": 600.0},
-     "MANDATE_CHANGE_NOT_A_REVISION"),
+    (4, "mandate", {**REVISION, "watch": {"wake_no_step_share": 0.15}}, None),
+    (4, "mandate", {**REVISION, "watch": None}, None),
+    (4, "mandate", {"question": "Run 2 ns of production", "ceiling_core_h": 600.0,
+                    "watch": {"cancel_no_step_share": 0.1}}, "MANDATE_CHANGE_NOT_A_REVISION"),
     (3, "mandate", REVISION, "MANDATE_SCHEMA_FROZEN"),
     (2, "mandate", REVISION, "MANDATE_SCHEMA_FROZEN"),
     (1, "mandate", REVISION, "MANDATE_SCHEMA_UNSUPPORTED"),
@@ -44,6 +46,11 @@ WRITTEN = [
 @pytest.mark.parametrize("schema,step,call,code", WRITTEN)
 def test_an_approved_mandate_changes_only_by_a_revision(approved, schema, step, call, code):
     ws = approved.workspace
+    if schema == 4:
+        initial = mandates.read_mandate(ws)
+        initial.recovery.watch = mandates.WatchTerms(cancel_no_step_share=0.25)
+        initial = mandates.write_mandate(ws, initial)
+        mandates.record_approval(ws, initial, approver="researcher", via="terminal")
     held = ws.root / mandates.MANDATE_FILE
     held.write_text(held.read_text().replace("schema: 4", f"schema: {schema}", 1))
     before = (held.read_bytes(), (ws.root / "protocol.yaml").read_bytes())
@@ -52,6 +59,12 @@ def test_an_approved_mandate_changes_only_by_a_revision(approved, schema, step, 
     assert ((written.error.code if written.error else None),
             before == (held.read_bytes(), (ws.root / "protocol.yaml").read_bytes())) == (
         code, code is not None)
+    if code is None:
+        assert written.watch == (call.get("watch", {"cancel_no_step_share": 0.25}) or {})
+        assert written.watch_suggestions == {}
+        assert written.digest != initial.digest
+        assert mandates.approved_watch(ws, booking_digest=initial.digest) is None
+        assert mandates.approved_watch(ws, booking_digest=written.digest) is None
 
 
 # (what the protocol is written again with, the code it is refused with): within the

@@ -37,10 +37,10 @@ import json
 import re
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 from pydantic_core import PydanticCustomError
 
 from myrmidon.core import simulation
@@ -98,10 +98,64 @@ class LockRule(_Strict):
     keys: dict[str, Any] = Field(default_factory=dict)
 
 
+_WatchShare = Annotated[float, Field(strict=True, gt=0, le=1, allow_inf_nan=False)]
+_PositiveKelvin = Annotated[float, Field(strict=True, gt=0, allow_inf_nan=False)]
+
+
+class WatchTemperature(_Strict):
+    reference: Literal["stage_target", "fixed"] = Field(
+        description="Use the submitted stage's target for the same subsystem and sample step, "
+        "or give a fixed reference in kelvin.")
+    reference_k: _PositiveKelvin | None = Field(
+        default=None, description="A positive finite reference in kelvin, required for fixed.")
+    deviation_k: _PositiveKelvin = Field(
+        description="Wake when the absolute deviation strictly exceeds this value in kelvin.")
+    consecutive_samples: int = Field(
+        strict=True, ge=1, description="Number of distinct consecutive complete samples.")
+
+    @model_validator(mode="after")
+    def _reference_value(self):
+        if self.reference == "fixed" and self.reference_k is None:
+            raise ValueError("reference_k=None: give a positive finite number in kelvin "
+                             "when reference='fixed'")
+        if self.reference == "stage_target" and self.reference_k is not None:
+            raise ValueError(f"reference_k={self.reference_k!r}: omit it for stage_target "
+                             "or set reference='fixed'")
+        return self
+
+
+class WatchTerms(_Strict):
+    wake_no_step_share: _WatchShare | None = Field(
+        default=None, description="Wake at this fraction of the booking's effective duration "
+        "spent executing with verified zero completed MD steps in the current attempt.")
+    cancel_no_step_share: _WatchShare | None = Field(
+        default=None, description="Authorize the running driver to request cancellation at "
+        "this elapsed execution share with freshly verified zero completed MD steps.")
+    wake_on_inner_limit: bool | None = Field(
+        default=None, strict=True, description="Wake when the current inner block reaches "
+        "its positive submitted iteration limit.")
+    wake_stalled_share: _WatchShare | None = Field(
+        default=None, description="After verified progress, wake when covered execution time "
+        "since the last advance reaches this fraction of the booking's effective duration. "
+        "Queue time and monitoring gaps are excluded.")
+    wake_qm_temperature: WatchTemperature | None = Field(
+        default=None, description="Wake only for a T(QM) deviation from the approved "
+        "reference. Applies to a reader that measures T(QM).")
+
+    @model_validator(mode="after")
+    def _wake_before_cancel(self):
+        wake, cancel = self.wake_no_step_share, self.cancel_no_step_share
+        if wake is not None and cancel is not None and wake > cancel:
+            raise ValueError(f"wake_no_step_share={wake:g}: use a share at or below "
+                             f"cancel_no_step_share={cancel:g}, or remove a term")
+        return self
+
+
 class Recovery(_Strict):
     reruns: int = 1
     model_fixes: int = 2
     deadline_h: float | None = None
+    watch: WatchTerms | None = None
 
 
 class Mandate(_Strict):
@@ -143,7 +197,7 @@ class Mandate(_Strict):
 
 
 #: fields a mandate keeps even when empty: the file's own shape
-_KEPT = frozenset({"questions", "system_pins", "locks", "reason"})
+_KEPT = frozenset({"questions", "system_pins", "locks", "reason", "watch"})
 #: the fields a schema 2 or 3 file kept even when empty, as its digest was computed
 _WRITTEN_KEPT = frozenset({"questions", "files", "stages", "deliverables", "yours", "proposed",
                            "restraints", "reason", "protocol", "description"})
@@ -289,6 +343,12 @@ def holding(ws) -> Mandate | None:
     if compute_digest(ws, mandate) != mandate.digest:
         return None
     return mandate if mandate.digest in approved_digests(ws) else None
+
+
+def approved_watch(ws, *, booking_digest: str) -> WatchTerms | None:
+    """Watch terms from the current verified approval when it also authorized the booking."""
+    held = holding(ws)
+    return held.recovery.watch if held is not None and held.digest == booking_digest else None
 
 
 def why_not_holding(ws) -> str:
@@ -771,8 +831,58 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     return lines
 
 
+def watch_suggestions(ws, mandate: Mandate) -> dict:
+    """Editable inputs for a new proposal, outside its signed body."""
+    if (mandate.schema_version != SCHEMA or mandate.revision != 1
+            or mandate.recovery.watch is not None or approved_digests(ws)):
+        return {}
+    return {"wake_no_step_share": 0.1, "wake_on_inner_limit": True,
+            "cancel_no_step_share": 0.25}
+
+
+def _watch_lines(watch: WatchTerms | None, suggestions: dict, pad: str) -> list[str]:
+    terms = watch.model_dump(exclude_none=True) if watch is not None else {}
+    lines = [pad + "running-job watch: " + ("terms bound by this digest" if terms
+                                           else "all terms disabled")]
+    if suggestions:
+        lines.append(pad + "Suggested terms are disabled. To include them, edit or remove any "
+                     "entries and send the resulting watch object with mandate_write before "
+                     "approval. Use an empty object to dismiss all suggestions.")
+    for values in (terms, suggestions):
+        for field, value in values.items():
+            label = pad + f"  {field}: "
+            if field in ("wake_no_step_share", "cancel_no_step_share"):
+                cancel = field == "cancel_no_step_share"
+                action = "Authorize the driver to request cancellation" if cancel else "Wake"
+                evidence = "fresh verification of" if cancel else "verified"
+                lines.append(label + f"{action} at {value * 100:.15g}% of the effective "
+                             f"booking duration spent executing with {evidence} zero completed "
+                             "MD steps.")
+            elif field == "wake_on_inner_limit":
+                lines.append(label + ("Wake when the active inner block reaches the positive "
+                                      "input limit (iterations)." if value else "Disabled."))
+            elif field == "wake_stalled_share":
+                lines.append(label + f"Wake after progress when execution time since the last "
+                             f"verified advance reaches {value:g} of the effective booking "
+                             "duration. Queue time and monitoring gaps do not count.")
+            else:
+                reference = (f"{value['reference_k']:g} K" if value["reference"] == "fixed" else
+                             "the submitted target for T(QM) at each sample step")
+                lines.append(label + f"Wake only when T(QM) differs from {reference} by more "
+                             f"than {value['deviation_k']:g} K in "
+                             f"{value['consecutive_samples']} distinct consecutive samples.")
+    lines.append(pad + "Watches require a running driver and apply to the current running "
+                 "simulation attempt whose booking uses this approved digest. Each term applies "
+                 "when the reader can verify its evidence. Jobs without a progress reader show "
+                 "timing only. GROMACS has no T(QM) or QM inner iterations.")
+    lines.append(pad + "During a client outage only the scheduler's own limit remains in "
+                 "force. The driver reconciles on reconnect.")
+    return lines
+
+
 def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, spent=None,
-           detail: bool = False, decided: list | None = None, concise: bool = False) -> str:
+           detail: bool = False, decided: list | None = None, concise: bool = False,
+           suggestions: dict | None = None) -> str:
     """The mandate as the researcher reads it: the question; the GUARDRAILS the approval signs
     — the ceiling against the protocol's estimate and what the study's jobs used and hold in
     flight (``spent``), the pinned system, the locks in the researcher's words —; the PROTOCOL
@@ -814,6 +924,7 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
                     if r.deadline_h else "stop and ask at the ceiling")
         lines.append(f"{pad}recovery: {r.reruns} identical rerun(s) of a failed job; up to "
                      f"{r.model_fixes} change(s) by the model outside your locks; {deadline}.")
+    lines.extend(_watch_lines(mandate.recovery.watch, suggestions or {}, pad))
     lines.append("")
     lines += (protocol_lines(spec, comp, detail, pad, concise) if spec is not None
               else ["PROTOCOL      (none written: protocol_write states the stages)"])
@@ -922,12 +1033,15 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         *(f"  - {finding}" for finding in review["findings"]),
         *([f"  accepted by {review['accepted']['approver']}: {review['accepted']['reason']}"]
           if review["accepted"] else [])]
+    suggestions = watch_suggestions(ws, mandate)
     return {
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, read_protocol(ws), comp=comp, spent=spent, detail=detail,
-                       decided=decided, concise=concise) + "\n".join(reviewed),
+                       decided=decided, concise=concise, suggestions=suggestions)
+        + "\n".join(reviewed),
+        "watch_suggestions": suggestions,
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,

@@ -55,6 +55,10 @@ class MandateStatement(BaseModel):
                                     "failure (default 2)")
     deadline_h: float | None = Field(default=None, description="hours after which the "
                                      "harness stops and asks")
+    watch: mandates.WatchTerms | None = Field(
+        default=None, description="Optional running-job terms bound by the approval digest. "
+        "Unset leaves a new proposal's terms disabled and keeps existing terms on a rewrite. "
+        "A supplied object replaces the terms. Use {} or null to turn all terms off.")
     questions: list[str] = Field(default_factory=list, max_length=mandates.MAX_QUESTIONS,
                                  description="what only the researcher can still answer; the "
                                  "mandate waits on them")
@@ -274,6 +278,8 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
     spec = read_protocol(ws)
     comp = compiled(ctx, spec, mandate.locks)
     decided = [d for _, d in study_decisions(ws.ledger.events())]
+    watch = mandate.recovery.watch
+    suggestions = mandates.watch_suggestions(ws, mandate)
     return Observation(
         ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
@@ -283,8 +289,10 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
         used_core_h=spent.used, in_flight_core_h=spent.in_flight,
         approved=held is not None and held.digest == mandate.digest,
         why_not=mandates.why_not_holding(ws),
+        watch=watch.model_dump(exclude_none=True) if watch is not None else {},
+        watch_suggestions=suggestions,
         text=mandates.render(mandate, spec, comp=comp, spent=spent, detail=True,
-                             decided=decided))
+                             decided=decided, suggestions=suggestions))
 
 
 @recorded("mandate_write")
@@ -359,12 +367,16 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
         questions.append("Which files are the system to simulate?")
     asked, chemistry_findings = _questions(ctx, spec, locks)
     questions += [*asked, *params.questions]
+    watch = existing.recovery.watch if existing is not None else None
+    if "watch" in stated:
+        watch = params.watch or mandates.WatchTerms()
     mandate = mandates.Mandate(
         question=params.question, system_pins=_pins_of(ws, spec, params.system_files),
         locks=locks, ceiling_core_h=params.ceiling_core_h or 0.0,
         recovery=mandates.Recovery(**{k: v for k, v in {
             "reruns": params.reruns, "model_fixes": params.model_fixes,
-            "deadline_h": params.deadline_h}.items() if v is not None or k == "deadline_h"}),
+            "deadline_h": params.deadline_h}.items() if v is not None or k == "deadline_h"},
+            watch=watch),
         status="needs_input" if questions else "ready",
         questions=questions[:mandates.MAX_QUESTIONS],
         revision=existing.revision + 1 if approved else
