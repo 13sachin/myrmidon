@@ -867,6 +867,32 @@ def _partition(ctx: ToolContext, spec, stage, structure: str | None, topology: s
     return partition_region(ctx, call.request), call.artifacts
 
 
+def _region_structure(ctx: ToolContext, stage: str, structure: str | None) -> str | None:
+    """The frame a coupled stage's run input is compiled on: the one its latest partition
+    made whole across the periodic box from ``structure`` and prepared the region from, so
+    the MM engine holds the QM atoms in the image the QM input was written in; else
+    ``structure``. Only periodic images differ between the two."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.engines.qm import WHOLE_STRUCTURE
+
+    engine = qm_partitioner()
+    if engine is None or not structure:
+        return structure
+    made = [ev for ev in ctx.workspace.ledger.events() if ev.tool == engine.tool and ev.ok
+            and ev.kind == "call" and ev.params.get("stage") == stage]
+    if not made:
+        return structure
+    whole = next((r for r in made[-1].outputs if r.role == WHOLE_STRUCTURE), None)
+    source = next((r for r in made[-1].inputs if r.role == "coords"), None)
+    if whole is None or source is None:
+        return structure
+    path, given = ctx.workspace.resolve(whole.path), ctx.workspace.resolve(structure)
+    if (not path.is_file() or sha256_cached(path) != whole.sha256 or not given.is_file()
+            or sha256_cached(given) != source.sha256):
+        return structure
+    return whole.path
+
+
 def _refused(summary: str, code: str, findings: list, hint: str = "", **fields) -> Observation:
     return Observation(ok=False, summary=summary, findings=findings,
                        error=ToolError(code=code, message=summary, hint=hint), **fields)
@@ -936,6 +962,8 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
             error=partitioned.error or ToolError(code="QM_PARTITION_FAILED", message=summary),
             artifacts=[*partition_artifacts, *partitioned.artifacts],
             **({"log": partitioned.log} if partitioned.log else {}))
+    if stage.regime != "mm":
+        structure = _region_structure(ctx, stage.name, structure)
     stopping = _prepare_findings(ctx, spec, stage, structure, rules)
     if stopping:
         return _refused(stopping[0].message, stopping[0].id, stopping,
@@ -1019,7 +1047,8 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         obs.partition = {key: getattr(partitioned, key, None) for key in (
             "selections", "qm_atoms", "declared_charge", "derived_multiplicity", "electrons",
             "guessed_elements", "min_vacuum_bohr", "qm_cell_bohr", "pseudopotentials",
-            "cut_bonds", "mm_residue_remainders", "mm_remaining_charge", "total_coupled_charge")}
+            "cut_bonds", "mm_residue_remainders", "mm_remaining_charge", "total_coupled_charge",
+            "periodic")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
 

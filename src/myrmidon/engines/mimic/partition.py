@@ -1,13 +1,14 @@
 """Execute the typed MiMiC quantum partition capability through focused owners."""
 
-from dataclasses import replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.artifacts import fresh_path, sha256_file
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import Refused, ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
+from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.boundary import (
     BoundaryState,
@@ -31,6 +32,15 @@ from myrmidon.engines.mimic.partition_validation import (
     output_refusal,
     pp_requirements,
     renumbered_findings,
+)
+from myrmidon.engines.mimic.periodic import (
+    BOND_TOLERANCE_NM,
+    make_whole,
+    qm_extent_nm,
+    read_gro,
+    split_axes,
+    split_bonds,
+    write_gro,
 )
 from myrmidon.engines.mimic.pp_library import SpeciesCounts
 from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
@@ -83,18 +93,133 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
     if renumbered:  # a silent wrong residue in any check mode: always a stop
         raise Refused(renumbered)
     params, boundary = _boundary_request(ctx, params, view, coords)
+    inp = stage / "cpmd.inp"
+    argv, proc, rejection = _prepqm(ctx, params, view, coords, stage, data_dir)
+    if rejection is not None:
+        return rejection
+    # prepqm selected the region on the frame as given; where that region is torn across
+    # the box, prepqm runs again on the frame made whole, the same atoms in one image
+    image = region_image(ctx, params, view, coords, stage)
+    if image.whole is not None:
+        argv, proc, rejection = _prepqm(ctx, params, view, image.whole, stage, data_dir)
+        if rejection is not None:
+            return rejection
+    if image.refusal:
+        return refused(image.refusal, command=argv, selections=params.selections,
+                       periodic=image.facts)
+    record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary,
+                              image.facts, image.whole)
+    return partition_observation(ctx, params, argv, inp, record)
+
+
+def _prepqm(ctx: ToolContext, params: PartitionRequest, view: MimicView, coords: Path,
+            stage: Path, data_dir: str | None):
+    """(prepqm's command, what it did, why its files are not the region asked for or None)
+    on the frame ``coords``."""
     argv = prepqm_argv(
         mimicpy_bin(ctx), view, coords, stage, params.qm_group, params.padding_nm, data_dir,
         resolve_in_ws(ctx, params.template) if params.template else None,
         resolve_in_ws(ctx, params.pp_info) if params.pp_info else None, params.atomtypes_map)
     stdin = "\n".join(params.selections) + f"\n{ctx.config.mimicpy_quit_cmd}\n"
     proc = process.run(ctx, "mimicpy", argv, stage, stdin=stdin)
-    ndx, inp = stage / "index.ndx", stage / "cpmd.inp"
-    rejection = output_refusal(ctx, params, argv, proc, inp, ndx)
-    if rejection is not None:
-        return rejection
-    record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary)
-    return partition_observation(ctx, params, argv, inp, record)
+    return argv, proc, output_refusal(ctx, params, argv, proc, stage / "cpmd.inp",
+                                      stage / "index.ndx")
+
+
+#: the call a still-split region is accepted on
+_WHOLE_FRAME = ("qm_region on a frame whose QM molecules are whole and in one image, such as "
+                "gmx trjconv -pbc mol with the QM atoms as the centring group")
+
+
+@dataclass
+class RegionImage:
+    """The periodic image a region is prepared in: what the record states of it, the whole
+    frame written when atoms moved, and why the region is still split."""
+
+    facts: dict
+    whole: Path | None = None
+    refusal: list[Precondition] = field(default_factory=list)
+
+
+def _covalent_graph(ctx: ToolContext, params: PartitionRequest, view: MimicView,
+                    coords: Path):
+    """The topology's covalent graph under the context its manifest was read in; None
+    where no partner engine reads one."""
+    from myrmidon.core.manifest import Context, manifest_location, read_manifest
+
+    partner = adapter("gromacs").partner
+    if partner is None:
+        return None
+    manifest = params.resolution.manifest
+    if manifest is None:
+        location = manifest_location(ctx.workspace, view.source)
+        manifest = read_manifest(location) if location.is_file() else None
+    context = manifest.context if manifest is not None else Context()
+    return partner.topology_graph(ctx, view.topology, coords, context)
+
+
+def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, coords: Path,
+                 stage: Path) -> RegionImage:
+    """The QM region prepqm selected into ``stage`` made whole across the periodic box
+    (engines/mimic/periodic.py), and every bond of a QM atom checked in the frame prepqm
+    then reads."""
+    ws = ctx.workspace
+    facts: dict = {"source": ws.relpath(coords), "unwrapped": False,
+                   "bond_tolerance_nm": BOND_TOLERANCE_NM}
+    try:
+        qm = dict(ndx_groups((stage / "index.ndx").read_text())).get(params.qm_group) or []
+        frame = read_gro(coords)
+    except (OSError, ValueError) as exc:  # No data lost: the record says what is unchecked
+        facts["unread"] = f"the frame or the QM group is unreadable: {exc}"
+        return RegionImage(facts)
+    if not qm or max(qm) > len(frame.positions):
+        facts["unread"] = "the QM group names no atoms of the frame"
+        return RegionImage(facts)
+    facts["box_nm"] = [round(float(frame.box[k, k]), 5) for k in range(3)]
+    facts["qm_extent_given_nm"] = qm_extent_nm(frame.positions, qm)
+    graph = _covalent_graph(ctx, params, view, coords)
+    usable = (graph is not None and graph.value is not None and not graph.unread
+              and len(graph.value.names) == len(frame.positions))
+    if not usable:
+        why = ("; ".join(f"{u.section}: {u.reason}" for u in graph.unread[:3])
+               if graph is not None and graph.unread else "no covalent graph matches the frame")
+        facts["unread"] = f"the topology's covalent graph is unread ({why}): nothing moved"
+        facts["qm_extent_nm"] = facts["qm_extent_given_nm"]
+        axes = split_axes(frame.positions, frame.box, qm)
+        refusal = [] if not axes else [Precondition(
+            id="QM_REGION_SPLIT_ACROSS_BOX",
+            message=f"the QM region is split across the periodic box: its atoms extend "
+            f"{facts['qm_extent_nm']} nm along x, y, z in a box of {facts['box_nm']} nm, "
+            f"over half the box along {', '.join(axes)}, in {facts['source']}",
+            means="prepqm would size the QM cell over the split and place bonded atoms a "
+            "box apart; the topology's bonds, unread here, are needed to make it whole",
+            suggestion=_WHOLE_FRAME,
+            details={"axes": axes, **facts})]
+        return RegionImage(facts, refusal=refusal)
+    edges = graph.value.edges
+    unwrapped = make_whole(frame.positions, frame.box, edges, qm)
+    positions, whole = frame.positions, None
+    if unwrapped.moved:
+        whole = fresh_path(stage / f"{coords.stem}_whole.gro")
+        write_gro(frame, unwrapped.positions, whole)
+        positions = read_gro(whole).positions  # what prepqm reads, in the frame's precision
+        facts.update(unwrapped=True, structure=ws.relpath(whole),
+                     moved_atoms=len(unwrapped.moved), qm_molecules=unwrapped.molecules)
+    facts["qm_extent_nm"] = qm_extent_nm(positions, qm)
+    split = split_bonds(positions, edges, qm)
+    if not split:
+        return RegionImage(facts, whole)
+    names = graph.value.names
+    said = "; ".join(f"{names[a - 1]} {a} - {names[b - 1]} {b} {row['distance_nm']} nm "
+                     f"({row['kind']})" for row in split[:5] for a, b in [row["atoms"]])
+    return RegionImage(facts, whole, [Precondition(
+        id="QM_REGION_SPLIT_ACROSS_BOX",
+        message=f"the QM region is split across the periodic box: {len(split)} bond(s) of "
+        f"QM atoms are longer than {BOND_TOLERANCE_NM} nm in "
+        f"{facts.get('structure', facts['source'])}: {said}",
+        means="CPMD would place bonded atoms a box apart in a QM cell as long as the box",
+        suggestion=_WHOLE_FRAME,
+        details={"bonds": split, **facts})])
 
 
 def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicView,
@@ -207,7 +332,10 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
         + (f", multiplicity {multiplicity}" if multiplicity is not None
            else f", multiplicity open ({chemistry['spin_why']})")
         + (f"; QM cell {'x'.join(str(v) for v in geom['cell_bohr'])} bohr, "
-           f"min vacuum {geom['min_vacuum_bohr']} bohr" if geom else ""),
+           f"min vacuum {geom['min_vacuum_bohr']} bohr" if geom else "")
+        + (f"; the region was split across the periodic box and is prepared whole from "
+           f"{record.periodic['structure']} ({record.periodic['moved_atoms']} atoms moved by "
+           "box vectors)" if record.periodic.get("unwrapped") else ""),
         command=argv,
         artifacts=artifacts,
         findings=findings,
@@ -225,6 +353,7 @@ def partition_observation(ctx: ToolContext, params: PartitionRequest, argv: list
         selections=params.selections,
         qm_cell_bohr=geom.get("cell_bohr"),
         qm_extent_bohr=geom.get("extent_bohr"),
+        periodic=record.periodic,
         min_vacuum_bohr=geom.get("min_vacuum_bohr"),
         pseudopotentials=qm_pseudopotentials(sections),
     )

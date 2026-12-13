@@ -17,6 +17,10 @@ from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import Workspace
 
+#: the role of a frame a partition made whole across the periodic box and prepared its
+#: region from in place of the frame it was given; the stage's run input is compiled on it
+WHOLE_STRUCTURE = "whole_structure"
+
 
 @dataclass(frozen=True)
 class SelectionEvidence:

@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TypedDict
 
@@ -20,7 +20,7 @@ from myrmidon.engines.facts import system_manifest
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.mimic.boundary import BoundaryState, assignment_refusals, boundary_assignment
 from myrmidon.engines.mimic.cpmd_deck import value_line
-from myrmidon.engines.mimic.cpmd_input import parse_cpmd, render_cpmd, set_spin
+from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry, render_cpmd, set_spin
 from myrmidon.engines.mimic.pp_library import Species, SpeciesCounts, pseudopotential_species
 from myrmidon.engines.mimic.pp_runtime import prepared_potentials
 from myrmidon.engines.mimic.qm_region import (
@@ -32,7 +32,7 @@ from myrmidon.engines.mimic.qm_region import (
 from myrmidon.engines.mimic.system import electron_count, heavy_species_all_s, spin_state
 from myrmidon.engines.mimic.view import MimicView
 from myrmidon.engines.process import Completed
-from myrmidon.engines.qm import PartitionRequest, RegionQuestions
+from myrmidon.engines.qm import WHOLE_STRUCTURE, PartitionRequest, RegionQuestions
 from myrmidon.engines.reading import Reading
 
 PARTITION_TOOL = "qm_region"
@@ -67,6 +67,9 @@ class PartitionRecord:
     guessed: dict[str, str]
     resolved_commands: list[dict]
     artifacts: list[ArtifactRef]
+    #: the periodic image the region was prepared in (partition.py::region_image), with the
+    #: QM extent and cell prepqm wrote from it
+    periodic: dict = field(default_factory=dict)
 
 
 def _read_chemistry(path: Path) -> Reading[dict]:
@@ -147,8 +150,11 @@ def region_facts(cpmd_input: Path) -> Reading[dict]:
 
 def record_partition(ctx: ToolContext, params: PartitionRequest, proc: Completed,
                      stage: Path, view: MimicView, topology: Path, coords: Path,
-                     boundary: BoundaryState | None = None) -> PartitionRecord:
-    """Read prepqm's artifacts and retain chemistry, exact selections and source evidence."""
+                     boundary: BoundaryState | None = None, periodic: dict | None = None,
+                     whole: Path | None = None) -> PartitionRecord:
+    """Read prepqm's artifacts and retain chemistry, exact selections and source evidence;
+    ``periodic`` states the image the region was prepared in and ``whole`` the frame made
+    whole that prepqm read in place of ``coords``."""
     inp, ndx = stage / "cpmd.inp", stage / "index.ndx"
     gmx = ctx.engines.get("gromacs")
     data_dir = gmx.data_dir if gmx else None
@@ -205,17 +211,22 @@ def record_partition(ctx: ToolContext, params: PartitionRequest, proc: Completed
         named["boundary_selections"] = [p.model_dump(mode="json") for p in params.boundaries]
     if not params.components and not params.boundaries:
         named = {}
+    geometry = qm_geometry(sections).value or {}
+    periodic = {**(periodic or {}), "qm_extent_bohr": geometry.get("extent_bohr"),
+                "qm_cell_bohr": geometry.get("cell_bohr")}
     sidecar.write_text(json.dumps({"written_by": PARTITION_TOOL, **chemistry, **named,
-                                  "resolved_commands": resolved_commands},
+                                  "resolved_commands": resolved_commands,
+                                  "periodic": periodic},
                                   indent=1))
     artifacts = [ArtifactRef.from_path(inp, "cpmd_input", root=root),
                  ArtifactRef.from_path(ndx, "index", root=root),
                  ArtifactRef.from_path(selection, "qm_selection", root=root),
                  ArtifactRef.from_path(sidecar, "provenance", root=root),
                  *(ArtifactRef.from_path(path, "system_view", root=root)
-                   for path in view.written)]
+                   for path in view.written),
+                 *([ArtifactRef.from_path(whole, WHOLE_STRUCTURE, root=root)] if whole else [])]
     return PartitionRecord(sections, chemistry, findings, pp, declared_charge, rounded_from,
-                           guessed, resolved_commands, artifacts)
+                           guessed, resolved_commands, artifacts, periodic)
 
 
 # Quantum-region electron, spin and element evidence from prepared species.
