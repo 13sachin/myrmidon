@@ -8,14 +8,16 @@ file is checked here, before anything is submitted.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Literal
 
 from myrmidon.core.artifacts import sha256_file
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value
+from myrmidon.engines.mimic.cpmd_deck import atoms_species, keyword_value, section_blocks
 from myrmidon.engines.mimic.cpmd_input import PREPQM_KEYWORDS, parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.pp_library import pp_library
 from myrmidon.engines.reading import Reading
@@ -55,6 +57,93 @@ def system_facts(cpmd_input: Path | None, rules: set[str] | None = None
     fact("cutoff_ry", cutoff.split()[0] if cutoff else None, "qm_size")
     return Reading({f.key: f for f in facts},
                    geometry_reading.unread if rules is None or "qm_size" in rules else [])
+
+
+def temperature_target(
+    sections: dict[str, list[str]], *, subsystem: Literal["qm", "ions"], step: int | None,
+) -> tuple[float | None, str | None]:
+    """The submitted CPMD thermostat target in kelvin, or the reason it is unavailable.
+
+    A scheduled target needs the sample's step relative to the start of the submitted
+    schedule. In a coupled run a global ionic thermostat has no separate QM target.
+    """
+    blocks = section_blocks(sections, "CPMD")
+    keys = [b.keyword for b in blocks]
+    controls = {"TEMPERATURE RAMP", "NOSE IONS", "NOSE IONS LOCAL", "BERENDSEN IONS"}
+    settings = {b.keyword: b.value or "" for b in blocks if b.keyword in controls}
+    if sum(key in controls for key in keys) != len(settings):
+        return None, "the submitted input repeats a temperature control"
+    if not settings:
+        return None, "the submitted input has no explicit temperature target"
+    coupled = ("MIMIC" in keys or "MIMIC" in sections or "QMMM" in sections)
+    if subsystem == "qm" and coupled and "NOSE IONS LOCAL" not in settings:
+        return None, "the submitted input only controls the whole-system ionic temperature"
+    try:
+        if "NOSE IONS LOCAL" in settings:
+            if len(settings) != 1:
+                return None, "the submitted input mixes local and global temperature controls"
+            if subsystem == "ions" and coupled:
+                return None, "local thermostats do not define a whole-system ionic target"
+            return _local_qm_target(sections, settings["NOSE IONS LOCAL"]), None
+        if "TEMPERATURE RAMP" in settings:
+            if set(settings) - {"TEMPERATURE RAMP", "BERENDSEN IONS"}:
+                return None, "the submitted temperature ramp has conflicting controls"
+            if step is None or step < 0:
+                return None, "the sample's step within the submitted temperature ramp is unknown"
+            start, end, rate = _positive_numbers(settings["TEMPERATURE RAMP"])
+            if keys.count("TIMESTEP") != 1:
+                return None, "the submitted temperature ramp needs one explicit timestep"
+            timestep, = _positive_numbers(keyword_value(sections, "&CPMD/TIMESTEP") or "")
+            change = min(abs(end - start), rate * timestep * step)
+            return start + math.copysign(change, end - start), None
+        if len(settings) == 1:
+            target, _ = _positive_numbers(next(iter(settings.values())))
+            return target, None
+    except (ValueError, OverflowError):
+        return None, "the submitted thermostat target or its atom ranges could not be verified"
+    return None, "the submitted input has conflicting ionic temperature controls"
+
+
+def _positive_numbers(text: str) -> list[float]:
+    numbers = [float(word.replace("D", "E").replace("d", "e")) for word in text.split()]
+    if any(not math.isfinite(number) or number <= 0 for number in numbers):
+        raise ValueError("expected positive finite values")
+    return numbers
+
+
+def _local_qm_target(sections: dict[str, list[str]], value: str) -> float:
+    elements = qm_elements(sections)
+    n_qm = sum(elements.values()) if elements else 0
+    rows = value.splitlines()
+    if not n_qm or not rows:
+        raise ValueError("missing QM atoms or local thermostat ranges")
+    chain_count = int(rows[0])
+    if not 0 < chain_count < len(rows) - 1:
+        raise ValueError("missing local thermostat chains")
+    chains = [_positive_numbers(row) for row in rows[1:chain_count + 1]]
+    ranges = []
+    for row in rows[chain_count + 2:]:
+        chain, first, last = map(int, row.split())
+        ranges.append((first, last, chain))
+    if any(len(chain) != 2 for chain in chains) or int(rows[chain_count + 1]) != len(ranges):
+        raise ValueError("incomplete local thermostat")
+    covered = 0
+    targets = set()
+    qm_chains = set()
+    for first, last, chain in sorted(ranges):
+        if not (1 <= chain <= chain_count and 1 <= first <= last):
+            raise ValueError("invalid local thermostat range")
+        if first <= n_qm:
+            if first != covered + 1 or last > n_qm:
+                raise ValueError("local thermostat ranges do not isolate the QM atoms")
+            covered = last
+            qm_chains.add(chain)
+            targets.add(chains[chain - 1][0])
+        elif chain in qm_chains:
+            raise ValueError("one thermostat chain covers both QM and MM atoms")
+    if covered != n_qm or len(targets) != 1:
+        raise ValueError("no single target for the QM subsystem")
+    return targets.pop()
 
 
 def qm_pseudopotentials(sections: dict[str, list[str]]) -> dict[str, str]:

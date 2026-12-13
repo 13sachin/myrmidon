@@ -40,6 +40,80 @@ def test_a_mandate_approved_before_keeps_its_digest_and_reads_as_its_guardrails(
             mandate.ceiling_core_h) == (
         data["digest"], [d["said"] for d in data["decisions"]["yours"]],
         data["cost"]["ceiling_core_h"])
+    assert mandate.recovery.watch is None
+
+    old = mandate_of({"schema": 4, "question": "Watch a simulation", "status": "ready"})
+    assert old.recovery.watch is None
+    assert compute_digest(None, old) == (
+        "54246b3adbc6b55e5f80db855c8328045c4089179af0ab0c1404954281e14716")
+
+
+@pytest.mark.parametrize("given,bad_field", [
+    ({"wake_no_step_share": "0.1"}, "wake_no_step_share"),
+    ({"wake_no_step_share": True}, "wake_no_step_share"),
+    ({"cancel_no_step_share": 1.01}, "cancel_no_step_share"),
+    ({"wake_stalled_share": 0}, "wake_stalled_share"),
+    ({"wake_stalled_share": float("inf")}, "wake_stalled_share"),
+    ({"wake_stalled_share": float("nan")}, "wake_stalled_share"),
+    ({"wake_on_inner_limit": 1}, "wake_on_inner_limit"),
+    ({"wake_stalled_seconds": 200}, "wake_stalled_seconds"),
+    ({"wake_no_step_share": 0.4, "cancel_no_step_share": 0.2}, "wake_no_step_share"),
+    ({"wake_no_step_share": 0.2, "cancel_no_step_share": 0.2}, None),
+    ({"wake_qm_temperature": {"reference": "mean", "deviation_k": 12,
+                              "consecutive_samples": 3}}, "reference"),
+    ({"wake_qm_temperature": {"reference": "fixed", "deviation_k": 12,
+                              "consecutive_samples": 3}}, "reference_k"),
+    ({"wake_qm_temperature": {"reference": "fixed", "reference_k": 0,
+                              "deviation_k": 12, "consecutive_samples": 3}}, "reference_k"),
+    ({"wake_qm_temperature": {"reference": "stage_target", "deviation_k": float("inf"),
+                              "consecutive_samples": 3}}, "deviation_k"),
+    ({"wake_qm_temperature": {"reference": "stage_target", "deviation_k": 12,
+                              "consecutive_samples": 0}}, "consecutive_samples"),
+    ({"wake_qm_temperature": {"reference": "stage_target", "deviation_k": 12,
+                              "consecutive_samples": 3.0}}, "consecutive_samples"),
+])
+def test_watch_terms_require_explicit_valid_thresholds(given, bad_field):
+    from myrmidon.core.mandate import WatchTerms
+
+    if bad_field is None:
+        assert WatchTerms.model_validate(given).model_dump(exclude_none=True) == given
+    else:
+        with pytest.raises(ValidationError, match=bad_field):
+            WatchTerms.model_validate(given)
+
+
+_RAMP = "TEMPERATURE RAMP\n 100 300 0.5\n BERENDSEN IONS\n 100 500\n TIMESTEP\n 10"
+_QM_ATOMS = ["*H.psp", "LMAX=S", "1", "0.000 0.000 0.000"]
+
+
+@pytest.mark.parametrize("control,coupled,subsystem,step,reference,expected", [
+    ("ANNEALING IONS\n 0.99\n TEMPERATURE\n 300", True, "qm", 7, "stage_target", None),
+    (_RAMP, True, "qm", 7, "stage_target", None),
+    (_RAMP, True, "ions", 7, "stage_target", 135),
+    (_RAMP, False, "qm", 7, "stage_target", 135),
+    (_RAMP, False, "qm", 60, "stage_target", 300),
+    (_RAMP, False, "qm", None, "stage_target", None),
+    ("NOSE IONS LOCAL\n 2\n 310 4000\n 290 4000\n 2\n 1 1 1\n 2 2 12",
+     True, "qm", 7, "stage_target", 310),
+    ("NOSE IONS LOCAL\n 1\n 310 4000\n 2\n 1 1 1\n 1 2 12",
+     True, "qm", 7, "stage_target", None),
+    ("ANNEALING IONS\n 0.99", True, "qm", 7, "fixed", 275),
+])
+def test_temperature_reference_matches_the_submitted_subsystem_and_sample(
+        control, coupled, subsystem, step, reference, expected):
+    from myrmidon.core.mandate import WatchTemperature
+    from myrmidon.engines.mimic.system import temperature_target
+
+    settings = WatchTemperature(reference=reference, deviation_k=15, consecutive_samples=2,
+                                reference_k=275 if reference == "fixed" else None)
+    if settings.reference == "fixed":
+        value, reason = settings.reference_k, None
+    else:
+        sections = {"CPMD": control.splitlines(), "ATOMS": _QM_ATOMS}
+        if coupled:
+            sections["MIMIC"] = []
+        value, reason = temperature_target(sections, subsystem=subsystem, step=step)
+    assert (value, bool(reason)) == (expected, expected is None)
 
 
 # (a stage as an older mandate states it): hashed as written, so the approval it was given

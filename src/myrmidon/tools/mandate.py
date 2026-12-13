@@ -225,10 +225,10 @@ def protocol_write(ctx: ToolContext, params: ProtocolWriteParams) -> Observation
 
 @tool(
     write_mandate,
-    description="Write the mandate for the researcher to approve over the protocol as it "
-                "stands: their question, their locks on the protocol in their own words, the "
-                "ceiling, the recovery terms; the system is pinned by its bytes. Returns "
-                "`ready` with a digest, or `needs_input` with their questions.",
+    description="Write the question, pinned system, locks, ceiling and recovery terms for "
+                "researcher approval. New proposals can offer editable watch terms. "
+                "Cancellation requires explicit approved authority. Returns ready with a "
+                "digest, or needs_input with questions.",
     tags={"mandate"},
 )
 def mandate_write(ctx: ToolContext, params: MandateWriteParams) -> Observation:
@@ -242,7 +242,8 @@ class MandateShowParams(MandateShowRequest):
 @tool(
     show_mandate,
     description="The study's mandate as the researcher reads it, whether an approval of it "
-    "holds, and what its jobs used and hold in flight against the ceiling.",
+    "holds, its running-job watch terms and any optional suggestions, and what its "
+    "jobs used and hold in flight against the ceiling.",
     tags={"mandate"},
 )
 def mandate_show(ctx: ToolContext, params: MandateShowParams) -> Observation:
