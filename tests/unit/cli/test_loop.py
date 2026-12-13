@@ -85,8 +85,8 @@ def test_a_reply_after_an_approved_watch_stop_has_no_effect(ws_ctx, monkeypatch,
     store.attach(job_id, "handle")
     stopped = Event()
 
-    def poll(ctx, request, *, active, continuous):
-        assert (request.job_id, active, continuous) == (job_id, True, False)
+    def poll(ctx, request, *, active):
+        assert (request.job_id, active) == (job_id, True)
         running, _ = store.observe(job_id, JobState.RUNNING, None, refresh_status="observed")
         _, claimed = store.claim_cancel(running, CancelIntent(
             request_key="watch", actor="watch", reason="No progress", observation_ref="sample",

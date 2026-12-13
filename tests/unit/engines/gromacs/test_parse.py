@@ -147,7 +147,7 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
     decision = evaluate_watch(
         WatchTerms(cancel_no_step_share=0.25), job_id=record.job_id, status=status,
         progress=sparse, previous=None, claimed=set(), now=time, max_age_s=1,
-        continuous=False, pending_stop=False,
+        pending_stop=False,
     )
     assert decision.action is None
     reason = sparse.facts["current_step"].unavailable_reason
@@ -183,12 +183,12 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
     assert resumed.seconds_per_step is None and resumed.previous.step == 510
     assert resumed.segment != resumed.previous.segment
 
-    gap, _ = append(
+    # A long stretch of output is read through, never skipped.
+    long, _ = append(
         "Unrelated engine output\n" * 4000 + "           Step           Time\n"
         "            5        0.01000\n", 50)
-    assert gap.sample_gap == "log bytes omitted before the sampled tail"
-    assert gap.step is gap.seconds_per_step is None
-    assert gap.previous.step == 0
+    assert long.sample_gap is None and "unread_log_tail" not in long.facts
+    assert (long.step, long.steps_completed) == (5, 5)
 
     fresh = record.model_copy(update={"job_id": "late-poll", "meta": {"kind": "gromacs"}})
     fresh.meta["progress_origin"] = collect.progress_origin(fresh)
@@ -197,6 +197,6 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
                      + "Unrelated engine output\n" * 4000
                      + "           Step           Time\n          520        1.04000\n")
     late, _ = run_progress(fresh)
-    assert late.sample_gap == "log bytes omitted before the sampled tail"
+    assert late.sample_gap is None
     assert (late.initial_step, late.step, late.steps_completed, late.steps_remaining) == (
         500, 520, 20, 80)

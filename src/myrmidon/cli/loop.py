@@ -241,7 +241,6 @@ def tick_cmd(
         return
     wake = _agent_wake(ctx, model, endpoint)
     held = mandates.holding(ctx.workspace)
-    previous: set[str] = set()
     watches = {}
     while True:
         report = tick(ctx, wake=wake, rerun=lambda c, tool, params: REGISTRY.call(
@@ -252,8 +251,7 @@ def tick_cmd(
         observations = {}
         for job_id in pipeline.watch_jobs(ctx, digest=held.digest) if held else ():
             observations[job_id] = pipeline.job_status_of(
-                ctx, pipeline.JobStatusRequest(job_id=job_id), active=True,
-                continuous=job_id in previous)
+                ctx, pipeline.JobStatusRequest(job_id=job_id), active=True)
         for row in watch_records(ctx.workspace):
             event_id = row["event_id"]
             if watches.get(event_id) != row:
@@ -263,10 +261,8 @@ def tick_cmd(
             return
         if not follow or report.done or (report.parked and not report.running):
             return
-        previous = {job_id for job_id, status in observations.items() if status.watch is not None}
         interval = min(follow, pipeline.poll_seconds_of(ctx)) if observations else follow
-        time.sleep(pipeline.poll_delay(interval, observations.values(),
-                                       watching=bool(observations)))
+        time.sleep(pipeline.poll_delay(interval, observations.values()))
 
 
 @app.command("inbox", hidden=True)

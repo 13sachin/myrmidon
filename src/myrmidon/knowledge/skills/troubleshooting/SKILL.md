@@ -44,16 +44,13 @@ Audit:
 
 Running watches and stopped attempts
 
-- Read the watch's trigger, scheduler state, coverage and unavailable reasons. Use
+- Read the watch's trigger, scheduler state and unavailable reasons. Use
   `stage_inspect(job_id=..., detail="recent")` for the attempt's provisional log history.
   Use the available properties from `job_status` with `observable_measure(job_id=...,
   property=...)` for a numerical series or geometry. For a distance, name the atom pair.
   See [QM region preparation](../_topics/qmmm-region-preparation.md) for what to compare.
-- To keep waiting after a watch wakes you, reply with only this JSON object
-  `{"action":"wait","reason":"nonempty reason","observations":[]}`.
-  Replace the reason with why you chose to wait. If you relied on provisional observations,
-  list their IDs from this watch's live reads in `observations`. Otherwise leave it empty.
-  Keep the watch event ID out of that list.
+- After a watch wakes you, `job_cancel` requests a stop. Any other reply is recorded as the
+  reason the job keeps running, with the provisional observations you read for it.
 - A stop request remains pending until `job_status` confirms the cancellation. A refusal
   includes the current state and a way to reconcile it.
 - Read `watch_events` in the study's `report.json` for the saved trigger, decision,

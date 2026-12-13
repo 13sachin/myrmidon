@@ -22,7 +22,7 @@ from typing import Annotated, ClassVar, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
-from myrmidon.config import ComputeDefaults
+from myrmidon.config import ComputeDefaults, SlurmDefaults, backend_family
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
@@ -33,7 +33,7 @@ from myrmidon.core.lineage import (
     stage_preparations,
     written_with,
 )
-from myrmidon.core.observation import MAX_TEMPERATURE_SAMPLES, Observation, ToolError, failed
+from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import (
     CALL_EVENT,
     CALL_INPUTS,
@@ -1304,8 +1304,33 @@ class JobStatusRequest(JobRequest):
                               "returning sooner on a terminal state or pending watch event")
 
 
+#: the longest wait between two looks at a live job: its log, and its scheduler when due
 _STATUS_POLL_S = 5.0
-_WATCH_MAX_AGE_S = 2 * _STATUS_POLL_S
+
+
+def scheduler_poll_s(ctx: ToolContext, backend: str) -> float:
+    """The shortest interval between two scheduler polls of one job by a waiting driver: a
+    batch scheduler's configured interval; a local or simulated run is asked at every look."""
+    if backend_family(backend) != "slurm":
+        return 0.0
+    return getattr(ctx.config, "slurm", SlurmDefaults()).status_poll_s
+
+
+def look_interval_s(ctx: ToolContext, backend: str) -> float:
+    """The longest wait between two looks at a live job of ``backend``."""
+    return max(_STATUS_POLL_S, scheduler_poll_s(ctx, backend))
+
+
+def _clock_age_s(ctx: ToolContext, backend: str) -> float:
+    """How old a scheduler poll may be for its execution clock to be carried forward."""
+    return 3 * look_interval_s(ctx, backend)
+
+
+def _scheduler_due(ctx: ToolContext, record: JobRecord) -> bool:
+    interval = scheduler_poll_s(ctx, record.backend)
+    last = record.meta.get("last_refresh_attempt_at")
+    return not interval or not last or (
+        datetime.now(UTC) - datetime.fromisoformat(last)).total_seconds() >= interval
 
 
 def _watch_digest(record: JobRecord) -> str:
@@ -1323,47 +1348,32 @@ def _scheduler_sample(record: JobRecord) -> JobStatus:
                      **{key: record.meta[key] for key in _EXIT_FIELDS if key in record.meta})
 
 
-def _watch_sample(ctx, record, digest, terms, progress, *, continuous, pending_stop):
+def _watch_sample(ctx, record, digest, terms, progress, *, pending_stop):
     from myrmidon.execution.watch import evaluate_watch
 
     saved = record.meta.get("watch") or {}
     if saved.get("digest") != digest:
         saved = {}
     now = datetime.now(UTC)
-    last_sample = saved.get("sampled_at")
-    continuous = (continuous and last_sample is not None
-                  and 0 <= (now - datetime.fromisoformat(last_sample)).total_seconds()
-                  <= _WATCH_MAX_AGE_S)
-    fresh = record.meta.get("refresh_status") == "observed"
     status = _scheduler_sample(record)
     events = saved.get("events", [])
     decision = evaluate_watch(
-        terms, job_id=record.job_id, status=status, progress=progress if fresh else None,
-        previous=saved.get("history"), claimed={term for entry in events
-                                              for term in entry["event"]["terms"]},
-        now=now, max_age_s=_WATCH_MAX_AGE_S, continuous=continuous, pending_stop=pending_stop,
-    )
-    samples = {}
-    scope = decision.history.get("scope")
-    if (continuous and scope is not None and scope == saved.get("history", {}).get("scope")
-            and not progress.sample_gap):
-        samples.update((sample["step"], sample) for sample in saved.get("recent_samples", []))
-    if "progress" in decision.evidence and progress.availability == "measured":
-        samples.update((sample.step, sample.model_dump(mode="json", exclude_none=True))
-                       for sample in progress.temperature_samples)
-    recent = [samples[step] for step in sorted(samples)[-8:]]
+        terms, job_id=record.job_id, status=status, progress=progress,
+        previous=saved.get("history"), now=now, max_age_s=_clock_age_s(ctx, record.backend),
+        claimed={key for entry in events
+                 for key in entry["event"].get("claims", entry["event"]["terms"])},
+        pending_stop=pending_stop)
     if decision.action is not None:
         event = {"event_id": uuid.uuid4().hex, "job_id": record.job_id, "digest": digest,
                  "action": decision.action, "terms": list(decision.terms),
-                 **_watch_trigger(ctx, record, status, terms, progress, decision, events,
-                                  recent, now)}
+                 "claims": list(decision.claims),
+                 **_watch_trigger(ctx, record, status, terms, progress, decision, events, now)}
         event["summary"] = _watch_summary(event)
         events = [*events, {"event": event, "delivered_at": None}]
-    return decision, {"digest": digest, "sampled_at": now.isoformat(),
-                      "history": decision.history, "events": events, "recent_samples": recent}
+    return decision, {"digest": digest, "history": decision.history, "events": events}
 
 
-def _watch_trigger(ctx, record, status, terms, progress, decision, prior, recent, now):
+def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
     ws = ctx.workspace
     job_id = record.job_id
     evidence = {**decision.evidence, "provisional": True, "observed_at": now.isoformat(),
@@ -1374,7 +1384,7 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, recent
     evidence["scheduler"] = {**evidence.get("scheduler", {}), "state": status.state.value,
                              "unavailable_reason": status.unavailable_reason}
     if evidence["scheduler"].get("elapsed_share") is None:
-        _, reason = status.elapsed_share(now=now, max_age_s=_WATCH_MAX_AGE_S)
+        _, reason = status.elapsed_share(now=now, max_age_s=_clock_age_s(ctx, record.backend))
         if reason:
             evidence["scheduler"]["elapsed_share_unavailable_reason"] = reason
     declared = registry.live_sources(record)
@@ -1399,10 +1409,6 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, recent
         age_s = (now - datetime.fromisoformat(changed_at)).total_seconds()
         evidence["evidence_age_s"] = max(0, age_s)
         evidence["progress"] = {**evidence["progress"], **details, "source": paths["log"]}
-        if (advanced := decision.history.get("last_advance_s")) is not None:
-            evidence["progress"]["last_advance_execution_s"] = advanced
-    if recent:
-        evidence["recent_temperature_samples"] = recent
     if (held := gate.mandates.read_mandate(ws)) and held.digest == record.meta.get("mandate"):
         spent = spent_under_mandates(ws, gate.mandates.approved_digests(ws), None,
                                      ctx.config.compute)
@@ -1423,14 +1429,13 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, recent
 def _watch_summary(event):
     evidence = event["evidence"]
     scheduler = evidence.get("scheduler", {})
-    progress = evidence.get("progress", {})
     reasons = []
     terms = event["terms"]
-    if ({"wake_no_step_share", "cancel_no_step_share"}.intersection(terms)
-            and (steps := progress.get("steps_completed")) is not None):
-        reasons.append(f"{steps} completed MD steps")
-    if "wake_stalled_share" in terms and (stall := evidence.get("stall")):
-        reasons.append(f"no step advance for {stall['execution_s']:g} s of execution")
+    if {"wake_no_step_share", "cancel_no_step_share"}.intersection(terms) and (
+            quiet := evidence.get("no_new_step")):
+        steps = quiet["steps_completed"]
+        reasons.append(f"{steps} completed MD steps" + (
+            f", none new for {quiet['execution_s']:g} s of execution" if steps else ""))
     if "wake_on_inner_limit" in terms and (inner := evidence.get("inner")):
         reasons.append(f"{inner['label']} iteration {inner['iteration']} of {inner['limit']}")
     if "wake_qm_temperature" in terms and (temperature := evidence.get("temperature")):
@@ -1438,57 +1443,49 @@ def _watch_summary(event):
                        f"(reference {temperature['reference_k']:g} K)")
     if (share := scheduler.get("elapsed_share")) is not None:
         clock = f"{share:.1%} of the execution limit"
-        if (elapsed := scheduler.get("execution_s")) is not None and (
-            limit := scheduler.get("effective_limit_s")
-        ) is not None:
-            clock += f" ({elapsed:g} s / {limit:g} s)"
+        if (limit := scheduler.get("effective_limit_s")) is not None:
+            clock += f" ({share * limit:g} s / {limit:g} s)"
         reasons.append(clock)
     action = "Lead wake" if event["action"] == "wake" else "Approved cancellation trigger"
     return f"{action} for {event['job_id']}" + (f": {', '.join(reasons)}." if reasons else ".")
 
 
-def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
+def _status_tick(ctx, store, job_id, *, timeout, deadline):
+    """One look at a live job: its scheduler when a poll is due, its log, its watch."""
     from myrmidon.execution.collect import run_progress
 
-    record, state, _, changed = refresh(ctx, job_id, timeout=timeout)
+    record = store.get(job_id) if store is not None else None
+    if record is None or record.state.terminal or _scheduler_due(ctx, record):
+        record, state, _, changed = refresh(ctx, job_id, timeout=timeout)
+    else:
+        state, changed = record.state, False
     if state.terminal or not record.handle:
         return record, changed, None, "", None
     digest = _watch_digest(record) if store is not None else ""
     terms = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest) if digest else None
-    watching_progress = (terms is not None and state is JobState.RUNNING
-                         and record.meta.get("refresh_status") == "observed")
-    progress, line = run_progress(record, for_watch=watching_progress)
+    running = (terms is not None and state is JobState.RUNNING
+               and record.meta.get("refresh_status") == "observed")
+    progress, line = run_progress(record, for_watch=running)
     if terms is None:
-        if digest and (watch := record.meta.get("watch")) and watch.get("sampled_at"):
-            store.save_watch(record, {**watch, "sampled_at": None}, waking=False)
         return record, changed, progress, line, None
+    if not running:  # a queued job has nothing to sample
+        view = {"pending": store.pending_watch(job_id), "unavailable": {}, "next_check_s": None}
+        return record, changed, progress, line, view
 
-    decision, watch = _watch_sample(ctx, record, digest, terms, progress, continuous=continuous,
+    decision, watch = _watch_sample(ctx, record, digest, terms, progress,
                                     pending_stop=store.cancellation(job_id) is not None)
     approved = True
     if decision.action == "cancel":
         def recheck(sampled):
             nonlocal progress, line, decision, approved
-            if _watch_digest(sampled) != digest:
+            current = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest)
+            approved = current is not None and _watch_digest(sampled) == digest
+            if not approved:
                 return None
             if sampled.meta.get("refresh_status") == "observed":
-                first = progress
                 progress, line = run_progress(sampled, for_watch=True)
-                if (first and first.temperature_samples and progress and not progress.sample_gap
-                        and (first.source, first.segment, first.start_offset)
-                        == (progress.source, progress.segment, progress.start_offset)):
-                    samples = first.temperature_samples + progress.temperature_samples
-                    progress.temperature_samples = samples[-MAX_TEMPERATURE_SAMPLES:]
-                    if len(samples) > MAX_TEMPERATURE_SAMPLES:
-                        progress.sample_gap = "earlier temperature samples omitted from this poll"
-            current = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest)
-            approved = current is not None
-            if not approved:
-                if saved := sampled.meta.get("watch"):
-                    store.save_watch(sampled, {**saved, "sampled_at": None}, waking=False)
-                return None
-            decision, checked = _watch_sample(
-                ctx, sampled, digest, current, progress, continuous=continuous, pending_stop=False)
+            decision, checked = _watch_sample(ctx, sampled, digest, current, progress,
+                                              pending_stop=False)
             if decision.action != "cancel":
                 store.save_watch(sampled, checked, waking=decision.action == "wake")
                 return None
@@ -1505,7 +1502,7 @@ def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
         store.save_watch(record, watch, waking=decision.action == "wake")
     latest = store.get(job_id)
     view = {
-        "pending": store.pending_watch(job_id) if approved else None,
+        "pending": store.pending_watch(job_id),
         "unavailable": decision.unavailable,
         "next_check_s": decision.next_check_s,
     } if approved else None
@@ -1513,8 +1510,8 @@ def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
 
 
 @recorded("job_status")
-def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = False,
-                  continuous: bool = False) -> Observation:
+def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = False
+                  ) -> Observation:
     """Poll a tracked job and collect its terminal evidence. A positive wait or an
     explicit active tick also checks its approved watch."""
     job_id, wait_seconds = params.job_id, params.wait_seconds
@@ -1532,8 +1529,7 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
                 with store.watch_tick(prior) as owner:
                     if owner:
                         record, moved, progress, line, watch = _status_tick(
-                            ctx, store, job_id, continuous=continuous, timeout=timeout,
-                            deadline=deadline)
+                            ctx, store, job_id, timeout=timeout, deadline=deadline)
                     else:
                         record = store.get(job_id)
                         moved, progress, line, watch = False, None, "", None
@@ -1544,8 +1540,8 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
                             watch = {"pending": pending, "unavailable": {}, "next_check_s": None}
             else:
                 record, moved, progress, line, watch = _status_tick(
-                    ctx, None, job_id, continuous=False, timeout=timeout if active else None,
-                    deadline=deadline)
+                    ctx, store if prior is not None else None, job_id,
+                    timeout=timeout if active else None, deadline=deadline)
             changed = changed or moved
             if (deadline is None or record.state.terminal or (watch and watch["pending"])
                     or record.meta.get("refresh_status") == "failed"):
@@ -1556,8 +1552,7 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
             threshold = watch["next_check_s"] if watch else None
             delay = interval if threshold is None else min(interval, max(0.1, threshold))
             time.sleep(min(delay, remaining))
-            interval = min(_STATUS_POLL_S, interval * 2)
-            continuous = watch is not None
+            interval = min(look_interval_s(ctx, record.backend), interval * 2)
     except JobNotFoundError as exc:
         return _unknown(exc)
     state, exit_code = record.state, record.exit_code
@@ -1583,7 +1578,7 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
     )
     now = datetime.now(UTC)
     sample = _scheduler_sample(record)
-    share, reason = sample.elapsed_share(now=now, max_age_s=_WATCH_MAX_AGE_S)
+    share, reason = sample.elapsed_share(now=now, max_age_s=_clock_age_s(ctx, record.backend))
     clock = sample.model_dump(mode="json", exclude={"state"}, exclude_none=True)
     obs.scheduler = {
         **{key: value for key, value in clock.items()

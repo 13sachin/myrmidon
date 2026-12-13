@@ -234,6 +234,37 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
     return schemas
 
 
+def watch_reply(answer: str, observations: Sequence[str]) -> dict:
+    """The lead's reply to a watch event as the recorded reason to keep waiting.
+
+    A JSON object anywhere in the reply (bare, fenced or within prose) gives the reason; else
+    the reply's text is the reason. The decision cites the provisional observations read in
+    the episode; another ID the reply names is kept as a note. Unknown keys are ignored."""
+    stated: dict = {}
+    decoder = json.JSONDecoder()
+    for at, char in enumerate(answer):
+        if char != "{":
+            continue
+        try:
+            value, _ = decoder.raw_decode(answer, at)
+        except ValueError:
+            continue
+        if isinstance(value, dict):
+            stated = value
+            break
+    reason = stated.get("reason")
+    if not isinstance(reason, str) or not reason.strip():
+        reason = answer.strip() or "The lead's reply was empty."
+    decision = {"action": "wait", "reason": reason.strip()[:2000],
+                "observations": list(dict.fromkeys(observations))}
+    named = stated.get("observations")
+    notes = [str(ref) for ref in named if str(ref) not in observations] if isinstance(
+        named, list) else []
+    if notes:
+        decision["notes"] = notes
+    return decision
+
+
 def _dump_message(msg) -> dict:
     # reasoning is recorded with the response (`model_call`), never sent back
     return msg.model_dump(exclude_none=True, exclude={"reasoning"})
@@ -544,25 +575,18 @@ class AgentLoop:
         watched = set(first)
 
         def watch():
-            previous: set[str] = set()
             jobs = first
             interval = pipeline.poll_seconds_of(ctx)
             while jobs and not finished.is_set():
                 watched.update(jobs)
                 observations = []
-                sampled = set()
                 for job_id in jobs:
                     if finished.is_set():
                         return
-                    status = pipeline.job_status_of(
-                        ctx, pipeline.JobStatusRequest(job_id=job_id), active=True,
-                        continuous=job_id in previous)
-                    observations.append(status)
-                    if status.watch is not None:
-                        sampled.add(job_id)
-                if finished.wait(pipeline.poll_delay(interval, observations, watching=True)):
+                    observations.append(pipeline.job_status_of(
+                        ctx, pipeline.JobStatusRequest(job_id=job_id), active=True))
+                if finished.wait(pipeline.poll_delay(interval, observations)):
                     return
-                previous = sampled
                 jobs = pipeline.watch_jobs(ctx, digest=self.mandate_digest)
 
         with ThreadPoolExecutor(max_workers=1) as worker:
@@ -791,8 +815,7 @@ class AgentLoop:
             # message follows it
             transcript.emit("turn", **turn_record)
             answer = msg.content or ""
-            transcript.emit("assistant", content=answer,
-                            **(self._watch_wait(answer) if not closing else {}))
+            transcript.emit("assistant", content=answer, **self._watch_wait(answer))
             messages.append(_dump_message(msg))
             episode.final_answer = answer
             # an answer on the closing turn is where the episode stood at its limit
@@ -818,19 +841,8 @@ class AgentLoop:
     def _watch_wait(self, answer: str) -> dict:
         if self._watch_event is None or self._watch_decided:
             return {}
-        try:
-            decision = json.loads(answer)
-        except ValueError:
-            return {}
-        if (not isinstance(decision, dict)
-                or set(decision) != {"action", "reason", "observations"}
-                or decision["action"] != "wait"
-                or not isinstance(decision["reason"], str) or not decision["reason"].strip()
-                or not isinstance(decision["observations"], list)
-                or any(ref not in self._watch_observations for ref in decision["observations"])):
-            return {}
-        decision["reason"] = decision["reason"].strip()
-        return {"watch_event_id": self._watch_event["event_id"], "watch_decision": decision}
+        return {"watch_event_id": self._watch_event["event_id"],
+                "watch_decision": watch_reply(answer, self._watch_observations)}
 
     def _operator_refusal(self, name, args, assignment, episode, started):
         if self._acted:

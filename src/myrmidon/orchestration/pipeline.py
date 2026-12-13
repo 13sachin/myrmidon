@@ -8,14 +8,13 @@ from __future__ import annotations
 
 import json
 import time
-from collections.abc import Iterable, Sequence, Set
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
-from myrmidon.config import backend_family
 from myrmidon.core import lineage
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import sha256_cached
@@ -27,7 +26,6 @@ from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding
 from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
 from myrmidon.execution.jobs import (
-    _WATCH_MAX_AGE_S,
     WALK_SECONDS,
     JobStatusRequest,
     StageRunRequest,
@@ -36,6 +34,7 @@ from myrmidon.execution.jobs import (
     job_status_of,
     left_a_restart,
     run_findings,
+    scheduler_poll_s,
     spent_under_mandates,
     submit_stage,
     watch_records,
@@ -46,9 +45,6 @@ from myrmidon.orchestration.position import LedgerView, position
 
 #: the states of a stage's latest run that a job still owes its collection
 LIVE = ("queued", "running", "unknown", "ended, not collected")
-#: seconds between passes over live work that has not moved, per backend: a batch scheduler
-#: is asked at most every 30 s, a local or simulated run each second
-POLL_SECONDS = {"slurm": 30.0}
 #: the fractions of the poll interval waited after the first, second and later idle passes
 BACKOFF = (1 / 6, 1 / 2, 1)
 
@@ -81,7 +77,6 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
                 own: StageRunRequest | None = None, *,
                 active: bool = False,
                 polls: dict[str, Observation] | None = None,
-                previous: Set[str] = frozenset(),
                 ) -> tuple[str, Observation | None, Observation | None]:
     """One stage taken from where it stands, as the study's position states it: (its line,
     the result that stops the walk, the status of the job still in flight).
@@ -140,7 +135,7 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
         left = max(0, int(deadline - time.monotonic()))
         request = JobStatusRequest(job_id=job_id, wait_seconds=left)
         if active or polls is not None:
-            status = job_status_of(ctx, request, active=True, continuous=job_id in previous)
+            status = job_status_of(ctx, request, active=True)
         else:
             status = job_status_of(ctx, request)
         if polls is not None:
@@ -582,7 +577,7 @@ def _followup(ctx, spec, state, baseline):
 
 def _watch_stop(ws, held, job, submission, cancellation_request):
     """The confirmed cancellation issued under this attempt's approved watch term."""
-    grant = held.recovery.watch
+    grant = mandates.watch_terms(held)
     if (job.state is not JobState.CANCELLED or job.meta.get("mandate") != held.digest
             or grant is None or grant.cancel_no_step_share is None or cancellation_request is None
             or cancellation_request.actor != "watch" or not cancellation_request.result
@@ -964,7 +959,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
         lock.close()
 
 
-def _advance_once(ctx, mandate_digest, polls, previous):
+def _advance_once(ctx, mandate_digest, polls):
     ws = ctx.workspace
     held = mandates.holding(ws)
     if held is None:
@@ -1062,7 +1057,7 @@ def _advance_once(ctx, mandate_digest, polls, previous):
             # a check its annealing moved past is run again from where the annealing ended
             again = StageRunRequest(stage=stage.name) if _stale_check(ws, spec, stage) else None
             _, stopped, _ = _walk_stage(ctx, spec, stage, time.monotonic(), held.locks,
-                                        own=again, polls=polls, previous=previous)
+                                        own=again, polls=polls)
             if stopped:
                 if blocker:
                     continue  # only collect a sibling already in flight after a blocker
@@ -1107,9 +1102,10 @@ def _advance_once(ctx, mandate_digest, polls, previous):
 
 
 def poll_seconds_of(ctx: ToolContext) -> float:
-    """The longest wait between passes over live work on this context's backend."""
+    """The longest wait between passes over live work on this context's backend: a batch
+    scheduler's poll interval, a second for a local or simulated run."""
     name = ctx.backend.name if ctx.backend is not None else ctx.config.backend
-    return POLL_SECONDS.get(backend_family(name), 1.0)
+    return scheduler_poll_s(ctx, name) or 1.0
 
 
 def pending_watch(status: Observation) -> dict | None:
@@ -1120,18 +1116,13 @@ def pending_watch(status: Observation) -> dict | None:
             else None)
 
 
-def poll_delay(seconds: float, observations: Iterable[Observation], *,
-               watching: bool = False) -> float:
+def poll_delay(seconds: float, observations: Iterable[Observation]) -> float:
     """Keep the caller's cadence unless a live observation schedules an earlier check."""
     for obs in observations:
-        if obs.watch is None:
-            continue
-        watching = True
-        delay = obs.watch.get("next_check_s")
+        delay = (obs.watch or {}).get("next_check_s")
         if delay is not None and delay > 0:
             seconds = min(seconds, delay)
-    # Leave part of the freshness interval for the poll itself.
-    return min(seconds, _WATCH_MAX_AGE_S / 2) if watching else seconds
+    return seconds
 
 
 def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...]:
@@ -1139,7 +1130,8 @@ def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...
     if ctx.workspace is None or ctx.backend is None:
         return ()
     held = mandates.holding(ctx.workspace)
-    if not held or held.recovery.watch is None or (digest is not None and held.digest != digest):
+    if (not held or mandates.watch_terms(held) is None
+            or (digest is not None and held.digest != digest)):
         return ()
     store = existing_jobstore(ctx.workspace)
     return tuple(job.job_id for job in store.list(pending_only=True)
@@ -1173,9 +1165,8 @@ def advance(ctx: ToolContext, *, wait_seconds: float = 0, mandate_digest: str = 
             return Advance("running", blocker="another tick holds this study",
                            job_ids=live_jobs(ctx.workspace))
         try:
-            previous = {job_id for job_id, status in polls.items() if status.watch is not None}
             polls.clear()
-            result = replace(_advance_once(ctx, mandate_digest, polls, previous),
+            result = replace(_advance_once(ctx, mandate_digest, polls),
                              job_ids=live_jobs(ctx.workspace))
         finally:
             lock.close()

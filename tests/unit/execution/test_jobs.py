@@ -2242,8 +2242,9 @@ def test_passive_job_status_reports_the_scheduler_clock_without_a_progress_reade
     assert (clock["execution_s"], clock["requested_limit_s"], clock["effective_limit_s"],
             clock["source"], clock["observed_at"]) == (30, 100, effective, "squeue",
                                                        sample.observed_at)
+    # The share runs on from the poll's execution time to the moment of the look.
     assert (clock.get("elapsed_share"), clock.get("elapsed_share_unavailable_reason")) == (
-        share, reason)
+        pytest.approx(share, abs=0.01) if share else None, reason)
 
 
 def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, monkeypatch):
@@ -2306,7 +2307,7 @@ def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, mon
 
 @pytest.mark.parametrize("scenario", [
     "accepted", "refused", "unknown",
-    "interrupted_dispatch", "further_progress", "partial_row", "sparse_log",
+    "interrupted_dispatch", "further_progress", "sparse_log",
     "approval_changed", "readerless",
 ])
 def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_passive(
@@ -2366,12 +2367,11 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     def poll(handle, spec, *, timeout=60):
         polls.append(timeout)
         if clock.seconds == 25 and polls.count(5.0) == 2:
-            if scenario in ("further_progress", "partial_row"):
+            if scenario == "further_progress":
                 with log.open("a") as out:
                     out.write("        SUBSYSTEM TEMPERATURES:\n        T(QM) = 300.0\n"
-                              "         1     0.4     -44.61965     -44.61750   0.577E-04   70.")
-                    if scenario == "further_progress":
-                        out.write("59\n")
+                              "         1     0.4     -44.61965     -44.61750   0.577E-04"
+                              "   70.59\n")
             elif scenario == "approval_changed":
                 pinned.write_text("changed system\n")
         if terminal:
@@ -2414,13 +2414,10 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         assert reason and reason in active.summary
         assert active.progress.initial_step == active.progress.step == 0
         assert active.progress.steps_completed == 0
-        assert active.watch["unavailable"] == {
-            "wake_no_step_share": reason, "cancel_no_step_share": reason,
-        }
-        assert clock.seconds == pytest.approx(39.95)
+        # The last report's zero is a lower bound: enough to wake, never to cancel.
+        assert active.watch["unavailable"] == {"cancel_no_step_share": reason}
+        assert active.watch["pending"]["terms"] == ["wake_no_step_share"]
         assert not sends and store.cancellation(job) is None
-        assert active.watch["pending"] is None and store.pending_watch(job) is None
-        assert not jobs.watch_records(ws_ctx.workspace, job_id=job)
         return
 
     wake = active.watch["pending"]
@@ -2497,20 +2494,60 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         assert not sends and store.cancellation(job) is None and store.pending_watch(job) is None
         if scenario == "further_progress":
             assert observed.progress.steps_completed == 1
-        elif scenario == "partial_row":
-            assert observed.progress.steps_completed == 0
-            assert observed.progress.facts["unread_log_tail"].unavailable_reason
-            assert observed.watch["unavailable"]["cancel_no_step_share"] == (
-                "incomplete_zero_step_evidence")
-            again = job_status_of(ws_ctx, request, active=True)
-            assert again.watch["unavailable"] == observed.watch["unavailable"]
-            with log.open("a") as out:
-                out.write("59\n")
-            finished_row = job_status_of(ws_ctx, request, active=True)
-            assert finished_row.progress.steps_completed == 1
-            assert not sends
         else:
             assert observed.watch is None
+
+
+def test_a_watched_wait_asks_a_batch_scheduler_once_a_minute_and_samples_only_running_jobs(
+        ws_ctx, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.execution import collect, jobs
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+
+    mandate, _ = structure_mandate(ws_ctx)  # states no terms: the defaults apply
+    sign(ws_ctx)
+    monkeypatch.setattr(ws_ctx.backend, "name", "slurm")
+    store = open_jobstore(ws_ctx.workspace)
+    job, _ = store.reserve("slurm", JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root),
+                           "stage:run", {"kind": "mimic", "mandate": mandate.digest,
+                                         "core_h_estimate": 1.0}, "run", 10, {mandate.digest})
+    store.attach(job, "handle")
+    clock = NS(seconds=0.0)
+    start = datetime(2000, 1, 1, tzinfo=UTC)
+    polls, reads = [], []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (start + timedelta(seconds=clock.seconds)).astimezone(tz)
+
+    def poll(handle, spec, *, timeout=60):
+        polls.append(clock.seconds)
+        queued = clock.seconds < 300
+        return JobStatus(state=JobState.QUEUED if queued else JobState.RUNNING,
+                         execution_s=None if queued else clock.seconds - 300,
+                         requested_limit_s=3600, effective_limit_s=3600,
+                         observed_at=Clock.now(UTC).isoformat())
+
+    def progress(record, *, for_watch=False):
+        reads.append((clock.seconds, for_watch))
+        return None, ""
+
+    monkeypatch.setattr(jobs, "datetime", Clock)
+    monkeypatch.setattr(jobs, "time", NS(monotonic=lambda: clock.seconds,
+                                         sleep=lambda s: setattr(clock, "seconds",
+                                                                 clock.seconds + s)))
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll)
+    monkeypatch.setattr(collect, "run_progress", progress)
+    job_status_of(ws_ctx, JobStatusRequest(job_id=job, wait_seconds=600))
+    gaps = [later - earlier for earlier, later in zip(polls, polls[1:], strict=False)]
+    assert len(polls) >= 9 and min(gaps) == pytest.approx(60)
+    assert not any(watch for at, watch in reads if at < 300)
+    assert any(watch for at, watch in reads if at >= 300)
 
 
 @pytest.mark.parametrize("second_batch", [[2], [3, 4]], ids=["continuous", "missing-step-2"])
@@ -2564,7 +2601,7 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
         passive = job_status_of(ws_ctx, request)
         assert [sample.step for sample in passive.progress.temperature_samples] == samples
         assert passive.watch is None
-        active = job_status_of(ws_ctx, request, active=True, continuous=first_step > 1)
+        active = job_status_of(ws_ctx, request, active=True)
         assert [sample.step for sample in active.progress.temperature_samples] == samples
         assert bool(active.progress.sample_gap) == (first_step not in samples)
         assert bool(active.watch["pending"]) == (first_step == 2)

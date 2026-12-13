@@ -57,9 +57,9 @@ class MandateStatement(BaseModel):
     deadline_h: float | None = Field(default=None, description="hours after which the "
                                      "harness stops and asks")
     watch: mandates.WatchTerms | None = Field(
-        default=None, description="Optional running-job terms bound by the approval digest. "
-        "Unset leaves a new proposal's terms disabled and keeps existing terms on a rewrite. "
-        "A supplied object replaces the terms. Use {} or null to turn all terms off.")
+        default=None, description="Running-job terms bound by the approval digest. Unset "
+        "keeps the terms already written, or the default terms the mandate shows. A supplied "
+        "object replaces the terms. Use {} or null to turn all terms off.")
     questions: list[str] = Field(default_factory=list, max_length=mandates.MAX_QUESTIONS,
                                  description="what only the researcher can still answer; the "
                                  "mandate waits on them")
@@ -284,8 +284,6 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
     spec = read_protocol(ws)
     comp = compiled(ctx, spec, mandate.locks)
     decided = [d for _, d in study_decisions(ws.ledger.events())]
-    watch = mandate.recovery.watch
-    suggestions = mandates.watch_suggestions(ws, mandate)
     return Observation(
         ok=True, summary=summary, path=mandates.MANDATE_FILE, status=mandate.status,
         digest=mandate.digest, revision=mandate.revision, questions=mandate.questions,
@@ -295,10 +293,10 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
         used_core_h=spent.used, in_flight_core_h=spent.in_flight,
         approved=held is not None and held.digest == mandate.digest,
         why_not=mandates.why_not_holding(ws),
-        watch=watch.model_dump(exclude_none=True) if watch is not None else {},
-        watch_suggestions=suggestions,
+        watch=mandates.watch_view(mandate),
+        watch_defaults=mandate.recovery.watch is None,
         text=mandates.render(mandate, spec, comp=comp, spent=spent, detail=True,
-                             decided=decided, suggestions=suggestions))
+                             decided=decided))
 
 
 @recorded("mandate_write")

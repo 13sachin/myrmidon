@@ -197,8 +197,9 @@ def test_a_call_reading_what_a_synthetic_call_wrote_is_synthetic(ws_ctx):
 
 
 #: the most characters a tool's result adds to a conversation, on the study the walk
-#: below makes: a result that outgrows its row is a slower session, said here first
-RESULT_CEILINGS = {"file_write": 600, "decision_record": 450, "mandate_show": 2800,
+#: below makes: a result that outgrows its row is a slower session, said here first. The
+#: mandate shows the running-job watch terms the approval binds, the defaults included.
+RESULT_CEILINGS = {"file_write": 600, "decision_record": 450, "mandate_show": 3200,
                    "stage_prepare": 3200, "stage_run": 2200, "job_status": 2100,
                    "stage_inspect": 2000, "file_read": 900, "study_open": 3200,
                    "observable_measure": 1800}

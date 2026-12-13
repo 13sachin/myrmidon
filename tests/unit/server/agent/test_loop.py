@@ -589,3 +589,19 @@ def test_every_skill_part_reaches_the_model_whole(ctx):
             sizes.append(RESULT_BUDGET.size(model_view(obs)))
             offset = obs.next_offset
     assert max(sizes) <= RESULT_BUDGET.limit
+
+@pytest.mark.parametrize("answer, reason, notes", [
+    ('{"action":"wait","reason":"SCF converging","observations":["a"]}', "SCF converging", None),
+    ('Waiting.\n```json\n{"reason": "slow start", "observations": ["x"], "extra": 1}\n```',
+     "slow start", ["x"]),
+    ("The first step is still in its SCF; keep waiting.",
+     "The first step is still in its SCF; keep waiting.", None),
+    ('{"reason": ""} and some prose', '{"reason": ""} and some prose', None),
+    ("", "The lead's reply was empty.", None),
+])
+def test_a_reply_to_a_watch_event_is_recorded_in_any_form(answer, reason, notes):
+    from myrmidon.server.agent.loop import watch_reply
+
+    decision = watch_reply(answer, ["a", "b"])
+    assert decision == {"action": "wait", "reason": reason, "observations": ["a", "b"],
+                        **({"notes": notes} if notes else {})}

@@ -136,10 +136,11 @@ class JobStatus(BaseModel):
     def elapsed_share(
         self, *, now: datetime, max_age_s: float,
     ) -> tuple[float | None, str | None]:
-        """Return elapsed / booked seconds, or the reason it is unavailable.
+        """Return elapsed / booked seconds at ``now``, or the reason it is unavailable.
 
-        Use the current attempt's successful refresh and a caller-supplied freshness bound.
-        Times are UTC ISO 8601 strings and ``now`` is timezone-aware.
+        Use the current attempt's successful refresh, no older than ``max_age_s``. A running
+        job keeps executing after the poll, so the poll's execution time is carried forward
+        to ``now``. Times are UTC ISO 8601 strings and ``now`` is timezone-aware.
         """
         if self.unavailable_reason:
             return None, self.unavailable_reason
@@ -162,7 +163,7 @@ class JobStatus(BaseModel):
             return None, "invalid_effective_limit"
         if effective != requested:
             return None, "conflicting_booking"
-        share = elapsed / effective
+        share = (elapsed + age) / effective
         return (share, None) if isfinite(share) else (None, "invalid_elapsed_share")
 
 

@@ -77,6 +77,9 @@ class SlurmDefaults(BaseModel):
         default_factory=lambda: [r"QOSMax\w*Limit", r"AssocMax\w*Limit", r"submit limit"]
     )
     submit_retry_backoff_s: list[int] = Field(default_factory=lambda: [30, 60, 120, 300])
+    # The shortest interval between two scheduler polls of one job by a waiting driver; the
+    # job's own log is read between them.
+    status_poll_s: float = Field(default=60.0, ge=1)
 
 
 #: the file a studies root keeps measured paces in where no machine-wide cache is named

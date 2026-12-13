@@ -48,6 +48,9 @@ def test_an_approved_mandate_changes_only_by_a_revision(approved, schema, step, 
     ws = approved.workspace
     if schema == 4:
         initial = mandates.read_mandate(ws)
+        # An approval of a mandate stating no terms stands, watched under the defaults.
+        assert mandates.approved_watch(ws, booking_digest=initial.digest) == (
+            mandates.DEFAULT_WATCH)
         initial.recovery.watch = mandates.WatchTerms(cancel_no_step_share=0.25)
         initial = mandates.write_mandate(ws, initial)
         mandates.record_approval(ws, initial, approver="researcher", via="terminal")
@@ -61,7 +64,7 @@ def test_an_approved_mandate_changes_only_by_a_revision(approved, schema, step, 
         code, code is not None)
     if code is None:
         assert written.watch == (call.get("watch", {"cancel_no_step_share": 0.25}) or {})
-        assert written.watch_suggestions == {}
+        assert not written.watch_defaults
         assert written.digest != initial.digest
         assert mandates.approved_watch(ws, booking_digest=initial.digest) is None
         assert mandates.approved_watch(ws, booking_digest=written.digest) is None

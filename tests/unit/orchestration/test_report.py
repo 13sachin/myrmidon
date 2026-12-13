@@ -426,7 +426,7 @@ def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
             "action": "wake", "terms": terms,
             "summary": "QM temperature 302 K at step 2.",
             "evidence": {"temperature": {"measured_k": 302, "reference_k": None},
-                         "unavailable": {"wake_stalled_share": "no_progress_baseline"}},
+                         "unavailable": {"wake_on_inner_limit": "no_current_inner_iteration"}},
         }} for ident in ("wait-event", "refused-event", "pending-event")],
     })
     wait = {"action": "wait", "reason": "Inspect another sample.",
@@ -484,7 +484,8 @@ def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
     assert refused["cancellation"]["message"] == "Scheduler denied this request."
     assert refused["charge"]["status"] == "estimated" and refused["charge"]["core_h"] == 1.5
     assert pending["event_id"] == "pending-event" and pending["state"] == "pending"
-    assert pending["evidence"]["unavailable"] == {"wake_stalled_share": "no_progress_baseline"}
+    assert pending["evidence"]["unavailable"] == {
+        "wake_on_inner_limit": "no_current_inner_iteration"}
     provisional, = initial["provisional_observations"]
     assert provisional["observation_id"] == live.observation_id
     assert provisional["evidence"]["unit"] == "K" and provisional["final_measurement"] is None

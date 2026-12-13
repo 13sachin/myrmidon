@@ -130,8 +130,9 @@ def run_progress(record: JobRecord, *, for_watch: bool = False) -> tuple[RunProg
 
 
 
-# Limit both the bytes read in one look and the number of cursors held by this process.
+# Bound one read, one record, all reads of one look, and the cursors this process holds.
 _PROGRESS_BYTES = 64 * 1024
+_CATCH_UP_BYTES = 8 * 1024 * 1024
 _STREAMS: OrderedDict[tuple[str, str, str], _ProgressCursor] = OrderedDict()
 _WATCH_STREAMS: OrderedDict[tuple[str, str, str], _ProgressCursor] = OrderedDict()
 _READ_FOR_WATCH = ContextVar("read_progress_for_watch", default=False)
@@ -147,7 +148,6 @@ class _ProgressCursor:
     drop_line: bool = False
     partial: bytes = b""
     prefix: bytes = b""
-    catching_up: bool = False
     source_stat: tuple[int, int] | None = None
     clock_sample: tuple[int, float] | None = None
 
@@ -313,29 +313,14 @@ def _advance(record: JobRecord, source: str, cursor: _ProgressCursor, consume, n
 
         prior = log.value
         step, segment = prior.step, (prior.segment, prior.start_offset)
-        limit = _PROGRESS_BYTES
-        unread = stat.st_size - cursor.offset
-        if unread > limit and (log.needs_boundary or cursor.source_stat is None):
-            cursor.catching_up = True
-            # Search forward from the submitted offset before jumping to the tail.
-            # Continue the bounded search next poll if this prefix has no engine header.
-            prefix_budget = limit // 2
-            consume(log, _read_lines(stream, prefix_budget, cursor))
-            limit -= prefix_budget
-            unread = stat.st_size - cursor.offset
-        if unread > limit and not log.needs_boundary:
-            if not cursor.catching_up and cursor.source_stat is not None and log.value is prior:
-                log.reset()
-            log.pending.clear()
-            log.value.inner = None
-            log.contiguous = False
-            log.value.sample_gap = "log bytes omitted before the sampled tail"
-            cursor.offset, cursor.drop_line = stat.st_size - limit, True
-            cursor.partial = b""
-        lines = _read_lines(stream, min(limit, stat.st_size - cursor.offset), cursor)
-        if lines:
-            consume(log, lines)
-        cursor.catching_up = cursor.catching_up and cursor.offset < stat.st_size
+        # Read every appended byte, a bounded chunk at a time: a long log is caught up over
+        # a few looks, never skipped.
+        budget = _CATCH_UP_BYTES
+        while cursor.offset < stat.st_size and budget > 0:
+            chunk = min(_PROGRESS_BYTES, budget, stat.st_size - cursor.offset)
+            budget -= chunk
+            if lines := _read_lines(stream, chunk, cursor):
+                consume(log, lines)
         cursor.anchor = _anchor(stream, cursor.offset)[0]
         value = log.value
         value.segment = f"{identity}:{log.generation}"
@@ -361,7 +346,7 @@ def _advance(record: JobRecord, source: str, cursor: _ProgressCursor, consume, n
 
 
 def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> RunProgress:
-    """Sample an engine's log incrementally on its attempt, with a bounded first look."""
+    """Sample an engine's log incrementally on its attempt, every byte from its boundary."""
     now = datetime.now(UTC).isoformat()
     key = str(record.spec.cwd), record.job_id, source
     streams = _WATCH_STREAMS if _READ_FOR_WATCH.get() else _STREAMS
@@ -386,6 +371,8 @@ def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> R
             if not record.meta.get("progress_origin") and output_issue(
                     _source_path(record, source), Path(record.spec.cwd), attempt_started(record)):
                 raise OSError("no log write verified for this attempt")
+            # A gap names what this look's samples omit; the next look starts clean.
+            cursor.log.value.sample_gap = None
             _advance(record, source, cursor, consume, now)
         except OSError as exc:
             if cursor.source_stat is not None:
@@ -402,10 +389,10 @@ def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> R
         if len(streams) > 128:
             streams.popitem(last=False)
         sample = value.model_copy(deep=True)
-        if (cursor.partial or cursor.drop_line or cursor.source_stat
-                and cursor.offset < cursor.source_stat[1]):
+        # A record still being written at the end of the log is read once complete.
+        if cursor.drop_line or cursor.source_stat and cursor.offset < cursor.source_stat[1]:
             sample.facts["unread_log_tail"] = ProgressFact(
-                source=source, unavailable_reason="the log ends in an incomplete or unread record")
+                source=source, unavailable_reason="log bytes not yet read")
         return sample
 
 def pending_lines(ctx: ToolContext) -> list[str]:

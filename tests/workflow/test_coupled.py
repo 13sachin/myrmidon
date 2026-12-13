@@ -252,12 +252,13 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                         "primary": [{"stage": stage, "deliverable": "solute_rmsd"}]},
     })
     assert protocol.ok, protocol.summary
-    terms = {"wake_no_step_share": 0.10, "cancel_no_step_share": 0.25}
+    # The default terms: wake at 10 % of the booking with no step, stop at 25 %.
     proposal = REGISTRY.call("mandate_write", ws_ctx, {
-        "question": question, "ceiling_core_h": 100.0,
-        "watch": terms, "model_fixes": 1, "reruns": 1,
+        "question": question, "ceiling_core_h": 100.0, "model_fixes": 1, "reruns": 1,
     })
     assert proposal.ok and proposal.status == "ready", proposal.summary
+    assert proposal.watch_defaults and proposal.watch == mandate.watch_view(
+        mandate.read_mandate(ws))
 
     episodes = tmp_path / "episodes"
 
@@ -304,14 +305,16 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     seconds = 0.0
     epoch = datetime.now(UTC)
     queue_s = 30
-    walltime_min = 17
+    walltime_min = 60
     limit_s = walltime_min * 60
-    wake_s, stop_s, stopped_s = 102, 255, 257
+    wake_s, stop_s, stopped_s = 360, 900, 902
     checkpoint = wake_s + 1
     samples = (0, wake_s - 1, wake_s, wake_s + 1, stop_s - 1, stop_s, stop_s + 1)
     residuals = [5.153e-5, 3.369e-5, 2.783e-5]
     fixture = (FIXTURES / "cpmd" / "acetone_bomd_running.out").read_text()
-    header = fixture.split("       NFI", 1)[0]
+    # The engine's startup output exceeds one bounded read before the first look.
+    header = " MPI startup message\n" * 4000 + fixture.split("       NFI", 1)[0]
+    assert len(header.encode()) > 64 * 1024
     scf = fixture.split("        INFR", 2)[1].splitlines(keepends=True)
     polls = []
     sends = []
@@ -437,11 +440,15 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
         assert "qm_temperature" not in evidence["series"]
         assert not measurement["available"]
         assert measurement["reason"] == "no trajectory has a verified attempt boundary"
-        return FakeResponse(FakeMessage(content=json.dumps(decision)))
+        # A reply in prose around a fenced object, naming an unknown ID, is recorded.
+        reply = {**decision, "observations": [*observations, "not-an-id"], "extra": 1}
+        return FakeResponse(FakeMessage(
+            content=f"Waiting.\n```json\n{json.dumps(reply)}\n```\nThat is all."))
 
     with pytest.raises(PauseReplay):
         pytest.fail(run(lead).blocker)
     (wake,) = prompts
+    decision = {**decision, "notes": ["not-an-id"]}
     job_id = wake["job_id"]
     store = open_jobstore(ws)
     attempt = store.get(job_id)

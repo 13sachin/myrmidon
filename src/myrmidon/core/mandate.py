@@ -126,18 +126,18 @@ class WatchTemperature(_Strict):
 
 class WatchTerms(_Strict):
     wake_no_step_share: _WatchShare | None = Field(
-        default=None, description="Wake at this fraction of the booking's effective duration "
-        "spent executing with verified zero completed MD steps in the current attempt.")
+        default=None, description="Wake when no new MD step completes for this fraction of "
+        "the booking's execution limit, counted from the attempt's start or its last new step.")
     cancel_no_step_share: _WatchShare | None = Field(
         default=None, description="Authorize the running driver to request cancellation at "
-        "this elapsed execution share with freshly verified zero completed MD steps.")
+        "this fraction of the booking's execution limit with verified zero completed MD steps.")
+    cancel_min_execution_s: int | None = Field(
+        default=None, strict=True, ge=0, description="No cancellation before this many "
+        "seconds of execution, whatever the share: startup and the first wavefunction "
+        "optimisation of a short booking take this long.")
     wake_on_inner_limit: bool | None = Field(
         default=None, strict=True, description="Wake when the current inner block reaches "
         "its positive submitted iteration limit.")
-    wake_stalled_share: _WatchShare | None = Field(
-        default=None, description="After verified progress, wake when covered execution time "
-        "since the last advance reaches this fraction of the booking's effective duration. "
-        "Queue time and monitoring gaps are excluded.")
     wake_qm_temperature: WatchTemperature | None = Field(
         default=None, description="Wake only for a T(QM) deviation from the approved "
         "reference. Applies to a reader that measures T(QM).")
@@ -149,6 +149,11 @@ class WatchTerms(_Strict):
             raise ValueError(f"wake_no_step_share={wake:g}: use a share at or below "
                              f"cancel_no_step_share={cancel:g}, or remove a term")
         return self
+
+
+#: the terms a mandate that states none is watched under
+DEFAULT_WATCH = WatchTerms(wake_no_step_share=0.1, cancel_no_step_share=0.25,
+                           cancel_min_execution_s=600, wake_on_inner_limit=True)
 
 
 class Recovery(_Strict):
@@ -345,10 +350,23 @@ def holding(ws) -> Mandate | None:
     return mandate if mandate.digest in approved_digests(ws) else None
 
 
+def watch_terms(mandate: Mandate) -> WatchTerms | None:
+    """The terms a mandate's jobs are watched under: its own, the defaults when it states
+    none, None when it turns every term off."""
+    terms = DEFAULT_WATCH if mandate.recovery.watch is None else mandate.recovery.watch
+    return terms if any(value not in (None, False) for value in dict(terms).values()) else None
+
+
+def watch_view(mandate: Mandate) -> dict:
+    """The terms in force as JSON, ``{}`` when every term is off."""
+    terms = watch_terms(mandate)
+    return terms.model_dump(mode="json", exclude_none=True) if terms is not None else {}
+
+
 def approved_watch(ws, *, booking_digest: str) -> WatchTerms | None:
     """Watch terms from the current verified approval when it also authorized the booking."""
     held = holding(ws)
-    return held.recovery.watch if held is not None and held.digest == booking_digest else None
+    return watch_terms(held) if held is not None and held.digest == booking_digest else None
 
 
 def why_not_holding(ws) -> str:
@@ -831,59 +849,33 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     return lines
 
 
-def watch_suggestions(ws, mandate: Mandate) -> dict:
-    """Editable inputs for a new proposal, outside its signed body."""
-    if (mandate.schema_version != SCHEMA or mandate.revision != 1
-            or mandate.recovery.watch is not None or approved_digests(ws)):
-        return {}
-    return {"wake_no_step_share": 0.1, "wake_on_inner_limit": True,
-            "cancel_no_step_share": 0.25}
-
-
-def _watch_lines(watch: WatchTerms | None, suggestions: dict, pad: str) -> list[str]:
-    terms = watch.model_dump(exclude_none=True) if watch is not None else {}
-    if not terms and not suggestions:
-        return [pad + "running-job watch: disabled"]
-    lines = [pad + "running-job watch: " + ("terms bound by this digest" if terms
-                                           else "suggestions only, disabled")]
-    if suggestions:
-        lines.append(pad + "Edit or remove entries and submit watch with mandate_write before "
-                     "approval. Use {} to dismiss all suggestions.")
-    for values in (terms, suggestions):
-        for field, value in values.items():
-            label = pad + f"  {field}: "
-            if field in ("wake_no_step_share", "cancel_no_step_share"):
-                cancel = field == "cancel_no_step_share"
-                action = "Authorize the driver to request cancellation" if cancel else "Wake"
-                evidence = "fresh verification of" if cancel else "verified"
-                lines.append(label + f"{action} at {value * 100:.15g}% of the effective "
-                             f"booking duration spent executing with {evidence} zero completed "
-                             "MD steps.")
-            elif field == "wake_on_inner_limit":
-                lines.append(label + ("Wake when the active inner block reaches the positive "
-                                      "input limit (iterations)." if value else "Disabled."))
-            elif field == "wake_stalled_share":
-                lines.append(label + f"Wake after progress when execution time since the last "
-                             f"verified advance reaches {value:g} of the effective booking "
-                             "duration. Queue time and monitoring gaps do not count.")
-            else:
-                reference = (f"{value['reference_k']:g} K" if value["reference"] == "fixed" else
-                             "the submitted target for T(QM) at each sample step")
-                lines.append(label + f"Wake only when T(QM) differs from {reference} by more "
-                             f"than {value['deviation_k']:g} K in "
-                             f"{value['consecutive_samples']} distinct consecutive samples.")
-    lines.append(pad + "Watches require a running driver and apply to the current running "
-                 "simulation attempt whose booking uses this approved digest. Each term applies "
-                 "when the reader can verify its evidence. Jobs without a progress reader show "
-                 "timing only. GROMACS has no T(QM) or QM inner iterations.")
-    lines.append(pad + "During a client outage only the scheduler's own limit remains in "
-                 "force. The driver reconciles on reconnect.")
+def _watch_lines(mandate: Mandate, pad: str) -> list[str]:
+    terms = watch_terms(mandate)
+    if terms is None:
+        return [pad + "running-job watch: off"]
+    lines = [pad + "running-job watch: " + (
+        "bound by this digest" if mandate.recovery.watch is not None else
+        "default terms (mandate_write watch changes them; {} turns them off)")]
+    if (share := terms.wake_no_step_share) is not None:
+        lines.append(f"{pad}  wake at {share * 100:g}% of the execution limit without a new "
+                     "MD step since the start or the last step")
+    if terms.wake_on_inner_limit:
+        lines.append(f"{pad}  wake when the step in progress reaches its inner iteration limit")
+    if (t := terms.wake_qm_temperature) is not None:
+        reference = f"{t.reference_k:g} K" if t.reference == "fixed" else "the stage's target"
+        lines.append(f"{pad}  wake when T(QM) is more than {t.deviation_k:g} K from {reference} "
+                     f"in {t.consecutive_samples} consecutive samples")
+    if (share := terms.cancel_no_step_share) is not None:
+        floor = terms.cancel_min_execution_s
+        lines.append(f"{pad}  cancel at {share * 100:g}% with no MD step completed"
+                     + (f", not before {floor} s of execution" if floor else ""))
+    lines.append(pad + "  applied while a Myrmidon driver runs; otherwise only the scheduler's "
+                 "limit applies")
     return lines
 
 
 def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, spent=None,
-           detail: bool = False, decided: list | None = None, concise: bool = False,
-           suggestions: dict | None = None) -> str:
+           detail: bool = False, decided: list | None = None, concise: bool = False) -> str:
     """The mandate as the researcher reads it: the question; the GUARDRAILS the approval signs
     — the ceiling against the protocol's estimate and what the study's jobs used and hold in
     flight (``spent``), the pinned system, the locks in the researcher's words —; the PROTOCOL
@@ -925,7 +917,7 @@ def render(mandate: Mandate, spec: SimulationSpec | None = None, *, comp=None, s
                     if r.deadline_h else "stop and ask at the ceiling")
         lines.append(f"{pad}recovery: {r.reruns} identical rerun(s) of a failed job; up to "
                      f"{r.model_fixes} change(s) by the model outside your locks; {deadline}.")
-    lines.extend(_watch_lines(mandate.recovery.watch, suggestions or {}, pad))
+    lines.extend(_watch_lines(mandate, pad))
     lines.append("")
     lines += (protocol_lines(spec, comp, detail, pad, concise) if spec is not None
               else ["PROTOCOL      (none written: protocol_write states the stages)"])
@@ -1034,15 +1026,14 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         *(f"  - {finding}" for finding in review["findings"]),
         *([f"  accepted by {review['accepted']['approver']}: {review['accepted']['reason']}"]
           if review["accepted"] else [])]
-    suggestions = watch_suggestions(ws, mandate)
     return {
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
         "text": render(mandate, read_protocol(ws), comp=comp, spent=spent, detail=detail,
-                       decided=decided, concise=concise, suggestions=suggestions)
+                       decided=decided, concise=concise)
         + "\n".join(reviewed),
-        "watch_suggestions": suggestions,
+        "watch": watch_view(mandate),
         "digest": mandate.digest,
         "revision": mandate.revision,
         "status": mandate.status,

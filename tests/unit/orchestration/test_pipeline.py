@@ -682,10 +682,10 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
 
 
 @pytest.mark.parametrize(("backend", "poll_seconds", "watch", "waits"), [
-    ("slurm", None, None, [5, 15, 5, 15, 30, 30]),
+    ("slurm", None, None, [10, 30, 10, 30, 60, 60]),
     ("simulated", None, None, [1 / 6, 1 / 2, 1 / 6, 1 / 2, 1, 1]),
-    ("slurm", 60, None, [10, 30, 10, 30, 60, 60]),
-    ("slurm", None, {"next_check_s": None}, [pipeline._WATCH_MAX_AGE_S / 2] * 6),
+    ("slurm", 120, None, [20, 60, 20, 60, 120, 120]),
+    ("slurm", None, {"next_check_s": None}, [10, 30, 10, 30, 60, 60]),
     ("slurm", None, {"next_check_s": 2}, [2] * 6),
 ])
 def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
@@ -696,7 +696,7 @@ def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
     monkeypatch.setattr(ws_ctx.backend, "name", backend)
     monkeypatch.setattr(pipeline, "live_jobs", lambda ws: next(live))
 
-    def advance_once(ctx, digest, polls, previous):
+    def advance_once(ctx, digest, polls):
         polls["a"] = Observation(ok=True, summary="", watch=watch)
         return next(passes)
 
@@ -715,13 +715,13 @@ def test_advance_polls_both_siblings_before_returning_a_pending_watch(ws_ctx, mo
     left, = _job_ids(ws_ctx, "left")
     right, = _job_ids(ws_ctx, "right")
     event = {"event_id": "wake", "job_id": left, "digest": mandate.digest, "action": "wake",
-             "terms": ["wake_stalled_share"], "evidence": {}}
+             "terms": ["wake_no_step_share"], "evidence": {}}
     checks = []
 
-    def status(ctx, request, *, active=False, continuous=False):
+    def status(ctx, request, *, active=False):
         job_id = request.job_id
-        checks.append((job_id, request.wait_seconds, active, continuous))
-        watch = {"pending": event if job_id == left and continuous else None,
+        checks.append((job_id, request.wait_seconds, active))
+        watch = {"pending": event if job_id == left and len(checks) > 2 else None,
                  "unavailable": {}, "next_check_s": None}
         return Observation(ok=True, summary="", job_id=job_id, state=JobState.RUNNING,
                            watch=watch)
@@ -729,8 +729,7 @@ def test_advance_polls_both_siblings_before_returning_a_pending_watch(ws_ctx, mo
     monkeypatch.setattr(pipeline, "job_status_of", status)
     result = pipeline.advance(ws_ctx, wait_seconds=5)
 
-    assert checks == [(left, 0, True, False), (right, 0, True, False),
-                      (left, 0, True, True), (right, 0, True, True)]
+    assert checks == [(left, 0, True), (right, 0, True), (left, 0, True), (right, 0, True)]
     assert result.watch["pending"] == event
 
 

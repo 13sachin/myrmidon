@@ -90,7 +90,6 @@ class WaitOutcome:
 def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> WaitOutcome:
     """Wait in passes over live jobs, surfacing watch events and collection or poll failures."""
     failures = dict.fromkeys(job_ids, 0)
-    previous: set[str] = set()
     store = pipeline.existing_jobstore(ctx.workspace)
     idle = 0
     while failures:
@@ -102,8 +101,7 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
         for job_id in jobs:
             request = pipeline.JobStatusRequest(job_id=job_id)
             if store is not None and (mandate_digest is None or job_id in watched):
-                status = pipeline.job_status_of(ctx, request, active=True,
-                                                continuous=job_id in previous)
+                status = pipeline.job_status_of(ctx, request, active=True)
             else:
                 status = pipeline.job_status_of(ctx, request)
             # A terminal failure can still have a confirmed scheduler state.
@@ -128,11 +126,9 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
                 return WaitOutcome("running_watch", watch=pending)
         if failures:
             idle = idle + 1 if len(failures) == len(jobs) else 0
-            previous = {job_id for job_id, status in observations.items()
-                        if status.watch is not None}
             cadence = pipeline.poll_seconds_of(ctx) * pipeline.BACKOFF[
                 min(max(idle - 1, 0), len(pipeline.BACKOFF) - 1)]
-            time.sleep(pipeline.poll_delay(cadence, observations.values(), watching=bool(watched)))
+            time.sleep(pipeline.poll_delay(cadence, observations.values()))
     return WaitOutcome("terminal")
 
 
@@ -227,15 +223,13 @@ PURPOSES = {
                "the recorded numbers are final: do not re-derive them",
     "revise": "correct what the review's issues name, once; change nothing else",
 }
-_RUNNING_WATCH = """A running simulation reached an approved watch condition.
+_RUNNING_WATCH = """A running simulation reached an approved watch term.
 {summary}
 
-Use the job-bound read calls in the record to check the current attempt. Live measurements
-are provisional. To keep waiting, reply with only one JSON object:
-{{"action":"wait","reason":"your reason","observations":["provisional observation IDs used"]}}
-Use an empty list if you relied on the watch record alone. To request a stop, call the
-existing job_cancel tool for this job if it is offered. Inspect and report a refusal using
-its current state and next action. Use this turn to decide only whether to wait or stop.
+The watch record below holds what was measured; live measurements are provisional. The
+job-bound read calls it lists read the current attempt. job_cancel for this job requests a
+stop. Any other reply is recorded with the watch event as the reason the job keeps running,
+and the walk carries on.
 
 Watch record
 {record}"""
@@ -666,22 +660,26 @@ class WorkflowRunner:
             before = len(transcript.events())
             prompt = (situation(self.ctx, "decide whether to keep waiting on this simulation")
                       + _RUNNING_WATCH.format(summary=record["summary"], record=json.dumps(record)))
-            completed = ask(prompt, watch_event=record)
-            for entry in transcript.events()[before:]:
-                if entry.get("watch_event_id") == event_id and (
-                    decision := entry.get("watch_decision")
-                ):
-                    open_jobstore(ws).ack_watch(job_id, event_id, decision=decision)
-                    result.watch = None
-                    return True
+            episodes = len(result.lead_episodes)
+            ask(prompt, watch_event=record)
+            added = transcript.events()[before:]
+            decision = next((entry["watch_decision"] for entry in added
+                             if entry.get("watch_event_id") == event_id
+                             and entry.get("watch_decision")), None)
             current = store.pending_watch(job_id)
-            if not current or current["event_id"] != event_id:
-                result.watch = None
-                return True
-            if completed:
-                blocked(f"job {job_id} watch event {event_id} awaits an explicit wait response "
-                        "or a cancellation request; resume the workflow to decide")
-            return False
+            if decision is None and current and current["event_id"] == event_id:
+                stop = (result.lead_episodes[-1].stop_reason
+                        if len(result.lead_episodes) > episodes else None)
+                if stop in (None, StopReason.MODEL_ERROR, StopReason.INTERRUPTED):
+                    return False  # the event stays pending for the next resume
+                decision = {"action": "wait", "observations": [
+                    entry["observation_id"] for entry in added
+                    if entry.get("watch_event_id") == event_id and entry.get("observation_id")],
+                    "reason": f"The lead's episode ended ({stop.value}) without a reply."}
+            if decision is not None:
+                open_jobstore(ws).ack_watch(job_id, event_id, decision=decision)
+            result.watch = None
+            return True
 
         def execute():
             lead.mandate_digest = proposal["approval"]

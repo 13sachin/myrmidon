@@ -10,9 +10,10 @@ from myrmidon.execution.watch import evaluate_watch
 
 WAKE = "wake_no_step_share"
 CANCEL = "cancel_no_step_share"
+FLOOR = "cancel_min_execution_s"
 INNER = "wake_on_inner_limit"
-STALL = "wake_stalled_share"
 TEMP = "wake_qm_temperature"
+QUIET_0, QUIET_3 = f"{WAKE}@0", f"{WAKE}@3"
 
 FIXED = {"reference": "fixed", "reference_k": 300, "deviation_k": 20, "consecutive_samples": 2}
 TARGET = {"reference": "stage_target", "deviation_k": 20, "consecutive_samples": 2}
@@ -28,9 +29,9 @@ def sample(step, measured=330, reference=None):
     )
 
 
-def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=None, stall=None,
-         steps=0, limit=100, status=None, progress=None, job_id="job-a", continuous=True,
-         claimed=(), pending_stop=False):
+def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=None, quiet=None,
+         steps=0, limit=100, status=None, progress=None, job_id="job-a", claimed=(),
+         pending_stop=False):
     return locals()
 
 
@@ -38,15 +39,36 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
     pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
         tick(9.9, delay=0.1),
         tick(10, action="wake", matched=(WAKE,), delay=15),
-        tick(24.9, claimed=(WAKE,), delay=0.1),
-        tick(25, claimed=(WAKE,), action="cancel", matched=(CANCEL,)),
-        tick(26, claimed=(WAKE, CANCEL)),
+        tick(24.9, claimed=(QUIET_0,), delay=0.1),
+        tick(25, claimed=(QUIET_0,), action="cancel", matched=(CANCEL,)),
+        tick(26, claimed=(QUIET_0, CANCEL)),
     ], id="elapsed-boundaries-and-claimed-terms"),
     pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
-        tick(10, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
-        tick(25, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
-        tick(26, progress=SPARSE, steps=10),
-    ], id="last-reported-zero-cannot-authorize-either-action"),
+        tick(5, delay=5, quiet=5),
+        tick(8, steps=3, delay=10, quiet=0, unavailable={CANCEL: "steps_completed"}),
+        tick(17.9, steps=3, delay=0.1, quiet=9.9, unavailable={CANCEL: "steps_completed"}),
+        tick(18, steps=3, action="wake", matched=(WAKE,), quiet=10,
+             unavailable={CANCEL: "steps_completed"}),
+        tick(40, steps=3, claimed=(QUIET_0, QUIET_3), quiet=32,
+             unavailable={CANCEL: "steps_completed"}),
+        tick(41, steps=4, claimed=(QUIET_0, QUIET_3), delay=10, quiet=0,
+             unavailable={CANCEL: "steps_completed"}),
+    ], id="a-stall-after-progress-wakes-once-per-step-count"),
+    pytest.param({WAKE: 0.1, CANCEL: 0.25, FLOOR: 60}, [
+        tick(10, action="wake", matched=(WAKE,), delay=50),
+        tick(25, claimed=(QUIET_0,), delay=35),
+        tick(60, claimed=(QUIET_0,), action="cancel", matched=(CANCEL,)),
+    ], id="no-cancel-before-the-minimum-execution-time"),
+    pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
+        tick(10, progress=SPARSE, action="wake", matched=(WAKE,),
+             unavailable={CANCEL: "between reports"}),
+        tick(25, progress=SPARSE, claimed=(QUIET_0,), unavailable={CANCEL: "between reports"}),
+    ], id="a-last-reported-zero-wakes-but-cannot-cancel"),
+    pytest.param({CANCEL: 0.25}, [
+        tick(5, steps=2, unavailable={CANCEL: "steps_completed"}),
+        tick(30, progress={"segment": "replacement"},
+             unavailable={CANCEL: "zero_steps_not_seen_from_the_start"}),
+    ], id="zero-steps-in-a-later-segment-cannot-cancel"),
     pytest.param({WAKE: 0.1, CANCEL: 0.1, INNER: True}, [
         tick(11, action="cancel", matched=(WAKE, CANCEL, INNER), progress={"inner": INNER_LIMIT}),
     ], id="cancel-takes-priority-over-simultaneous-wakes"),
@@ -72,13 +94,11 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
         tick(30, status={"state": JobState.QUEUED}, unavailable={CANCEL: "not_running"}),
         tick(31, status={"state": JobState.COMPLETED}, unavailable={CANCEL: "not_running"}),
         tick(32, pending_stop=True, unavailable={CANCEL: "pending_stop"}),
-        tick(33, status={"observed_at": None},
-             unavailable={CANCEL: "missing_or_invalid_observation_time"}),
-        tick(34, status={"observed_at": STALE_TIME},
-             unavailable={CANCEL: "stale_observation"}),
+        tick(33, status={"observed_at": None}, unavailable={CANCEL: "missing_observation_time"}),
+        tick(34, status={"observed_at": STALE_TIME}, unavailable={CANCEL: "stale_observation"}),
         tick(35, status={"execution_s": float("inf")},
              unavailable={CANCEL: "invalid_execution_time"}),
-    ], id="scheduler-confirmation-and-fresh-clock"),
+    ], id="scheduler-confirmation-and-recent-clock"),
     pytest.param({CANCEL: 0.25, INNER: True}, [
         tick(30, status={"requested_limit_s": 200}, progress={"inner": INNER_LIMIT},
              action="wake", matched=(INNER,), unavailable={CANCEL: "conflicting_booking"}),
@@ -91,52 +111,20 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
              unavailable={CANCEL: "historical_progress"}),
         tick(34, progress={"availability": "unavailable"},
              unavailable={CANCEL: "unknown_completed_steps"}),
-        tick(35, progress={"observed_at": STALE_TIME},
-             unavailable={CANCEL: "stale_observation"}),
-        tick(36, progress={"sample_gap": "log truncated"},
-             unavailable={CANCEL: "incomplete_zero_step_evidence"}),
-        tick(37, steps=None, unavailable={CANCEL: "unknown_completed_steps"}),
-        tick(38, progress={"step": 501}, unavailable={CANCEL: "conflicting_step_counters"}),
-        tick(39, progress={"work_unit": "steps", "time_ps": None},
+        tick(36, progress={"facts": {"unread_log_tail": {"unavailable_reason": "behind"}}},
+             unavailable={CANCEL: "unread_log_bytes"}),
+        tick(37, progress={"facts": {"unread_Step": {"unavailable_reason": "bad row"}}},
+             unavailable={CANCEL: "unread_Step"}),
+        tick(38, steps=None, unavailable={CANCEL: "unknown_completed_steps"}),
+        tick(39, progress={"step": 501}, unavailable={CANCEL: "conflicting_step_counters"}),
+        tick(40, progress={"work_unit": "steps", "time_ps": None},
              unavailable={CANCEL: "no_dynamics_step_evidence"}),
     ], id="ambiguous-progress-never-counts-as-zero"),
     pytest.param({CANCEL: 0.25}, [
-        tick(24, steps=1),
+        tick(24, steps=1, unavailable={CANCEL: "steps_completed"}),
         tick(25, progress=False, unavailable={CANCEL: "no_progress_reader"}),
-        tick(26, progress={"segment": "different"}),
         tick(27, job_id="job-b", action="cancel", matched=(CANCEL,)),
     ], id="observed-advance-belongs-to-the-attempt"),
-    pytest.param({STALL: 0.1}, [
-        tick(0, unavailable={STALL: "no_completed_steps"}),
-        tick(5, steps=1, delay=10, stall=0),
-        tick(14.9, steps=1, delay=0.1, stall=9.9),
-        tick(15, steps=1, action="wake", matched=(STALL,), stall=10),
-        tick(16, steps=3, delay=10, stall=0, progress={
-            "last_progress_change_at": (CLOCK_START + timedelta(seconds=15)).isoformat(),
-        }),
-    ], id="stall-on-short-booking-and-advance-seen-between-watch-ticks"),
-    pytest.param({STALL: 0.1}, [
-        tick(5, steps=1, limit=200, delay=20, stall=0),
-        tick(15, steps=1, limit=200, delay=10, stall=10),
-        tick(24.9, steps=1, limit=200, delay=0.1, stall=19.9),
-        tick(25, steps=1, limit=200, action="wake", matched=(STALL,), stall=20),
-    ], id="stall-on-long-booking"),
-    pytest.param({STALL: 0.1}, [
-        tick(5, steps=1, delay=10, stall=0),
-        tick(10, steps=1, delay=5, stall=5),
-        tick(12, steps=1, continuous=False, delay=10, stall=0),
-        tick(35, steps=1, delay=10, stall=0),
-        tick(40, progress=False, unavailable={STALL: "no_progress_reader"}),
-        tick(45, steps=1, delay=10, stall=0),
-        tick(50, steps=1, limit=200, delay=20, stall=0),
-        tick(55, steps=1, limit=200, progress={"segment": "replacement"}, delay=20, stall=0),
-        tick(60, steps=1, limit=200, unavailable={STALL: "incomplete_step_evidence"}, progress={
-            "segment": "replacement", "facts": {
-                "unread_log_tail": {"unavailable_reason": "incomplete log record"},
-            },
-        }),
-        tick(65, steps=1, limit=200, progress={"segment": "replacement"}, delay=20, stall=0),
-    ], id="stall-restarts-after-gap-booking-or-source-change"),
     pytest.param({TEMP: FIXED}, [
         tick(1, steps=1, progress={"temperature_samples": [sample(1)]}, streak=1),
         tick(2, steps=1, progress={"temperature_samples": [sample(1)]}, streak=1),
@@ -159,9 +147,9 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
             "sample_gap": "missing sample at step 5", "temperature_samples": [sample(6)],
         }),
         tick(4, steps=7, action="wake", matched=(TEMP,), streak=2, progress={
-            "sample_gap": "missing sample at step 5", "temperature_samples": [sample(7)],
+            "temperature_samples": [sample(7)],
         }),
-    ], id="reader-gap-resets-prior-streak-and-retains-all-new-samples"),
+    ], id="a-gap-resets-the-streak-and-clears-on-the-next-continuous-batch"),
     pytest.param({TEMP: TARGET}, [
         tick(1, steps=1, progress={"temperature_samples": [sample(1, 330, 300)]}, streak=1),
         tick(2, steps=2, progress={"temperature_samples": [sample(2)]}, streak=0,
@@ -170,14 +158,14 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
         tick(4, steps=4, progress={"temperature_samples": [sample(4, 350, 320)]},
              action="wake", matched=(TEMP,), streak=2),
         tick(5, progress=False, unavailable={TEMP: "no_progress_reader"}),
-        tick(6, steps=6, streak=1, progress={
+        tick(6, steps=6, streak=4, action="wake", matched=(TEMP,), progress={
             "temperature_samples": [sample(5, 350, 320), sample(6, 350, 320)],
         }),
         tick(7, steps=1, progress={"temperature_samples": [sample(1, 350, 320)],
                                    "segment": "replacement"}, streak=1),
         tick(18, steps=1, progress={"temperature_samples": [sample(1, 350, 320)],
-                                    "segment": "replacement"}, streak=0),
-    ], id="temperature-targets-follow-sample-steps-and-gaps-break-streaks"),
+                                    "segment": "replacement"}, streak=1),
+    ], id="temperature-targets-follow-sample-steps-and-segments"),
 ])
 def test_watch_decisions_require_current_evidence_and_respect_approved_actions(approved, ticks):
     terms = WatchTerms.model_validate(approved) if approved else None
@@ -199,8 +187,7 @@ def test_watch_decisions_require_current_evidence_and_respect_approved_actions(a
         })
         decision = evaluate_watch(
             terms, job_id=job_id, status=status, progress=progress, previous=previous,
-            claimed=set(row["claimed"]), now=now, max_age_s=10, continuous=row["continuous"],
-            pending_stop=row["pending_stop"],
+            claimed=set(row["claimed"]), now=now, max_age_s=10, pending_stop=row["pending_stop"],
         )
         assert decision.action == row["action"]
         assert decision.terms == row["matched"]
@@ -209,11 +196,9 @@ def test_watch_decisions_require_current_evidence_and_respect_approved_actions(a
         if progress and "current_step" in progress.facts:
             report = decision.evidence["progress"]
             assert report["current_step_unavailable_reason"] == "between reports"
-            assert report["initial_step"] == 500 and report["step"] == 500 + steps
-            assert report["steps_completed_at_last_report"] == steps
-            assert report["steps_completed"] is None
-        if row["stall"] is not None:
-            assert decision.evidence["stall"]["execution_s"] == pytest.approx(row["stall"])
+            assert report["initial_step"] == 500 and report["steps_completed"] == steps
+        if row["quiet"] is not None:
+            assert decision.evidence["no_new_step"]["execution_s"] == pytest.approx(row["quiet"])
         if row["streak"] is not None:
             reading = decision.evidence["temperature"]
             assert reading["consecutive_samples"] == row["streak"]
