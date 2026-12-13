@@ -223,6 +223,36 @@ def test_every_revision_written_is_kept_beside_the_mandate(ws_ctx):
         "r1", "r2"]
 
 
+# (the digest a review is read against, none for any; whether an accepted review of it
+# stands, the review shown, the later reviews listed beside it, whether it blocks approval).
+# An acceptance of the study as it stands holds when a later review stands unaccepted, and
+# that review is shown as a fact beside it
+REVIEWED = [("as reviewed", True, "accepted", ["later"], False),
+            ("as reviewed later", False, "later", [], True),
+            ("", False, "accepted", ["later"], False)]
+
+
+@pytest.mark.parametrize("digest,accepted,shown,later,blocks", REVIEWED)
+def test_an_accepted_review_stands_after_a_later_review_left_unaccepted(
+        ws_ctx, digest, accepted, shown, later, blocks):
+    from myrmidon.core import mandate as mandates
+
+    ws = ws_ctx.workspace
+    mandate = mandates.write_mandate(ws, Mandate(question="q"))
+    events = {"accepted": mandates.record_review(
+        ws, decision="revise", issues=["one start is too few"], digest="as reviewed")}
+    mandates.accept_review(ws, mandates.proposal_review(ws, mandate),
+                           reason="one start is the pilot's design", approver="researcher")
+    events["later"] = mandates.record_review(ws, decision="needs_researcher",
+                                             issues=["the critic stopped"],
+                                             digest="as reviewed later")
+    review = mandates.proposal_review(ws, mandate, [digest] if digest else [])
+    assert (mandates.review_accepted(ws, mandate, *([digest] if digest else [])),
+            review["event"], [r["event"] for r in review["later"]],
+            bool(mandates.review_blocker(review, True))) == (
+        accepted, events[shown], [events[name] for name in later], blocks)
+
+
 _SAMPLE = {"name": "sample", "kind": "molecular_dynamics", "ensemble": "NVE", "steps": 100}
 _APPROVED = {
     "stages": [{"name": "condition", "kind": "molecular_dynamics", "ensemble": "NVE",

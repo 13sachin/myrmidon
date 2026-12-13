@@ -280,6 +280,10 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
                            f"{accepted['approver']} (event {accepted['event']}): "
                            f"{accepted['reason']}",
                            *(f"  - {finding}" for finding in review["findings"])]
+        s["decisions"] += [f"- a later review of the proposal, not accepted: "
+                           f"{later['decision']} (event {later['event']})"
+                           + "".join(f"\n  - {finding}" for finding in later["findings"])
+                           for later in review["later"]]
 
     deviations, raw = departures(mandate, spec, events, staged, signed, since, held,
                                  ran={name for ev in events if ev.event_id in lin.completed
@@ -2725,6 +2729,19 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                         for f in figures if not f["reason"]],
             "calibration": scored, "workflow_findings": screened or None,
             "criteria": evidence.get("criteria"), "evidence": evidence}
+
+
+def review_digests(snapshot: dict) -> tuple[str, ...]:
+    """The digests a review of the study as ``snapshot`` states it may carry: its own, and
+    where its protocol states no criteria set, the digest of the same evidence with the
+    criteria bound as null, as a study without one was digested for a while."""
+    import hashlib
+    import json
+
+    if "criteria" in snapshot["evidence"]:
+        return (snapshot["digest"],)
+    null = json.dumps(snapshot["evidence"] | {"criteria": None}, sort_keys=True)
+    return snapshot["digest"], hashlib.sha256(null.encode()).hexdigest()
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))

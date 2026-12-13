@@ -77,17 +77,18 @@ def _approve_mandate(ctx, *, digest: str, show: bool, as_json: bool, yes: bool, 
                    f"{mandate.digest[:12]}. Read it again (`myrmidon approve --show`).")
         raise typer.Exit(1)
     if accept_review and not show:  # the researcher proceeds past the review's findings
-        if review is None or review["decision"] == "approve":
+        latest = None if review is None else (review["later"] or [review])[-1]
+        if latest is None or latest["decision"] == "approve":
             typer.echo("✗ no review of this mandate asks for changes: nothing to accept")
             raise typer.Exit(1)
-        if review["accepted"] is None:
+        if review["later"] or review["accepted"] is None:  # the latest stands unaccepted
             if not yes and not typer.confirm(
                     "Proceed past the review's findings: "
-                    + "; ".join(review["findings"] or ["no finding stated"]) + "?",
+                    + "; ".join(latest["findings"] or ["no finding stated"]) + "?",
                     default=False):
                 typer.echo("not accepted; nothing recorded")
                 raise typer.Exit(1)
-            mandates.accept_review(ws, review, reason=accept_review, approver=who)
+            mandates.accept_review(ws, latest, reason=accept_review, approver=who)
     spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
                                  ctx.config.compute)
     from myrmidon.core.simulation import read_protocol

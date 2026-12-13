@@ -35,6 +35,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+from collections.abc import Collection
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal
@@ -945,34 +946,43 @@ def record_review(ws, *, decision: str, issues: list[str], digest: str) -> str:
         mandate=mandate.digest if mandate is not None else ""))
 
 
-def proposal_review(ws, mandate: Mandate) -> dict | None:
-    """The latest review of this mandate before any spend, with the researcher's acceptance
-    of its findings where one is recorded: ``decision``, ``findings``, the review's
-    ``digest`` and ``event``, and ``accepted`` ({reason, approver, event} or None); None where
-    none reviewed it."""
+def proposal_review(ws, mandate: Mandate, digests: Collection[str] = ()) -> dict | None:
+    """The review of this mandate before any spend that stands for it: the latest whose
+    findings the researcher accepted (of the study as one of ``digests`` states it, where
+    given), else the latest. Its ``decision``, ``findings``, the review's ``digest`` and
+    ``event``, ``accepted`` ({reason, approver, event} or None), and ``later``: each review
+    after an accepted one that the researcher has not accepted, with its decision, findings,
+    digest and event; a later review does not take back an acceptance. None where none
+    reviewed it."""
     events = list(ws.ledger.events())
-    review = next((ev for ev in reversed(events) if ev.tool == REVIEW_EVENT and ev.ok
-                   and ev.mandate == mandate.digest), None)
-    if review is None:
+    reviews = [ev for ev in events if ev.tool == REVIEW_EVENT and ev.ok
+               and ev.mandate == mandate.digest]
+    if not reviews:
         return None
-    accepted = next((ev for ev in reversed(events) if ev.tool == REVIEW_ACCEPTED and ev.ok
-                     and ev.params.get("review") == review.event_id), None)
-    return {"decision": review.params["decision"], "findings": review.params["issues"],
-            "digest": review.params["digest"], "event": review.event_id,
-            "accepted": None if accepted is None else {
-                "reason": accepted.params["reason"], "approver": accepted.params["approver"],
-                "event": accepted.event_id}}
+    accepted = {ev.params.get("review"): ev for ev in events
+                if ev.tool == REVIEW_ACCEPTED and ev.ok}  # the latest of each review's
+    held = next((i for i in range(len(reviews) - 1, -1, -1)
+                 if reviews[i].event_id in accepted
+                 and (not digests or reviews[i].params.get("digest") in digests)), None)
+
+    def told(ev) -> dict:
+        return {"decision": ev.params["decision"], "findings": ev.params["issues"],
+                "digest": ev.params["digest"], "event": ev.event_id}
+
+    if held is None:
+        return {**told(reviews[-1]), "accepted": None, "later": []}
+    said = accepted[reviews[held].event_id]
+    return {**told(reviews[held]),
+            "accepted": {"reason": said.params["reason"], "approver": said.params["approver"],
+                         "event": said.event_id},
+            "later": [told(ev) for ev in reviews[held + 1:] if ev.event_id not in accepted]}
 
 
-def review_accepted(ws, mandate: Mandate, digest: str) -> bool:
+def review_accepted(ws, mandate: Mandate, *digests: str) -> bool:
     """Whether the researcher accepted the findings of any review of this mandate before
-    spend that was of the study as ``digest`` states it: a later review, accepted or not,
-    does not take back an acceptance of the study as it stands."""
-    events = list(ws.ledger.events())
-    reviews = {ev.event_id for ev in events if ev.tool == REVIEW_EVENT and ev.ok
-               and ev.mandate == mandate.digest and ev.params.get("digest") == digest}
-    return any(ev.tool == REVIEW_ACCEPTED and ev.ok and ev.params.get("review") in reviews
-               for ev in events)
+    spend that was of the study as one of ``digests`` states it (``proposal_review``)."""
+    review = proposal_review(ws, mandate, digests) if digests else None
+    return review is not None and review["accepted"] is not None
 
 
 def accept_review(ws, review: dict, *, reason: str, approver: str) -> str:
@@ -1036,7 +1046,10 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "", f"REVIEW        {review['decision']} (event {review['event']})",
         *(f"  - {finding}" for finding in review["findings"]),
         *([f"  accepted by {review['accepted']['approver']}: {review['accepted']['reason']}"]
-          if review["accepted"] else [])]
+          if review["accepted"] else []),
+        *(line for later in review["later"] for line in (
+            f"  later review, not accepted: {later['decision']} (event {later['event']})",
+            *(f"    - {finding}" for finding in later["findings"])))]
     return {
         "kind": "mandate",
         "study": str(ws.root),

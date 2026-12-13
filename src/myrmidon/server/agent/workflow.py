@@ -47,6 +47,7 @@ from myrmidon.orchestration.report import (
     criterion_value,
     draft_report,
     execution_digest,
+    review_digests,
     review_snapshot,
 )
 from myrmidon.orchestration.spec import pinned_spec, spec_view
@@ -1046,7 +1047,8 @@ class WorkflowRunner:
         stands, to proceed past them: any such review, not only the latest."""
         ws = self.ctx.workspace
         mandate = mandates.read_mandate(ws) if ws is not None else None
-        return mandate is not None and mandates.review_accepted(ws, mandate, proposal["digest"])
+        return mandate is not None and mandates.review_accepted(
+            ws, mandate, *review_digests(proposal))
 
     def _spec_built(self) -> bool:
         """Whether the study's mandate pins a revision of this spec that decides what it

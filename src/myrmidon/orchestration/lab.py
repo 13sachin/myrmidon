@@ -820,7 +820,10 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
         if said is not None:
             head += (f"; the researcher {said['approver']} accepted its points "
                      f"({said['event']}): {_say(said['reason'])}")
-        return [head, *(f"- {_say(point)}" for point in review["findings"])], []
+        later = [row for ev in review["later"] for row in (
+            f"later review {ev['event']}: {ev['decision']}, not accepted",
+            *(f"- {_say(point)}" for point in ev["findings"]))]
+        return [head, *(f"- {_say(point)}" for point in review["findings"]), *later], []
     if request.what == "decisions":
         rows = decision_rows(view.events)[1]
         return [f"{d['event']} {d['category']}/{d['subject']}: {_say(d['choice'])} "
