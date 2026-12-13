@@ -138,6 +138,7 @@ class _ProgressCursor:
     drop_line: bool = False
     partial: bytes = b""
     prefix: bytes = b""
+    catching_up: bool = False
     source_stat: tuple[int, int] | None = None
     clock_sample: tuple[int, float] | None = None
 
@@ -210,7 +211,8 @@ def progress_start_evidence(record: JobRecord, source: str) -> str:
         text = text.partition(b"\n")[2]
     return text.rpartition(b"\n")[0].decode(errors="replace")
 
-def _clock(record: JobRecord, cursor: _ProgressCursor) -> None:
+
+def _clock(record: JobRecord, cursor: _ProgressCursor, advancing: bool) -> None:
     value = cursor.log.value
     value.projected_additional_steps = None
     clock = record.meta.get("progress_clock") or {}
@@ -224,11 +226,12 @@ def _clock(record: JobRecord, cursor: _ProgressCursor) -> None:
     if prior and elapsed < prior[1]:
         cursor.clock_sample = None
         value.seconds_per_step = None
-    if cursor.clock_sample is None:
-        cursor.clock_sample = value.step, elapsed
-    elif value.step > prior[0] and elapsed > prior[1]:
-        value.seconds_per_step = (elapsed - prior[1]) / (value.step - prior[0])
-        cursor.clock_sample = value.step, elapsed
+    if advancing:
+        if cursor.clock_sample is None:
+            cursor.clock_sample = value.step, elapsed
+        elif value.step > prior[0] and elapsed > prior[1]:
+            value.seconds_per_step = (elapsed - prior[1]) / (value.step - prior[0])
+            cursor.clock_sample = value.step, elapsed
     limit = clock.get("effective_limit_s")
     if value.seconds_per_step and limit is not None and math.isfinite(limit) and limit > 0:
         estimate = max(0.0, limit - elapsed) / value.seconds_per_step
@@ -269,8 +272,9 @@ def _advance(record: JobRecord, source: str, cursor: _ProgressCursor, consume, n
         stat = os.fstat(stream.fileno())
         identity = _file_id(stat)
         current = stat.st_mtime_ns, stat.st_size
-        if identity == cursor.identity and cursor.source_stat == current:
-            _clock(record, cursor)
+        if (identity == cursor.identity and cursor.source_stat == current
+                and cursor.offset >= stat.st_size):
+            _clock(record, cursor, False)
             return
         if cursor.identity is None:
             cursor.identity = identity
@@ -289,21 +293,35 @@ def _advance(record: JobRecord, source: str, cursor: _ProgressCursor, consume, n
             cursor.identity, cursor.offset = identity, stat.st_size if ambiguous else 0
             cursor.drop_line = ambiguous and _anchor(stream, cursor.offset)[1]
             cursor.partial = b""
-        if stat.st_size - cursor.offset > _PROGRESS_BYTES:
-            if cursor.source_stat is not None:
-                log.reset()
-            log.value.sample_gap = "log bytes omitted before the sampled tail"
-            cursor.offset, cursor.drop_line = stat.st_size - _PROGRESS_BYTES, True
-            cursor.partial = b""
         if reset or len(cursor.prefix) < 4096:
             stream.seek(0)
             cursor.prefix = stream.read(4096)
 
         prior = log.value
         step, segment = prior.step, (prior.segment, prior.start_offset)
-        lines = _read_lines(stream, stat.st_size - cursor.offset, cursor)
+        limit = _PROGRESS_BYTES
+        unread = stat.st_size - cursor.offset
+        if unread > limit and (log.needs_boundary or cursor.source_stat is None):
+            cursor.catching_up = True
+            # Search forward from the submitted offset before jumping to the tail.
+            # Continue the bounded search next poll if this prefix has no engine header.
+            prefix_budget = limit // 2
+            consume(log, _read_lines(stream, prefix_budget, cursor))
+            limit -= prefix_budget
+            unread = stat.st_size - cursor.offset
+        if unread > limit and not log.needs_boundary:
+            if not cursor.catching_up and cursor.source_stat is not None and log.value is prior:
+                log.reset()
+            log.pending.clear()
+            log.value.inner = None
+            log.contiguous = False
+            log.value.sample_gap = "log bytes omitted before the sampled tail"
+            cursor.offset, cursor.drop_line = stat.st_size - limit, True
+            cursor.partial = b""
+        lines = _read_lines(stream, min(limit, stat.st_size - cursor.offset), cursor)
         if lines:
             consume(log, lines)
+        cursor.catching_up = cursor.catching_up and cursor.offset < stat.st_size
         cursor.anchor = _anchor(stream, cursor.offset)[0]
         value = log.value
         value.segment = f"{identity}:{log.generation}"
@@ -325,7 +343,7 @@ def _advance(record: JobRecord, source: str, cursor: _ProgressCursor, consume, n
         if cursor.source_stat != current or value.last_source_change_at is None:
             value.last_source_change_at = datetime.fromtimestamp(stat.st_mtime, UTC).isoformat()
         cursor.source_stat = current
-        _clock(record, cursor)
+        _clock(record, cursor, advancing)
 
 
 def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> RunProgress:

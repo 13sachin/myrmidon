@@ -1387,23 +1387,34 @@ def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, mon
         return "handle"
 
     poll = NS(state=JobState.RUNNING, exit_code=None, exit_signal=None, detail=None,
-              execution_s=10, effective_limit_s=100)
+              execution_s=None, effective_limit_s=100)
     monkeypatch.setattr(ws_ctx.backend, "submit", launched)
     monkeypatch.setattr(ws_ctx.backend, "poll", lambda *args: poll)
     submitted = submit_job(ws_ctx, spec, kind="gromacs", label="stage:run")
     request = JobStatusRequest(job_id=submitted.job_id)
     first = job_status_of(ws_ctx, request)
     assert (first.progress.step, first.progress.start_offset) == (0, offset)
+    assert "0 of 50 steps this attempt" in first.summary
+
+    poll.execution_s = 9
+    idle = job_status_of(ws_ctx, request)
+    assert idle.progress.step == 0 and idle.progress.seconds_per_step is None
 
     with log.open("a") as out:
         out.write("           Step           Time\n           10        0.02000\n")
-    poll.execution_s = 30
+    poll.execution_s = 10
     second = job_status_of(ws_ctx, request)
-    second.summary += " details" * 1000
-    payload = delivery_view(second, budget=DeliveryBudget(limit=4000, unit="characters"),
+    assert second.progress.seconds_per_step is second.progress.projected_additional_steps is None
+
+    with log.open("a") as out:
+        out.write("           Step           Time\n           20        0.04000\n")
+    poll.execution_s = 30
+    third = job_status_of(ws_ctx, request)
+    third.summary += " details" * 1000
+    payload = delivery_view(third, budget=DeliveryBudget(limit=4000, unit="characters"),
                             unkept="This view omits some summary text.")
     progress = payload["data"]["progress"]
     assert progress["attempt_id"] == submitted.job_id
     assert (progress["step"], progress["seconds_per_step"],
-            progress["projected_additional_steps"]) == (10, 2, 35)
+            progress["projected_additional_steps"]) == (20, 2, 30)
     assert "summary" in payload["omitted_fields"]

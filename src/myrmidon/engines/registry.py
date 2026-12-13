@@ -243,7 +243,9 @@ class ProgressLog:
     value: RunProgress
     fields: dict[str, Any] = field(default_factory=dict)
     inputs: dict[str, Any] = field(default_factory=dict)
+    pending: dict[str, Any] = field(default_factory=dict)
     needs_boundary: bool = False
+    contiguous: bool = True
     generation: int = 0
 
     def begin(self, offset: int) -> None:
@@ -251,6 +253,7 @@ class ProgressLog:
         self.reset()
         self.value.start_offset = offset
         self.needs_boundary = False
+        self.contiguous = True
 
     def reset(self) -> None:
         old = self.value
@@ -265,7 +268,9 @@ class ProgressLog:
             start_offset=old.start_offset, sample_gap=old.sample_gap, previous=previous,
         )
         self.fields.clear()
+        self.pending.clear()
         self.needs_boundary = True
+        self.contiguous = False
         self.generation += 1
 
 

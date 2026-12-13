@@ -169,3 +169,14 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
     assert gap.sample_gap == "log bytes omitted before the sampled tail"
     assert gap.step is gap.seconds_per_step is None
     assert gap.previous.step == 0
+
+    fresh = record.model_copy(update={"job_id": "late-poll", "meta": {"kind": "gromacs"}})
+    fresh.meta["progress_origin"] = collect.progress_origin(fresh)
+    with log.open("a") as stream:
+        stream.write("\nInput Parameters:\n   init-step = 500\n   nsteps = 100\n"
+                     + "Unrelated engine output\n" * 4000
+                     + "           Step           Time\n          520        1.04000\n")
+    late, _ = run_progress(fresh)
+    assert late.sample_gap == "log bytes omitted before the sampled tail"
+    assert (late.initial_step, late.step, late.steps_completed, late.steps_remaining) == (
+        500, 520, 20, 80)

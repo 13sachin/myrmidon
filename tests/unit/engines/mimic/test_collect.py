@@ -121,9 +121,10 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tm
         return _mimic_progress(record)
 
     started_on = "-".join(("2000", "01", "01"))
+    record.meta["progress_clock"] = {"execution_s": 10, "effective_limit_s": 200}
     begin, line = append(
         f" PROGRAM CPMD STARTED AT: {started_on} 01:00:00\n"
-        "       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU\n"
+        " BORN-OPPENHEIMER MOLECULAR DYNAMICS\n"
         "        INFR         GEMAX            ETOT         DETOT     TCPU\n"
         "           1     5.153E-05      -36.530293     0.000E+00    31.66\n"
         "           2     9.846E-06      -36.530299    -1.839E-08     1.23")
@@ -134,8 +135,6 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tm
     assert rising.inner.iteration == 2
     assert rising.last_progress_change_at == begin.last_progress_change_at
 
-    record.meta["progress_clock"] = {"execution_s": 10, "effective_limit_s": 200}
-    _mimic_progress(record)
     partial, _ = append(
         "        SUBSYSTEM TEMPERATURES:\n"
         "        T(QM) = 2.81\n        T(MM) = 0.42\n"
@@ -145,7 +144,8 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tm
     assert "T(QM)" not in partial.facts
     record.meta["progress_clock"]["execution_s"] = 20
     current, line = append(
-        "\n        INFR         GEMAX            ETOT         DETOT     TCPU\n"
+        "\n       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU\n"
+        "        INFR         GEMAX            ETOT         DETOT     TCPU\n"
         "           1     8.505E-05      -36.530453     0.000E+00    31.63\n")
     assert (current.step, current.seconds_per_step,
             current.projected_additional_steps) == (1, 10, 18)

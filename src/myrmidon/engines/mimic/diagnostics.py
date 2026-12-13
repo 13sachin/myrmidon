@@ -409,25 +409,24 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             fields["scf_limit"] = int(match[1])
         if match := re.search(r"MAXIMUM NUMBER OF STEPS:\s*(\d+)", line):
             fields["requested"] = int(match[1])
-        if _MD_TABLE_RE.match(line):
-            fields["md_table"] = True
+        if _MD_TABLE_RE.match(line) or "BORN-OPPENHEIMER MOLECULAR DYNAMICS" in line:
+            fields["dynamics"] = True
+        pending = log.pending
         if _INFR_HEADER.match(line):
-            fields.pop("temperatures", None)
-            fields.pop("scf_awaiting_step", None)
-            fields.pop("gemax", None)
+            pending.clear()
             value.inner = InnerProgress(
                 label="SCF", block=offset,
                 limit=log.inputs.get("scf_limit", fields.get("scf_limit")),
             )
-            if value.step is None and fields.get("md_table"):
-                _live_md_step(log, 0)
         elif value.inner and (scf := _live_row(_LIVE_SCF_ROW, line)):
             iteration = int(scf[0])
             if value.inner.iteration is None or iteration > value.inner.iteration:
                 value.inner.iteration = iteration
-                fields["gemax"] = scf[1]
+                pending["gemax"] = scf[1]
+                if value.step is None and log.contiguous and fields.get("dynamics"):
+                    _live_md_step(log, 0)
         elif line.strip() == "SUBSYSTEM TEMPERATURES:":
-            _finish_live_scf(value, fields, log.inputs.get("scf_criterion"))
+            _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
         elif temp := _SUBSYSTEM_TEMPERATURE.fullmatch(line):
             # These temperatures belong to the following complete NFI row.
             try:
@@ -435,7 +434,7 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             except ValueError:
                 continue
             if math.isfinite(kelvin):
-                fields.setdefault("temperatures", {})[temp[1]] = kelvin
+                pending.setdefault("temperatures", {})[temp[1]] = kelvin
         elif row := _live_row(_LIVE_MD_ROW, line):
             step = int(row[0])
             if value.step is not None and step < value.step:
@@ -443,8 +442,8 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
                 log.value.sample_gap = "step counter went backwards without a segment header"
                 continue
             _live_md_step(log, step)
-            _finish_live_scf(value, fields, log.inputs.get("scf_criterion"))
-            _finish_live_step(value, fields, row[1])
+            _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
+            _finish_live_step(value, pending, row[1])
 
 
 def _live_row(pattern: re.Pattern, line: str) -> tuple | None:

@@ -711,13 +711,13 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
             obs.cancellation_status = "confirmed"
         return obs
 
-    progress, _ = run_progress(record)
+    progress, line = run_progress(record)
     status = f"is {state.value}"
     if record.meta.get('refresh_status') == 'failed':
         status = f"last known {state.value}; refresh failed: {record.meta['refresh_error']}"
     obs = Observation(
         ok=True,
-        summary=f"{job_id} {status}" + (", see progress" if progress else ""),
+        summary=f"{job_id} {status}" + (f", {line}" if line else ""),
         job_id=job_id,
         state=state.value,
         exit_code=exit_code,

@@ -167,7 +167,7 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             key, raw = parameter.groups()
             fields[key] = int(raw) if key in ("init-step", "nsteps") and raw.isdecimal() else raw
         _progress_work(value, fields)
-        if fields.pop("step_row", False) and (row := _STEP_ROW.fullmatch(line)):
+        if log.pending.pop("step_row", False) and (row := _STEP_ROW.fullmatch(line)):
             try:
                 step, time_ps = int(row[1]), float(row[2])
             except ValueError:
@@ -189,8 +189,8 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             value.availability, value.unavailable_reason = "measured", None
             _progress_work(value, fields)
         if _STEP_HEADER.fullmatch(line):
-            fields["step_row"] = True
-        _progress_temperature(value, fields, line)
+            log.pending["step_row"] = True
+        _progress_temperature(value, fields, log.pending, line)
         if perf := _PERFORMANCE.match(line):
             try:
                 speed = float(perf[1])
@@ -233,8 +233,8 @@ def _progress_work(value: RunProgress, fields: dict) -> None:
             value.steps_remaining = max(0, value.steps_requested - value.steps_completed)
 
 
-def _progress_temperature(value: RunProgress, fields: dict, line: str) -> None:
-    if (column := fields.pop("temperature_column", None)) is not None:
+def _progress_temperature(value: RunProgress, fields: dict, pending: dict, line: str) -> None:
+    if (column := pending.pop("temperature_column", None)) is not None:
         nums = line.split()
         if len(nums) == column[1] and value.step is not None:
             try:
@@ -248,7 +248,7 @@ def _progress_temperature(value: RunProgress, fields: dict, line: str) -> None:
     if "Temperature" in line and "Temperature" in line[:75]:
         labels = [line[i:i + 15].strip() for i in range(0, len(line), 15)]
         if "Temperature" in labels:
-            fields["temperature_column"] = labels.index("Temperature"), len(labels)
+            pending["temperature_column"] = labels.index("Temperature"), len(labels)
     if line.lstrip().startswith("ref-t:") and fields.get("tcoupl", "no").lower() != "no":
         try:
             targets = {float(token) for token in line.split(":")[1].split()}
