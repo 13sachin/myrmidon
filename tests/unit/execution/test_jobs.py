@@ -901,7 +901,10 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
 
 @pytest.mark.parametrize("case, code", [
     ("unchanged", None),
-    ("continuation", None),
+    # a replacement starts afresh from the prepared inputs, never from the stopped
+    # attempt's checkpoint, even for a stage that starts from itself
+    ("continuation", "RECOVERY_ASSIGNMENT"),
+    ("starts_from_itself", None),
     ("sibling", "RECOVERY_ASSIGNMENT"),
     ("expired_at_booking", "RECOVERY_ASSIGNMENT"),
     # the replacement runs the stage's files as they stand, as any run of it does; its launch
@@ -924,7 +927,9 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
 
     stage = {"kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
              "steps": 5, "qm_region": REGION}
-    held = coupled_study(ws_ctx, [{"name": "md", **stage}, {"name": "sibling", **stage}])
+    own = {"starts_from": "md"} if case == "starts_from_itself" else {}
+    held = coupled_study(ws_ctx, [{"name": "md", **stage, **own},
+                                  {"name": "sibling", **stage}])
     ws = ws_ctx.workspace
     ws_ctx.backend.outcomes = lambda spec: TimedOut()
     prepared, first = prepare_and_run(ws_ctx, "md")
@@ -955,6 +960,9 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
         monkeypatch.setattr(jobs, "submit_job", submit_changed_copy)
     elif case == "extra_arguments":
         params["cores"] = 16
+    elif case == "starts_from_itself":
+        assert jobs.left_a_restart(ws_ctx, "md")
+        assert not jobs.size_run(ctx, StageRunRequest(**params)).continue_run
     submitted = submit_stage(ctx, StageRunRequest(**params))
     assert submitted.ok is (code is None), submitted.summary
     if code is not None:

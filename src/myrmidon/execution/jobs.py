@@ -877,11 +877,14 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
     its walltime within what the partition grants."""
     if ctx.recovery is not None:
+        # a replacement runs the stage afresh from its prepared inputs, never from the
+        # stopped attempt's checkpoint
         extra = params.model_fields_set - {"stage", "walltime_min", "continue_run"}
+        extra |= {"continue_run"} if params.continue_run else set()
         if extra:
             finding = Precondition(id="RECOVERY_ASSIGNMENT", needs=sorted(extra),
                 message=f"the assigned recovery does not allow {', '.join(sorted(extra))}",
-                suggestion="name the assigned stage, walltime, and authorized continuation")
+                suggestion="name the assigned stage and walltime")
             return params.model_copy(update={"layout": {"findings": [finding]}})
         try:
             gate.recovery_binding(ctx, params.stage, sizing=True)
@@ -898,9 +901,10 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     begins = spec.starts_from(stage)
     # a stage that starts from itself extends a run that left something to extend; until one
     # has, its run is a first run
-    continuing = (params.continue_run or "checkpoint" in params.inputs or (
-        begins is not None and begins.name == stage.name
-        and left_a_restart(ctx, stage.name)))
+    continuing = ctx.recovery is None and (
+        params.continue_run or "checkpoint" in params.inputs or (
+            begins is not None and begins.name == stage.name
+            and left_a_restart(ctx, stage.name)))
     prepared = stage_files(ctx.workspace, stage.name)
     inputs = {**prepared, **params.inputs}
     supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
