@@ -146,15 +146,20 @@ def compile_structure(ctx: ToolContext, spec, stage, structure: str | None
             suggestion="qm_region again on the structure the stage starts from")]
     if coords is None or sha != coords.sha256:
         return structure, []  # other coordinates: prepare_findings refuses them
-    split = _split_input(ws, selected)
-    if split:
-        return structure, [Precondition(
-            id="QM_REGION_SPLIT_ACROSS_BOX",
-            message=f"the QM region is split across the periodic box: {split}, and no frame "
-            "made whole is recorded for it",
-            suggestion="qm_region again on the structure the stage starts from, which makes "
-            "the region whole")]
-    return structure, []
+    return structure, _split_stop(ws, selected, "qm_region again on the structure the stage "
+                                  "starts from, which makes the region whole")
+
+
+def _split_stop(ws, partition, suggestion: str) -> list[Finding]:
+    """The stop for a partition with no frame made whole whose CPMD input holds the QM
+    region split across the box."""
+    if any(a.role == WHOLE_STRUCTURE for a in partition.outputs):
+        return []
+    split = _split_input(ws, partition)
+    return [Precondition(
+        id="QM_REGION_SPLIT_ACROSS_BOX",
+        message=f"the QM region is split across the periodic box: {split}, and no frame "
+        "made whole is recorded for it", suggestion=suggestion)] if split else []
 
 
 def _split_input(ws, partition) -> str:
@@ -284,6 +289,12 @@ def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool
         return out, findings
     sections = parse_cpmd(ctx.workspace.resolve(prepared["cpmd_input"]).read_text())
     restarts = has_keyword(sections, "CPMD", "RESTART")
+    if not continuing and not restarts and _fresh_start(spec, stage):
+        # a run input prepared before its region was made whole is checked as prepare would
+        selected = stage_partition(ctx.workspace, spec, stage)
+        if selected is not None:
+            findings.extend(_split_stop(ctx.workspace, selected, f"stage_prepare stage="
+                                        f"{stage.name}, which partitions the region whole"))
     if continuing:
         outputs = stage_left(ctx.workspace, stage.name)
     else:

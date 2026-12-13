@@ -129,10 +129,15 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(
         ws_ctx, engine, span, funct, prepqm_calls, without_record):
     from tests.conftest import QM_HAMILTONIAN, _qmmm, compiles
 
+    from myrmidon.core.lineage import stage_files
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.tool import REGISTRY
     from myrmidon.engines.mimic.periodic import BOHR_PER_NM
-    from myrmidon.engines.mimic.preparation import compile_structure, stage_partition
+    from myrmidon.engines.mimic.preparation import (
+        compile_structure,
+        stage_inputs,
+        stage_partition,
+    )
 
     # Each bonded chain spans 0.45 nm. Their centres are within half the box
     # of each other even when the combined region spans 2.2 nm.
@@ -170,6 +175,9 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(
     ws.resolve(next(a.path for a in partition.outputs if a.role == "provenance")).unlink()
     _, stops = compile_structure(ws_ctx, spec, spec.stage("a"), "chains.gro")
     assert [stop.id for stop in stops] == without_record
+    # a run of the inputs prepared before is held to the same check
+    _, found = stage_inputs(ws_ctx, spec, spec.stage("a"), stage_files(ws, "a"), False)
+    assert [f.id for f in found] == without_record
 
 
 def test_a_region_that_stays_split_is_refused_with_its_atoms_and_distances(
