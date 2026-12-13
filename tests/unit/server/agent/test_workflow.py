@@ -57,13 +57,14 @@ def _events(directory: Path, episode_id: str) -> list[dict]:
     return Transcript(directory, episode_id=episode_id).events()
 
 
-def _proposed(ctx) -> str:
+def _proposed(ctx, **mandate_terms) -> str:
     """A study whose mandate is written and whose protocol states one state's design, its
     stages run and measured; the production's run."""
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
 
-    structure_mandate(ctx)
+    mandate, _ = structure_mandate(ctx, **mandate_terms)
+    assert mandate.ok
     run = _single_state_study(ctx)
     ws = ctx.workspace
     spec = read_protocol(ws)
@@ -882,19 +883,18 @@ def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
     assert opened[0][1].startswith("SITUATION")
 
 
-# (what each refresh of the job says, whether the walk stops waiting on it): a job that ends,
+# (what each refresh of the job says, why the wait ends): a job that ends,
 # failed or killed at its walltime among them, ends the wait; five refreshes in a row that
 # read no state (an unknown or missing state, a failed refresh) stop it, naming the job
-@pytest.mark.parametrize(("refreshes", "stops"), [
-    (["RUNNING", "FAILED"], False),
-    (["QUEUED", "TIMEOUT"], False),
-    (["UNKNOWN"] * 4 + ["RUNNING", "UNKNOWN", "COMPLETED"], False),
-    (["UNKNOWN", None, "lost", "UNKNOWN", None], True),
+@pytest.mark.parametrize(("refreshes", "reason"), [
+    (["RUNNING", "FAILED"], "terminal"),
+    (["QUEUED", "TIMEOUT"], "terminal"),
+    (["UNKNOWN"] * 4 + ["RUNNING", "UNKNOWN", "COMPLETED"], "terminal"),
+    (["UNKNOWN", None, "lost", "UNKNOWN", None], "refresh_failed"),
 ], ids=["failed", "timeout", "unread-four-then-read", "unread-five"])
 def test_the_walk_waits_on_a_job_until_it_ends_or_its_state_goes_unread(
-        ws_ctx, monkeypatch, refreshes, stops):
+        ws_ctx, monkeypatch, refreshes, reason):
     from myrmidon.core.observation import Observation
-    from myrmidon.orchestration import pipeline
     from myrmidon.server.agent.workflow import wait_on
 
     said = iter(refreshes)
@@ -906,7 +906,140 @@ def test_the_walk_waits_on_a_job_until_it_ends_or_its_state_goes_unread(
 
     monkeypatch.setattr(pipeline, "job_status_of", refresh)
     monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
-    lost = wait_on(ws_ctx, ["j7"])
-    assert bool(lost) is stops
-    assert not stops or "j7" in lost
+    outcome = wait_on(ws_ctx, ["j7"])
+    assert (outcome.reason, outcome.watch) == (reason, None)
+    if reason == "refresh_failed":
+        assert "j7" in outcome.blocker and "5 refreshes in a row" in outcome.blocker
+    else:
+        assert not outcome.blocker
     assert next(said, "drained") == "drained"
+
+
+def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
+        ws_ctx, tmp_path, monkeypatch):
+    from datetime import UTC, datetime
+
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.observation import RunProgress
+    from myrmidon.execution import collect, jobs
+    from myrmidon.execution.backend import JobSpec, JobState, JobStatus
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.server.agent import workflow
+    from myrmidon.server.agent.loop import StopReason
+
+    ws = ws_ctx.workspace
+    eps = tmp_path / "eps"
+    _proposed(ws_ctx, watch={"wake_no_step_share": 0.1})
+    mandate = read_mandate(ws)
+    store = open_jobstore(ws)
+    decision = {"action": "wait", "reason": "Allow more time for the first step.",
+                "observations": []}
+    replies = []
+    job_id = ""
+    pending = None
+
+    def poll(handle, spec, *, timeout=None):
+        assert (handle, spec.attempt_id) == ("synthetic", job_id)
+        return JobStatus(state=JobState.RUNNING, execution_s=20, requested_limit_s=100,
+                         effective_limit_s=100, observed_at=datetime.now(UTC).isoformat())
+
+    def progress(record):
+        return RunProgress(attempt_id=record.job_id, source="run.log", segment="segment",
+                           observed_at=datetime.now(UTC).isoformat(), availability="measured",
+                           initial_step=0, step=0, steps_completed=0), ""
+
+    def start_wait(model, messages, tools, **kwargs):
+        nonlocal job_id
+        job_id, reserved = store.reserve(
+            ws_ctx.backend.name, JobSpec(argv=["simulation"], cwd=ws.root), "stage:sample",
+            {"kind": "synthetic", "mandate": mandate.digest, "core_h_estimate": 1.0},
+            "sample", 10, {mandate.digest})
+        assert reserved
+        store.attach(job_id, "synthetic")
+        passive = REGISTRY.call("job_status", ws_ctx, {"job_id": job_id, "wait_seconds": 0})
+        assert (passive.ok, passive.state, passive.watch) == (True, JobState.RUNNING, None)
+        assert jobs.watch_records(ws, job_id=job_id) == []
+        call = FakeToolCall("job_status", {"job_id": job_id, "wait_seconds": 2})
+        return scripted(FakeMessage(tool_calls=[call]))(model, messages, tools, **kwargs)
+
+    def answer_wake(model, messages, tools, **kwargs):
+        nonlocal pending
+        pending = store.pending_watch(job_id)
+        assert pending is not None
+        (record,) = jobs.watch_records(ws, job_id=job_id)
+        assert (record["state"], record["delivered_at"], record["decision"]) == (
+            "pending", None, None)
+        prompt = messages[-1]["content"]
+        delivered = json.loads(prompt.split("\nWatch record\n", 1)[1])
+        assert (delivered["event_id"], delivered["job_id"], delivered["stage"],
+                delivered["job_state"], delivered["terms"]) == (
+            pending["event_id"], job_id, "sample", "RUNNING", ["wake_no_step_share"])
+        schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
+        assert "job_id" in schemas["stage_inspect"]["properties"]
+        assert "job_id" in schemas["job_status"]["properties"]
+        replies.append(delivered["event_id"])
+        return scripted(did(json.dumps(decision)))(model, messages, tools, **kwargs)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("the saved watch decision requires no further model call")
+
+    def run(lead, critic=unexpected, *, resume=True):
+        return WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=lead,
+                              critic_completion_fn=critic).run(QUESTION, resume=resume)
+
+    assert run(scripted(did()), scripted(says("approve")), resume=False).awaits_approval
+    _approved(ws_ctx)
+    transcript = Transcript(eps, episode_id=LEAD_EPISODE)
+    for _ in range(workflow.MAX_ASKS):
+        transcript.emit("phase", phase="decision", stage="sample", blocker="Inspect the stage.")
+
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll)
+    monkeypatch.setitem(collect._PROGRESS, "synthetic", progress)
+    advances = iter([pipeline.Advance("needs_lead", stage="settle", blocker="Inspect the run.")])
+    lead = iter([start_wait, answer_wake])
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: next(advances))
+
+    # Lose the process after the decision reaches the transcript, before delivery is saved.
+    def interrupted_ack(self, attempt, event_id, **kwargs):
+        assert (attempt, event_id, kwargs["decision"]) == (job_id, pending["event_id"], decision)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(type(store), "ack_watch", interrupted_ack)
+        with pytest.raises(KeyboardInterrupt):
+            run(lambda *a, **k: next(lead)(*a, **k))
+
+    event_id = pending["event_id"]
+    assert store.pending_watch(job_id) == pending
+    assert store.get(job_id).state is JobState.RUNNING
+    assert store.cancellation(job_id) is None
+    events = transcript.events()
+    (status,) = [e["obs"] for e in events if e["kind"] == "tool_result"]
+    assert (status["state"], status["watch"]["pending"]["event_id"]) == ("RUNNING", event_id)
+    assert [(e["stage"], e["stop_reason"]) for e in events
+            if e["kind"] == "decision_uncounted"] == [("settle", StopReason.WAITING.value)]
+    ask_stages = [e["stage"] for e in events if e.get("phase") == "decision"]
+    assert ask_stages == ["sample"] * workflow.MAX_ASKS + ["settle"]
+    assert [(e["watch_event_id"], e["watch_decision"]) for e in events
+            if "watch_decision" in e] == [(event_id, decision)]
+
+    def resumed_advance():
+        (record,) = jobs.watch_records(ws, job_id=job_id)
+        assert (record["event_id"], record["state"], record["decision"]) == (
+            event_id, "delivered", decision)
+        assert record["delivered_at"] and store.pending_watch(job_id) is None
+        # An independent stop arrives while a caller still holds the old wake.
+        store.observe(job_id, JobState.CANCELLED, None)
+        yield pipeline.Advance("needs_lead", stage="sample", watch={"pending": pending})
+        yield pipeline.Advance("needs_researcher", blocker="Review the cancelled attempt.")
+
+    advances = resumed_advance()
+    resumed = run(unexpected)
+    assert (resumed.blocker, resumed.watch) == ("Review the cancelled attempt.", None)
+    (record,) = jobs.watch_records(ws, job_id=job_id)
+    assert (record["event_id"], record["job_state"], record["decision"]) == (
+        event_id, "CANCELLED", decision)
+    assert store.pending_watch(job_id) is None
+    assert store.cancellation(job_id) is None
+    assert replies == [event_id]
+    assert [e["stage"] for e in transcript.events() if e.get("phase") == "decision"] == ask_stages

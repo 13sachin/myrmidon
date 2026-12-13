@@ -108,9 +108,7 @@ class JobStatusParams(JobStatusRequest):
         default=0,
         ge=0,
         le=600,
-        description="block up to this long, returning as soon as the job reaches a "
-        "terminal state. USE THIS (e.g. 60-300) instead of polling in a loop — each "
-        "poll otherwise costs a full model turn.",
+        description="wait up to this many seconds for a watch event or terminal state",
     )
 
 
@@ -118,7 +116,8 @@ class JobStatusParams(JobStatusRequest):
     job_status_of,
     description="Poll a tracked job for scheduler state and engine progress. Use its job_id "
     "with stage_inspect or observable_measure to read live samples. This call collects the "
-    "job's evidence after it ends. Use wait_seconds to block until it ends or the wait expires.",
+    "job's evidence after it ends. A positive wait_seconds returns early for a watch event "
+    "or a terminal job state.",
     tags={"jobs"},
 )
 def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
@@ -127,7 +126,8 @@ def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:
 
 @tool(
     cancel_job,
-    description="Cancel a tracked job (best effort).",
+    description="Request cancellation of a tracked job. Use job_status with the same job_id "
+    "to confirm whether it stopped and collect its terminal evidence.",
     tags={"jobs"},
 )
 def job_cancel(ctx: ToolContext, params: JobIdParams) -> Observation:

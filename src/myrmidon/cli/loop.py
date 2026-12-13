@@ -227,6 +227,7 @@ def tick_cmd(
 
     from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import REGISTRY
+    from myrmidon.execution.jobs import watch_records
     from myrmidon.orchestration import pipeline
     from myrmidon.orchestration.continuation import tick
 
@@ -241,6 +242,7 @@ def tick_cmd(
     wake = _agent_wake(ctx, model, endpoint)
     held = mandates.holding(ctx.workspace)
     previous: set[str] = set()
+    watches = {}
     while True:
         report = tick(ctx, wake=wake, rerun=lambda c, tool, params: REGISTRY.call(
             tool, c, params))
@@ -252,11 +254,12 @@ def tick_cmd(
             observations[job_id] = pipeline.job_status_of(
                 ctx, pipeline.JobStatusRequest(job_id=job_id), active=True,
                 continuous=job_id in previous)
-        pending = [status.watch for status in observations.values()
-                   if pipeline.pending_watch(status)]
-        if pending:
-            for watch in pending:
-                typer.echo(json.dumps(watch))
+        for row in watch_records(ctx.workspace):
+            event_id = row["event_id"]
+            if watches.get(event_id) != row:
+                watches[event_id] = row
+                typer.echo(json.dumps(row, ensure_ascii=False))
+        if any(pipeline.pending_watch(status) for status in observations.values()):
             return
         if not follow or report.done or (report.parked and not report.running):
             return
@@ -349,7 +352,9 @@ def status_cmd(
     import json
 
     from myrmidon.cli._app import studies_root_path
+    from myrmidon.execution.jobs import watch_records
     from myrmidon.orchestration.lab import render_board, study_board
+    from myrmidon.orchestration.report import watch_lines
 
     ctx = loop_context(study, config, mock=False)
     if refresh:
@@ -358,5 +363,13 @@ def status_cmd(
         for line in pending_lines(ctx):
             typer.echo(f"refreshed: {line}", err=as_json)
     board = study_board(ctx, studies_root_path(ctx.config))
-    typer.echo(json.dumps(board.model_dump(mode="json"), indent=2) if as_json
-               else render_board(board))
+    watches = watch_records(ctx.workspace)
+    if as_json:
+        typer.echo(json.dumps({**board.model_dump(mode="json"), "watch_events": watches},
+                              ensure_ascii=False, indent=2))
+    else:
+        typer.echo(render_board(board))
+        if watches:
+            typer.echo("\nRunning-job watch")
+            for line in watch_lines(watches):
+                typer.echo(line)

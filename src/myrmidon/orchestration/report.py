@@ -10,10 +10,10 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.lineage import named_stage
+from myrmidon.core.lineage import collection_chains, named_stage
 from myrmidon.core.observable import measurement_records
-from myrmidon.core.observation import JobState, Observation
-from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.observation import JobState, LiveEvidence, Observation
+from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
@@ -22,6 +22,7 @@ from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
+from myrmidon.execution import jobs
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.execution.study_context import POSE_PLOTS
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
@@ -120,6 +121,9 @@ def render_report(ws: Workspace, compute=None, backend=None) -> str:
         lines.append(f"total: {s.core_h_submitted:g} core-h booked{total_used}")
     else:
         lines.append("no jobs")
+    sections = {"results": [], "deviations": []}
+    study_watch_evidence(ws, events, sections, {})
+    lines += sections["deviations"] + sections["results"]
     lines += ["", f"## Artifacts: {s.n_artifacts} — "
               + ", ".join(f"{k} {v}" for k, v in sorted(s.artifacts_by_role.items()))]
     if s.knowledge_refs:
@@ -290,7 +294,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
     values += [ReportValue(step=f"stage:{d['stage']}", label="never ran", value=True,
                            event="", file="") for d in deviations if d["kind"] == "never_ran"]
     booked = round(sum(float(rec.meta.get("core_h_estimate") or 0.0) for rec in runs), 3)
-    spent = spent_under_mandates(ws, digests, ctx.backend, ctx.config.compute)
+    spent = spent_under_mandates(ws, digests, None, ctx.config.compute)
     s["record"] = [
         f"- revision {mandate.revision}, digest {mandate.digest[:12]}, "
         + (f"approved by {held.approver} (event {held.event_id})" if held else "NOT approved"),
@@ -321,7 +325,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               **({"criteria": spec.criteria.model_dump(mode="json")} if spec.criteria else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
-    provisional_evidence(view.events, s, record)
+    study_watch_evidence(ws, view.events, s, record)
     return s, values, record
 
 
@@ -353,16 +357,48 @@ def ledger_report(ctx, data_file: str = "report.json"
               **({"force_matching": fit_record} if fit_record else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
-    provisional_evidence(view.events, s, record)
+    study_watch_evidence(ws, view.events, s, record)
     return s, values, record
+
+
+def study_watch_evidence(ws, events, sections: dict, record: dict) -> None:
+    """Include the persisted watch history and its independently recorded live evidence."""
+    records = jobs.watch_records(ws)
+    if records:
+        sections["deviations"] += ["", "### Running-job watch", "", *watch_lines(records)]
+        record["watch_events"] = records
+    provisional_evidence(events, sections, record)
+
+
+def watch_lines(records: list[dict]) -> list[str]:
+    """Render the common watch record and its recorded outcomes."""
+    lines = []
+    for row in records:
+        lines.append(f"- `{row['event_id']}` ({row['job_id']}, {row['stage']}) — {row['summary']}")
+        lines.append(f"  Watch {row['state']}. Last recorded job state {row['job_state']}.")
+        if decision := row["decision"]:
+            lines.append(f"  Lead decision to {decision['action']}. {decision['reason']}")
+            if evidence := decision.get("observations"):
+                refs = ", ".join(f"`{ref}`" for ref in evidence)
+                lines.append(f"  Decision evidence {refs}.")
+        if cancellation := row["cancellation"]:
+            detail = f"  Cancellation {cancellation['status']}. {cancellation['message']}"
+            if hint := cancellation.get("hint"):
+                detail += f" {hint}"
+            lines.append(detail)
+        charge = row["charge"]
+        amount = charge["core_h"]
+        lines.append(f"  Charge {charge['status']}"
+                     + (f" at {amount:g} core-h." if amount is not None else "."))
+        if collection := row["incident"].get("collection"):
+            lines.append(f"  Terminal collection `{collection}`.")
+    return lines
 
 
 def provisional_evidence(events, sections: dict, record: dict) -> None:
     """Cite immutable live observations from the ledger alongside the report's results."""
-    from myrmidon.core.observation import LiveEvidence
-    from myrmidon.core.provenance import collection_event_id
-
-    indexed = {event.event_id: event for event in events}
+    indexed = {event.event_id: n for n, event in enumerate(events)}
+    chains = {}
     evidence = []
     lines = []
     for event in events:
@@ -370,16 +406,61 @@ def provisional_evidence(events, sections: dict, record: dict) -> None:
         if not isinstance(live, LiveEvidence):
             continue
         row = {"event": event.event_id, **live.model_dump(mode="json", exclude_none=True)}
-        if collection_event_id(live.attempt_id) in indexed:
-            row["terminal_collection_event"] = collection_event_id(live.attempt_id)
+        if live.stage not in chains:
+            chains[live.stage] = collection_chains(events, live.stage)
+        chain = next((c for c in chains[live.stage] if live.segment in c), {})
+        collected = chain[live.segment][1] if chain else None
+        collection = (collected.event_id if collected else
+                      live.collection.get("event") or collection_event_id(live.attempt_id))
+        if collection in indexed:
+            row["terminal_collection_event"] = collection
         evidence.append(row)
         subject = live.property or "stage inspection"
         status = "available" if live.available else live.reason or "unavailable"
+        unit = live.evidence.get("unit")
+        if unit and live.available:
+            status += f", {unit}"
         lines.append(f"- {live.stage}, {live.attempt_id}, {subject} ({status}). "
-                     f"Ledger event `{event.event_id}` at {live.observed_at}.")
+                     f"Observation `{live.observation_id}` at {live.observed_at}.")
+        if live.property:
+            final = None
+            if collected and collected.ok:
+                segments = list(chain)
+                later = segments[segments.index(live.segment) + 1:]
+                end = indexed[chain[later[0]][1].event_id] if later else len(events)
+                final = _final_watch_measurement(
+                    events[indexed[collection] + 1:end], live, event.params, collected,
+                    run_id=f"{live.stage}@{segments[0]}")
+            row["final_measurement"] = final
+            lines.append(f"  Final measurement `{final['event']}`." if final else
+                         "  No matching final measurement recorded for this attempt.")
     if evidence:
         sections["results"] += ["", "### Provisional observations", "", *lines]
         record["provisional_observations"] = evidence
+
+
+def _final_watch_measurement(events, live: LiveEvidence, params: dict,
+                             collected: ProvenanceEvent, *, run_id: str) -> dict | None:
+    """Find a final measurement bound to this run segment and measurement definition."""
+    outputs = {(a.path, a.sha256) for a in collected.outputs}
+    for event in reversed(events):
+        if (not event.ok or event.kind != "call" or getattr(event.result, "provisional", False)
+                or not any((a.path, a.sha256) in outputs for a in event.inputs)):
+            continue
+        if live.property == "pair_distance":
+            observable = getattr(event.result, "observable", None)
+            pairs = (observable.model_dump(mode="json").get("pairs") if observable
+                     else event.params.get("pairs"))
+            if pairs != params.get("pairs"):
+                continue
+        for stated in measurement_records(measured_of(event)):
+            context = stated.get("context") or {}
+            measured_run = event.params.get("run") or context.get("run_id")
+            if (measured_run in (run_id, run_id.rpartition("@")[2])
+                    and stated.get("stage") == live.stage
+                    and stated.get("property") == live.property and stated.get("quantities")):
+                return {"event": event.event_id, **stated}
+    return None
 
 
 def figure_rows(calls) -> tuple[list[str], list[dict]]:

@@ -20,9 +20,17 @@ from threading import Event
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.observation import DeliveryBudget, JobState, delivered_text, model_view
+from myrmidon.core.observation import (
+    DeliveryBudget,
+    JobState,
+    LiveEvidence,
+    delivered_text,
+    failed,
+    model_view,
+)
 from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
+from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
 from myrmidon.orchestration.position import position
@@ -165,6 +173,7 @@ class Episode(BaseModel):
     error: str | None = None  # model/transport failure text (never graded as an answer)
     #: the running job an episode that stopped ``WAITING`` looked at
     waiting_on: str | None = None
+    watch: dict | None = None
     #: a failed model request's HTTP status and the body the provider sent with it (None: no
     #: server answered it), and how many times the request was asked again before it failed
     error_status: int | None = None
@@ -290,6 +299,10 @@ class AgentLoop:
         # set by a caller that waits on jobs itself, so the model spends no turn polling
         self.stop_on_wait = False
         self._waiting_on: str | None = None
+        self._waiting_watch: dict | None = None
+        self._watch_event: dict | None = None
+        self._watch_observations: list[str] = []
+        self._watch_decided = False
         # the model makes these calls; nobody sees them as they happen
         ctx.unattended = unattended
         self.registry = registry
@@ -357,7 +370,8 @@ class AgentLoop:
         self._schemas = self._offered = None
         self._opening_due = self.opening is not None
 
-    def ask(self, prompt: str, attachments: Sequence[dict] = ()) -> Episode:
+    def ask(self, prompt: str, attachments: Sequence[dict] = (), *,
+            watch_event: dict | None = None) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last turn
         ``max_turns`` allows offers no tool and says so, so an episode at its limit ends
         ``MAX_TURNS`` with the model's account of where it stands as its answer, not on
@@ -402,12 +416,22 @@ class AgentLoop:
             endpoint=self.endpoint,
         )
         self._waiting_on = None
+        self._waiting_watch = None
+        self._watch_event = watch_event
+        self._watch_decided = False
+        self._watch_observations = [
+            e["observation_id"] for e in transcript.events()
+            if watch_event and e.get("watch_event_id") == watch_event["event_id"]
+            and e.get("observation_id")
+        ] if watch_event else []
         try:
             self._work(episode, started)
         except KeyboardInterrupt:
             self._close_open_calls()
             episode.stop_reason = StopReason.INTERRUPTED
             transcript.emit("interrupted", n_turns=episode.n_turns)
+        finally:
+            self._watch_event = None
 
         if self.ctx.workspace is not None:
             episode.workspace = str(self.ctx.workspace.root)
@@ -630,8 +654,11 @@ class AgentLoop:
                 break
 
             model_s = time.monotonic() - called
+            # A watch answer can arrive after the scheduler stops the job. Keep the
+            # answer in history and check the event again before any stop request.
+            held_jobs = stopped_jobs if self._watch_event is None else []
             self._record_call(request, episode.n_turns + 1, model_s, response=response,
-                              held_jobs=stopped_jobs)
+                              held_jobs=held_jobs)
             episode.n_turns += 1
             turn = episode.n_turns
             usage = getattr(response, "usage", None)
@@ -647,9 +674,16 @@ class AgentLoop:
                     completion_tokens=episode.completion_tokens,
                 )
 
-            if stopped_jobs:
+            if held_jobs:
                 episode.stop_reason = StopReason.JOB_STOPPED
                 break
+            if self._watch_event:
+                if episode.prompt_tokens + episode.completion_tokens >= self.token_budget:
+                    episode.stop_reason = StopReason.TOKEN_BUDGET
+                    break
+                if time.monotonic() - started >= self.wall_clock_s:
+                    episode.stop_reason = StopReason.WALL_CLOCK
+                    break
 
             msg = response.choices[0].message
             finish_reason = getattr(response.choices[0], "finish_reason", None)
@@ -735,6 +769,7 @@ class AgentLoop:
                                 tools_s=round(time.monotonic() - tools_started, 3))
                 if self._waiting_on:
                     episode.stop_reason, episode.waiting_on = StopReason.WAITING, self._waiting_on
+                    episode.watch = self._waiting_watch
                     break
                 continue
 
@@ -742,7 +777,8 @@ class AgentLoop:
             # message follows it
             transcript.emit("turn", **turn_record)
             answer = msg.content or ""
-            transcript.emit("assistant", content=answer)
+            transcript.emit("assistant", content=answer,
+                            **(self._watch_wait(answer) if not closing else {}))
             messages.append(_dump_message(msg))
             episode.final_answer = answer
             # an answer on the closing turn is where the episode stood at its limit
@@ -757,6 +793,23 @@ class AgentLoop:
         if at and at.present and not at.prior_mandate and at.present.state == "collected, failed":
             return at.present.submission
         return ""
+
+    def _watch_wait(self, answer: str) -> dict:
+        if self._watch_event is None or self._watch_decided:
+            return {}
+        try:
+            decision = json.loads(answer)
+        except ValueError:
+            return {}
+        if (not isinstance(decision, dict)
+                or set(decision) != {"action", "reason", "observations"}
+                or decision["action"] != "wait"
+                or not isinstance(decision["reason"], str) or not decision["reason"].strip()
+                or not isinstance(decision["observations"], list)
+                or any(ref not in self._watch_observations for ref in decision["observations"])):
+            return {}
+        decision["reason"] = decision["reason"].strip()
+        return {"watch_event_id": self._watch_event["event_id"], "watch_decision": decision}
 
     def _operator_refusal(self, name, args, lock, episode, started):
         if self._acted:
@@ -786,21 +839,52 @@ class AgentLoop:
                  episode: Episode, call_id: str) -> str:
         """One registry call, recorded in the transcript; what the model is shown."""
         transcript = self.transcript
-        transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id)
+        watch = self._watch_event
+        watch_fields = {"watch_event_id": watch["event_id"]} if watch else {}
+        binding = ((watch["job_id"], watch["event_id"])
+                   if watch and name == "job_cancel" and isinstance(args, dict)
+                   and args.get("job_id") == watch["job_id"] else None)
+        repeated = binding is not None and self._watch_decided
+        decision = {}
+        if binding and not repeated:
+            decision = {"watch_decision": {
+                "action": "cancel", "reason": "The lead called job_cancel for this attempt.",
+                "observations": list(dict.fromkeys(self._watch_observations)),
+            }}
+        transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id,
+                        **watch_fields, **decision)
         call_started = time.monotonic()
+        token = WATCH_CANCEL_EVENT.set(binding)
         try:
-            obs = self.registry.call(name, self.ctx, args)
+            if repeated:
+                job_id = binding[0]
+                store = pipeline.existing_jobstore(self.ctx.workspace)
+                state = store.get(job_id).state if store else JobState.UNKNOWN
+                obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
+                             f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
+                             job_id=job_id, state=state.value, cancellation_status="refused")
+            else:
+                self._watch_decided |= binding is not None
+                obs = self.registry.call(name, self.ctx, args)
         except Exception as exc:  # the registry's own failure is the model's to hear about,
             # not the end of the researcher's chat
-            from myrmidon.core.observation import failed
-
             obs = failed("RAISED", f"{type(exc).__name__}: {exc}", failure="raised",
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
+        finally:
+            WATCH_CANCEL_EVENT.reset(token)
         call_s = time.monotonic() - call_started
         episode.n_tool_calls += 1
         if (self.stop_on_wait and name == "job_status" and obs.ok and obs.job_id
-                and obs.state and not JobState(obs.state).terminal):
+                and obs.state in (JobState.RUNNING, JobState.QUEUED, JobState.UNKNOWN)
+                and self._waiting_watch is None):
             self._waiting_on = obs.job_id
+            self._waiting_watch = pipeline.pending_watch(obs)
+        if (watch and isinstance(obs.result, LiveEvidence)
+                and obs.result.attempt_id == watch["job_id"]):
+            observation_id = obs.result.observation_id
+            if observation_id:
+                self._watch_observations.append(observation_id)
+                watch_fields["observation_id"] = observation_id
         dump = obs.model_dump(mode="json", exclude_none=True)
         # a result over the budget is kept whole in the study and sent abbreviated, with
         # the reference that reads it; without a study it is shortened with a note saying so
@@ -821,6 +905,7 @@ class AgentLoop:
             # why the registry did not run it; None: it ran
             failure=obs.failure,
             tags=sorted(self.registry.get(name).tags),
+            **watch_fields,
         )
         return result_text
 

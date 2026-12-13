@@ -259,6 +259,16 @@ class JobStore:
         with closing(self._conn()) as conn:
             return self._last_cancel(conn, job_id)
 
+    def cancellations(self, job_id: str) -> list[CancelRequest]:
+        """Return the attempt's cancellation requests in dispatch order."""
+        with closing(self._conn()) as conn:
+            rows = conn.execute(
+                "SELECT intent, result FROM job_cancellations WHERE job_id=? ORDER BY rowid",
+                (job_id,),
+            ).fetchall()
+        return [CancelRequest(**json.loads(intent), result=json.loads(result) if result else None)
+                for intent, result in rows]
+
     def pending_watch(self, job_id: str) -> dict | None:
         """Return the oldest undelivered watch event while the attempt is live."""
         record = self.get(job_id)
@@ -268,15 +278,42 @@ class JobStore:
         return next((entry["event"] for entry in watch.get("events", [])
                      if entry["delivered_at"] is None), None)
 
-    def ack_watch(self, job_id: str, event_id: str) -> bool:
-        """Mark the exact event delivered after attaching it to the lead interaction."""
+    def ack_watch(self, job_id: str, event_id: str, *, decision: dict | None = None) -> bool:
+        """Record delivery and its first decision, including for a superseded event."""
+        def acknowledge(entry, state, meta):
+            if entry["delivered_at"] is not None and (
+                decision is None or entry.get("decision") is not None
+            ):
+                return False
+            if entry["delivered_at"] is None:
+                entry["delivered_at"] = datetime.now(UTC).isoformat()
+            if decision is not None:
+                entry["decision"] = decision
+            if state.terminal or entry["event"]["digest"] != meta.get("mandate"):
+                entry["late"] = True
+            return True
+
+        return self._update_watch_entry(job_id, event_id, acknowledge)
+
+    def note_watch_cancel_refusal(self, job_id: str, event_id: str, report: dict) -> None:
+        """Preserve the reason a lead stop could not reach dispatch."""
+        def note(entry, _state, _meta):
+            entry["cancel_refusal"] = report
+            return True
+
+        self._update_watch_entry(job_id, event_id, note)
+
+    def _update_watch_entry(self, job_id, event_id, update) -> bool:
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT meta FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            watch = json.loads(row[0] or "{}").get("watch") if row else None
+            row = conn.execute("SELECT meta, state FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            if row is None:
+                return False
+            raw, state = row
+            meta = json.loads(raw or "{}")
+            watch = meta.get("watch")
             for entry in (watch or {}).get("events", []):
-                if entry["event"]["event_id"] == event_id and entry["delivered_at"] is None:
-                    entry["delivered_at"] = datetime.now(UTC).isoformat()
+                if entry["event"]["event_id"] == event_id and update(entry, JobState(state), meta):
                     conn.execute("UPDATE jobs SET meta=json_set(meta, '$.watch', json(?)) "
                                  "WHERE job_id=?", (json.dumps(watch), job_id))
                     return True
@@ -288,14 +325,14 @@ class JobStore:
                            (record.job_id,)).fetchone()
         current = json.loads(row[0]) if row and row[0] else {}
         previous = record.meta.get("watch") or {}
-        if current.get("sampled_at") != previous.get("sampled_at"):
+        persisted = {entry["event"]["event_id"]: entry for entry in current.get("events", [])}
+        sampled_events = {entry["event"]["event_id"] for entry in previous.get("events", [])}
+        if (current.get("sampled_at") != previous.get("sampled_at")
+                or persisted.keys() != sampled_events):
             return False
         # A lead can acknowledge a wake while the scheduler or engine reader is busy.
-        delivered = {entry["event"]["event_id"]: entry["delivered_at"]
-                     for entry in current.get("events", []) if entry["delivered_at"] is not None}
         watch = {**watch, "events": [
-            {**entry, "delivered_at": delivered.get(entry["event"]["event_id"],
-                                                   entry["delivered_at"])}
+            persisted.get(entry["event"]["event_id"], entry)
             for entry in watch["events"]
         ]}
         # A later passive poll in the same state leaves the active sample usable.
@@ -340,7 +377,8 @@ class JobStore:
 
     def claim_cancel(self, record: JobRecord, intent: CancelIntent, *,
                      retry_of: str | None = None,
-                     watch: dict | None = None) -> tuple[CancelRequest | None, bool]:
+                     watch: dict | None = None,
+                     watch_event_id: str | None = None) -> tuple[CancelRequest | None, bool]:
         """Reserve one send for a live attempt. Release the transaction before dispatch."""
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -348,6 +386,21 @@ class JobStore:
             if prior and (prior.request_key != retry_of
                           or prior.result and prior.result.disposition == "accepted"):
                 return prior, False
+            if watch_event_id is not None:
+                row = conn.execute("SELECT meta FROM jobs WHERE job_id=?",
+                                   (record.job_id,)).fetchone()
+                meta = json.loads(row[0] or "{}") if row else {}
+                events = (meta.get("watch") or {}).get("events", [])
+                sampled_at = record.meta.get("last_refresh_attempt_at")
+                if (meta.get("last_refresh_attempt_at") != sampled_at
+                        or not any(
+                            entry["event"]["event_id"] == watch_event_id
+                            and entry["event"]["action"] == "wake"
+                            and entry["event"]["digest"] == meta.get("mandate")
+                            and (entry.get("decision") or {}).get("action") in (None, "cancel")
+                            for entry in events
+                        )):
+                    return prior, False
             cur = conn.execute(
                 "INSERT INTO job_cancellations (job_id, request_key, intent)"
                 " SELECT job_id, ?, ? FROM jobs WHERE job_id=? AND handle=? AND handle<>''"

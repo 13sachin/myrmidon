@@ -24,6 +24,7 @@ import json
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -36,6 +37,8 @@ from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
+from myrmidon.execution import jobs
+from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.lab import situation
 from myrmidon.orchestration.report import (
@@ -76,7 +79,14 @@ REVIEW_TOPIC = "study-review"
 MAX_REFRESH_FAILURES = 5
 
 
-def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> str | dict:
+@dataclass(frozen=True)
+class WaitOutcome:
+    reason: Literal["terminal", "refresh_failed", "running_watch"]
+    blocker: str = ""
+    watch: dict | None = None
+
+
+def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> WaitOutcome:
     """Wait in passes over live jobs, returning a pending watch or a refresh failure."""
     failures = dict.fromkeys(job_ids, 0)
     previous: set[str] = set()
@@ -107,10 +117,10 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
                 lost = (f"the walk waited on job {job_id}, and {failures[job_id]} refreshes "
                         f"in a row did not read its state: {status.summary}")
         if lost:
-            return lost
+            return WaitOutcome("refresh_failed", blocker=lost)
         for status in observations.values():
-            if pipeline.pending_watch(status):
-                return status.watch
+            if pending := pipeline.pending_watch(status):
+                return WaitOutcome("running_watch", watch=pending)
         if failures:
             idle = idle + 1 if len(failures) == len(jobs) else 0
             previous = {job_id for job_id, status in observations.items()
@@ -118,7 +128,7 @@ def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> 
             cadence = pipeline.poll_seconds_of(ctx) * pipeline.BACKOFF[
                 min(max(idle - 1, 0), len(pipeline.BACKOFF) - 1)]
             time.sleep(pipeline.poll_delay(cadence, observations.values(), watching=bool(watched)))
-    return ""
+    return WaitOutcome("terminal")
 
 
 def acted(stage: str, events) -> bool:
@@ -127,7 +137,7 @@ def acted(stage: str, events) -> bool:
     new measurement recorded (an event that states what it measured: a measuring call, or a
     script that records values), which the next request at the check builds on. Reading or
     inspecting what is recorded is none of these."""
-    return any(ev.ok and (
+    return any(ev.ok and getattr(ev.result, "result_type", None) != "live_evidence" and (
         ev.kind == "call" and (ev.tool in ACTS or ev.tool == "decision_record"
                                and ev.params.get("subject") == stage)
         or bool(ev.measured)) for ev in events)
@@ -212,6 +222,18 @@ PURPOSES = {
                "the recorded numbers are final: do not re-derive them",
     "revise": "correct what the review's issues name, once; change nothing else",
 }
+_RUNNING_WATCH = """A running simulation reached an approved watch condition.
+{summary}
+
+Use the job-bound read calls in the record to check the current attempt. Live measurements
+are provisional. To keep waiting, reply with only one JSON object:
+{{"action":"wait","reason":"your reason","observations":["provisional observation IDs used"]}}
+Use an empty list if you relied on the watch record alone. To request a stop, call the
+existing job_cancel tool for this job if it is offered. Inspect and report a refusal using
+its current state and next action. Use this turn to decide only whether to wait or stop.
+
+Watch record
+{record}"""
 #: how a lead's episode ends when it has spent what it was allowed
 BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
 
@@ -483,13 +505,13 @@ class WorkflowRunner:
                 e.get("kind") == "episode_end" and e.get("stop_reason") == done
                 for e in transcript.events())
 
-        def ask(prompt: str) -> bool:
+        def ask(prompt: str, *, watch_event: dict | None = None) -> bool:
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
                 return False
             lead.token_budget = self._episode_budget()
-            episode = lead.ask(prompt)
+            episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:
                 result.blocker = episode.error or ""
@@ -549,6 +571,16 @@ class WorkflowRunner:
         if began and (not proposal["approval"] or original and original != proposal["approval"]):
             result.awaits_approval = not bool(proposal["approval"])
             return blocked(proposal["approval_blocker"] or "execution began under another mandate")
+        if resume:
+            # The transcript can hold a decision made just before the process exited.
+            # Restore its history even if the attempt has since ended.
+            saved = {e["watch_event_id"]: e["watch_decision"] for e in events
+                     if e.get("watch_decision")}
+            if saved:
+                for record in jobs.watch_records(self.ctx.workspace):
+                    if not record["decision"] and (decision := saved.get(record["event_id"])):
+                        open_jobstore(self.ctx.workspace).ack_watch(
+                            record["job_id"], record["event_id"], decision=decision)
         revising = set()  # the checkpoints whose revision was interrupted, carried on below
         for current in (proposal, post):
             marker = next((e for e in reversed(events)
@@ -597,6 +629,41 @@ class WorkflowRunner:
                     if e.get("kind") == "decision_said" and e.get("stage") == stage
                     and e.get("said")]
 
+        def running_watch(watch: dict) -> bool:
+            """Deliver a persisted event or leave it available for the next resume."""
+            job_id, event_id = watch["job_id"], watch["event_id"]
+            ws = self.ctx.workspace
+            store = pipeline.existing_jobstore(ws)
+            pending = store.pending_watch(job_id) if store else None
+            if (not pending or pending["event_id"] != event_id
+                    or not mandates.approved_watch(ws, booking_digest=pending["digest"])):
+                return True
+            record = next((r for r in jobs.watch_records(ws, job_id=job_id)
+                           if r["event_id"] == event_id and r["state"] == "pending"), None)
+            if record is None:
+                return True
+            result.watch = record
+            phase("running_watch", job_id=job_id, event_id=event_id, stage=record["stage"])
+            before = len(transcript.events())
+            prompt = (situation(self.ctx, "decide whether to keep waiting on this simulation")
+                      + _RUNNING_WATCH.format(summary=record["summary"], record=json.dumps(record)))
+            completed = ask(prompt, watch_event=record)
+            for entry in transcript.events()[before:]:
+                if entry.get("watch_event_id") == event_id and (
+                    decision := entry.get("watch_decision")
+                ):
+                    open_jobstore(ws).ack_watch(job_id, event_id, decision=decision)
+                    result.watch = None
+                    return True
+            current = store.pending_watch(job_id)
+            if not current or current["event_id"] != event_id:
+                result.watch = None
+                return True
+            if completed:
+                blocked(f"job {job_id} watch event {event_id} awaits an explicit wait response "
+                        "or a cancellation request; resume the workflow to decide")
+            return False
+
         def execute():
             lead.mandate_digest = proposal["approval"]
             phase("execute", mandate_digest=proposal["approval"])
@@ -605,8 +672,11 @@ class WorkflowRunner:
                                         mandate_digest=proposal["approval"])
                 result.live_job_ids = list(work.job_ids)
                 if work.watch:
-                    result.watch = work.watch
-                    return False
+                    pending = work.watch.get("pending", work.watch)
+                    if pending and not running_watch(pending):
+                        return False
+                    if pending:
+                        continue
                 if work.status == "complete":
                     return True
                 if work.status == "running":
@@ -655,15 +725,19 @@ class WorkflowRunner:
                         transcript.emit("decision_uncounted", stage=work.stage,
                                         stop_reason=(stop or StopReason.WAITING).value)
                     if waits or live:
-                        held = ([result.lead_episodes[-1].waiting_on]
-                                if stop is StopReason.WAITING else [])
-                        lost = wait_on(self.ctx, [*held, *live],
-                                       mandate_digest=proposal["approval"])
-                        if isinstance(lost, dict):
-                            result.watch = lost
-                            return False
-                        if lost:
-                            blocked(lost)
+                        episode = result.lead_episodes[-1]
+                        held = [episode.waiting_on] if stop is StopReason.WAITING else []
+                        pending = episode.watch if held else None
+                        settled = (WaitOutcome("running_watch", watch=pending) if pending else
+                                   wait_on(self.ctx, [*held, *live],
+                                           mandate_digest=proposal["approval"]))
+                        while settled.reason == "running_watch":
+                            if not running_watch(settled.watch):
+                                return False
+                            settled = wait_on(self.ctx, [*held, *live],
+                                              mandate_digest=proposal["approval"])
+                        if settled.reason == "refresh_failed":
+                            blocked(settled.blocker)
                             return False
                     if waits:  # the lead is asked again once they have ended
                         continue
@@ -696,7 +770,9 @@ class WorkflowRunner:
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
                 loop.start(transcript=diagnostic)
                 phase("operator", stage=work.stage, episode_id=diagnostic.episode_id)
-                episode = loop.ask(f"Diagnose the stopped stage {work.stage}: {work.blocker}\n"
+                episode = loop.ask(f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
+                                   "Use the incident evidence below. State any preparation "
+                                   "that requires research authorization.\n"
                                    + json.dumps(incident))
                 result.operator_episodes.append(episode)
                 if not any(e["kind"] == "operator_action" for e in diagnostic.events()):

@@ -381,6 +381,125 @@ def test_report_preserves_unread_dipole_rows_in_record(ran):
     assert any(v.label == "mean magnitude of the QM dipole" for v in obs.values)
 
 
+def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
+        ws_ctx, cli_env, monkeypatch):
+    from dataclasses import replace
+    from datetime import UTC, datetime
+
+    from tests.unit.analysis.test_inspection import plant_live_attempt
+    from typer.testing import CliRunner
+
+    from myrmidon.cli import app
+    from myrmidon.cli import loop as cli_loop
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.backend import CancelResult
+    from myrmidon.execution.jobstore import CancelIntent
+    from myrmidon.execution.local import LocalBackend
+    from myrmidon.orchestration.report import StudyReportRequest, write_study_report
+
+    ws = ws_ctx.workspace
+    fixture = plant_live_attempt(ws_ctx)
+    stage, job_id, store = fixture.stage, fixture.job_id, fixture.store
+    fixture.log.write_text(fixture.fixture)
+    live = REGISTRY.call("observable_measure", ws_ctx, {"job_id": job_id,
+                                                      "property": "qm_temperature"}).result
+    assert live.available and live.evidence["unit"] == "K"
+    submission = live.segment
+    at = datetime(2026, 1, 1, tzinfo=UTC)
+    terms = ["wake_qm_temperature"]
+    store.observe(job_id, JobState.RUNNING, None, refresh_status="observed")
+    store.set_meta(job_id, mandate="test-revision", core_h_estimate=1.5, watch={
+        "digest": "test-revision",
+        "events": [{"delivered_at": None, "event": {
+            "event_id": ident, "job_id": job_id, "digest": "test-revision",
+            "action": "wake", "terms": terms,
+            "summary": "QM temperature 302 K at step 2.",
+            "evidence": {"temperature": {"measured_k": 302, "reference_k": None},
+                         "unavailable": {"wake_stalled_share": "no_progress_baseline"}},
+        }} for ident in ("wait-event", "refused-event", "pending-event")],
+    })
+    wait = {"action": "wait", "reason": "Inspect another sample.",
+            "observations": [live.observation_id]}
+    cancel = {"action": "cancel", "reason": "Stop this attempt.",
+              "observations": [live.observation_id]}
+    assert store.ack_watch(job_id, "wait-event", decision=wait)
+    assert store.ack_watch(job_id, "refused-event", decision=cancel)
+    intent = CancelIntent(request_key="stop", actor="lead", reason=cancel["reason"],
+                          observation_ref="refused-event", requested_at=at)
+    assert store.claim_cancel(store.get(job_id), intent)[1]
+    store.finish_cancel(job_id, "stop", CancelResult(disposition="refused",
+                                                    message="Scheduler denied this request."))
+
+    def unexpected_backend(*args, **kwargs):
+        pytest.fail("readback queried the backend")
+
+    for backend in (ws_ctx.backend, LocalBackend):
+        monkeypatch.setattr(backend, "poll", unexpected_backend)
+        monkeypatch.setattr(backend, "elapsed_s", unexpected_backend)
+
+    def read_from_disk():
+        fresh = replace(ws_ctx, workspace=Workspace.open(ws.root))
+        monkeypatch.setattr(cli_loop, "loop_context", lambda *args, **kwargs: fresh)
+        store_before = store.path.read_bytes()
+        report = write_study_report(fresh, StudyReportRequest(), drafted=True)
+        data = json.loads((ws.root / report.data_path).read_text())
+        ledger_before = ws.ledger.path.read_bytes()
+        status = CliRunner().invoke(app, ["status", "--study", str(ws.root), "--json"])
+        assert status.exit_code == 0, status.exception
+        assert json.loads(status.output)["watch_events"] == data["watch_events"]
+        assert ledger_before == ws.ledger.path.read_bytes()
+        assert store_before == store.path.read_bytes()
+        return data
+
+    def final_temperature(run_id, log, mean):
+        return ws.ledger.append(ProvenanceEvent(tool="observable_measure", inputs=[log], measured={
+            "stage": stage, "property": "qm_temperature", "context": {"run_id": run_id},
+            "quantities": [{"name": "QM temperature", "unit": "K",
+                            "statistics": {"mean": mean}}],
+        }))
+
+    earlier_log = ArtifactRef.from_path(ws.root / "collected/cpmd.out", "qm_log", ws.root)
+    final_temperature(f"{stage}@{fixture.earlier}", earlier_log, 98.21)
+    initial = read_from_disk()
+    waited, refused, pending = initial["watch_events"]
+    assert waited["decision"] == wait
+    assert refused["decision"] == cancel
+    assert refused["cancellation"]["requested"] and not refused["cancellation"]["confirmed"]
+    assert refused["cancellation"]["status"] == "refused"
+    assert refused["cancellation"]["message"] == "Scheduler denied this request."
+    assert refused["charge"]["status"] == "estimated" and refused["charge"]["core_h"] == 1.5
+    assert pending["event_id"] == "pending-event" and pending["state"] == "pending"
+    assert pending["evidence"]["unavailable"] == {"wake_stalled_share": "no_progress_baseline"}
+    provisional, = initial["provisional_observations"]
+    assert provisional["observation_id"] == live.observation_id
+    assert provisional["evidence"]["unit"] == "K" and provisional["final_measurement"] is None
+
+    store.observe(job_id, JobState.COMPLETED, 0)
+    store.set_meta(job_id, core_h_billed=0.25)
+    final_log = ArtifactRef.from_path(fixture.log, "qm_log", ws.root)
+    collection = ws.ledger.append(ProvenanceEvent(
+        event_id=collection_event_id(job_id), tool="job_status", exit_code=0,
+        knowledge_refs=[f"collects:{submission}"],
+        outputs=[final_log],
+    ))
+    measurement = final_temperature(f"{stage}@{submission}", final_log, 301.25)
+    # A run context can identify the latest collection even when a call names an older source.
+    final_temperature(f"{stage}@{submission}", earlier_log, 98.21)
+    settled = read_from_disk()
+    waited, refused, pending = settled["watch_events"]
+    assert waited["evidence"] == initial["watch_events"][0]["evidence"]
+    assert refused["cancellation"]["status"] == "refused"
+    assert refused["charge"]["status"] == "settled" and refused["charge"]["core_h"] == 0.25
+    assert pending["state"] == "superseded" and pending["delivered_at"] is None
+    observed, = settled["provisional_observations"]
+    assert observed["evidence"] == provisional["evidence"]
+    assert observed["terminal_collection_event"] == collection
+    assert observed["final_measurement"]["event"] == measurement
+
+
 def _fitting_study(ws):
     """A study that fitted a topology: its dataset, a kept and a failed revision, and the
     same pair distance measured over its coupled reference and two classical arms."""

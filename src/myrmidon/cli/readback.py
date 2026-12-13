@@ -38,19 +38,24 @@ def summary(
 @app.command(rich_help_panel=PANEL_READ)
 def report(
     workspace: str = typer.Argument("", help="workspace path (default: the active one)"),
-    no_usage: bool = typer.Option(False, help="skip backend accounting queries (faster)"),
+    no_usage: bool = typer.Option(True, "--no-usage/--usage",
+                                  help="use recorded charges or query backend accounting"),
 ) -> None:
     """Study report from the ledger alone: steps, findings, artifacts, jobs, core-h."""
+    from myrmidon.config import MyrmidonConfig
     from myrmidon.orchestration.report import render_report
-    from myrmidon.server.mcp_server import build_context
 
     ws = resolve_workspace(workspace)
     if ws is None:
         typer.echo("no active study (open one through the tools, or pass a path)")
         raise typer.Exit(1)
-    ctx = build_context()
-    typer.echo(render_report(ws, compute=ctx.config.compute,
-                             backend=None if no_usage else ctx.backend))
+    config = MyrmidonConfig.load()
+    backend = None
+    if not no_usage:
+        from myrmidon.server.mcp_server import build_context
+
+        backend = build_context(config).backend
+    typer.echo(render_report(ws, compute=config.compute, backend=backend))
 
 
 @app.command(hidden=True)
@@ -226,12 +231,21 @@ def call(
     if not inside_agent():  # a person at a terminal: their call accepts what it raises
         ctx.person = getpass.getuser()
     obs = REGISTRY.call(spec.name, ctx, params)
+    history = []
+    if spec.name in {"job_status", "job_cancel"} and ctx.workspace is not None:
+        from myrmidon.execution.jobs import watch_records
+
+        if job_id := obs.job_id or params.get("job_id"):
+            history = watch_records(ctx.workspace, job_id=job_id)
     if as_json:
-        typer.echo(_json.dumps(obs.model_dump(mode="json", exclude_none=True), indent=1))
+        data = obs.model_dump(mode="json", exclude_none=True)
+        if history:
+            data["watch_events"] = history
+        typer.echo(_json.dumps(data, indent=1))
     else:
         typer.echo(render_observation(obs))
-        if obs.watch and obs.watch.get("pending"):
-            typer.echo(_json.dumps(obs.watch))
+        for row in history:
+            typer.echo(_json.dumps(row, ensure_ascii=False))
     raise typer.Exit(0 if obs.ok else 1)
 
 
@@ -285,14 +299,16 @@ def follow(ws, poll_s: float = 2.0, once: bool = False):
     look. The ledger is append-only, so following it is remembering how many events have
     been seen; that count is all the state there is, which is why the view can be started,
     killed and started again from any terminal."""
+    import json
     import time
 
     from myrmidon.execution.backend import JobState
     from myrmidon.execution.collect import run_progress
-    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.execution.jobs import existing_jobstore, watch_records
 
     live = (JobState.QUEUED, JobState.RUNNING)  # a finished job is reported once
     store, seen, states, progressed, first = None, 0, {}, {}, True
+    watches = {}
     while True:
         # opened once it exists: JobStore.__init__ runs its schema script, which takes a
         # write lock, and a view polling every two seconds must not fight the tools for it
@@ -300,6 +316,11 @@ def follow(ws, poll_s: float = 2.0, once: bool = False):
         events = list(ws.ledger.events())
         yield from (line for ev in events[seen:] if (line := _event_line(ev)))
         seen = len(events)
+        for row in watch_records(ws):
+            event_id = row["event_id"]
+            if watches.get(event_id) != row:
+                watches[event_id] = row
+                yield f"{_clock()}  watch     {json.dumps(row, ensure_ascii=False)}"
         for record in _jobs(store):
             if states.get(record.job_id) != record.state.value:
                 states[record.job_id] = record.state.value

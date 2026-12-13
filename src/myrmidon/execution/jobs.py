@@ -7,12 +7,14 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from math import isfinite
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, NamedTuple
 
@@ -84,6 +86,11 @@ from myrmidon.knowledge.methods import running_adapter
 
 #: the longest one call of a walk waits, in all: within what a client lets a tool call take
 WALK_SECONDS = 540
+
+#: Bind the existing cancellation tool to the exact wake being answered.
+WATCH_CANCEL_EVENT: ContextVar[tuple[str, str] | None] = ContextVar(
+    "watch_cancel_event", default=None,
+)
 
 
 class StageRunRequest(BaseModel):
@@ -307,6 +314,128 @@ def existing_jobstore(workspace) -> JobStore | None:
     nor the state directory, and migrates or writes nothing."""
     db = workspace.root / STATE_DIRNAME / JOBSTORE_FILENAME
     return JobStore(db, read_only=True) if db.is_file() else None
+
+
+def watch_records(ws, *, job_id: str | None = None) -> list[dict]:
+    """Read the study's saved watch events and associated outcomes."""
+    store = existing_jobstore(ws)
+    if store is None:
+        return []
+    try:
+        jobs = store.list() if job_id is None else [store.get(job_id)]
+    except JobNotFoundError:
+        return []
+    records = []
+    for job in jobs:
+        watch = job.meta.get("watch") or {}
+        if not (entries := watch.get("events")):
+            continue
+        requests = store.cancellations(job.job_id)
+        collection_id = job.meta.get("collection_event") or collection_event_id(job.job_id)
+        collection = ws.ledger.get(collection_id) if job.state.terminal else None
+        billed = job.meta.get("core_h_billed")
+        estimate = job.meta.get("core_h_estimate")
+        charge = {"status": "settled" if billed is not None else
+                  "estimated" if estimate is not None else "unavailable",
+                  "core_h": billed if billed is not None else estimate,
+                  "estimated_core_h": estimate, "billed_core_h": billed}
+        for entry in entries:
+            event = entry["event"]
+            event_id = event["event_id"]
+            decision = entry.get("decision")
+            delivered = entry["delivered_at"]
+            superseded = (job.state.terminal or event["digest"] != job.meta.get("mandate"))
+            state = ("superseded" if entry.get("late") or (superseded and not delivered)
+                     else "delivered" if delivered else "pending")
+            matched = [req for req in requests if req.observation_ref == event_id]
+            cancellation = _watch_cancellation(job, matched, requests, decision, superseded,
+                                               entry.get("cancel_refusal"))
+            incident = dict(event.get("incident") or {})
+            incident.setdefault("submission", job.meta.get("event_id"))
+            if "paths" not in incident:
+                source = event["evidence"].get("progress", {}).get("source")
+                incident["paths"] = _watch_paths(ws, job, log=source)
+            incident["collection"] = collection.event_id if collection else None
+            incident["final_measurement"] = (collection.measured or None) if collection else None
+            if collection:
+                incident["collected_paths"] = [
+                    {"role": artifact.role,
+                     "path": _study_path(ws.root, ws.root / artifact.path),
+                     "sha256": artifact.sha256}
+                    for artifact in collection.outputs
+                ]
+            records.append({
+                **event, "stage": event.get("stage", (job.label or "").removeprefix("stage:")),
+                "summary": event.get("summary") or _watch_summary(event),
+                "next_calls": event.get("next_calls", [{"job_status": {"job_id": job.job_id}}]),
+                "state": state, "job_state": job.state.value, "delivered_at": delivered,
+                "decision": decision, "cancellation": cancellation, "charge": charge,
+                "incident": incident,
+            })
+    return _watch_public_value(ws.root, records)
+
+
+def _watch_cancellation(job, matched, requests, decision, superseded, refusal):
+    if not matched:
+        if refusal:
+            return {**refusal, "requested": False, "confirmed": False, "attempts": []}
+        if not decision or decision.get("action") != "cancel":
+            return None
+        return {"status": "superseded" if superseded else "not_requested",
+                "requested": False, "confirmed": False, "attempts": [],
+                "message": "The attempt ended or its approval changed." if superseded else
+                "No cancellation dispatch is recorded. Check job_status for the current state."}
+    request = matched[-1]
+    outcome = request.result
+    confirmed = (job.state is JobState.CANCELLED and requests[-1] == request
+                 and (outcome is None or outcome.disposition != "refused"))
+    if outcome is not None and outcome.disposition == "refused":
+        status = "refused"
+        message = outcome.message
+        hint = "Check cancellation permissions or command settings, then retry explicitly."
+    elif confirmed:
+        status, message, hint = "confirmed", "The scheduler confirmed cancellation.", None
+    elif job.state.terminal:
+        status, message, hint = "unconfirmed", f"The job ended as {job.state.value}.", None
+    elif outcome is not None and outcome.disposition == "accepted":
+        status, message = "pending", "Cancellation requested, confirmation pending."
+        hint = "Check job_status to confirm the final state."
+    else:
+        status = "unknown"
+        message = outcome.message if outcome else "No cancellation reply was recorded."
+        hint = "Check job_status to reconcile the job."
+    return {"status": status, "requested": True, "confirmed": confirmed, "message": message,
+            "hint": hint, "attempts": [req.model_dump(mode="json") for req in matched]}
+
+
+def _watch_public_value(root: Path, value):
+    """Keep structured evidence JSON-safe and avoid absolute paths in free text."""
+    if isinstance(value, dict):
+        return {_watch_public_value(root, key): _watch_public_value(root, val)
+                for key, val in value.items()}
+    if isinstance(value, list):
+        return [_watch_public_value(root, item) for item in value]
+    if isinstance(value, float) and not isfinite(value):
+        return None
+    if isinstance(value, str):
+        return re.sub(r"""(?<![\w./])/(?![/\s]|$)[^\s"'<>;,()\[\]{}]+""",
+                      lambda match: _study_path(root, Path(match[0])) or "[outside study]", value)
+    return value
+
+
+def _study_path(root: Path, path: Path) -> str | None:
+    # These are names saved with the attempt. Do not follow links or inspect their current bytes.
+    if path.is_relative_to(root) and ".." not in path.relative_to(root).parts:
+        return str(path.relative_to(root))
+    return None
+
+
+def _watch_paths(ws, job, *, log=None):
+    cwd = job.spec.cwd
+    paths = {"run_directory": _study_path(ws.root, cwd)}
+    for role, name in (("log", log), ("stdout", job.spec.stdout), ("stderr", job.spec.stderr)):
+        paths[role] = _study_path(ws.root, cwd / name) if name else None
+    return paths
 
 
 def _tracked_attempt(ws, *, job_id: str, stage: str, verify: bool) -> TrackedAttempt | None:
@@ -800,7 +929,7 @@ def _watch_digest(record: JobRecord) -> str:
     return ""
 
 
-def _watch_sample(record, digest, terms, progress, *, continuous, pending_stop):
+def _watch_sample(ctx, record, digest, terms, progress, *, continuous, pending_stop):
     from myrmidon.execution.watch import evaluate_watch
 
     saved = record.meta.get("watch") or {}
@@ -822,13 +951,108 @@ def _watch_sample(record, digest, terms, progress, *, continuous, pending_stop):
                                               for term in entry["event"]["terms"]},
         now=now, max_age_s=_WATCH_MAX_AGE_S, continuous=continuous, pending_stop=pending_stop,
     )
+    samples = {}
+    scope = decision.history.get("scope")
+    if (continuous and scope is not None and scope == saved.get("history", {}).get("scope")
+            and not progress.sample_gap):
+        samples.update((sample["step"], sample) for sample in saved.get("recent_samples", []))
+    if "progress" in decision.evidence and progress.availability == "measured":
+        samples.update((sample.step, sample.model_dump(mode="json", exclude_none=True))
+                       for sample in progress.temperature_samples)
+    recent = [samples[step] for step in sorted(samples)[-8:]]
     if decision.action is not None:
         event = {"event_id": uuid.uuid4().hex, "job_id": record.job_id, "digest": digest,
                  "action": decision.action, "terms": list(decision.terms),
-                 "evidence": decision.evidence}
+                 **_watch_trigger(ctx, record, status, terms, progress, decision, events,
+                                  recent, now)}
+        event["summary"] = _watch_summary(event)
         events = [*events, {"event": event, "delivered_at": None}]
     return decision, {"digest": digest, "sampled_at": now.isoformat(),
-                      "history": decision.history, "events": events}
+                      "history": decision.history, "events": events, "recent_samples": recent}
+
+
+def _watch_trigger(ctx, record, status, terms, progress, decision, prior, recent, now):
+    ws = ctx.workspace
+    job_id = record.job_id
+    evidence = {**decision.evidence, "provisional": True, "observed_at": now.isoformat(),
+                "rules": terms.model_dump(mode="json", exclude_none=True),
+                "unavailable": decision.unavailable,
+                "prior_decisions": [{"event_id": entry["event"]["event_id"], **entry["decision"]}
+                                    for entry in prior if entry.get("decision")]}
+    evidence["scheduler"] = {**evidence.get("scheduler", {}), "state": status.state.value,
+                             "unavailable_reason": status.unavailable_reason}
+    if evidence["scheduler"].get("elapsed_share") is None:
+        _, reason = status.elapsed_share(now=now, max_age_s=_WATCH_MAX_AGE_S)
+        if reason:
+            evidence["scheduler"]["elapsed_share_unavailable_reason"] = reason
+    declared = registry.live_sources(record)
+    paths = _watch_paths(ws, record, log=progress.source or declared.get("log"))
+    if topology := declared.get("topology"):
+        paths["topology"] = _study_path(ws.root, record.spec.cwd / topology)
+    if trajectories := declared.get("trajectories"):
+        paths["trajectories"] = [_study_path(ws.root, record.spec.cwd / name)
+                                 for name in trajectories]
+    if "progress" in evidence:
+        details = progress.model_dump(
+            mode="json", exclude_none=True, include={
+                "time_ps", "steps_requested", "steps_remaining", "work_unit", "inner",
+                "last_inner", "facts", "last_progress_change_at", "last_source_change_at",
+                "availability", "unavailable_reason",
+            },
+        )
+        for fact in details.get("facts", {}).values():
+            if source := fact.get("source"):
+                fact["source"] = _study_path(ws.root, record.spec.cwd / source)
+        changed_at = progress.last_source_change_at or progress.observed_at
+        age_s = (now - datetime.fromisoformat(changed_at)).total_seconds()
+        evidence["evidence_age_s"] = max(0, age_s)
+        evidence["progress"] = {**evidence["progress"], **details, "source": paths["log"]}
+        if (advanced := decision.history.get("last_advance_s")) is not None:
+            evidence["progress"]["last_advance_execution_s"] = advanced
+    if recent:
+        evidence["recent_temperature_samples"] = recent
+    if (held := gate.mandates.read_mandate(ws)) and held.digest == record.meta.get("mandate"):
+        spent = spent_under_mandates(ws, gate.mandates.approved_digests(ws), None,
+                                     ctx.config.compute)
+        evidence["core_h_remaining"] = round(held.ceiling_core_h - spent.total, 3)
+    calls = [{"stage_inspect": {"job_id": job_id, "detail": "recent"}}]
+    properties = declared.get("properties", ())
+    if properties:
+        name = "qm_temperature" if "qm_temperature" in properties else properties[0]
+        calls.append({"observable_measure": {"job_id": job_id, "property": name}})
+    calls.append({"job_status": {"job_id": job_id}})
+    return _watch_public_value(ws.root, {
+        "stage": record.label.removeprefix("stage:"),
+        "evidence": evidence, "next_calls": calls,
+        "incident": {"submission": record.meta.get("event_id"), "paths": paths},
+    })
+
+
+def _watch_summary(event):
+    evidence = event["evidence"]
+    scheduler = evidence.get("scheduler", {})
+    progress = evidence.get("progress", {})
+    reasons = []
+    terms = event["terms"]
+    if ({"wake_no_step_share", "cancel_no_step_share"}.intersection(terms)
+            and (steps := progress.get("steps_completed")) is not None):
+        reasons.append(f"{steps} completed MD steps")
+    if "wake_stalled_share" in terms and (stall := evidence.get("stall")):
+        reasons.append(f"no step advance for {stall['execution_s']:g} s of execution")
+    if "wake_on_inner_limit" in terms and (inner := evidence.get("inner")):
+        reasons.append(f"{inner['label']} iteration {inner['iteration']} of {inner['limit']}")
+    if "wake_qm_temperature" in terms and (temperature := evidence.get("temperature")):
+        reasons.append(f"T(QM) {temperature['measured_k']:g} K "
+                       f"(reference {temperature['reference_k']:g} K)")
+    if (share := scheduler.get("elapsed_share")) is not None:
+        clock = f"{share:.1%} of the execution limit"
+        if (elapsed := scheduler.get("execution_s")) is not None and (
+            limit := scheduler.get("effective_limit_s")
+        ) is not None:
+            clock += f" ({elapsed:g} s / {limit:g} s)"
+        reasons.append(clock)
+    action = "Lead wake" if event["action"] == "wake" else "Approved cancellation trigger"
+    return f"{action} for {event['job_id']}" + (f": {', '.join(reasons)}." if reasons else ".")
 
 
 def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
@@ -847,7 +1071,7 @@ def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
             store.save_watch(record, {**watch, "sampled_at": None}, waking=False)
         return record, changed, progress, line, None
 
-    decision, watch = _watch_sample(record, digest, terms, progress, continuous=continuous,
+    decision, watch = _watch_sample(ctx, record, digest, terms, progress, continuous=continuous,
                                     pending_stop=store.cancellation(job_id) is not None)
     approved = True
     if decision.action == "cancel":
@@ -872,7 +1096,7 @@ def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
                     store.save_watch(sampled, {**saved, "sampled_at": None}, waking=False)
                 return None
             decision, checked = _watch_sample(
-                sampled, digest, current, progress, continuous=continuous, pending_stop=False)
+                ctx, sampled, digest, current, progress, continuous=continuous, pending_stop=False)
             if decision.action != "cancel":
                 store.save_watch(sampled, checked, waking=decision.action == "wake")
                 return None
@@ -1138,15 +1362,24 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
 @recorded("job_cancel")
 def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
     """Request cancellation of a tracked job."""
-    return request_cancel(ctx, params.job_id, request_key="manual",
-                          actor=ctx.person or "operator", reason="Manual cancellation request",
-                          retry=True)
+    binding = WATCH_CANCEL_EVENT.get()
+    event_id = binding[1] if binding and binding[0] == params.job_id else None
+    obs = request_cancel(ctx, params.job_id, request_key="manual",
+                         actor=ctx.person or "operator", reason="Manual cancellation request",
+                         retry=True, watch_event_id=event_id)
+    if event_id is not None:
+        root = ctx.workspace.root
+        obs.summary = _watch_public_value(root, obs.summary)
+        if obs.error:
+            obs.error = ToolError.model_validate(_watch_public_value(root, obs.error.model_dump()))
+    return obs
 
 
 def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: str, reason: str,
                    observation_ref: str | None = None, approved_term: str | None = None,
                    recheck_approval: Callable[[], bool] | None = None,
                    watch_recheck: Callable[[JobRecord], dict | None] | None = None,
+                   watch_event_id: str | None = None,
                    poll_timeout: float | None = None,
                    retry: bool = False) -> Observation:
     """Refresh and request a stop once. A watch recheck supplies the event to save
@@ -1160,7 +1393,7 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
         return _unknown(exc)
     if record.state.terminal:
         recover_submission(ctx, record)
-        return _cancel_observation(record)
+        return _note_watch_cancel(store, job_id, watch_event_id, _cancel_observation(record))
 
     with store.cancel_dispatch(record) as owner:
         prior = store.cancellation(job_id)
@@ -1168,10 +1401,12 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
             obs = _cancel_observation(store.get(job_id), prior)
             obs.cancellation_dispatched = False
             return obs
-        retry_of = prior.request_key if prior and retry and approved_term is None else None
+        retry_of = (prior.request_key if prior and retry and approved_term is None
+                    and (watch_event_id is None or prior.observation_ref != watch_event_id)
+                    else None)
         record, state, _, _ = refresh(ctx, job_id, timeout=poll_timeout)
         if state.terminal:
-            return _cancel_observation(record)
+            return _note_watch_cancel(store, job_id, watch_event_id, _cancel_observation(record))
         watch = None
         if watch_recheck is not None:
             watch = watch_recheck(record)
@@ -1181,7 +1416,8 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
         if state not in (JobState.QUEUED, JobState.RUNNING) or (
             record.meta.get("refresh_status") != "observed" or not record.handle
         ):
-            return _cancel_observation(record, fresh=False)
+            return _note_watch_cancel(store, job_id, watch_event_id,
+                                      _cancel_observation(record, fresh=False))
         if watch_recheck is None and approved_term is not None and (
             not observation_ref or recheck_approval is None or not recheck_approval()
         ):
@@ -1189,14 +1425,28 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
                           f"{job_id}: the cancellation term lacks current approval.",
                           "Check the approved mandate.", job_id=job_id, state=state.value,
                           cancellation_status="refused")
+        if watch_event_id is not None:
+            if gate.mandates.approved_watch(
+                ctx.workspace, booking_digest=_watch_digest(record)
+            ) is None:
+                obs = failed("JOB_CANCEL_REFUSED",
+                             f"{job_id}: this job lacks current approval for its watch terms.",
+                             "Check the current job status and approved mandate.",
+                             job_id=job_id, state=state.value, cancellation_status="refused")
+                return _note_watch_cancel(store, job_id, watch_event_id, obs)
+            observation_ref = watch_event_id
+            request_key = f"lead-watch:{watch_event_id}"
+        elif retry_of:
+            request_key = f"{request_key}:{uuid.uuid4().hex}"
 
         intent = CancelIntent(
-            request_key=f"{request_key}:{uuid.uuid4().hex}" if retry_of else request_key,
+            request_key=request_key,
             actor=actor, reason=reason,
             observation_ref=observation_ref or record.meta["observed_at"],
             approved_term=approved_term, requested_at=datetime.now(UTC),
         )
-        request, claimed = store.claim_cancel(record, intent, retry_of=retry_of, watch=watch)
+        request, claimed = store.claim_cancel(record, intent, retry_of=retry_of, watch=watch,
+                                              watch_event_id=watch_event_id)
         if claimed:
             try:
                 result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
@@ -1212,9 +1462,31 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
             if result.disposition == "unknown":
                 refresh(ctx, job_id, timeout=poll_timeout)
             request = store.cancellation(job_id)
-    obs = _cancel_observation(store.get(job_id), request)
+    latest = store.get(job_id)
+    if watch_event_id and not claimed and (
+        request is None or request.observation_ref != watch_event_id
+    ):
+        obs = failed("JOB_CANCEL_REFUSED",
+                     f"{job_id}: the watch event or cancellation state changed before dispatch.",
+                     "Check job_status for the current attempt and any pending stop.",
+                     job_id=job_id, state=latest.state.value, cancellation_status="refused")
+        return _note_watch_cancel(store, job_id, watch_event_id, obs)
+    obs = _cancel_observation(latest, request)
     obs.cancellation_dispatched = claimed
     return obs
+
+
+def _note_watch_cancel(store, job_id, event_id, observation):
+    if event_id is not None:
+        terminal = JobState(observation.state).terminal
+        store.note_watch_cancel_refusal(job_id, event_id, {
+            "status": "superseded" if terminal else "refused",
+            "state": observation.state,
+            "message": observation.error.message if observation.error else observation.summary,
+            "hint": observation.error.hint if observation.error else
+            "Check job_status for the terminal evidence.",
+        })
+    return observation
 
 
 def _cancel_observation(record: JobRecord, request: CancelRequest | None = None, *,

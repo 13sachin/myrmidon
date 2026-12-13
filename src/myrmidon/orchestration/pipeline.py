@@ -6,15 +6,18 @@ until a step needs judgment or the call's wait is used.
 
 from __future__ import annotations
 
+import json
 import time
 from collections.abc import Iterable, Sequence, Set
 from dataclasses import dataclass, replace
+from pathlib import Path
 from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
 from myrmidon.core import mandate as mandates
-from myrmidon.core.lineage import stage_files
+from myrmidon.core.artifacts import sha256_cached
+from myrmidon.core.lineage import stage_files, stage_preparations
 from myrmidon.core.observation import JobState, Observation, ToolError
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -35,7 +38,7 @@ from myrmidon.execution.jobs import (
 )
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.orchestration import continuation
-from myrmidon.orchestration.position import position
+from myrmidon.orchestration.position import LedgerView, position
 
 #: the states of a stage's latest run that a job still owes its collection
 LIVE = ("queued", "running", "unknown", "ended, not collected")
@@ -255,8 +258,6 @@ def _stale_check(ws, spec, stage) -> bool:
     """Whether an NVE check of an annealing ran from an earlier state of it: its annealing's
     latest run, a continuation say, was collected after the check's latest run was
     submitted. Such a check is run again before anyone decides on it."""
-    from myrmidon.orchestration.position import LedgerView
-
     annealing = spec.checks_annealing(stage)
     if annealing is None:
         return False
@@ -544,13 +545,175 @@ def operator_blocker(ctx, mandate_digest, stage, submission):
     if (not at or not at.present or at.present.state != "collected, failed"
             or at.prior_mandate or at.present.submission != submission):
         return "the assigned stopped submission changed"
-    if continuation.changed_receipts(existing_jobstore(ws).get(at.present.job_id)):
+    job = existing_jobstore(ws).get(at.present.job_id)
+    if job.state is JobState.CANCELLED:
+        return "the cancelled attempt needs separately authorized preparation"
+    if continuation.changed_receipts(job):
         return "submitted input bytes changed"
     return ""
 
 
+def _incident_path(ws, path, *, directory=False):
+    """Keep the recorded path even if it is missing, without following a study fallback."""
+    location = ws.root / path
+    available = location.is_dir() if directory else location.is_file()
+    return {"path": path, "status": "available" if available else "missing"}
+
+
+def _incident_files(ws, refs):
+    return [{**ref.model_dump(mode="json"), **_incident_path(ws, ref.path)} for ref in refs]
+
+
+def _incident_attempt(ws, view, jobs, run):
+    submission = view.by_id[run.submission]
+    collection = view.collections.get(run.submission)
+    job = jobs.get(run.job_id)
+    return {
+        "stage": run.stage, "state": run.state, "job_id": run.job_id,
+        "submission": run.submission, "collection": collection.event_id if collection else None,
+        "directory": (_incident_path(ws, ws.relpath(job.spec.cwd), directory=True)
+                      if job else {"path": None, "status": "not recorded"}),
+        "inputs": _incident_files(ws, submission.inputs),
+        "submission_outputs": _incident_files(ws, submission.outputs),
+        "outputs": _incident_files(ws, collection.outputs) if collection else [],
+    }
+
+
+def _incident_preparation(ws, view, submission, stage, receipt_inputs):
+    """Follow the submitted file identities backward through the recorded writers."""
+    needed = {(a.path, a.sha256) for a in [*submission.inputs, *submission.outputs]}
+    needed.update(receipt_inputs.items())
+    prepared = {e.event_id for e in stage_preparations(ws, stage, events=view.calls)}
+    events = []
+    upstream = set()
+    collected = {e.event_id: sub for sub, e in view.collections.items()}
+    for event in reversed(view.calls):
+        if not event.ok or view.order[event.event_id] >= view.order[submission.event_id]:
+            continue
+        matching = needed.intersection((a.path, a.sha256) for a in event.outputs)
+        if not matching:
+            continue
+        needed.difference_update(matching)
+        needed.update((a.path, a.sha256) for a in event.inputs)
+        if event.event_id in collected:
+            upstream.add(collected[event.event_id])
+        if event.event_id in prepared:
+            row = {
+                "event_id": event.event_id, "tool": event.tool, "params": event.params,
+                "result": event.result.model_dump(mode="json") if event.result else None,
+                "inputs": _incident_files(ws, event.inputs),
+                "outputs": _incident_files(ws, event.outputs),
+                "findings": [f.model_dump(mode="json") for f in event.findings],
+            }
+            records = {}
+            for ref in event.outputs:
+                if ref.role != "provenance":
+                    continue
+                path = ws.root / ref.path
+                try:
+                    if path.resolve().is_relative_to(ws.root) and sha256_cached(path) == ref.sha256:
+                        data = json.loads(path.read_text())
+                        if isinstance(data, dict) and "periodic" in data:
+                            records[ref.path] = data["periodic"]
+                except (OSError, ValueError):
+                    continue  # the artifact remains linked with its recorded identity
+            if records:
+                row["periodic"] = records
+            events.append(row)
+    return list(reversed(events)), upstream
+
+
+def _incident_terminal(ws, job, collection, watch, requests, jobs):
+    """Describe the scheduler outcome and read facts from the verified collected log."""
+    from myrmidon.analysis.live import LogWindow, SourceUnavailable
+    from myrmidon.engines.facts import engine_log
+    from myrmidon.engines.registry import adapter_of_file, live_history
+    from myrmidon.execution.local import DEP_FAILED_EXIT
+
+    log = engine_log(job)
+    path = ws.relpath(log)
+    ref = next((a for a in collection.outputs if a.path == path), None)
+    evidence = {"path": path, "status": "not collected"}
+    facts = {}
+    if ref is not None and log.resolve().is_relative_to(ws.root):
+        evidence = _incident_files(ws, [ref])[0]
+        if evidence["status"] == "available":
+            try:
+                if sha256_cached(log) != ref.sha256:
+                    evidence["status"] = "changed"
+                elif (engine := adapter_of_file(log)) is not None and engine.run_facts:
+                    origin = job.meta.get("progress_origin") or {}
+                    pinned = (LogWindow.pin(log, origin)
+                              if origin.get("source") == log.name else None)
+                    start = pinned.header_start if pinned is not None else 0
+                    if pinned is not None and pinned.size != ref.size_bytes:
+                        raise SourceUnavailable("the collected log has a different size")
+                    with log.open("rb") as stream:
+                        stream.seek(start)
+                        content = stream.read(ref.size_bytes - start).decode(errors="replace")
+                    if pinned is not None and not pinned.unchanged():
+                        raise SourceUnavailable("the collected log changed while it was read")
+                    facts = engine.run_facts(content).value
+                    if pinned is not None and engine.live_histories:
+                        history = live_history(job, log_text=pinned.data.decode(errors="replace"),
+                                               header=pinned.header.decode(errors="replace"),
+                                               offset=pinned.start)
+                        for key in ("inner", "last_inner"):
+                            if block := history.get(key):
+                                facts[key] = {**block, "iterations": block["iterations"][-5:]}
+                else:
+                    evidence["status"] = "no engine reader"
+            except SourceUnavailable as exc:
+                evidence.update(status="unverified attempt boundary", reason=str(exc))
+            except OSError:
+                evidence["status"] = "unreadable"
+
+    detail = job.meta.get("backend_detail")
+    dependency_ids = job.meta.get("after", [])
+    failed_dependencies = [
+        dep for dep in dependency_ids if dep in jobs
+        and jobs[dep].state.terminal and jobs[dep].state is not JobState.COMPLETED
+    ]
+    request = requests[-1] if requests else None
+    trigger = {"cause": "run_failure", "reason": collection.error.message
+               if collection.error else job.state.value}
+    if job.state is JobState.TIMEOUT:
+        trigger["cause"] = "walltime_limit"
+    elif dependency_ids and (
+        job.backend == "local" and job.exit_code == DEP_FAILED_EXIT
+        or "DependencyNeverSatisfied" in (detail or "")
+        or (job.backend == "simulated" and job.state is JobState.CANCELLED
+            and failed_dependencies and not request)
+    ):
+        trigger = {"cause": "dependency_cancelled", "dependencies": dependency_ids,
+                   "failed_dependencies": failed_dependencies}
+    elif job.state is JobState.CANCELLED:
+        trigger["cause"] = "scheduler_cancelled"
+        matching = next((r for r in reversed(watch)
+                         if (r.get("cancellation") or {}).get("confirmed")), None)
+        if matching:
+            trigger = {"cause": "watch_cancelled", "event_id": matching["event_id"],
+                       "terms": matching["terms"], "summary": matching["summary"],
+                       "reason": request.reason if request else None}
+        elif request and request.result and request.result.disposition == "accepted":
+            trigger = {"cause": "user_cancelled", "reason": request.reason}
+    billed = job.meta.get("core_h_billed")
+    estimated = job.meta.get("core_h_estimate")
+    return trigger, {
+        "state": job.state.value, "exit_code": job.exit_code, "finished_at": job.finished_at,
+        "backend": job.backend, "backend_detail": detail,
+        "exit_signal": job.meta.get("exit_signal"),
+        "error": collection.error.model_dump(mode="json") if collection.error else None,
+        "log": evidence, "facts": facts,
+        "charge": {"billed_core_h": billed, "estimated_core_h": estimated},
+        "cancellations": [r.model_dump(mode="json") for r in requests],
+    }
+
+
 def reserve_operator(ctx, outcome, mandate_digest):
-    """Charge one wake against the stopped submission under the shared tick lock."""
+    """Reserve one operator wake and return the collected attempt's incident."""
+    from myrmidon.execution.jobs import spent_under_mandates, watch_records
+
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
     try:
@@ -561,25 +724,65 @@ def reserve_operator(ctx, outcome, mandate_digest):
         inbox = continuation.Inbox(ws.root)
         continuation._read_answers(inbox, state)
         parked = any(q.entry_id in state.parked for q in inbox.open_questions())
-        at = next((s for s in position(ws).stages if s.name == outcome.stage), None)
+        view = LedgerView.read(ws)
+        stages = position(ws, view).stages
+        at = next((s for s in stages if s.name == outcome.stage), None)
         if (state.stopped or parked
                 or state.fixes >= held.recovery.model_fixes + state.granted
                 or not at or not at.present or at.present.state != "collected, failed"
                 or at.prior_mandate or at.present.source_event in state.handled):
             return False
+        run = at.present
+        store = existing_jobstore(ws)
+        jobs = {job.job_id: job for job in store.list()} if store else {}
+        job = jobs.get(run.job_id)
+        collection = view.by_id.get(run.source_event)
+        if job is None or not job.state.terminal or collection is None:
+            return False
+        submission = view.by_id[run.submission]
+        receipt_inputs = {ws.relpath(Path(path)): digest
+                          for path, digest in job.meta.get("input_hashes", {}).items()}
+        watch = watch_records(ws, job_id=job.job_id)
+        trigger, terminal = _incident_terminal(ws, job, collection, watch,
+                                               store.cancellations(job.job_id), jobs)
+        preparation, upstream = _incident_preparation(ws, view, submission, at.name,
+                                                       receipt_inputs)
+        earlier_stages = []
+        for earlier in stages[:stages.index(at)]:
+            previous = [r for r in earlier.runs
+                        if view.order[r.submission] < view.order[run.submission]]
+            relevant = [r for r in previous if r.submission in upstream] or previous[-1:]
+            earlier_stages.append({"stage": earlier.name,
+                                   "attempts": [_incident_attempt(ws, view, jobs, r)
+                                                for r in relevant]})
+        spent = spent_under_mandates(ws, mandates.approved_digests(ws), None, ctx.config.compute)
+        remaining = round(held.ceiling_core_h - spent.used - spent.in_flight, 3)
+        root = state.chain.get(run.submission, run.submission)
         state.fixes += 1
-        state.handled.append(at.present.source_event)
+        state.handled.append(run.source_event)
         state.save()
-        collection = ws.ledger.get(at.present.source_event)
-        from myrmidon.execution.jobs import spent_under_mandates
-        spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
-                                     ctx.config.compute)
-        return {"stage": outcome.stage, "submission": at.present.submission,
-                "collection": at.present.source_event,
-                "log_tail": (collection.log_tail or "")[-4000:] if collection else "",
-                "findings": [f.model_dump(mode="json") for f in collection.findings]
-                if collection else [], "core_h_remaining": held.ceiling_core_h - spent.used
-                - spent.in_flight, "blocker": outcome.blocker}
+        return {
+            "stage": outcome.stage, "submission": run.submission, "collection": run.source_event,
+            "job_id": job.job_id, "blocker": outcome.blocker, "trigger": trigger,
+            "terminal": terminal, "watch_records": watch,
+            "log_tail": (collection.log_tail or "")[-4000:],
+            "findings": [f.model_dump(mode="json") for f in collection.findings],
+            "attempt": {**_incident_attempt(ws, view, jobs, run), "params": submission.params,
+                        "command": submission.command,
+                        "resources": job.spec.resources.model_dump(mode="json"),
+                        "receipt_inputs": [{**_incident_path(ws, path), "sha256": digest}
+                                           for path, digest in sorted(receipt_inputs.items())]},
+            "preparation": preparation, "earlier_stages": earlier_stages,
+            "same_stage_siblings": [_incident_attempt(ws, view, jobs, r) for r in at.runs
+                                    if r.submission != run.submission],
+            "core_h_remaining": remaining,
+            "budget": {"ceiling_core_h": held.ceiling_core_h, "used_core_h": spent.used,
+                       "reserved_core_h": spent.in_flight, "remaining_core_h": remaining},
+            "recovery": {"operator_wakes_remaining": held.recovery.model_fixes + state.granted
+                         - state.fixes, "reruns_remaining": max(0, held.recovery.reruns
+                         - state.reruns.get(root, 0)), "deadline_h": held.recovery.deadline_h,
+                         "requires_authorized_preparation": job.state is JobState.CANCELLED},
+        }
     finally:
         lock.close()
 
@@ -670,7 +873,6 @@ def _advance_once(ctx, mandate_digest, polls, previous):
                     deferred = True
                 continue
             if at.present and at.present.state not in LIVE and not at.prior_mandate:
-                from myrmidon.orchestration.position import LedgerView
                 from myrmidon.orchestration.report import open_findings
 
                 pending = [f for _, f in open_findings(LedgerView.read(ws), spec, stage.name)

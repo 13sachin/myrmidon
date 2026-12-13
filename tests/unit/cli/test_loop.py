@@ -13,8 +13,9 @@ from myrmidon.cli import app
 from myrmidon.client_registry import REGISTRY as CLIENTS
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState, Observation
-from myrmidon.execution.backend import JobSpec
+from myrmidon.execution.backend import CancelResult, JobSpec
 from myrmidon.execution.jobstore import CancelIntent, open_jobstore
+from myrmidon.execution.local import LocalBackend
 from myrmidon.orchestration import pipeline
 from myrmidon.server.agent.loop import AgentLoop, StopReason
 from myrmidon.server.agent.transcript import restored_history
@@ -109,3 +110,50 @@ def test_a_reply_after_an_approved_watch_stop_has_no_effect(ws_ctx, monkeypatch,
         episode.prompt_tokens + episode.completion_tokens)
     assert all(message["role"] != "assistant"
                for message in restored_history(agent.transcript.events()))
+
+
+def test_watch_readback_shows_a_stored_stop_request_and_its_confirmation(
+        ws_ctx, cli_env, monkeypatch):
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add("local", "handle", JobSpec(argv=["engine"], cwd=ws.root), "stage:run",
+                    {"mandate": "approved", "core_h_estimate": 2.0, "kind": "test"})
+    watch = {"event_id": "stop-event", "job_id": job, "digest": "approved",
+             "action": "cancel", "terms": ["cancel_no_step_share"],
+             "summary": "No step completed at 50% of booked wall time.",
+             "evidence": {"scheduler": {"elapsed_share": 0.5}}}
+    running, _ = store.observe(job, JobState.RUNNING, None, refresh_status="observed")
+    _, claimed = store.claim_cancel(running, CancelIntent(
+        request_key="watch-stop", actor="watch", reason="No step completed.",
+        observation_ref="stop-event", approved_term="cancel_no_step_share",
+        requested_at=datetime(2026, 1, 1, tzinfo=UTC)), watch={
+            "digest": "approved", "events": [{"event": watch, "delivered_at": None}]})
+    assert claimed
+    store.finish_cancel(job, "watch-stop", CancelResult(disposition="accepted",
+                                                       message="Request accepted."))
+
+    def unexpected_poll(*args, **kwargs):
+        pytest.fail("the readback polled the scheduler")
+
+    monkeypatch.setattr(LocalBackend, "poll", unexpected_poll)
+
+    def read_feed():
+        result = CliRunner().invoke(app, ["watch", str(ws.root), "--once"])
+        assert result.exit_code == 0, result.exception
+        line, = [line.partition("  watch     ")[2] for line in result.output.splitlines()
+                 if "  watch     " in line]
+        return json.loads(line)
+
+    requested = read_feed()
+    assert requested["cancellation"]["requested"] and not requested["cancellation"]["confirmed"]
+    assert requested["cancellation"]["status"] == "pending"
+    assert requested["charge"]["status"] == "estimated"
+
+    store.observe(job, JobState.CANCELLED, None)
+    store.set_meta(job, core_h_billed=0.5)
+    confirmed = read_feed()
+    assert confirmed["event_id"] == requested["event_id"]
+    assert confirmed["evidence"] == requested["evidence"]
+    assert confirmed["cancellation"]["confirmed"]
+    assert confirmed["cancellation"]["status"] == "confirmed"
+    assert (confirmed["charge"]["status"], confirmed["charge"]["core_h"]) == ("settled", 0.5)

@@ -48,9 +48,9 @@ class StageInspectParams(RunInspectRequest):
 @tool(
     inspect_run,
     report_params=('stage', 'job_id', 'log', 'run', 'detail'),
-    description="Inspect a collected run's progress, warnings, system and measurements. "
-    "Use detail='full' for trajectory spans and energy terms. For a live attempt, use "
-    "job_id with detail='recent' for provisional log history and complete frame coverage.",
+    description="Inspect a collected run. Use detail='full' for trajectory spans and energy "
+    "terms. Use job_id with detail='recent' for a live attempt's provisional log history, "
+    "frame coverage and observation ID. Use the paging cursors for earlier samples.",
     tags={"analysis"},
 )
 def stage_inspect(ctx: ToolContext, params: StageInspectParams) -> Observation:
@@ -66,8 +66,8 @@ class MeasureParams(MeasurementSpec):
     report_params=('deliverable', 'deliverables', 'property', 'stage', 'selection', 'pairs',
                    'topology', 'job_id', 'run'),
     description="Measure a property over a stage, a collected run or named files. Use "
-    "deliverable as defined by the protocol, or deliverables=['*'] for all owed. Use job_id, "
-    "property and an optional window for provisional observations from one running attempt.",
+    "deliverable for one protocol measurement or deliverables=['*'] for all. Use job_id, "
+    "property and an optional window for one attempt's provisional measurement and observation ID.",
     tags={"analysis"},
 )
 def observable_measure(ctx: ToolContext, params: MeasureParams) -> Observation:
