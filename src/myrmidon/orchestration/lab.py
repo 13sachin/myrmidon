@@ -625,6 +625,50 @@ def situation(ctx, purpose: str) -> str:
         f"This request is for: {purpose}", "", ""])
 
 
+#: the most characters of one line of a session's handoff (``handoff``): the latest items
+#: that fit, the earlier ones counted with the call that reads them
+HANDOFF_LINE = 600
+
+
+def _latest(items: list[str], more: str) -> str:
+    kept: list[str] = []
+    for item in reversed(items):
+        item = _say(item, HANDOFF_LINE // 2)
+        if kept and len("; ".join([item, *kept])) > HANDOFF_LINE:
+            break
+        kept.insert(0, item)
+    left = len(items) - len(kept)
+    return "; ".join([*([f"{left} earlier ({more})"] if left else []), *kept]) or "none"
+
+
+def handoff(ctx, review: list[str] | None = None) -> str:
+    """The study as recorded, for the head of the first request of a new session that
+    carries it on with none of the earlier sessions' messages; ``situation`` follows it with
+    what is owed and open. The question, the mandate, each stage and how far its latest run
+    got, the jobs not yet collected, the decisions recorded and ``review``, the issues of
+    the last review as its caller recorded them. Read from the board, so it states what
+    ``study_status`` states; each line holds at most ``HANDOFF_LINE`` characters."""
+    from myrmidon.core.studies import studies_dir
+
+    if ctx.workspace is None:
+        return ""
+    board = study_board(ctx, studies_dir(ctx))
+    stages = [f"{s.name} ({s.kind}): {s.reached}" + (f", target {s.target}" if s.target else "")
+              for s in board.stages]
+    jobs = [f"{j.stage or j.job_id} {j.state.lower()} ({j.job_id})" for j in board.execution.jobs]
+    decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
+               for d in board.decisions]
+    return "\n".join([
+        "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
+        f"- question: {_say(board.question, HANDOFF_LINE)}",
+        f"- mandate: {board.mandate_digest or 'none'}; ceiling {_count(board.spend.ceiling)} "
+        "core-h",
+        f"- stages: {_latest(stages, 'study_status')}",
+        f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs')}",
+        f"- decisions: {_latest(decided, 'study_ledger what=decisions')}",
+        f"- last review: {_latest(review or [], 'study_ledger what=review')}", "", ""])
+
+
 # --- terminal text --------------------------------------------------------------------
 
 

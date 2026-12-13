@@ -853,34 +853,49 @@ def test_workflow_carries_an_unfamiliar_workflow_through_review_and_resume(
     assert resume(unexpected, unexpected).status == "completed" and calls == [receipt()]
 
 
-def test_a_resumed_synthesis_starts_from_the_ledger_not_the_setup_transcript(
+def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_record(
         ws_ctx, tmp_path, monkeypatch):
     """Resumed onto a study whose stages are collected and whose report is not yet drafted,
-    the lead's synthesis is asked with its instructions and the recorded digest alone: the
-    setup's conversation is not carried into it, and the transcript records the history it
-    starts again from."""
+    the lead's analysis starts a session of its own: the lead's instructions and one request
+    headed by the study's record, with none of the setup's messages. The revision the referee
+    asks for starts another, as does each request after the walk ran. The record states the
+    decisions the ledger holds and the issues of the last review."""
+    from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.studies import record_decision
+    from myrmidon.orchestration.lab import handoff
+
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                    critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     _drafted(ws_ctx, monkeypatch, run=run, reported=False)
-    sent, opened, answer = [], [], scripted(*[did() for _ in range(3)])
+    decided = record_decision(ws_ctx, DecisionRequest(
+        category="analysis", subject="window", choice="the second half of production",
+        by="model", basis="the first half drifts")).provenance_id
+    sent, answer = [], scripted(*[did() for _ in range(8)])
 
     def lead(model, messages, tools, **kwargs):
-        sent.append([m["role"] for m in messages])
-        opened.append([m["content"] for m in messages[:2]])
+        sent.append(messages)
         return answer(model, messages, tools, **kwargs)
 
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=lead,
-                   critic_completion_fn=scripted(says("approve"))).run(QUESTION, resume=True)
-    restarted = [e for e in Transcript(eps, episode_id="lead").events()
-                 if e["kind"] == "resumed" and "replace" in e]
-    assert (sent[0], [len(e["replace"]) for e in restarted]) == (["system", "user"], [1])
-    # the lead is given the orientation after the loop's rules, and each request opens with
-    # the study's situation
-    assert opened[0][0] == workflow_system_prompt()
-    assert opened[0][1].startswith("SITUATION")
+                   critic_completion_fn=scripted(says("revise", "the window is unstated"),
+                                                 says("approve"))).run(QUESTION, resume=True)
+    events = Transcript(eps, episode_id="lead").events()
+    sessions = [e["phase"] for e in events if e["kind"] == "session"]
+    restarted = [e["replace"] for e in events if e["kind"] == "resumed" and "replace" in e]
+    opened = [messages for messages in sent if len(messages) == 2]
+    assert sessions[:2] == ["analysis", "report"], sessions
+    assert restarted == [[{"role": "system", "content": workflow_system_prompt()}]] * len(
+        sessions)
+    assert len(opened) == len(sent) == len(sessions)
+    analysis, revision = (opened[sessions.index(name)][1]["content"]
+                          for name in ("analysis", "report"))
+    assert analysis.startswith(handoff(ws_ctx)) and decided in analysis
+    asked = next(e["issues"] for e in events if e["kind"] == "review_revision")
+    assert "the window is unstated" in asked
+    assert revision.startswith(handoff(ws_ctx, [f"post_analysis: {issue}" for issue in asked]))
 
 
 # (what each refresh of the job says, why the wait ends): a job that ends,

@@ -310,6 +310,22 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
     assert asked("runs", stage="production").startswith("production: collected, unmeasured")
     assert (asked("review"), asked("decisions")) == (
         "no review of the proposal is recorded", "no decisions recorded")
+    # a new session's record keeps, line by line, the latest of what is recorded that fits,
+    # and counts the rest with the call that reads them
+    from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.studies import record_decision
+    from myrmidon.orchestration.lab import HANDOFF_LINE, handoff
+
+    made = [record_decision(ctx, DecisionRequest(
+        category="analysis", subject=f"window {n}", choice="the second half " * 8,
+        by="model", basis="the first half drifts")).provenance_id for n in range(40)]
+    record = handoff(ctx, ["post_analysis: the window is unstated"])
+    lines = dict(line[2:].split(": ", 1) for line in record.splitlines()[1:] if line)
+    assert all(len(text) <= HANDOFF_LINE for text in lines.values())
+    assert made[-1] in lines["decisions"] and made[0] not in lines["decisions"]
+    assert lines["decisions"].startswith(f"{len(made) - lines['decisions'].count('ev-')} earlier")
+    assert (lines["last review"], lines["jobs not collected"]) == (
+        "post_analysis: the window is unstated", "none")
 
 
 def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_backend):

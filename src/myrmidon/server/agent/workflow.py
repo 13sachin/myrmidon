@@ -41,7 +41,7 @@ from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
-from myrmidon.orchestration.lab import situation
+from myrmidon.orchestration.lab import handoff, situation
 from myrmidon.orchestration.report import (
     criteria_lines,
     criterion_value,
@@ -252,6 +252,24 @@ _NO_REPORT = ("the study holds no current report (its report is {status}{finding
 #: the event by which the lead's transcript keeps each review that stood: its checkpoint,
 #: the digest of the study as reviewed and the critic's episode
 REVIEW_EVENT = "review"
+#: the event by which the lead's transcript marks the start of a new session of the lead, in
+#: one phase of the workflow (``LEAD_PHASES``): what the session holds before it is the
+#: handoff alone
+SESSION_EVENT = "session"
+#: the phases of the lead's work, each a session of its own: the setup up to the proposal,
+#: the requests of the walk while it runs the approved stages, the analysis that writes the
+#: report, and the revision of the report a referee asks for
+LEAD_PHASES = ("setup", "running", "analysis", "report")
+
+
+def last_review(events: list[dict]) -> list[str]:
+    """The issues of the latest review the lead's transcript records, each with its
+    checkpoint: those a revision was asked for, or why the review stopped the study; none
+    where it stood."""
+    marker = next((e for e in reversed(events) if e.get("kind") in (
+        "review_revision", "review_stop", REVIEW_EVENT)), {})
+    said = marker.get("issues") or ([marker["reason"]] if marker.get("reason") else [])
+    return [f"{marker['checkpoint']}: {issue}" for issue in said]
 
 
 class CriticVerdict(BaseModel):
@@ -509,11 +527,39 @@ class WorkflowRunner:
                 e.get("kind") == "episode_end" and e.get("stop_reason") == done
                 for e in transcript.events())
 
-        def ask(prompt: str, *, watch_event: dict | None = None) -> bool:
+        events = transcript.events() if recorded else []
+        lead.start(workflow_system_prompt(), transcript=transcript,
+                   messages=_saved_history(transcript) if recorded else None)
+        # the phase of the session the lead is in: the latest recorded, else the setup's,
+        # which a transcript of one session throughout carries; ``wake``: the walk ran since
+        # the session's last request
+        session = {"phase": next((e["phase"] for e in reversed(events)
+                                  if e.get("kind") == SESSION_EVENT), "setup"), "wake": False}
+
+        def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
+                wake: bool = False) -> bool:
+            """One request to the lead in ``phase``. A request of another phase than the
+            session's, or one that wakes the lead after the walk ran, starts a new session:
+            the lead's instructions, then the handoff read from the study's record, then the
+            request; the transcript keeps the earlier messages, which the new session does
+            not carry."""
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
                 return False
+            if wake or session["wake"] or phase != session["phase"]:
+                lead.start(transcript=transcript, messages=[
+                    {"role": "system", "content": workflow_system_prompt()}])
+                if phase in ("analysis", "report"):
+                    # Only the deterministic runner advances or polls stages during a workflow.
+                    lead._schemas = [schema for schema in lead._schemas
+                                     if schema["function"]["name"] not in {
+                                         "stage_run", "stage_prepare", "job_status",
+                                         "job_cancel"}]
+                transcript.emit(SESSION_EVENT, phase=phase)
+                session["phase"] = phase
+                prompt = handoff(self.ctx, last_review(transcript.events())) + prompt
+            session["wake"] = False
             lead.token_budget = self._episode_budget()
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
@@ -521,10 +567,6 @@ class WorkflowRunner:
                 result.blocker = episode.error or ""
             return (episode.stop_reason is StopReason.COMPLETED
                     and self.ctx.workspace is not None)
-
-        events = transcript.events() if recorded else []
-        lead.start(workflow_system_prompt(), transcript=transcript,
-                   messages=_saved_history(transcript) if recorded else None)
 
         def phase(name, **details):
             transcript.emit("phase", phase=name, **details)
@@ -562,7 +604,8 @@ class WorkflowRunner:
                 return blocked("; ".join(built.problems))
         elif not resume:
             phase("setup")
-            if not ask(situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question)):
+            if not ask(situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question),
+                       phase="setup"):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -615,7 +658,9 @@ class WorkflowRunner:
         carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
-                and not self._reviewed("pre_spend", question, ask, result, transcript)):
+                and not self._reviewed("pre_spend", question,
+                                       lambda prompt: ask(prompt, phase="setup"), result,
+                                       transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -662,7 +707,7 @@ class WorkflowRunner:
             prompt = (situation(self.ctx, "decide whether to keep waiting on this simulation")
                       + _RUNNING_WATCH.format(summary=record["summary"], record=json.dumps(record)))
             episodes = len(result.lead_episodes)
-            ask(prompt, watch_event=record)
+            ask(prompt, phase="running", watch_event=record, wake=True)
             added = transcript.events()[before:]
             decision = next((entry["watch_decision"] for entry in added
                              if entry.get("watch_event_id") == event_id
@@ -683,6 +728,7 @@ class WorkflowRunner:
             return True
 
         def execute():
+            session["wake"] = True
             lead.mandate_digest = proposal["approval"]
             phase("execute", mandate_digest=proposal["approval"])
             while True:
@@ -715,14 +761,11 @@ class WorkflowRunner:
                               + _DECISION.format(stage=work.stage, blocker=work.blocker,
                                                  n=len(given) + 1, limit=MAX_ASKS)
                               + stage_criteria(self.ctx, work.stage))
-                    kept, lead._schemas = lead._schemas, None  # the response may run a stage
                     lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))
                     episodes = len(result.lead_episodes)
-                    asked = ask(prompt)
+                    asked = ask(prompt, phase="running", wake=True)
                     lead.stop_on_wait = False
-                    if kept is not None:
-                        lead._schemas = kept
                     stop = (result.lead_episodes[-1].stop_reason
                             if len(result.lead_episodes) > episodes else None)
                     if stop is StopReason.JOB_STOPPED:
@@ -849,8 +892,6 @@ class WorkflowRunner:
                     blocked(f"{work.blocker}. Operator stopped at {work.stage} ({detail}).")
                     return False
 
-        fresh = {"due": resume or self.spec is not None}
-
         def drafted() -> str:
             """The report's facts written by the harness where every deliverable is measured
             and no report stands for the study as it is (none, or one the evidence moved
@@ -891,22 +932,14 @@ class WorkflowRunner:
             drafted()
             return True
 
-        def synthesize(prompt):
+        def synthesize(prompt, part="analysis"):
             before = snapshot("pre_spend")
             if before["approval"] != proposal["approval"]:
                 result.awaits_approval = True
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
-            if fresh.pop("due", False):
-                # a spec's study, or one resumed onto collected stages, is synthesised from
-                # what the ledger states (the digest, the guides, the spec), not the setup's
-                # transcript: the history starts again from the lead's instructions
-                lead.start(transcript=transcript, messages=lead.messages[:1])
-            # Only the deterministic runner advances or polls stages during a workflow.
-            lead._schemas = [schema for schema in lead._schemas if schema["function"]["name"]
-                             not in {"stage_run", "stage_prepare", "job_status", "job_cancel"}]
-            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx))):
+            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx)), phase=part):
                 return spent()
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
@@ -920,7 +953,7 @@ class WorkflowRunner:
                 needs_draft = (after["live_job_ids"]
                                and snapshot("post_analysis")["report"]["status"] != "current")
                 if changed or needs_draft:
-                    if not ask(synthesis()):
+                    if not ask(synthesis(), phase=part):
                         return spent()
                     if snapshot("post_analysis")["work_outstanding"]:
                         return execute()
@@ -934,7 +967,8 @@ class WorkflowRunner:
                 and not synthesize("")):
             return self._closed(result)
         phase("referee", mandate_digest=proposal["approval"])
-        if self._reviewed("post_analysis", question, synthesize, result, transcript):
+        if self._reviewed("post_analysis", question,
+                          lambda prompt: synthesize(prompt, part="report"), result, transcript):
             current = snapshot("post_analysis")
             if current["approval"] != proposal["approval"]:
                 return blocked("the reviewed mandate changed")
