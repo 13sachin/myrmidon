@@ -7,8 +7,61 @@ import pytest
 
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.discovery import EngineInfo
+from myrmidon.engines.registry import live_history
+from myrmidon.execution.backend import JobSpec, JobState
+from myrmidon.execution.jobstore import JobRecord
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+
+
+@pytest.mark.parametrize("checkpoint", ["Reading checkpoint file\n", ""])
+def test_live_mdrun_history_uses_continuation_steps_and_instantaneous_tables(tmp_path, checkpoint):
+    log = (GMX / "mdrun_npt_completed.log").read_text()
+    before, _, after = log.partition("              0        0.00000\n")
+    table, _, _ = after.partition("\n\n")
+    continuation = (
+        f"{checkpoint}Continuing from step 500\n"
+        "           Step           Time\n            500        1.00000\n"
+        f"{table.replace('2.98445e+02', '3.08445e+02')}\n\n"
+        "Step 501  Warning: Pressure scaling more than 1%\n"
+        "           Step           Time\n           1000        2.00000\n"
+        f"{table}\n\n"
+        "           Step           Time\n"
+    )
+    record = JobRecord(job_id="job-md", backend="synthetic", handle="md",
+                       spec=JobSpec(argv=["gmx", "mdrun"], cwd=tmp_path), state=JobState.RUNNING,
+                       submitted_at="synthetic", meta={"kind": "gromacs"})
+    recent = live_history(record, log_text=log + continuation, header=before, offset=10)
+    assert recent["available"]
+    assert recent["frame_clock"] == "stored"
+    assert recent["step_ps"] == pytest.approx(0.002)
+    assert recent["sample_start"] == 10 + len(log.encode())
+    assert recent["last_step"] == 1000
+    assert recent["warnings"]["pressure_scaling_warnings"] == 1
+    assert recent["series"]["temperature"] == {
+        "term": "Temperature", "values": [308.445, 298.445], "steps": [500, 1000],
+        "times_ps": [1.0, 2.0], "unit": "K",
+    }
+    assert recent["series"]["kinetic_energy"]["values"] == [9751.93, 9751.93]
+    assert recent["series"]["total_energy"]["unit"] == "kJ/mol"
+    assert recent["series"]["pressure"]["unit"] == "bar"
+
+    original = live_history(record, log_text=log, header=before, offset=0)
+    assert original["series"]["temperature"]["steps"] == [0]
+    assert original["series"]["temperature"]["values"] == [298.445]
+
+
+def test_live_mdrun_keeps_minimization_force_terms_without_an_assigned_time(tmp_path):
+    log = (GMX / "mdrun_em_completed.log").read_text()
+    record = JobRecord(job_id="job-em", backend="synthetic", handle="em",
+                       spec=JobSpec(argv=["gmx", "mdrun"], cwd=tmp_path), state=JobState.RUNNING,
+                       submitted_at="synthetic", meta={"kind": "gromacs"})
+    recent = live_history(record, log_text=log, header="", offset=0)
+    assert recent["step_ps"] is None
+    assert recent["series"]["potential_energy"]["times_ps"] == [None, None]
+    assert recent["force_terms"]["Maximum force"] == {
+        "value": pytest.approx(997.662751903869), "unit": "kJ/(mol nm)", "step": None, "atom": 302,
+    }
 
 
 def _gmx(engine) -> ToolContext:

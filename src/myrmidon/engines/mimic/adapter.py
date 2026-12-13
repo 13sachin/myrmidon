@@ -39,6 +39,7 @@ from myrmidon.engines.registry import (
     ObservableReader,
     StageRender,
     StageText,
+    adapter,
 )
 from myrmidon.execution.collect import collector
 
@@ -225,6 +226,61 @@ OBSERVABLE_READERS = {
         series=_from_log(_dipole_series), of_region=True),
 }
 
+
+def _live_sources(record) -> dict:
+    """CPMD owns the clock and log. The partner declares its own coordinate files."""
+    log = record.spec.stdout
+    if not log or Path(log).name != log or log == "..":
+        return {}
+    partner = adapter("gromacs").live_sources
+    files = partner(record) if partner and record.spec.coupled else {}
+    return {"engine": "cpmd", "log": log, "topology": files.get("topology"),
+            "trajectories": files.get("trajectories", ()),
+            "properties": tuple(diagnostics.LOG_SERIES), "frame_clock": "ionic"}
+
+
+def _live_history(record, *, log_text: str, header: str, offset: int) -> dict:  # noqa: ARG001
+    origin = record.meta.get("progress_origin") or {}
+    attempt_start = (origin.get("offset") if origin.get("source") == reader.LOG_NAME
+                     and not origin.get("uncertain") else None)
+    text, segment_offset, submitted = diagnostics.live_segment(
+        log_text, offset, attempt_start=attempt_start)
+    # A gap between the initial header and this window can conceal another invocation.
+    # The submitted deck describes the invocation at the recorded launch boundary.
+    settings = reader.live_input_settings(record) if submitted else {}
+    step_ps, clock_reason = reader.live_step_clock(
+        text, timestep_au=settings.get("timestep_au"))
+    result = diagnostics.live_log_history(
+        text, offset=segment_offset, step_ps=step_ps,
+        scf_limit=settings.get("scf_limit"), scf_criterion=settings.get("scf_criterion"))
+    # A malformed deck value can contain a path outside the study.
+    for issue in settings.get("unread", ()):
+        result["unread"].append({
+            "section": issue["section"], "count": issue["count"], "reason": issue["reason"],
+            "first_row": "", "file": None,
+        })
+    series = result["series"]
+    missing = {}
+    for prop in diagnostics.LOG_SERIES:
+        observation = OBSERVABLE_READERS[prop]
+        if prop in series:
+            series[prop].update(term=observation.term, unit=observation.unit)
+        else:
+            missing[prop] = f"No complete {observation.term} sample in the log window."
+    available = bool(series or any(
+        block and block["iterations"] for block in (result["inner"], result["last_inner"])))
+    reason = None
+    if "counter_reset" in result["warnings"]:
+        reason = "The ionic step counter restarted without a CPMD segment header."
+        step_ps = None
+    elif not available:
+        reason = "The CPMD log window has no complete ionic step or SCF iteration."
+    return {**result, "available": available, "reason": reason, "step_ps": step_ps,
+            "frame_clock": "ionic", "clock_reason": clock_reason or (reason if step_ps is None
+                                                                    else None),
+            "missing_series": missing, "sample_start": segment_offset}
+
+
 def _installed_potentials(ctx) -> dict:
     """The library a generated launch reads (``pp_runtime.launch_lookup``), described."""
     from myrmidon.engines.mimic.pp_library import describe_library
@@ -243,6 +299,8 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
+    live_histories={"mimic": _live_history},
+    live_sources=_live_sources,
     log_series=_log_series_of,
     simulate=simulated.simulate,
     file_kinds=("cpmd_input",),

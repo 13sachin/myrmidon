@@ -321,6 +321,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               **({"criteria": spec.criteria.model_dump(mode="json")} if spec.criteria else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
+    provisional_evidence(view.events, s, record)
     return s, values, record
 
 
@@ -352,7 +353,33 @@ def ledger_report(ctx, data_file: str = "report.json"
               **({"force_matching": fit_record} if fit_record else {})}
     if spec.comparisons:
         record["claim_evidence"] = comparison_evidence(ws, spec, view, *_counted(ws))
+    provisional_evidence(view.events, s, record)
     return s, values, record
+
+
+def provisional_evidence(events, sections: dict, record: dict) -> None:
+    """Cite immutable live observations from the ledger alongside the report's results."""
+    from myrmidon.core.observation import LiveEvidence
+    from myrmidon.core.provenance import collection_event_id
+
+    indexed = {event.event_id: event for event in events}
+    evidence = []
+    lines = []
+    for event in events:
+        live = event.result
+        if not isinstance(live, LiveEvidence):
+            continue
+        row = {"event": event.event_id, **live.model_dump(mode="json", exclude_none=True)}
+        if collection_event_id(live.attempt_id) in indexed:
+            row["terminal_collection_event"] = collection_event_id(live.attempt_id)
+        evidence.append(row)
+        subject = live.property or "stage inspection"
+        status = "available" if live.available else live.reason or "unavailable"
+        lines.append(f"- {live.stage}, {live.attempt_id}, {subject} ({status}). "
+                     f"Ledger event `{event.event_id}` at {live.observed_at}.")
+    if evidence:
+        sections["results"] += ["", "### Provisional observations", "", *lines]
+        record["provisional_observations"] = evidence
 
 
 def figure_rows(calls) -> tuple[list[str], list[dict]]:
@@ -2164,7 +2191,8 @@ def unmeasured_deliverables(ws) -> list[Finding]:
                 or off_run(run, stated, ev.event_id, view.order))):
             continue
         collected = view.order.get(run.segments[-1].collection, -1)
-        if any(not e.ok and e.kind == "call" and view.order[e.event_id] > collected and (
+        if any(not e.ok and e.kind == "call" and not e.params.get("job_id")
+               and view.order[e.event_id] > collected and (
                 e.params.get("deliverable") == name and e.mandate in digests if d.property
                 else e.tool == d.tool and since is not None and e.timestamp >= since)
                for e in view.events):

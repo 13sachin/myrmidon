@@ -99,8 +99,9 @@ def temperature_target(
         if len(settings) == 1:
             target, _ = _positive_numbers(next(iter(settings.values())))
             return target, None
-    except (ValueError, OverflowError):
-        return None, "the submitted thermostat target or its atom ranges could not be verified"
+    except (ValueError, OverflowError) as exc:
+        # No data lost: the caller records the unavailable target and its cause with the sample.
+        return None, f"the submitted thermostat target or atom ranges are unreadable: {exc}"
     return None, "the submitted input has conflicting ionic temperature controls"
 
 

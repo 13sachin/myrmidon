@@ -402,6 +402,10 @@ class EngineAdapter:
     #: (a log it wrote) -> each per-step series its log, and the files its reader takes
     #: beside it, state: name -> (the series, its unit)
     log_series: Callable[[Path], dict[str, tuple[Series, str]]] | None = None
+    #: recorded job kind -> reader of the attempt's bounded complete log lines
+    live_histories: Mapping[str, Callable[..., dict]] = field(default_factory=dict)
+    #: recorded submission -> declared log, coordinate streams, input and supported quantities
+    live_sources: Callable[..., dict] | None = None
     #: (ctx, an input file as the call named it, the file, the run input it pairs with, the
     #: researcher's locks) -> what the engine says of it as it is on disk; None for a file
     #: that is not its own
@@ -493,6 +497,25 @@ def renderer_of(path: Path) -> str | None:
 def adapter_running(engines: list[str]) -> EngineAdapter | None:
     """The adapter that runs a stage told to these engines: a coupled stage's main program."""
     return next((a for a in adapters() if a.name in engines and a.build_job), None)
+
+
+def live_sources(record) -> dict:
+    """Declare the sources of this submitted command before any output needs to exist."""
+    kind = record.meta.get("kind")
+    for engine in adapters():
+        if isinstance(kind, str) and kind in engine.live_histories and engine.live_sources:
+            return engine.live_sources(record)
+    return {}
+
+
+def live_history(record, *, log_text: str, header: str, offset: int) -> dict:
+    """Read pinned complete log lines from one verified submission."""
+    kind = record.meta.get("kind")
+    for engine in adapters():
+        if isinstance(kind, str) and (read := engine.live_histories.get(kind)):
+            return read(record, log_text=log_text, header=header, offset=offset)
+    return {"available": False, "reason": "This job kind has no live log reader.",
+            "step_ps": None, "frame_clock": None, "series": {}, "inner": None, "warnings": {}}
 
 
 def adapters_reading(kinds: set[str] | Mapping[str, object]) -> Iterator[EngineAdapter]:

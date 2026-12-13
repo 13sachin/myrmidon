@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import re
 import tempfile
+from collections.abc import Mapping
 from pathlib import Path
 
 import numpy as np
@@ -18,6 +19,20 @@ from myrmidon.engines.registry import EnergySeries
 from myrmidon.engines.structure import gro
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
+
+
+def live_energy_series(rows: list, properties: Mapping[str, tuple[str, str]]) -> dict:
+    """Preserve the logged label, quantity and clock of each instantaneous table entry."""
+    series: dict = {}
+    for step, time_ps, values in rows:
+        for label, value in values.items():
+            prop, unit = properties.get(label, (label, None))
+            entry = series.setdefault(prop, {"term": label, "unit": unit, "values": [],
+                                             "steps": [], "times_ps": []})
+            entry["steps"].append(step)
+            entry["times_ps"].append(time_ps)
+            entry["values"].append(value)
+    return series
 
 
 def gmx_bin(ctx: ToolContext) -> str:

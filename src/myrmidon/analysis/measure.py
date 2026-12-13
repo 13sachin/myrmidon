@@ -12,8 +12,9 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr
+from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, model_validator
 
+from myrmidon.analysis.live import live_observation, stage_selection
 from myrmidon.analysis.observables import (
     OBSERVABLES,
     build_quantities,
@@ -68,6 +69,11 @@ class MeasurementSpec(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
+    job_id: str | None = Field(default=None, min_length=1,
+                               description="the explicit job ID in this study for live evidence")
+    run: str = Field(default="", description="an exact collected run ID; unset: latest collected")
+    before_byte: int | None = Field(default=None, ge=0,
+                                    description="the older_before_byte cursor for this property")
     deliverable: str | None = Field(
         default=None, description="a deliverable the protocol names: measured as approved — "
         "its subsystems, superposition and statistics from the protocol, over the files its "
@@ -120,7 +126,9 @@ class MeasurementSpec(BaseModel):
                                         "is summarised, as a deliverable's are; unset: "
                                         + ", ".join(DEFAULT_STATISTICS))
     window: Window | None = Field(default=None, description="the part of the stage's run "
-                                  "summarised: {last_ps} or {from_ps}; unset: the whole run")
+                                  "summarised: {last_ps} or {from_ps}, in ps; unset: "
+                                  "bounded recent samples "
+                                  "for job_id, or the whole collected run")
     selection: str = Field(default="", description="a file with no manifest of its own: the "
                            "MDAnalysis selection measured (e.g. 'resname LIG and not name "
                            "H*'); a system's subsystems are named by target")
@@ -170,6 +178,21 @@ class MeasurementSpec(BaseModel):
     #: whether :func:`resolve_measurement` made this call what it measures
     _sized: bool = PrivateAttr(default=False)
 
+    _selection_observation: Observation | None = PrivateAttr(default=None)
+
+    @model_validator(mode="after")
+    def _mode(self):
+        if self.job_id:
+            allowed = {"job_id", "stage", "run", "property", "pairs", "window", "before_byte"}
+            conflicting = sorted(self.model_fields_set - allowed)
+            if conflicting:
+                raise ValueError(f"{', '.join(conflicting)} conflicts with job_id")
+        elif self.before_byte is not None:
+            raise ValueError("before_byte requires job_id")
+        elif self.run and (self.deliverable or self.deliverables):
+            raise ValueError("run conflicts with deliverable or deliverables")
+        return self
+
     def sized(self, ctx: ToolContext) -> MeasurementSpec:
         """The call as what it measures is measured, so the ledger records that: resolved
         once, a call already resolved as it stands."""
@@ -196,6 +219,20 @@ def resolve_measurement(ctx: ToolContext, params: MeasurementSpec) -> Measuremen
     stage's run wrote."""
     named = property_named(params.property)
     out = params.model_copy(update={"property": named}) if named != params.property else params
+    if out.job_id:
+        out = out.model_copy()
+        out._sized = True
+        return out
+    if out.run:
+        try:
+            chosen = StageRun.resolve(ctx.workspace, stage=out.stage, run=out.run)
+            if out.stage and out.stage != chosen.stage:
+                raise StageRunError(f"run {out.run} does not belong to stage {out.stage}")
+        except StageRunError as exc:
+            refused = _refused(out, "MEASURE_RUN_UNKNOWN", str(exc), "select a collected run")
+            refused._sized = True
+            return refused
+        out = out.model_copy(update={"stage": chosen.stage, "run": chosen.run_id})
     # a batch names measurements, each resolved as its own call
     if not out.deliverables and (out.deliverable or out.property in offered()):
         out = _resolved(ctx, out)
@@ -249,6 +286,12 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
             angles=params.angles, dihedrals=params.dihedrals,
             cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg,
             element=params.element, identity=params.identity)
+    if observable.over and not params.run and not params.trajectory and (choice :=
+            stage_selection(ctx, observable.over, tool=MEASURE_TOOL,
+                            property_name=observable.property)):
+        out = params.model_copy()
+        out._selection_observation = choice
+        return out
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
     manifest = _manifest(ctx, spec, params, observable.over) if stated else None
@@ -341,7 +384,7 @@ def _manifest(ctx: ToolContext, spec, params: MeasurementSpec, over: str = ""):
     run_input = params.structure
     if not run_input and over:
         try:
-            ran_on = StageRun.of(ctx.workspace, over).file("run_input")
+            ran_on = StageRun.resolve(ctx.workspace, stage=over, run=params.run).file("run_input")
         except StageRunError:
             ran_on = None
         run_input = ran_on.path if ran_on is not None else None
@@ -415,7 +458,7 @@ def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, wh
                      else "no run of a stage the protocol names"))]
         return out
     try:
-        run = StageRun.of(ctx.workspace, over)
+        run = StageRun.resolve(ctx.workspace, stage=over, run=params.run)
     except StageRunError as exc:
         return _refused(params, "MEASURE_STAGE_NOT_COLLECTED",
                         f"{what} is measured over stage {over}: {exc}",
@@ -496,11 +539,11 @@ def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, wh
     if out._refusal:
         return out
     held = out.model_copy(update=update)
-    if run.runs > 1:
+    if run.runs > 1 and not params.run:
         said.append(Finding(
             id="DELIVERABLE_LATEST_RUN",
             message=f"stage {over} has {run.runs} collected runs; {what} is measured on the "
-            "latest. Measure another by naming its files"))
+            "latest. Measure another by giving its run ID"))
     held._said = said
     return held
 
@@ -649,6 +692,10 @@ def execute_measurement(ctx: ToolContext, params: MeasurementSpec, *,
     to, every file read an input; the refusal its resolution set, when it set one. A call
     naming ``deliverables`` is each of them measured as a call of its own
     (:func:`_measure_batch`); the approval scope is read only there."""
+    if params.job_id:
+        return live_observation(ctx, params, measurement=True)
+    if params._selection_observation:
+        return params._selection_observation
     if params.deliverables:
         return _measure_batch(ctx, params, approved_digests, approved_since)
     if params._refusal:

@@ -842,12 +842,13 @@ def watch_suggestions(ws, mandate: Mandate) -> dict:
 
 def _watch_lines(watch: WatchTerms | None, suggestions: dict, pad: str) -> list[str]:
     terms = watch.model_dump(exclude_none=True) if watch is not None else {}
+    if not terms and not suggestions:
+        return [pad + "running-job watch: disabled"]
     lines = [pad + "running-job watch: " + ("terms bound by this digest" if terms
-                                           else "all terms disabled")]
+                                           else "suggestions only, disabled")]
     if suggestions:
-        lines.append(pad + "Suggested terms are disabled. To include them, edit or remove any "
-                     "entries and send the resulting watch object with mandate_write before "
-                     "approval. Use an empty object to dismiss all suggestions.")
+        lines.append(pad + "Edit or remove entries and submit watch with mandate_write before "
+                     "approval. Use {} to dismiss all suggestions.")
     for values in (terms, suggestions):
         for field, value in values.items():
             label = pad + f"  {field}: "

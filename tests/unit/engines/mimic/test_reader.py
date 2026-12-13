@@ -4,6 +4,7 @@ with their recorded output."""
 
 import json
 import shutil
+from hashlib import sha256
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,9 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.stage_run import StageRun
 from myrmidon.engines.mimic.collect import diagnose_log
 from myrmidon.engines.mimic.reader import AU_TIME_PS
+from myrmidon.engines.registry import live_history
+from myrmidon.execution.backend import JobSpec, JobState
+from myrmidon.execution.jobstore import JobRecord
 
 EXCERPT = Path(__file__).parents[3] / "fixtures" / "mimic_stage" / "coupled_excerpt"
 #: the ions' time step the excerpt's log states, 10 a.u., in ps
@@ -25,6 +29,118 @@ STEP_PS = 10 * AU_TIME_PS
 #: each file of a segment and the role its collection records it under
 ROLES = {"qm_production.trr": "trajectory", "qm_production.edr": "energy",
          "cpmd.out": "qm_log", "ENERGIES": "energies", "DIPOLE": "dipole"}
+
+
+def test_live_cpmd_history_keeps_pending_temperatures_and_scf_iterations_separate(tmp_path):
+    log = Path(__file__).parents[3] / "fixtures" / "cpmd" / "acetone_bomd_running.out"
+    text = log.read_text()
+    before_step, _, _ = text.partition("         2     0.4")
+    head = text[:text.index("       NFI   TEMPP")]
+    record = JobRecord(job_id="job-coupled", backend="synthetic", handle="coupled",
+                       spec=JobSpec(argv=["cpmd"], cwd=tmp_path), state=JobState.RUNNING,
+                       submitted_at="synthetic", meta={"kind": "mimic"})
+
+    pending = live_history(record, log_text=before_step, header=head, offset=0)
+    assert pending["last_step"] == 1
+    assert "qm_temperature" not in pending["series"]
+    assert pending["last_inner"]["step"] is None
+
+    recent = live_history(record, log_text=text, header=head, offset=0)
+    assert recent["frame_clock"] == "ionic"
+    assert recent["last_step"] == 2
+    assert recent["step_ps"] == pytest.approx(STEP_PS)
+    for prop, expected in (("qm_temperature", 2.81), ("mm_temperature", 0.42)):
+        series = recent["series"][prop]
+        assert series["steps"] == [2]
+        assert series["values"] == [expected]
+        assert series["times_ps"] == pytest.approx([2 * STEP_PS])
+        assert series["unit"] == "K"
+    assert "total_energy" not in recent["series"]
+    assert recent["last_inner"]["step"] == 2
+    assert recent["last_inner"]["iteration"] == 5
+    assert recent["inner"]["iteration"] == 3
+    assert recent["inner"]["residual_definition"] == "GEMAX"
+    assert [sample["residual"] for sample in recent["inner"]["iterations"]] == [
+        8.505e-5, 5.018e-5, 4.105e-5]
+
+    block_start = text.rfind("        INFR")
+    active_only = live_history(record, log_text=text[block_start:], header=head,
+                               offset=len(text[:block_start].encode()))
+    assert active_only["available"]
+    assert active_only["last_step"] is None
+    assert active_only["inner"] == {**recent["inner"], "limit": None}
+
+    other = text.replace("5.018E-05", "6.018E-05").replace(
+        "           3     4.105E-05", "        ODIIS RESET\n           3     4.105E-05")
+    reset = live_history(record, log_text=other, header=head, offset=0)
+    assert reset["inner"]["iteration"] == recent["inner"]["iteration"]
+    assert reset["inner"]["iterations"][1]["residual"] == 6.018e-5
+    assert reset["inner"]["markers"][0]["after_samples"] == 2
+    assert reset["warnings"]["odiis_resets"] == 1
+
+
+@pytest.mark.parametrize(("logged", "digest_matches", "expected"), [
+    ("", True, STEP_PS), ("", False, None),
+    (" TIME STEP FOR IONS: 12.0000\n", True, None),
+    (" TIME STEP FOR IONS: 12.0000\n", False, 12 * AU_TIME_PS),
+])
+def test_live_cpmd_clock_uses_verified_deck_and_ionic_log(
+    tmp_path, logged, digest_matches, expected,
+):
+    deck = tmp_path / "run.inp"
+    deck.write_text("&CPMD\n MOLECULAR DYNAMICS BO\n TIMESTEP\n 10.0\n&END\n")
+    digest = sha256(deck.read_bytes()).hexdigest() if digest_matches else "different"
+    record = JobRecord(
+        job_id="job-coupled", backend="synthetic", handle="coupled",
+        spec=JobSpec(argv=["cpmd", deck.name], cwd=tmp_path), state=JobState.RUNNING,
+        submitted_at="synthetic",
+        meta={"kind": "mimic", "input_hashes": {str(deck): digest},
+              "progress_origin": {"source": "cpmd.out", "offset": 0}},
+    )
+    recent = live_history(record, log_text=logged, header=logged, offset=0)
+    assert recent["frame_clock"] == "ionic"
+    assert recent["step_ps"] == pytest.approx(expected)
+    assert not recent["available"]
+
+
+def test_live_cpmd_tail_cannot_use_an_earlier_invocations_clock(tmp_path):
+    log = Path(__file__).parents[3] / "fixtures" / "cpmd" / "acetone_bomd_running.out"
+    original = log.read_text()
+    before_md, md_header, samples = original.partition("       NFI   TEMPP")
+    restarted = before_md.replace("10.0000", "12.0000")
+    contents = (original.ljust(16 * 1024, "\n") + restarted + "\n" * (64 * 1024)
+                + md_header + samples).encode()
+    offset = len(contents) - 64 * 1024
+    header = contents[:16 * 1024].decode()
+    tail = contents[offset:].decode()
+    assert "PROGRAM CPMD STARTED" in restarted
+    assert "TIME STEP FOR IONS:" in restarted and "12.0000" in restarted
+    assert header.count("TIME STEP FOR IONS:") == 1
+    assert "PROGRAM CPMD STARTED" not in tail and "TIME STEP FOR IONS:" not in tail
+
+    deck = tmp_path / "run.inp"
+    deck.write_text("&CPMD\n MOLECULAR DYNAMICS BO\n TIMESTEP\n 10.0\n&END\n")
+    record = JobRecord(
+        job_id="job-coupled", backend="synthetic", handle="coupled",
+        spec=JobSpec(argv=["cpmd", deck.name], cwd=tmp_path), state=JobState.RUNNING,
+        submitted_at="synthetic", meta={
+            "kind": "mimic", "input_hashes": {str(deck): sha256(deck.read_bytes()).hexdigest()},
+            "progress_origin": {"source": "cpmd.out", "offset": 0},
+        },
+    )
+    history = live_history(record, log_text=tail, header=header, offset=offset)
+    assert history["available"]
+    assert history["step_ps"] is None
+    assert history["last_time_ps"] is None
+    assert history["clock_reason"]
+    assert history["series"]["qm_temperature"]["times_ps"] == [None]
+    assert history["series"]["qm_temperature"]["steps"] == [2]
+    assert history["series"]["qm_temperature"]["values"] == [2.81]
+
+    contiguous = live_history(record, log_text=original + restarted + md_header + samples,
+                              header=header, offset=0)
+    assert contiguous["step_ps"] == pytest.approx(12 * AU_TIME_PS)
+    assert contiguous["series"]["qm_temperature"]["times_ps"] == pytest.approx([24 * AU_TIME_PS])
 
 
 def _log_to_step(step: int) -> str:

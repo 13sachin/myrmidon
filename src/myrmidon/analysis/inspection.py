@@ -20,8 +20,9 @@ import math
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from myrmidon.analysis.live import live_observation, stage_selection
 from myrmidon.analysis.observables import OBSERVABLES
 from myrmidon.analysis.segments import engine_reading, joined
 from myrmidon.analysis.series import closing_window, statistic_unit, summarize_series, windowed
@@ -31,7 +32,7 @@ from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
 from myrmidon.core.lineage import COLLECTS, lineage, named_stage
 from myrmidon.core.manifest import read_manifest
-from myrmidon.core.observable import MeasurementContext, Series, measurement_records
+from myrmidon.core.observable import MeasurementContext, Series, Window, measurement_records
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -220,11 +221,31 @@ def _settings(ws, run: StageRun, first, record: dict
 
 
 class RunInspectRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: str | None = Field(default=None, min_length=1,
+                               description="the explicit job ID in this study for live evidence")
+    window: Window | None = Field(default=None, description="time range in ps for live samples")
+    before_byte: int | None = Field(default=None, ge=0,
+                                    description="log cursor from older_before_byte")
+    frame_before_byte: int | None = Field(
+        default=None, ge=0, description="trajectory cursor from older_before_byte")
     stage: str = Field(default="", description="a stage: its latest run, as the ledger knows it, "
                        "else the latest log under its directory")
     log: str = Field(default="", description="a run's log to read, in place of a stage's")
     run: str = Field(default="", description="exact run_id (<stage>@<event_id>); unset: latest")
-    detail: Literal["brief", "full"] = Field(default="brief", description="'brief' or 'full'")
+    detail: Literal["brief", "full", "recent"] = Field(
+        default="brief", description="recent for a live job; brief or full for a collected run")
+
+    @model_validator(mode="after")
+    def _mode(self):
+        if self.job_id and "log" in self.model_fields_set:
+            raise ValueError("log conflicts with job_id: live logs are bound to the submission")
+        if not self.job_id and (self.detail == "recent" or self.window is not None
+                                or self.before_byte is not None
+                                or self.frame_before_byte is not None):
+            raise ValueError("recent detail, live windows and paging require job_id")
+        return self
 
 
 @recorded("stage_inspect", contract=Contract(consumes={"log": "log"}),
@@ -233,8 +254,12 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
     """The brief of a stage's run (``run`` names one, else the latest however it ended), or
     of the log ``log``; with ``detail="full"``, the full view. What the call read is written
     beside the stage as the run's ``<run>.inspect.json`` and returned as an artifact."""
+    if params.job_id:
+        return live_observation(ctx, params, measurement=False)
     stage, run, log, detail = params.stage, params.run, params.log, params.detail
     if stage and not log and not run:
+        if choice := stage_selection(ctx, stage, tool="stage_inspect"):
+            return choice
         pending = _uncollected(ctx, stage)
         if pending is not None:
             return failed("INSPECT_RUN_NOT_COLLECTED", f"the latest run of stage "

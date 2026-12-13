@@ -257,3 +257,171 @@ def test_a_quantity_is_measured_over_the_closing_fraction_a_criterion_asks(
     if used:
         assert (got["values"], got["to_ps"], got["units"]["mean"]) == (len(values),
                                                                        float(len(values)), "K")
+
+
+def plant_live_attempt(ctx):
+    """One stage with a collected run and a newer, receipt-bound running attempt."""
+    import hashlib
+    import os
+    import shutil
+    import time
+    from types import SimpleNamespace
+
+    import MDAnalysis as mda
+    from tests.conftest import FIXTURES, planted_segments
+
+    from myrmidon.core.manifest import Component, Manifest, TemplateAtom, write_atomically
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.registry import live_sources
+    from myrmidon.execution import receipt
+    from myrmidon.execution.backend import CoupledCmd, JobSpec
+    from myrmidon.execution.collect import live_frame_origins, progress_origin
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ws = ctx.workspace
+    stage = "production"
+    fixture = (FIXTURES / "cpmd/acetone_bomd_running.out").read_text()
+    [earlier] = planted_segments(ctx, stage, [{"qm_log": (
+        "collected/cpmd.out", fixture.replace("2.81", "98.21"))}])
+    cwd = ws.root / "running"
+    cwd.mkdir()
+    topology = ws.root / "prepared" / "production.tpr"
+    topology.parent.mkdir()
+    shutil.copyfile(FIXTURES / "mimic_stage/production.tpr", topology)
+    atoms = mda.Universe(str(topology)).atoms
+    template = [TemplateAtom(name=a.name, resname=a.resname, resnr=int(a.resid)) for a in atoms]
+    manifest = Manifest(n_atoms=len(template), templates={"system": template}, components=[
+        Component(id="system#1", molecule="system", kind="other", index=1,
+                  start=1, atoms_per_copy=len(template))]).sealed()
+    (ws.root / "system").mkdir(exist_ok=True)
+    write_atomically(ws.root / "system" / f"{manifest.digest}.system.json", manifest)
+    sidecar = topology.with_name(topology.name + ".myrmidon.json")
+    sidecar.write_text(json.dumps({"layout": "verified", "manifest": manifest.digest}))
+    top = ArtifactRef.from_path(topology, "tpr", ws.root)
+    preparation = ws.ledger.append(ProvenanceEvent(
+        tool="stage_prepare", knowledge_refs=[f"stage:{stage}"], outputs=[top,
+            ArtifactRef.from_path(sidecar, "provenance", ws.root)]))
+    deck = cwd / "cpmd.inp"
+    # The fixture's time base is supplied by its log header.
+    deck.write_text("&CPMD\n MOLECULAR DYNAMICS BO\n MAXSTEP\n 500\n&END\n")
+    spec = JobSpec(argv=["cpmd.x", str(deck)], cwd=cwd, stdout="cpmd.out",
+                   coupled=[CoupledCmd(argv=["gmx", "mdrun", "-s", str(topology),
+                                              "-deffnm", stage])],
+                   receipt=str(cwd / ".receipt"), receipt_inputs=[str(topology), str(deck)])
+    hashes = {str(topology): top.sha256, str(deck): hashlib.sha256(deck.read_bytes()).hexdigest()}
+    store = open_jobstore(ws)
+    submission = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": stage}, command=spec.argv,
+        knowledge_refs=[f"stage:{stage}"], inputs=[top],
+        outputs=[ArtifactRef.from_path(deck, "cpmd_input", ws.root)]))
+    job_id, _ = store.reserve("simulated", spec, f"stage:{stage}",
+                              {"kind": "mimic", "deffnm": stage, "core_h_estimate": 0,
+                               "event_id": submission, "input_hashes": hashes},
+                              submission, 1.0, set())
+    record = store.get(job_id)
+    assert live_sources(record)["topology"] == "../prepared/production.tpr"
+    frames_path = cwd / f"{stage}.trr"
+    store.set_meta(job_id, progress_origin=progress_origin(record),
+                   live_frame_origins=live_frame_origins(record, (frames_path.name,)))
+    store.attach(job_id, "fixture-handle")
+    receipt.started(spec.receipt, spec.receipt_inputs, cwd, record.submitted_at)
+    began = Path(spec.receipt) / receipt.BEFORE
+    ns = time.time_ns() - 1_000_000_000
+    os.utime(began, ns=(ns, ns))
+    store.observe(job_id, JobState.RUNNING, None, observed_at=record.submitted_at)
+    log = cwd / spec.stdout
+    return SimpleNamespace(job_id=job_id, stage=stage, preparation=preparation, log=log,
+                           topology=topology, frames=frames_path, earlier=earlier,
+                           submitted=hashes, store=store, fixture=fixture, manifest=manifest)
+
+
+def test_a_live_inspection_identifies_the_attempt_and_preserves_the_active_history(
+        ws_ctx, monkeypatch):
+    from myrmidon.analysis import trajectory
+    from myrmidon.core.observation import JobState, LiveEvidence
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.execution.backend import JobStatus
+
+    fixture = plant_live_attempt(ws_ctx)
+    fixture.fixture = "".join(line for line in fixture.fixture.splitlines(keepends=True)
+                              if "2.359E-05" not in line and "9.846E-06" not in line)
+    job = {"job_id": fixture.job_id}
+    ambiguous = REGISTRY.call("stage_inspect", ws_ctx, {"stage": fixture.stage})
+    assert ambiguous.error.code == "LIVE_ATTEMPT_SELECTION_REQUIRED"
+    assert ambiguous.collected_run == f"{fixture.stage}@{fixture.earlier}"
+    for conflict in ({"stage": "elsewhere"}, {"run": ambiguous.collected_run}):
+        seen = REGISTRY.call("stage_inspect", ws_ctx, job | conflict)
+        assert seen.error.code == "LIVE_SELECTOR_CONFLICT"
+    assert REGISTRY.call("stage_inspect", ws_ctx, {"job_id": "foreign"}).error.code == (
+        "LIVE_JOB_NOT_FOUND")
+    assert REGISTRY.call("stage_inspect", ws_ctx, job | {"log": "collected/cpmd.out"}
+                         ).error.code == "INVALID_PARAMS"
+    fixture.log.write_bytes(b"not a complete line")
+    empty = REGISTRY.call("stage_inspect", ws_ctx, job | {"detail": "recent"})
+    assert not empty.result.available
+    assert empty.result.sources[0]["pending"]
+    # Establish a new complete current stream before any valid evidence has been recorded.
+    fixture.log.write_text(fixture.fixture)
+    with monkeypatch.context() as patched:
+        def must_not_scan(*args, **kwargs):
+            raise AssertionError("job_status read trajectory data")
+
+        patched.setattr(trajectory, "live_frame_window", must_not_scan)
+        patched.setattr(ws_ctx.backend, "poll", lambda *_: JobStatus(state=JobState.RUNNING))
+        poll = REGISTRY.call("job_status", ws_ctx, job | {"wait_seconds": 0})
+    assert poll.state == "RUNNING" and poll.progress.step == 2
+    assert poll.evidence_age_s is not None and poll.scheduler_observed_at
+    assert {"qm_temperature", "pair_distance"} <= set(poll.available_properties)
+    assert {"stage_inspect": job | {"detail": "recent"}} in poll.next_call
+    measure = next(call["observable_measure"] for call in poll.next_call
+                   if "observable_measure" in call)
+    assert measure["job_id"] == fixture.job_id and measure["property"] in poll.available_properties
+    read = REGISTRY.call("stage_inspect", ws_ctx, job | {"detail": "recent"})
+    live = read.result
+    assert isinstance(live, LiveEvidence) and live.available
+    assert live.preparation == [fixture.preparation]
+    assert (live.attempt_id, live.stage, live.observation_id) == (
+        fixture.job_id, fixture.stage, read.provenance_id)
+    assert live.evidence["series"]["qm_temperature"]["values"] == [2.81]
+    assert [r["residual"] for r in live.evidence["last_inner"]["iterations"]] == [
+        5.153e-5, 3.369e-5, 2.783e-5]
+    assert [r["residual"] for r in live.evidence["inner"]["iterations"]] == [
+        8.505e-5, 5.018e-5, 4.105e-5]
+    record = ws_ctx.workspace.ledger.get(read.provenance_id)
+    assert record.kind == "observe" and record.result == live and not record.outputs
+    fixture.log.rename(fixture.log.with_suffix(".old"))
+    fixture.log.write_text(fixture.fixture)
+    rotated = REGISTRY.call("stage_inspect", ws_ctx, job | {"detail": "recent"})
+    assert not rotated.result.available
+    assert rotated.result.sources == []
+    fixture.store.observe(fixture.job_id, JobState.COMPLETED, 0)
+    ended = REGISTRY.call("stage_inspect", ws_ctx, job | {"detail": "recent"}).result
+    assert not ended.available and ended.state == "COMPLETED"
+    assert ended.collection["next_call"] == {"job_status": job | {"wait_seconds": 0}}
+    assert not ended.collection["event"]
+
+
+def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx):
+    from myrmidon.analysis.live import LOG_BYTES
+    from myrmidon.core.tool import REGISTRY
+
+    fixture = plant_live_attempt(ws_ctx)
+    header, body = fixture.fixture.split("        INFR", 1)
+    fixture.log.write_text(header + "\n" * (2 * LOG_BYTES) + "        INFR" + body)
+    args = {"job_id": fixture.job_id, "property": "qm_temperature"}
+    read = REGISTRY.call("observable_measure", ws_ctx, args)
+    assert read.result.available and read.result.sources[0]["truncated"]
+    inspection = REGISTRY.call("stage_inspect", ws_ctx, {"job_id": fixture.job_id,
+                                                        "detail": "recent"}).result
+    assert inspection.evidence["frames"]["reason"] == inspection.evidence["clock_reason"]
+    assert not inspection.evidence["frames"]["available"]
+    source = read.result.sources[0]
+    original = fixture.log.read_bytes()
+    start = original.index(b"10.0000", original.index(b"TIME STEP FOR IONS:"))
+    assert start < source["header_end_byte"] < source["start_byte"]
+    with fixture.log.open("r+b") as stream:
+        stream.seek(start)
+        stream.write(b"20.0000")
+    updated = REGISTRY.call("observable_measure", ws_ctx, args)
+    assert not updated.result.available
+    assert not updated.result.sources

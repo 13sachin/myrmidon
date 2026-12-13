@@ -102,11 +102,10 @@ def measures(stated: dict, name: str, d) -> bool:
 
 
 def deliverable_measurement(name: str, d, events, digests, since):
-    """The latest ledger event that measured the protocol's observable ``name`` (``d``) under
-    an approved revision of
-    the mandate, as it states it; for a deliverable stated as a call of its own, the latest
-    successful call of its tool since the first approval. None when nothing measured it."""
+    """The latest non-provisional event that measured the observable under an approved
+    revision, or the latest successful call of a tool-only deliverable since first approval."""
     found = [ev for ev in events if ev.ok and ev.kind == "call"
+             and not getattr(ev.result, "provisional", False)
              and "DELIVERABLE_STAGE_MISMATCH" not in ev.knowledge_refs
              and (measures(measured_of(ev), name, d) and ev.mandate in digests
                   if d.property else ev.tool == d.tool
@@ -314,7 +313,7 @@ def measurement_positions(events: list[ProvenanceEvent], observables: dict, dige
     history, out = [], []
     for event in events:
         history.append(event)
-        if event.kind != 'call':
+        if event.kind != 'call' or getattr(event.result, "provisional", False):
             continue
         stated = measured_of(event)
         named = stated.get('deliverable', '')

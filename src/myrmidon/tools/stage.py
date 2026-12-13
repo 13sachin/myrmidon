@@ -116,11 +116,9 @@ class JobStatusParams(JobStatusRequest):
 
 @tool(
     job_status_of,
-    description="One tracked job: its state and structured engine progress while it runs. "
-                "Once ended, the same call collects it (outputs hashed into the ledger, "
-                "or the log's last lines and the scheduler's word on a failure). "
-                "Pass wait_seconds to block until it ends instead "
-                "of polling turn by turn.",
+    description="Poll a tracked job for scheduler state and engine progress. Use its job_id "
+    "with stage_inspect or observable_measure to read live samples. This call collects the "
+    "job's evidence after it ends. Use wait_seconds to block until it ends or the wait expires.",
     tags={"jobs"},
 )
 def job_status(ctx: ToolContext, params: JobStatusParams) -> Observation:

@@ -175,6 +175,11 @@ def progress_origin(record: JobRecord) -> dict | None:
     return origin
 
 
+def live_frame_origins(record: JobRecord, names: tuple[str, ...]) -> dict:
+    """The output boundaries before launch, including binary streams reused on continuation."""
+    return {name: _capture_source(record, name) for name in names}
+
+
 def _capture_source(record: JobRecord, source: str) -> dict:
     try:
         path = _source_path(record, source)

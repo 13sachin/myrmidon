@@ -9,6 +9,7 @@ import math
 import re
 import statistics
 from collections.abc import Iterable
+from dataclasses import asdict
 from pathlib import Path
 
 from myrmidon.core.observable import Series, Window
@@ -391,6 +392,7 @@ _LIVE_SCF_ROW = re.compile(
     r"\s*(\d+)\s+([-+\d.]+[EeDd][-+]?\d+)\s+([-+\d.]+)"
     r"\s+([-+\d.eEdD]+)\s+([-+\d.]+)\s*"
 )
+_ODIIS_RESET = re.compile(r"\bODIIS\b.*\bRESET\w*\b|\bRESET\w*\b.*\bODIIS\b", re.I)
 
 
 def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
@@ -398,6 +400,7 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
 
     Energy and trajectory readers do not read CPMD's interleaved stdout diagnostics.
     """
+    reading = Reading(log.value)
     for offset, line in lines:
         if _LIVE_START.match(line):
             log.begin(offset)
@@ -405,6 +408,8 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
         if log.needs_boundary:
             continue
         value, fields = log.value, log.fields
+        if reading.value is not value:
+            reading = Reading(value)
         if match := _WFOPT_MAXSTEP_RE.search(line):
             fields["scf_limit"] = int(match[1])
         if match := re.search(r"MAXIMUM NUMBER OF STEPS:\s*(\d+)", line):
@@ -418,8 +423,12 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
                 label="SCF", block=offset,
                 limit=log.inputs.get("scf_limit", fields.get("scf_limit")),
             )
-        elif value.inner and (scf := _live_row(_LIVE_SCF_ROW, line)):
-            iteration = int(scf[0])
+        elif value.inner and (match := _LIVE_SCF_ROW.fullmatch(line)):
+            scf = _live_row(match, "SCF", reading)
+            if scf is None:
+                pending.pop("gemax", None)
+                continue
+            iteration = scf[0]
             if value.inner.iteration is None or iteration > value.inner.iteration:
                 value.inner.iteration = iteration
                 pending["gemax"] = scf[1]
@@ -429,14 +438,15 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
         elif temp := _SUBSYSTEM_TEMPERATURE.fullmatch(line):
             # These temperatures belong to the following complete NFI row.
-            try:
-                kelvin = float(temp[2])
-            except ValueError:
+            _subsystem_sample(temp, pending.setdefault("temperatures", {}), reading)
+        elif match := _LIVE_MD_ROW.fullmatch(line):
+            row = _live_row(match, "NFI", reading)
+            if row is None:
+                pending.clear()
+                value.inner = None
+                log.contiguous = False
                 continue
-            if math.isfinite(kelvin):
-                pending.setdefault("temperatures", {})[temp[1]] = kelvin
-        elif row := _live_row(_LIVE_MD_ROW, line):
-            step = int(row[0])
+            step = row[0]
             if value.step is not None and step < value.step:
                 log.reset()
                 log.value.sample_gap = "step counter went backwards without a segment header"
@@ -444,18 +454,125 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             _live_md_step(log, step)
             _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
             _finish_live_step(value, pending, row[1])
+    for issue in reading.unread:
+        reading.value.facts[f"unread_{issue.section}"] = ProgressFact(
+            unavailable_reason=f"{issue.reason}: {issue.first_row}")
 
 
-def _live_row(pattern: re.Pattern, line: str) -> tuple | None:
-    row = pattern.fullmatch(line)
-    if row:
-        try:
-            values = tuple(float(part.upper().replace("D", "E")) for part in row.groups()[1:])
-        except ValueError:
-            return None
-        if all(map(math.isfinite, values)):
-            return int(row[1]), *values
-    return None
+def live_segment(text: str, offset: int, *, attempt_start: int | None) -> tuple[str, int, bool]:
+    """Keep the last invocation and establish whether it reaches the submitted boundary."""
+    starts = list(re.finditer(r"^[ \t]*PROGRAM CPMD STARTED\b", text, re.MULTILINE))
+    start = starts[-1].start() if starts else 0
+    submitted = offset == attempt_start and len(starts) <= 1
+    return text[start:], offset + len(text[:start].encode()), submitted
+
+
+def live_log_history(text: str, *, offset: int, step_ps: float | None,
+                     scf_limit: int | None, scf_criterion: float | None) -> dict:
+    """Read complete CPMD BO-MD and INFR records in one invocation of stdout."""
+    series: dict = {}
+    temperatures: dict = {}
+    reading = Reading({})
+    warnings = reading.value
+    active = finished = None
+    step = None
+    pos = offset
+    for raw in text.splitlines(keepends=True):
+        line, at = raw.rstrip("\r\n"), pos
+        pos += len(raw.encode())
+        if scf_limit is None and (limit := _WFOPT_MAXSTEP_RE.search(line)):
+            scf_limit = int(limit[1])
+        if scf_criterion is None and (criterion := _WFOPT_CRITERION_RE.search(line)):
+            try:
+                value, = _finite([criterion[1]], 1)
+                if value <= 0:
+                    raise ValueError
+            except ValueError:
+                reading.skip("SCF criterion", line[:120], "expected a positive finite criterion")
+            else:
+                scf_criterion = value
+        if _INFR_HEADER.match(line):
+            temperatures.clear()
+            active = {"label": "SCF", "block": at, "iteration": None, "limit": scf_limit,
+                      "residual_definition": "GEMAX", "residual_unit": "a.u.",
+                      "iterations": [], "markers": []}
+        elif active is not None and (match := _LIVE_SCF_ROW.fullmatch(line)):
+            scf = _live_row(match, "SCF", reading)
+            if scf is None:
+                active["iteration"] = None
+                continue
+            iteration, residual, energy, change, cpu_seconds = scf
+            active["iteration"] = iteration
+            active["iterations"].append({"iteration": iteration, "residual": residual,
+                                         "electronic_energy_ha": energy,
+                                         "energy_change_ha": change, "cpu_seconds": cpu_seconds})
+        elif active is not None and _ODIIS_RESET.search(line):
+            active["markers"].append({"kind": "odiis_reset", "text": line.strip(),
+                                      "after_samples": len(active["iterations"])})
+            warnings["odiis_resets"] = warnings.get("odiis_resets", 0) + 1
+        elif line.strip() == "SUBSYSTEM TEMPERATURES:" and active is not None:
+            finished, active = _finished_history(active, scf_criterion), None
+        elif temp := _SUBSYSTEM_TEMPERATURE.fullmatch(line):
+            _subsystem_sample(temp, temperatures, reading)
+        elif match := _LIVE_MD_ROW.fullmatch(line):
+            row = _live_row(match, "NFI", reading)
+            if row is None:
+                temperatures.clear()
+                active = None
+                if finished and finished["step"] is None:
+                    finished = None
+                continue
+            current, ionic_k, eks, eclassic, _, _ = row
+            if step is not None and current <= step:
+                return {"series": {}, "inner": None, "last_inner": None, "last_step": None,
+                        "last_time_ps": None, "warnings": {"counter_reset": 1},
+                        "unread": [asdict(issue) for issue in reading.unread]}
+            step = current
+            if active is not None:
+                finished, active = _finished_history(active, scf_criterion), None
+            if finished is not None and finished["step"] is None:
+                finished["step"] = step
+            fields = {"temp_k": ionic_k, "eks": eks, "eclassic": eclassic,
+                      "t_qm": temperatures.get("QM"), "t_mm": temperatures.get("MM")}
+            for name, (column, unit) in LOG_SERIES.items():
+                if (value := fields[column]) is not None:
+                    sample = series.setdefault(name, {"unit": unit, "steps": [], "times_ps": [],
+                                                      "values": []})
+                    sample["steps"].append(step)
+                    sample["times_ps"].append(step * step_ps if step_ps is not None else None)
+                    sample["values"].append(value)
+            temperatures.clear()
+    return {"series": series, "inner": active, "last_inner": finished, "last_step": step,
+            "last_time_ps": step * step_ps if step is not None and step_ps is not None else None,
+            "warnings": warnings, "unread": [asdict(issue) for issue in reading.unread]}
+
+
+def _finished_history(block: dict, criterion: float | None) -> dict:
+    samples = block["iterations"]
+    converged = None
+    if block["iteration"] is not None and criterion is not None:
+        converged = samples[-1]["residual"] <= criterion
+    block.update(step=None, converged=converged)
+    return block
+
+
+def _subsystem_sample(match: re.Match, temperatures: dict, reading: Reading) -> None:
+    try:
+        kelvin, = _finite([match[2]], 1)
+    except ValueError:
+        temperatures.pop(match[1], None)
+        reading.skip(f"T({match[1]})", match[0][:120], "expected a finite temperature")
+    else:
+        temperatures[match[1]] = kelvin
+
+
+def _live_row(match: re.Match, section: str, reading: Reading) -> tuple | None:
+    try:
+        cells = [part.upper().replace("D", "E") for part in match.groups()[1:]]
+        return int(match[1]), *_finite(cells, match.re.groups - 1)
+    except ValueError:
+        reading.skip(section, match[0][:120], "expected a counter and finite numeric columns")
+        return None
 
 
 def _live_md_step(log: ProgressLog, step: int) -> None:
@@ -516,7 +633,7 @@ def restart_steps(text: str) -> list[int]:
     return out
 
 
-_TIMESTEP_IONS_RE = re.compile(r"TIME STEP FOR IONS:\s*([\d.]+)")
+_TIMESTEP_IONS_RE = re.compile(r"TIME STEP FOR IONS:[ \t]*(\S+)")
 _MD_TABLE_RE = re.compile(r"^\s*NFI\s+TEMPP\s+EKS\s+ECLASSIC", re.MULTILINE)
 #: what the header of a CPMD 4.3 log says about the ionic temperature (as the annealing,
 #: NVE, heating and production stages of a solvated solute print it).
@@ -533,10 +650,21 @@ _ION_CONTROL = (
 _AU_TIME_PS = 2.4188843265857e-5
 
 
-def _step_ps(text: str) -> float | None:
-    """The ions' time step the log's header states, in ps; None when it states none."""
+def _step_ps(text: str) -> Reading[float | None]:
+    """The ions' time step in ps, retaining any unread clock record."""
+    reading: Reading[float | None] = Reading(None)
     dt = _TIMESTEP_IONS_RE.search(text)
-    return float(dt.group(1)) * _AU_TIME_PS if dt else None
+    if dt is None:
+        return reading
+    try:
+        value, = _finite([dt[1].upper().replace("D", "E")], 1)
+        if value <= 0:
+            raise ValueError
+    except ValueError:
+        reading.skip("time step", dt[0][:120], "expected a positive finite ionic timestep")
+    else:
+        reading.value = value * _AU_TIME_PS
+    return reading
 
 
 def _times(steps: list[int], dt_ps: float) -> tuple[list[float], list[int], list[int]]:
@@ -582,7 +710,7 @@ def log_series(text: str) -> dict[str, Series]:
     the header's time step, with the start of each segment of logs joined, a step a later
     segment runs again stated once, as the later one states it (``_times``); none without a
     time step."""
-    dt_ps = _step_ps(text)
+    dt_ps = _step_ps(text).value
     steps = parse_cpmd_series(text)
     if dt_ps is None or not steps:
         return {}
@@ -758,8 +886,10 @@ def dipole_series(text: str, dipole: str, *, source: str | None = None,
     when the log states no time step."""
     moments = _dipole_moments(text, dipole, source, log_source)
     reading: Reading[Series | None] = Reading(None, moments.unread)
-    dt_ps = _step_ps(text)
-    if moments.value is None:
+    clock = _step_ps(text)
+    reading.unread.extend(clock.unread)
+    dt_ps = clock.value
+    if moments.value is None or clock.unread:
         return reading
     if dt_ps is None:
         reading.skip("time step", "", "the log states no time step for ions", file=log_source)

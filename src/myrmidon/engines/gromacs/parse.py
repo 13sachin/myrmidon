@@ -7,11 +7,12 @@ import math
 import os
 import re
 import struct
+from dataclasses import asdict
 from itertools import zip_longest
 from pathlib import Path
 
 from myrmidon.core.observation import ProgressFact, RunProgress
-from myrmidon.engines.reading import Reading
+from myrmidon.engines.reading import Reading, Unread
 from myrmidon.engines.registry import ProgressLog
 
 ROLE_BY_SUFFIX = {
@@ -140,10 +141,41 @@ _STEP_ROW = re.compile(r"\s*(\d+)\s+([-+\d.eE]+)\s*")
 _RESUMED = re.compile(r"continuing from step\s+(\d+)\b", re.IGNORECASE)
 _PERFORMANCE = re.compile(r"^Performance:\s+([\d.]+)")
 _PARAMETER = re.compile(r"\s*(init-step|nsteps|integrator|tcoupl)\s*=\s*(\S+)")
+_LOG_ENERGY_TABLE = "Energies (kJ/mol)"
+_LOG_BOUNDARY = re.compile(
+    rf"{_SEGMENT.pattern}|^[^\n]*GROMACS - gmx mdrun[^\n]*|"
+    r"^[^\n]*continuing from step[ \t]+\d+\b", re.MULTILINE | re.IGNORECASE,
+)
+
+
+def _step_sample(line: str, reading: Reading) -> tuple[int, float] | None:
+    row = _STEP_ROW.fullmatch(line)
+    try:
+        if not row:
+            raise ValueError
+        step, time_ps = int(row[1]), float(row[2])
+        if not math.isfinite(time_ps):
+            raise ValueError
+    except ValueError:
+        reading.skip("Step/Time", line[:120], "expected an integer step and finite time")
+        return None
+    return step, time_ps
+
+
+def _numbers(cells: list[str], section: str, reading: Reading) -> list[float] | None:
+    try:
+        values = [float(cell) for cell in cells]
+        if not values or not all(map(math.isfinite, values)):
+            raise ValueError
+    except ValueError:
+        reading.skip(section, " ".join(cells)[:120], "expected finite numbers")
+        return None
+    return values
 
 
 def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
     """Consume mdrun's text log tables, which the energy and trajectory readers do not read."""
+    reading = Reading(log.value)
     for offset, line in lines:
         if "GROMACS - gmx mdrun" in line or _SEGMENT.match(line):
             if log.needs_boundary or log.value.step is not None or not log.fields.get("header"):
@@ -162,18 +194,20 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
         if log.needs_boundary:
             continue
         value, fields = log.value, log.fields
+        if reading.value is not value:
+            reading = Reading(value)
         parameter = _PARAMETER.fullmatch(line)
         if parameter:
             key, raw = parameter.groups()
             fields[key] = int(raw) if key in ("init-step", "nsteps") and raw.isdecimal() else raw
         _progress_work(value, fields)
-        if log.pending.pop("step_row", False) and (row := _STEP_ROW.fullmatch(line)):
-            try:
-                step, time_ps = int(row[1]), float(row[2])
-            except ValueError:
+        if log.pending.pop("step_row", False):
+            row = _step_sample(line, reading)
+            if row is None:
+                log.pending["invalid_step"] = True
                 continue
-            if not math.isfinite(time_ps):
-                continue
+            log.pending.pop("invalid_step", None)
+            step, time_ps = row
             if value.step is not None and step < value.step:
                 log.reset()
                 log.value.sample_gap = "step counter went backwards without a segment header"
@@ -190,15 +224,14 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             _progress_work(value, fields)
         if _STEP_HEADER.fullmatch(line):
             log.pending["step_row"] = True
-        _progress_temperature(value, fields, log.pending, line)
-        if perf := _PERFORMANCE.match(line):
-            try:
-                speed = float(perf[1])
-            except ValueError:
-                continue
-            if math.isfinite(speed):
-                value.ns_per_day = speed
-                value.ns_per_day_availability = "historical"
+        _progress_temperature(reading, fields, log.pending, line)
+        if (perf := _PERFORMANCE.match(line)) and (speed := _numbers(
+                [perf[1]], "Performance", reading)):
+            value.ns_per_day = speed[0]
+            value.ns_per_day_availability = "historical"
+    for issue in reading.unread:
+        reading.value.facts[f"unread_{issue.section}"] = ProgressFact(
+            unavailable_reason=f"{issue.reason}: {issue.first_row}")
 
 
 
@@ -233,29 +266,25 @@ def _progress_work(value: RunProgress, fields: dict) -> None:
             value.steps_remaining = max(0, value.steps_requested - value.steps_completed)
 
 
-def _progress_temperature(value: RunProgress, fields: dict, pending: dict, line: str) -> None:
+def _progress_temperature(reading: Reading[RunProgress], fields: dict, pending: dict,
+                          line: str) -> None:
+    value = reading.value
     if (column := pending.pop("temperature_column", None)) is not None:
         nums = line.split()
-        if len(nums) == column[1] and value.step is not None:
-            try:
-                temp = float(nums[column[0]])
-            except ValueError:
-                pass
-            else:
-                if math.isfinite(temp):
-                    value.facts["temperature"] = ProgressFact(value=temp, unit="K", step=value.step)
+        if len(nums) != column[1]:
+            reading.skip("Temperature", line[:120], "incomplete energy row")
+        elif (value.step is not None and not pending.get("invalid_step")
+              and (sample := _numbers([nums[column[0]]], "Temperature", reading))):
+            value.facts["temperature"] = ProgressFact(value=sample[0], unit="K", step=value.step)
     # mdrun prints 15-character energy columns, with some labels containing spaces.
     if "Temperature" in line and "Temperature" in line[:75]:
         labels = [line[i:i + 15].strip() for i in range(0, len(line), 15)]
         if "Temperature" in labels:
             pending["temperature_column"] = labels.index("Temperature"), len(labels)
     if line.lstrip().startswith("ref-t:") and fields.get("tcoupl", "no").lower() != "no":
-        try:
-            targets = {float(token) for token in line.split(":")[1].split()}
-        except ValueError:
-            return
-        if len(targets) == 1 and math.isfinite(target := targets.pop()):
-            value.facts["target_temperature"] = ProgressFact(value=target, unit="K")
+        targets = _numbers(line.split(":", 1)[1].split(), "ref-t", reading)
+        if targets and len(set(targets)) == 1:
+            value.facts["target_temperature"] = ProgressFact(value=targets[0], unit="K")
         else:
             value.facts["target_temperature"] = ProgressFact(
                 unit="K", unavailable_reason="no single thermostat group target")
@@ -268,15 +297,22 @@ def parse_progress(log_path: Path) -> RunProgress | None:
             start = max(0, os.fstat(stream.fileno()).st_size - 64 * 1024)
             stream.seek(start)
             text = stream.read(64 * 1024)
-    except OSError:
+    except FileNotFoundError:  # No data lost: the optional log has no file to read.
         return None
+    except OSError as exc:
+        issue = Unread("progress log", 1, log_path.name, exc.strerror or "log read failed")
+        return RunProgress(source=log_path.name, unavailable_reason=issue.reason)
     log = ProgressLog(RunProgress(sample_gap="log tail only" if start else None))
     offset = start
     for line in text.splitlines(keepends=True):
         if line.endswith(b"\n") and (offset != start or not start):
             read_progress_lines(log, [(offset, line.decode(errors="replace").rstrip("\r\n"))])
         offset += len(line)
-    return log.value if log.value.step is not None or log.value.ns_per_day is not None else None
+    if log.value.step is None and log.value.ns_per_day is None:
+        if not log.value.facts:
+            return None
+        log.value.unavailable_reason = "no complete step or performance record"
+    return log.value
 
 
 #: what the head of an mdrun log says, finished or not (a log cut short may start at the
@@ -399,6 +435,88 @@ def _columns(line: str) -> list[str]:
     return [line[k:k + _COLUMN].strip() for k in range(0, len(line), _COLUMN)]
 
 
+def live_log_history(text: str, *, header: str, offset: int) -> dict:
+    """Read instantaneous mdrun tables, which the energy reader cannot obtain from stdout."""
+    start = None
+    for boundary in _LOG_BOUNDARY.finditer(text):
+        if (_RESUMED.search(boundary[0]) and start is not None
+                and not _STEP_TIME.search(text, start, boundary.start())):
+            continue
+        start = boundary.start()
+    if start is not None:
+        offset += len(text[:start].encode())
+        text = text[start:]
+    params = dict(re.findall(r"^[ \t]*(integrator|dt)[ \t]*=[ \t]*(\S+)",
+                             header + "\n" + text, re.MULTILINE))
+    minimization = params.get("integrator", "").lower() in _MINIMISERS
+    reading = Reading(warning_counts(text))
+    warnings = reading.value
+    dt = _numbers([params["dt"]], "dt", reading) if "dt" in params else None
+    step_ps = dt[0] if dt and dt[0] > 0 and not minimization else None
+    last_step = last_time_ps = None
+    rows = []
+    waiting = in_table = False
+    sample = labels = None
+    for line in text.splitlines():
+        if "A V E R A G E S" in line:
+            break
+        if _STEP_HEADER.fullmatch(line):
+            waiting, in_table, sample, labels = True, False, None, None
+            continue
+        if waiting:
+            waiting = False
+            if axis := _step_sample(line, reading):
+                step, time_ps = axis
+                if last_step is not None and (step <= last_step or (
+                    last_time_ps is not None and time_ps < last_time_ps
+                )):
+                    warnings["counter_reset"] = 1
+                    rows.clear()
+                    last_step = last_time_ps = None
+                    break
+                last_step, last_time_ps = step, None if minimization else time_ps
+                sample = last_step, last_time_ps
+                continue
+        if sample is not None and line.strip() == _LOG_ENERGY_TABLE:
+            in_table = True
+        elif in_table and line.strip():
+            if labels is None:
+                labels = _columns(line.rstrip())
+            else:
+                values = _table_values(labels, line, reading)
+                if values is None:
+                    in_table, sample = False, None
+                else:
+                    rows.append((*sample, values))
+                labels = None
+        elif in_table or line.strip():
+            in_table, sample, labels = False, None, None
+    forces = {} if "counter_reset" in warnings else _logged_forces(text, reading)
+    return {"last_step": last_step, "last_time_ps": last_time_ps, "step_ps": step_ps,
+            "warnings": warnings, "sample_start": offset, "rows": rows,
+            "force_terms": forces, "unread": [asdict(issue) for issue in reading.unread]}
+
+
+def _table_values(labels: list[str], line: str, reading: Reading) -> dict[str, float] | None:
+    cells = _columns(line.rstrip())
+    if len(cells) != len(labels) or not all(labels):
+        reading.skip("energy table", line[:120], "column count differs from the header")
+        return None
+    values = _numbers(cells, "energy table", reading)
+    return dict(zip(labels, values, strict=True)) if values else None
+
+
+def _logged_forces(text: str, reading: Reading) -> dict:
+    """The minimizer's force summary carries no matching Step/Time record."""
+    out = {}
+    for row in re.finditer(r"^[ \t]*(Maximum force|Norm of force)[ \t]*=[ \t]*"
+                           r"([-+\d.eE]+)(?: on atom (\d+))?[ \t]*$", text, re.MULTILINE):
+        if force := _numbers([row[2]], row[1], reading):
+            out[row[1]] = {"value": force[0], "unit": "kJ/(mol nm)", "step": None,
+                           "atom": int(row[3]) if row[3] else None}
+    return out
+
+
 def parse_averages(text: str) -> Reading[dict[str, float]]:
     """Read fixed-column run averages, retaining malformed or truncated columns."""
     reading = Reading({})
@@ -406,7 +524,7 @@ def parse_averages(text: str) -> Reading[dict[str, float]]:
     if marker < 0:
         return reading
     block = text[marker:]
-    start = block.find("Energies (kJ/mol)")
+    start = block.find(_LOG_ENERGY_TABLE)
     if start < 0:
         reading.skip("averages", block.splitlines()[0], "energy table missing")
         return reading

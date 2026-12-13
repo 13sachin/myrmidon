@@ -3,7 +3,6 @@ outcome."""
 
 from __future__ import annotations
 
-import math
 import re
 from pathlib import Path
 
@@ -28,7 +27,7 @@ from myrmidon.engines.mimic.diagnostics import (
     run_completed,
 )
 from myrmidon.engines.mimic.job import partner_engine
-from myrmidon.engines.mimic.reader import halves_agree
+from myrmidon.engines.mimic.reader import halves_agree, input_number
 from myrmidon.engines.mimic.system import temperature_target
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.engines.reading import Reading
@@ -84,41 +83,40 @@ def cpmd_last_words(local_error: str | None, stdout: str, stderr: str) -> str | 
 def _submitted_progress_input(record: JobRecord) -> dict:
     from myrmidon.engines.mimic.pace import cpmd_run_input
 
-    deck = cpmd_run_input(record)
-    if deck is None:
-        return {}
-    work = Path(record.spec.cwd).resolve()
-    if not deck.resolve().is_relative_to(work):
-        return {}
-    source = deck.resolve().relative_to(work).as_posix()
+    reading = Reading({})
+    settings = reading.value
     try:
-        # The input is small. If the receipt names it, check the exact bytes being parsed.
-        digest = record.meta.get("input_hashes", {}).get(str(deck.resolve()))
-        if digest and digest != sha256_cached(deck):
+        deck = cpmd_run_input(record)
+        if deck is None:
             return {}
-        sections = parse_cpmd(deck.read_text())
-    except (OSError, ValueError):
-        return {}
-    settings = {"sections": sections, "input_source": source}
-    for key, keyword in (("requested", "MAXSTEP"), ("scf_limit", "MAXITER"),
-                         ("scf_criterion", "CONVERGENCE ORBITALS")):
-        raw = keyword_value(sections, f"&CPMD/{keyword}")
-        if raw:
-            try:
-                number = float(raw.split()[0].upper().replace("D", "E"))
-            except ValueError:
-                continue
-            if math.isfinite(number) and number > 0:
-                if key == "scf_criterion":
+        work = Path(record.spec.cwd).resolve()
+        deck = deck.resolve()
+        if not deck.is_relative_to(work):
+            return {}
+        settings["input_source"] = deck.relative_to(work).as_posix()
+        digest = record.meta.get("input_hashes", {}).get(str(deck))
+        if digest and digest != sha256_cached(deck):
+            reading.skip("CPMD input", deck.name, "the submitted input digest differs")
+        else:
+            sections = parse_cpmd(deck.read_text())
+            settings["sections"] = sections
+            for key, keyword in (("requested", "MAXSTEP"), ("scf_limit", "MAXITER"),
+                                 ("scf_criterion", "CONVERGENCE ORBITALS")):
+                number = input_number(sections, keyword, reading, integer=key != "scf_criterion")
+                if number is not None:
                     settings[key] = number
-                elif number.is_integer():
-                    settings[key] = int(number)
+    except (OSError, ValueError) as exc:
+        reading.skip("CPMD input", "", f"could not read submitted deck ({type(exc).__name__})")
+    settings["unread"] = reading.unread
     return settings
 
 
 def _mimic_progress_lines(log, lines) -> None:
     read_progress_lines(log, lines)
     value = log.value
+    for issue in log.inputs.get("unread", ()):
+        value.facts[f"unread_{issue.section}"] = ProgressFact(
+            source=log.inputs.get("input_source"), unavailable_reason=issue.reason)
     if value.step is None or "sections" not in log.inputs:
         return
     for label, subsystem in (("T(QM)", "qm"), ("ionic_temperature", "ions")):

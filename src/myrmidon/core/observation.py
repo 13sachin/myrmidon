@@ -55,6 +55,29 @@ class Result(BaseModel):
         return self.model_dump(mode="json", exclude={"result_type"}, exclude_none=True)
 
 
+class LiveEvidence(Result):
+    """Immutable evidence from one attempt while its outputs are still provisional."""
+
+    result_type: Literal["live_evidence"] = "live_evidence"
+    provisional: Literal[True] = True
+    observation_id: str
+    observed_at: str
+    attempt_id: str
+    stage: str
+    segment: str
+    state: str
+    engine: str
+    property: str | None = None
+    available: bool
+    reason: str | None = None
+    sources: list[dict] = Field(default_factory=list)
+    submitted_inputs: list[dict] = Field(default_factory=list)
+    preparation: list[str] = Field(default_factory=list)
+    collection: dict
+    freshness: dict
+    evidence: dict = Field(default_factory=dict)
+
+
 def read_result(value):
     """A result as its record states it, typed by the name it carries; ValueError for a name
     no result type states."""

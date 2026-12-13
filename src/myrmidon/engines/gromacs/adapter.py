@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import re
 from collections.abc import Mapping
 from functools import partial
@@ -30,6 +31,7 @@ from myrmidon.engines.gromacs.common import (
     energy_series,
     energy_terms,
     join_trajectories,
+    live_energy_series,
 )
 from myrmidon.engines.gromacs.partner import PARTNER
 from myrmidon.engines.gromacs.partner import seed_findings as partner_seed_findings
@@ -96,6 +98,78 @@ OBSERVABLE_READERS = {
     "total_energy": _energy_reader("Total-Energy", "kJ/mol"),
     "conserved_energy": _energy_reader("Conserved-En.", "kJ/mol"),
 }
+
+
+# mdrun's text labels differ from the energy file's menu. The table also includes
+# quantities such as constraining RMSD and pressure with their own units.
+_LOG_PROPERTIES = {
+    "Temperature": "temperature", "Pressure (bar)": "pressure",
+    "Density": "density", "Volume": "volume",
+    "Potential": "potential_energy", "Kinetic En.": "kinetic_energy",
+    "Total Energy": "total_energy", "Conserved En.": "conserved_energy",
+}
+_LOG_COLUMNS = {
+    **{term: (prop, OBSERVABLE_READERS[prop].unit) for term, prop in _LOG_PROPERTIES.items()},
+    **{label: (label, "kJ/mol") for label in (
+        "Bond", "Angle", "Proper Dih.", "Improper Dih.", "Ryckaert-Bell.", "LJ-14",
+        "Coulomb-14", "LJ (SR)", "LJ recip.", "Disper. corr.", "Coulomb (SR)",
+        "Coul. recip.",
+    )},
+    "Pres. DC (bar)": ("Pres. DC (bar)", "bar"),
+    "Constr. rmsd": ("Constr. rmsd", "1"),
+}
+
+
+def _live_sources(record) -> dict:
+    """Read the standalone or partner mdrun's declared files from its launch arguments."""
+    from myrmidon.engines.gromacs.collect import _argument
+
+    spec = record.spec
+    commands = spec.coupled or [spec]
+    if len(commands) != 1 or "mdrun" not in commands[0].argv:
+        return {}
+    argv = tuple(commands[0].argv)
+    for flag in ("-s", "-deffnm", "-g", "-x", "-o"):
+        if flag in argv and (argv.count(flag) > 1 or argv[-1] == flag
+                             or argv[argv.index(flag) + 1].startswith("-")):
+            return {}
+    prefix = _argument(argv, "-deffnm", "")
+    if not prefix or record.meta.get("deffnm", prefix) != prefix or Path(prefix).name != prefix:
+        return {}
+    log = _argument(argv, "-g", f"{prefix}.log")
+    trajectories = (_argument(argv, "-x", f"{prefix}.xtc"),
+                    _argument(argv, "-o", f"{prefix}.trr"))
+    if any(not name or Path(name).name != name or name == ".." for name in (log, *trajectories)):
+        return {}
+    topology = None
+    run_input = _argument(argv, "-s", "")
+    if run_input:
+        path = spec.cwd / run_input
+        hashes = record.meta.get("input_hashes") or {}
+        if str(path) in hashes or os.path.abspath(path) in hashes:
+            topology = os.path.relpath(path, spec.cwd)
+    return {"engine": "gromacs", "log": log, "topology": topology,
+            "trajectories": trajectories, "properties": tuple(_LOG_PROPERTIES.values()),
+            "frame_clock": "stored"}
+
+
+def _live_history(_record, *, log_text: str, header: str, offset: int) -> dict:
+    result = parse.live_log_history(log_text, header=header, offset=offset)
+    series = live_energy_series(result.pop("rows"), _LOG_COLUMNS)
+    missing = {prop: f"No complete {term} sample in the log window."
+               for term, prop in _LOG_PROPERTIES.items() if prop not in series}
+    warnings = result["warnings"]
+    available = result["last_step"] is not None or bool(result["force_terms"]) or any(
+        warnings.values())
+    reason = None
+    if "counter_reset" in warnings:
+        available = False
+        reason = "The step or time counter restarted without a GROMACS segment header."
+    elif not available:
+        reason = "The GROMACS log window has no complete step, force summary or warning."
+    return {**result, "available": available, "reason": reason, "frame_clock": "stored",
+            "series": series, "inner": None, "missing_series": missing,
+            "energy_terms": [entry["term"] for entry in series.values()]}
 
 
 #: the density-guided energy's label in gmx energy's menu: "Dens. fitting" from GROMACS 2022,
@@ -186,6 +260,8 @@ ADAPTER = EngineAdapter(
     length_keys=("nsteps",),
     pace_readers={"gromacs": pace.job_pace},
     observable_reader=(OBSERVABLE_READERS | OPTIONAL_READERS).get,
+    live_histories={"gromacs": _live_history},
+    live_sources=_live_sources,
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
     stage_index=system.stage_index,

@@ -34,7 +34,11 @@ reads are available independently of a watch trigger.
 | `observable_measure(job_id=J, property="qm_temperature")` | Provisional temperature values with step, time, units and coverage. |
 | `observable_measure(job_id=J, property="pair_distance", pairs={"C1-C2": [1, 2]}, window={"last_ps": 1.0})` | Example of a named distance over the last available window. Replace the example serials with atoms resolved in the job's manifest. |
 
-Use the window fields shown in the schema (`last_ps` or `from_ps`, in ps).
+Use `window.last_ps` to count back from the last available sample for the
+property. Use `window.from_ps` to start at a time in ps on the attempt's clock.
+When coverage is truncated, pass the source's `older_before_byte` as
+`before_byte` to page older complete records. For frames in `stage_inspect`,
+pass the frame cursor as `frame_before_byte`. Use the same job ID for each page.
 Use one-based system serials or a manifest selector accepted by the schema.
 For a named distance, check the resolved atoms, frame span and units, then
 compare the same pair on the prepared structure. Account for periodic images and

@@ -19,10 +19,16 @@ from typing import Annotated, ClassVar, Literal, NamedTuple
 from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
 from myrmidon.config import ComputeDefaults
-from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
-from myrmidon.core.lineage import COLLECTS, stage_files, written_with
+from myrmidon.core.lineage import (
+    COLLECTS,
+    named_stage,
+    stage_files,
+    stage_preparations,
+    written_with,
+)
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.provenance import (
     CALL_EVENT,
@@ -32,7 +38,13 @@ from myrmidon.core.provenance import (
     collection_event_id,
 )
 from myrmidon.core.simulation import read_protocol
-from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.stage_run import (
+    StageAttemptError,
+    StageRun,
+    StageRunError,
+    TrackedAttempt,
+    register_attempt_lookup,
+)
 from myrmidon.core.tool import (
     CALL_SUBMISSION,
     PREVIEW_HELP,
@@ -43,6 +55,7 @@ from myrmidon.core.tool import (
 )
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import STATE_DIRNAME
+from myrmidon.engines import registry
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
@@ -205,12 +218,15 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     job_id, owner = store.reserve(ctx.backend.name, spec, label, reservation, key, ceiling, digests)
     record = store.get(job_id)
     if owner:
-        from myrmidon.execution.collect import progress_origin
+        from myrmidon.execution.collect import live_frame_origins, progress_origin
 
         try:
             origin = progress_origin(record)
-            if origin is not None:
-                store.set_meta(job_id, progress_origin=origin)
+            declared = registry.live_sources(record) if label.startswith("stage:") else {}
+            frame_sources = declared.get("trajectories", ())
+            if origin is not None or frame_sources:
+                store.set_meta(job_id, progress_origin=origin,
+                               live_frame_origins=live_frame_origins(record, frame_sources))
             if deps:
                 handle = ctx.backend.submit_with_deps(record.spec, deps, mode="ok")
             else:
@@ -290,6 +306,93 @@ def existing_jobstore(workspace) -> JobStore | None:
     nor the state directory, and migrates or writes nothing."""
     db = workspace.root / STATE_DIRNAME / JOBSTORE_FILENAME
     return JobStore(db, read_only=True) if db.is_file() else None
+
+
+def _tracked_attempt(ws, *, job_id: str, stage: str, verify: bool) -> TrackedAttempt | None:
+    """Resolve one stored submission without polling, reconciling or collecting a job."""
+    store = existing_jobstore(ws)
+    if store is None:
+        return None
+    if job_id:
+        try:
+            record = store.get(job_id)
+        except JobNotFoundError:
+            return None
+    else:
+        record = next((r for r in reversed(store.list()) if r.label == f"stage:{stage}"), None)
+        if record is None:
+            return None
+    stage = (record.label or "").removeprefix("stage:") if (record.label or "").startswith(
+        "stage:") else ""
+    cwd = record.spec.cwd
+    submission_id = record.meta.get("event_id", "")
+    collection_id = record.meta.get("collection_event", "") or collection_event_id(record.job_id)
+    collection = ws.ledger.get(collection_id) if record.state.terminal else None
+    collected = (collection_id if collection and (
+        f"{COLLECTS}{submission_id}" in collection.knowledge_refs
+        or collection_id == submission_id and collection.exit_code is not None) else "")
+    attempt = TrackedAttempt(record, stage, submission_id, cwd, collection_event=collected)
+    if not verify:
+        return attempt
+    event = ws.ledger.get(submission_id) if submission_id else None
+    if (not stage or record.spec.attempt_id != record.job_id or not event or not event.ok
+            or event.kind != "call" or event.tool != "stage_run"
+            or named_stage(event) != stage or event.params.get("stage") != stage
+            or event.command != record.spec.argv):
+        raise StageAttemptError("LIVE_SUBMISSION_MISMATCH",
+                                "job_id does not identify a recorded stage submission")
+    if (not cwd.is_absolute() or cwd != cwd.resolve() or cwd == ws.root.resolve()
+            or not cwd.is_relative_to(ws.root.resolve()) or not cwd.is_dir()):
+        raise StageAttemptError("LIVE_ATTEMPT_DIRECTORY", "the attempt directory is outside this "
+                                "study, is linked, or is missing. Check the job ID.")
+    if record.state is not JobState.RUNNING or not record.handle:
+        return attempt
+    return _verify_live_receipt(ws, attempt, event)
+
+
+def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
+    from dataclasses import replace
+
+    from myrmidon.execution.collect import attempt_started
+
+    record = attempt.record
+    expected = record.meta.get("input_hashes") or {}
+    where = Path(record.spec.receipt) if record.spec.receipt else None
+    if (not expected or set(expected) != set(record.spec.receipt_inputs) or where is None
+            or where.parent != attempt.cwd or where != where.resolve()):
+        raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the submitted input receipt is missing "
+                                "or does not belong to this attempt")
+    for name in (receipt.BEFORE, receipt.EXECUTION):
+        if (where / name).is_symlink():
+            raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the input receipt contains a link")
+    moved, execution = receipt.changed(str(where), expected)
+    if moved is None:
+        return attempt
+    if (moved or not isinstance(execution, dict)
+            or (execution and str(execution.get("job", "")) != record.handle)):
+        raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the node receipt conflicts with the "
+                                "submitted input hashes or execution handle")
+    # The receipt binds every input on the node. Only inputs read for the live analysis
+    # are verified on disk, by the reader that uses them.
+    recorded = {a.path: a for a in [*event.inputs, *event.outputs]}
+    inputs = []
+    for path, digest in expected.items():
+        relative = ws.relpath(Path(path))
+        known = recorded.get(relative)
+        if known is not None and known.sha256 != digest:
+            raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the node receipt conflicts with "
+                                    "the input hashes on the submission event")
+        inputs.append(known or ArtifactRef(path=relative, role="submitted_input",
+                                           sha256=digest, size_bytes=0))
+    linked = {path: a.sha256 for path, a in recorded.items()}
+    prepared = tuple(ev.event_id for ev in stage_preparations(ws, attempt.stage)
+                     if ev.timestamp <= event.timestamp and any(
+                         linked.get(a.path) == a.sha256 for a in ev.outputs))
+    return replace(attempt, started_ns=attempt_started(record), inputs=tuple(inputs),
+                   preparation=prepared)
+
+
+register_attempt_lookup(_tracked_attempt)
 
 
 def booked_on(backend, record: JobRecord):
@@ -650,6 +753,12 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
     if placed and job.spec.receipt_inputs:  # what the node reads is hashed, companions too
         job.spec.receipt_inputs = [*job.spec.receipt_inputs,
                                    *(str(ctx.workspace.resolve(a.path)) for a in placed)]
+    if not job.spec.receipt_inputs:
+        # A continuation can launch a newly written run input in place of its original.
+        compiled = [a for a in job.artifacts if a.role == "tpr"]
+        if compiled:
+            job.spec.receipt_inputs = sorted({str(ctx.workspace.resolve(a.path)) for a in [
+                *(CALL_INPUTS.get() or []), *compiled]})
     job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label,
                              meta={**job.meta, **({"recovery": recovery} if recovery else {})},
                              outputs=job.artifacts)
@@ -724,6 +833,21 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
         progress=progress,
         core_h_estimate=record.meta.get("core_h_estimate"),
     )
+    if declared := registry.live_sources(record):
+        properties = list(declared.get("properties", ()))
+        if declared.get("trajectories") and declared.get("topology"):
+            properties.append("pair_distance")
+        obs.available_properties = properties
+        obs.next_call = [{"stage_inspect": {"job_id": job_id, "detail": "recent"}}]
+        if example := next((name for name in properties if name != "pair_distance"), None):
+            obs.next_call.append({"observable_measure": {"job_id": job_id, "property": example}})
+        if "pair_distance" in properties:
+            obs.pair_distance_requires = ["pairs"]
+        now = datetime.now(UTC)
+        changed_at = progress.last_source_change_at if progress else None
+        obs.evidence_age_s = (max(0, (now - datetime.fromisoformat(changed_at)).total_seconds())
+                              if changed_at else None)
+        obs.scheduler_observed_at = record.meta.get("observed_at")
     if (store := existing_jobstore(ctx.workspace)) and (request := store.cancellation(job_id)):
         cancellation = _cancel_observation(record, request)
         obs.cancellation_status = cancellation.cancellation_status
@@ -800,6 +924,10 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
                                log_tail=prior.log_tail, job_id=job_id, state=state.value,
                                exit_code=exit_code,
                                core_h_estimate=record.meta.get("core_h_estimate"))
+        if prior is not None and prior.findings == obs.findings:
+            # Keep the complete result and point to the evidence already in the ledger.
+            obs.provenance_id = prior.event_id
+            obs.quiet.add("findings")
         obs.kind, obs.record = "observe", False
     elif not obs.ok and getattr(obs, "collection_pending", False):
         # Record what is readable without attaching a final collection to the submission.

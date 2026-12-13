@@ -18,10 +18,11 @@ integrator stamps each GROMACS frame and energy row with its step number as its 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from pathlib import Path
 
 from myrmidon.core.validation import Finding
@@ -36,7 +37,6 @@ LOG_NAME = "cpmd.out"
 #: why the two halves of a coupled run do not describe the same run
 HALVES_DISAGREE = "COUPLED_HALVES_DISAGREE"
 
-_TIMESTEP_IONS = re.compile(r"TIME STEP FOR IONS:\s*([\d.]+)")
 _SAVED_EVERY = re.compile(r"TRAJECTORIES ARE SAVED ON FILE EVERY\s+(\d+)\s+STEPS")
 
 
@@ -55,7 +55,7 @@ class Clock:
 def clock(log: Path) -> Reading[Clock | None]:
     """The clock CPMD's log ``log`` states; None, with the reason unread, where it states no
     ions' time step."""
-    from myrmidon.engines.mimic.diagnostics import parse_cpmd_series, restart_steps
+    from myrmidon.engines.mimic.diagnostics import _step_ps, parse_cpmd_series, restart_steps
 
     read: Reading[Clock | None] = Reading(None)
     try:
@@ -63,17 +63,100 @@ def clock(log: Path) -> Reading[Clock | None]:
     except OSError as exc:
         read.skip("CPMD clock", str(log), str(exc))
         return read
-    step = _TIMESTEP_IONS.search(text)
+    timestep = _step_ps(text)
+    if timestep.unread:
+        read.unread.extend(timestep.unread)
+        return read
+    step = timestep.value
     if step is None:
         read.skip("CPMD clock", str(log), "the log states no TIME STEP FOR IONS")
         return read
     saved = _SAVED_EVERY.search(text)
     steps, restarts = parse_cpmd_series(text), restart_steps(text)
-    read.value = Clock(step_ps=float(step.group(1)) * AU_TIME_PS,
+    read.value = Clock(step_ps=step,
                        saved_every=int(saved.group(1)) if saved else None,
                        steps_done=steps[-1]["nfi"] if steps else 0,
                        restart_step=restarts[-1] if restarts else None)
     return read
+
+
+def input_number(sections: dict, keyword: str, reading: Reading, *,
+                 integer: bool = False) -> int | float | None:
+    """Read one positive submitted CPMD setting with its malformed value if present."""
+    from myrmidon.engines.mimic.cpmd_deck import keyword_value
+
+    raw = keyword_value(sections, f"&CPMD/{keyword}")
+    if raw is None:
+        return None
+    try:
+        value = float(raw.split()[0].upper().replace("D", "E"))
+        if not math.isfinite(value) or value <= 0 or (integer and not value.is_integer()):
+            raise ValueError
+    except (ValueError, IndexError):
+        reason = "expected a positive integer" if integer else "expected a positive finite number"
+        reading.skip(keyword, raw[:120], reason)
+        return None
+    return int(value) if integer else value
+
+
+def live_input_settings(record) -> dict:
+    """Read settings from the exact submitted CPMD deck bytes."""
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.pace import cpmd_run_input
+
+    reading = Reading({})
+    try:
+        deck = cpmd_run_input(record)
+        if deck is None:
+            return {}
+        deck = deck.resolve()
+        digest = record.meta.get("input_hashes", {}).get(str(deck))
+        if not digest:
+            return {}
+        data = deck.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
+            reading.skip("CPMD input", deck.name, "the submitted input digest differs")
+        else:
+            sections = parse_cpmd(data.decode())
+            dynamics = [" ".join(line.upper().split()) for line in sections.get("CPMD", [])]
+            for key, keyword in (("timestep_au", "TIMESTEP"), ("scf_limit", "MAXITER"),
+                                 ("scf_criterion", "CONVERGENCE ORBITALS")):
+                value = input_number(sections, keyword, reading, integer=key == "scf_limit")
+                if value is None:
+                    continue
+                if key != "timestep_au" or (
+                    "MOLECULAR DYNAMICS BO" in dynamics and dynamics.count("TIMESTEP") == 1
+                ):
+                    reading.value[key] = value
+    except (OSError, ValueError) as exc:
+        reading.skip("CPMD input", "", f"could not read submitted deck ({type(exc).__name__})")
+    if reading.unread:
+        reading.value["unread"] = [asdict(issue) for issue in reading.unread]
+    return reading.value
+
+
+def live_step_clock(text: str, *, timestep_au: float | None) -> tuple[float | None, str | None]:
+    """Resolve the live ionic timestep and reject conflicting clock evidence."""
+    from myrmidon.engines.mimic.diagnostics import _step_ps
+
+    clocks = []
+    for line in text.splitlines():
+        if "TIME STEP FOR IONS:" in line:
+            logged = _step_ps(line)
+            if logged.unread:
+                return None, logged.unread[0].reason
+            if logged.value is None:
+                return None, "The log's ionic timestep is unreadable."
+            clocks.append(logged.value)
+    if timestep_au is not None:
+        clocks.append(timestep_au * AU_TIME_PS)
+    if not clocks:
+        return None, "The ionic timestep is unverified for this log window."
+    # CPMD prints the clock rounded to four decimal places in atomic time units.
+    if any(not math.isclose(clocks[0], tick, rel_tol=0, abs_tol=0.00005001 * AU_TIME_PS)
+           for tick in clocks[1:]):
+        return None, "The ionic timestep values disagree."
+    return clocks[0], None
 
 
 

@@ -544,3 +544,101 @@ def test_the_tool_hands_a_batch_the_studys_approvals(ws_ctx):
             "approved_digests" in events[-1].params) == (
         [], [row["event"] for row in first.measured],
         [row["event"] for row in first.measured], {signed[0].digest}, False)
+
+
+def test_a_live_measurement_uses_only_complete_frames_of_its_attempt_and_stays_provisional(ws_ctx):
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile
+    from tests.unit.analysis.test_inspection import plant_live_attempt
+
+    from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration.report import (
+        StudyReportRequest,
+        unmeasured_deliverables,
+        write_study_report,
+    )
+
+    coupled_study(ws_ctx, [_qmmm("production")], observables={
+        "live_temperature": {"property": "qm_temperature", "over": "production"},
+        "recorded_inspection": {"tool": "stage_inspect", "over": "production",
+                                "params": {"stage": "production"}},
+    })
+    fixture = plant_live_attempt(ws_ctx)
+    job = {"job_id": fixture.job_id}
+    fixture.log.write_text(fixture.fixture + "\n"
+                           "        SUBSYSTEM TEMPERATURES:\n"
+                           "        T(QM) =                                            301.25\n"
+                           "       201   301.2     -44.61965     -44.61750   0.577E-04   70.59")
+    source = FIXTURES / "mimic_stage/01_production/production.trr"
+    with TRRFile(str(source)) as frames:
+        _, second, third = frames.offsets
+    real = source.read_bytes()
+    split = int(second) + 32
+    fixture.frames.write_bytes(real[:split])
+    engine_files = set(fixture.frames.parent.iterdir())
+    args = job | {"property": "pair_distance", "pairs": {"C1-C2": [1, 2]},
+                  "window": {"last_ps": 1.0}}
+    start = REGISTRY.call("observable_measure", ws_ctx, args)
+    assert start.ok and start.result.available, start.model_dump()
+    first = start.result.evidence
+    assert first["pending"] and first["steps"] == [0] and first["unit"] == "Å"
+    assert first["manifest_digest"] == fixture.manifest.digest
+    assert [a["ordinal"] for a in first["pairs"]["C1-C2"]] == [1, 2]
+    unfinished = REGISTRY.call("observable_measure", ws_ctx, job | {"property": "qm_temperature"})
+    assert unfinished.result.evidence["values"] == [2.81]
+    with fixture.frames.open("ab") as stream:
+        stream.write(real[split:third])
+    with fixture.log.open("a") as stream:
+        stream.write("\n")
+    done = REGISTRY.call("observable_measure", ws_ctx, args)
+    assert done.ok and done.result.available, done.model_dump()
+    complete = done.result.evidence
+    assert not complete["pending"] and complete["steps"] == [0, 100]
+    assert complete["times_ps"][1] > 0
+    assert complete["coverage"]["sample_count"] == 2
+    assert complete["source"]["bound_bytes"] == 16 * 1024 * 1024
+    assert complete["source"]["bound_frames"] == 256
+    inspection = REGISTRY.call("stage_inspect", ws_ctx, job | {"detail": "recent"}).result
+    assert (inspection.evidence["last_completed_step"],
+            inspection.evidence["last_complete_frame_step"]) == (201, 100)
+    assert inspection.evidence["series"]["qm_temperature"]["values"] == [2.81, 301.25]
+    selected = REGISTRY.call("observable_measure", ws_ctx, args | {
+        "window": {"from_ps": complete["times_ps"][1]}}).result
+    assert selected.evidence["steps"] == [100]
+    page = REGISTRY.call("observable_measure", ws_ctx, args | {
+        "before_byte": selected.evidence["older_before_byte"]}).result
+    assert page.evidence["steps"] == [0]
+    assert set(fixture.frames.parent.iterdir()) == engine_files
+    copied = ws_ctx.workspace.root / "comparison.trr"
+    copied.write_bytes(real[:third])
+    standard = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure=str(fixture.topology), trajectory=str(copied),
+        metric="pair_distance", pairs={"C1-C2": (1, 2)}))
+    assert standard.ok
+    assert complete["values"]["C1-C2"] == pytest.approx(standard.series["C1-C2"].values)
+    for conflict in ({"deliverable": "live_temperature"}, {"deliverables": ["*"]},
+                     {"structure": str(fixture.topology)}, {"reference_state": "stage_start"}):
+        refused = REGISTRY.call("observable_measure", ws_ctx, args | conflict)
+        assert refused.error.code == "INVALID_PARAMS"
+    # A rejected live inspection after A's collection cannot stand for a failed
+    # attempt to produce the protocol's tool-only deliverable.
+    refused = REGISTRY.call("stage_inspect", ws_ctx, job | {"stage": "other"})
+    assert refused.error.code == "LIVE_SELECTOR_CONFLICT"
+    owed = unmeasured_deliverables(ws_ctx.workspace)
+    assert [f.id for f in owed] == ["DELIVERABLE_UNMEASURED"] * 2
+    report = write_study_report(ws_ctx, StudyReportRequest(), drafted=True)
+    data = json.loads((ws_ctx.workspace.root / report.data_path).read_text())
+    live = next(row for row in data["provisional_observations"]
+                if row["event"] == done.provenance_id)
+    assert live["provisional"] and live["evidence"]["steps"] == [0, 100]
+    prior = next(row for row in data["provisional_observations"]
+                 if row["event"] == start.provenance_id)
+    assert prior["evidence"]["steps"] == [0] and prior["evidence"]["pending"]
+    assert not data["deliverables"]["recorded_inspection"]["quantities"]
+    event = ws_ctx.workspace.ledger.get(done.provenance_id)
+    assert event.kind == "observe" and event.result == done.result and not event.measured
+    assert not event.outputs and fixture.store.get(fixture.job_id).state.value == "RUNNING"
+    assert [ev.tool for ev in ws_ctx.workspace.ledger.events() if ev.kind == "call"].count(
+        "stage_run") == 2
+    assert all(sha256_file(Path(path)) == digest for path, digest in fixture.submitted.items())

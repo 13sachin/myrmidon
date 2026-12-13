@@ -140,8 +140,10 @@ class Window(_Strict):
     """The part of a stage's run a series is summarised over: its closing ``last_ps``, or
     everything from ``from_ps``; one of the two."""
 
-    last_ps: float | None = Field(default=None, gt=0)
-    from_ps: float | None = Field(default=None, ge=0)
+    last_ps: float | None = Field(default=None, gt=0, allow_inf_nan=False,
+                                 description="duration in ps counted back from the last sample")
+    from_ps: float | None = Field(default=None, ge=0, allow_inf_nan=False,
+                                 description="include samples at or after this time in ps")
 
     @model_validator(mode="after")
     def _one(self) -> Window:

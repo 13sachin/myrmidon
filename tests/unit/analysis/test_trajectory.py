@@ -2,12 +2,15 @@
 its engine writes, as gmx trjconv -conect answered (tests/fixtures/gromacs/README.md)."""
 
 import shutil
+from hashlib import sha256
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
+from myrmidon.analysis import trajectory
+from myrmidon.analysis.trajectory import TrajectoryRequest, live_frame_window, measure_trajectory
+from myrmidon.core.observable import Window
 from myrmidon.core.tool import REGISTRY
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"
@@ -241,11 +244,11 @@ def test_a_structure_without_bonds_is_measured_split_and_said(ws_ctx):
 # under the frame's box, so a pair the box split is measured across the boundary
 WHOLE = np.array([[1.0, 1.0, 1.0], [3.0, 1.0, 1.0]])
 SPLIT = np.array([[1.0, 1.0, 1.0], [-17.0, 1.0, 1.0]])
-FAR = np.array([[1.0, 1.0, 1.0], [4.0, 1.0, 1.0]])
+PAIR_FAR = np.array([[1.0, 1.0, 1.0], [4.0, 1.0, 1.0]])
 PAIR_DISTANCES = [
     ([WHOLE, WHOLE], None, 2.0, None),
     ([WHOLE, SPLIT], None, 2.0, None),
-    ([WHOLE, SPLIT], [FAR, FAR], 2.0, 3.0),
+    ([WHOLE, SPLIT], [PAIR_FAR, PAIR_FAR], 2.0, 3.0),
 ]
 
 
@@ -270,6 +273,145 @@ def test_named_pairs_are_measured_under_the_box_and_against_a_reference(
     with np.load(ws_ctx.workspace.root / obs.artifacts[0].path) as z:
         assert [str(x) for x in z["pairs"]] == ["C1-C2"]
         assert z["pair_distance"].shape == (len(frames), 1)
+
+
+def _write_live_frames(path, frames, *, first_step=0):
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+
+    trr = path.suffix == ".trr"
+    box = np.diag([2.0, 2.0, 2.0]).astype(np.float32)
+    with (TRRFile if trr else XTCFile)(str(path), "w") as writer:
+        for i, frame in enumerate(frames, first_step):
+            coords = frame / 10
+            if trr:
+                writer.write(coords, None, None, box, i * 10, i * 0.5, 0, len(frame))
+            else:
+                writer.write(coords, box, i * 10, i * 0.5)
+
+
+@pytest.mark.parametrize("suffix,n_atoms", [(".trr", 2), (".xtc", 2), (".xtc", 12)])
+def test_live_frame_window_keeps_complete_periodic_frames_and_retries_partial_tail(
+    ws_ctx, suffix, n_atoms,
+):
+    stage = ws_ctx.workspace.stage("input")
+    topology = stage / "pair.pdb"
+    extra = "".join(
+        f"ATOM  {i:5d}  C   MOL A   1       5.000   5.000   5.000  1.00  0.00           C\n"
+        for i in range(3, n_atoms + 1)
+    )
+    topology.write_text(PAIR_PDB.replace("CONECT", extra + "CONECT"))
+
+    def padded(frame):
+        return np.vstack((frame, np.full((n_atoms - 2, 3), 5.0)))
+
+    path = stage / f"live{suffix}"
+    _write_live_frames(path, [padded(WHOLE), padded(PAIR_FAR)])
+    prefix = path.read_bytes()
+    extra_frame = stage / f"next{suffix}"
+    _write_live_frames(extra_frame, [padded(SPLIT)], first_step=2)
+    tail = extra_frame.read_bytes()
+    pairs = {"pair": (1, 2)}
+
+    path.write_bytes(tail[:3])
+    waiting = live_frame_window(path, topology=topology, pairs={}, window=None, step_ps=None)
+    assert (waiting["available"], waiting["pending"], waiting["count"]) == (False, True, 0)
+
+    path.write_bytes(prefix + tail[:-3])
+    files = set(stage.iterdir())
+    waiting = live_frame_window(path, topology=topology, pairs=pairs, window=None, step_ps=None)
+    assert (waiting["available"], waiting["pending"], waiting["steps"]) == (True, True, [0, 10])
+    assert waiting["times_ps"] == [0.0, 0.5]
+    assert waiting["values"]["pair"] == pytest.approx([2.0, 3.0], abs=1e-4)
+    assert waiting["unit"] == "Å"
+    assert waiting["source"]["end_byte"] == len(prefix)
+    assert waiting["source"]["sample_digest"] == sha256(prefix).hexdigest()
+
+    with path.open("ab") as stream:
+        stream.write(tail[-3:])
+    complete = live_frame_window(path, topology=topology, pairs=pairs,
+                                 window=Window(last_ps=0.25), step_ps=0.02)
+    assert (complete["pending"], complete["steps"], complete["times_ps"]) == (
+        False, [10, 20], [0.2, 0.4])
+    assert complete["source"]["end_byte"] == len(prefix + tail)
+    assert path.read_bytes() == prefix + tail
+    assert set(stage.iterdir()) == files
+
+    collected = measure_trajectory(ws_ctx, TrajectoryRequest(
+        structure="01_input/pair.pdb", trajectory=f"01_input/live{suffix}",
+        metric="pair_distance", pairs=pairs))
+    assert collected.ok
+    assert complete["values"]["pair"] == pytest.approx(collected.series["pair"].values[1:])
+
+
+@pytest.mark.parametrize("change", ["append", "replace", "rewrite_and_append", "truncate"])
+def test_live_frame_window_rechecks_source_after_decoding(tmp_path, monkeypatch, change):
+    topology = tmp_path / "pair.pdb"
+    topology.write_text(PAIR_PDB)
+    path = tmp_path / "pair.trr"
+    _write_live_frames(path, [WHOLE, PAIR_FAR])
+    prefix = path.read_bytes()
+    next_frame = tmp_path / "next.trr"
+    _write_live_frames(next_frame, [SPLIT], first_step=2)
+    tail = next_frame.read_bytes()
+    decode = trajectory._decode_live_frames
+
+    def decode_then_change(*args, **kwargs):
+        result = decode(*args, **kwargs)
+        if change == "replace":
+            next_frame.write_bytes(prefix + tail)
+            next_frame.replace(path)
+        elif change == "truncate":
+            path.write_bytes(prefix[:len(prefix) // 2])
+        else:
+            with path.open("r+b") as stream:
+                if change == "rewrite_and_append":
+                    stream.seek(len(prefix) - 2)
+                    stream.write(bytes([prefix[-2] ^ 1]))
+                stream.seek(0, 2)
+                stream.write(tail)
+        return result
+
+    monkeypatch.setattr(trajectory, "_decode_live_frames", decode_then_change)
+    result = live_frame_window(path, topology=topology, pairs={}, window=None, step_ps=None)
+    if change == "append":
+        assert result["steps"] == [0, 10]
+        assert result["source"]["sample_digest"] == sha256(prefix).hexdigest()
+        assert result["source"]["end_byte"] == len(prefix)
+        assert not result["pending"]
+    else:
+        assert (result["available"], result["steps"], result["source"]) == (False, [], None)
+
+
+@pytest.mark.parametrize("suffix", [".trr", ".xtc"])
+def test_live_frame_window_pages_from_verified_boundaries(tmp_path, monkeypatch, suffix):
+    topology = tmp_path / "pair.pdb"
+    topology.write_text(PAIR_PDB)
+    path = tmp_path / f"pair{suffix}"
+    _write_live_frames(path, [WHOLE, PAIR_FAR, SPLIT, WHOLE, PAIR_FAR, SPLIT])
+    frame_bytes = path.stat().st_size // 6
+    monkeypatch.setattr(trajectory, "_LIVE_BYTES", 3 * frame_bytes + 1)
+    monkeypatch.setattr(trajectory, "_LIVE_FRAMES", 2)
+
+    def read(**kwargs):
+        return live_frame_window(path, topology=topology, pairs={}, window=None, step_ps=None,
+                                 start_offset=frame_bytes, **kwargs)
+
+    recent = read()
+    assert (recent["steps"], recent["truncated"], recent["older_before_byte"]) == (
+        [40, 50], True, 4 * frame_bytes)
+    older = read(before_byte=recent["older_before_byte"])
+    assert (older["steps"], older["truncated"], older["older_before_byte"]) == (
+        [20, 30], True, 2 * frame_bytes)
+    oldest = read(before_byte=older["older_before_byte"])
+    assert (oldest["steps"], oldest["truncated"], oldest["older_before_byte"]) == (
+        [10], False, None)
+    assert not read(before_byte=oldest["source"]["end_byte"] - 1)["available"]
+    selected = live_frame_window(path, topology=topology, pairs={}, window=Window(from_ps=2.25),
+                                 step_ps=None)
+    assert (selected["steps"], selected["truncated"]) == ([50], False)
+
+    topology.write_text(FOUR_PDB)
+    assert not read()["available"]
 
 
 FOUR_PDB = """\

@@ -11,14 +11,21 @@ box split it, and that is said."""
 
 from __future__ import annotations
 
+import math
+import os
+from collections import deque
+from datetime import UTC, datetime
+from hashlib import sha256
 from pathlib import Path
+from struct import pack, unpack_from
+from tempfile import TemporaryDirectory
 from typing import Literal
 
 import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.observable import Extracted, Series
+from myrmidon.core.observable import Extracted, Series, Window
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.inputs import resolve_in_ws
@@ -40,6 +47,10 @@ _PAIRED = ("rdf", "mindist", "contacts", "coordination_number", "donor_occupancy
 _NAMED = {"pair_distance": ("pairs", "calc_bonds", False),
           "bond_angle": ("angles", "calc_angles", True),
           "dihedral": ("dihedrals", "calc_dihedrals", True)}
+
+_LIVE_BYTES = 16 * 1024 * 1024
+_LIVE_FRAMES = 256
+_TRR_HEADER = pack(">iii", 1993, 13, 12) + b"GMX_trn_file"
 
 
 class TrajectoryMetric(Extracted):
@@ -165,6 +176,226 @@ def universe(structure, *trajectories):
     declared = topology_format(Path(structure))
     named = {"topology_format": declared} if declared else {}
     return mda.Universe(str(structure), *(str(t) for t in trajectories), **named)
+
+
+def _xdr_frame_end(data: bytes, pos: int, n_atoms: int, trr: bool) -> int:
+    """Exclusive record end from XDR framing. A short header raises EOFError."""
+    header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
+    remaining = len(data) - pos
+    if not data.startswith(header[:remaining], pos):
+        raise ValueError("trajectory frame header or atom count differs from the topology")
+    if trr:
+        if remaining < 76:
+            raise EOFError
+        sizes = unpack_from(">10i", data, pos + 24)
+        if unpack_from(">i", data, pos + 64)[0] != n_atoms:
+            raise ValueError("trajectory frame atom count differs from the topology")
+        # Current TRR stores only box, virial, pressure, coordinates, velocities and forces.
+        ir, energy, box, virial, pressure, top, symbols, x, v, f = sizes
+        width = box // 9 if box else (x or v or f) // (3 * n_atoms)
+        if (width not in (4, 8) or any((ir, energy, top, symbols))
+                or any(size not in (0, 9 * width) for size in (box, virial, pressure))
+                or any(size not in (0, 3 * n_atoms * width) for size in (x, v, f))):
+            raise ValueError("invalid or unsupported TRR frame layout")
+        return pos + 76 + 2 * width + sum(sizes)
+
+    if remaining < 56:
+        raise EOFError
+    if unpack_from(">i", data, pos + 52)[0] != n_atoms:
+        raise ValueError("XTC coordinate count differs from the topology")
+    if n_atoms <= 9:
+        return pos + 56 + 12 * n_atoms
+    if remaining < 92:
+        raise EOFError
+    length = unpack_from(">i", data, pos + 88)[0]
+    if not 0 < length <= 4 * (int(3 * n_atoms * 1.2) - 3):
+        raise ValueError("invalid XTC compressed frame length")
+    return pos + 92 + ((length + 3) & ~3)
+
+
+def _live_frame_offsets(
+    data: bytes, *, base: int, start_offset: int, n_atoms: int, trr: bool,
+) -> tuple[deque[int], int]:
+    """Find a whole record after the byte limit, then follow contiguous XDR boundaries."""
+    pos = 0
+    if base > start_offset and not trr and n_atoms <= 9:
+        # Uncompressed XTC has a fixed stride from the verified segment boundary.
+        pos = (start_offset - base) % (56 + 12 * n_atoms)
+        if pos >= len(data):
+            raise ValueError("no complete frame boundary within the bounded trajectory window")
+    elif base > start_offset:
+        header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
+        pos = data.find(header)
+        while pos != -1:
+            if (base + pos - start_offset) % 4 == 0:
+                try:
+                    end = _xdr_frame_end(data, pos, n_atoms, trr)
+                    # The next header corroborates the length at a discovered boundary.
+                    if end <= len(data) and data.startswith(header[:len(data) - end], end):
+                        break
+                except (ValueError, EOFError):
+                    pass
+            pos = data.find(header, pos + 1)
+        if pos == -1:
+            raise ValueError("no complete frame boundary within the bounded trajectory window")
+    offsets: deque[int] = deque(maxlen=_LIVE_FRAMES)
+    while pos < len(data):
+        try:
+            end = _xdr_frame_end(data, pos, n_atoms, trr)
+        except EOFError:
+            break
+        if end > len(data):
+            break
+        offsets.append(pos)
+        pos = end
+    return offsets, pos
+
+
+def _decode_live_frames(
+    sample: bytes, *, suffix: str, offsets: list[int], n_atoms: int,
+    pairs: dict[str, tuple[int, int]], step_ps: float | None,
+) -> tuple[list[int], list[float], list[list[float]], list[int]]:
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+    from MDAnalysis.lib.mdamath import triclinic_box
+
+    steps, times, rows, usable = [], [], [], []
+    indices = np.asarray(list(pairs.values()), dtype=int).reshape(-1, 2).T - 1
+    opener = TRRFile if suffix == ".trr" else XTCFile
+    with TemporaryDirectory() as directory:
+        snapshot = Path(directory) / f"frames{suffix}"
+        snapshot.write_bytes(sample)
+        with opener(str(snapshot)) as frames:
+            if frames.n_atoms != n_atoms:
+                raise ValueError("trajectory frame atom count differs from the topology")
+            for index, end in enumerate(offsets):
+                frame = frames.read()
+                if frames._bytes_tell() != end:
+                    raise ValueError("trajectory reader consumed an inconsistent frame length")
+                if not getattr(frame, "hasx", True):
+                    continue
+                step = int(frame.step)
+                time = float(frame.time) if step_ps is None else step * step_ps
+                if not math.isfinite(time) or (steps and (step < steps[-1] or time < times[-1])):
+                    raise ValueError("trajectory frame clock is inconsistent within this window")
+                if not np.isfinite(frame.x).all() or not np.isfinite(frame.box).all():
+                    raise ValueError("trajectory frame contains nonfinite coordinates or box")
+                if pairs:
+                    box = triclinic_box(*frame.box)
+                    box[:3] *= 10
+                    rows.append(_pair_distances(frame.x[indices[0]] * 10,
+                                                frame.x[indices[1]] * 10,
+                                                box=box if box.any() else None).tolist())
+                steps.append(step)
+                times.append(time)
+                usable.append(index)
+    return steps, times, rows, usable
+
+
+def _file_identity(stat: os.stat_result) -> tuple[int, int]:
+    return stat.st_dev, stat.st_ino
+
+
+def _file_stamp(stat: os.stat_result) -> tuple[int, int, int, int]:
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
+
+
+def live_frame_window(
+    path: Path, *, topology: Path, pairs: dict[str, tuple[int, int]], window: Window | None,
+    step_ps: float | None, start_offset: int = 0, before_byte: int | None = None,
+) -> dict:
+    """Read complete coordinate frames from a verified topology and trajectory segment.
+
+    Pair endpoints are one-based file ordinals. With no pairs, report frame stamps only.
+    A supplied step_ps overrides the stored clock. Byte endpoints are exclusive, except
+    start_offset, which is the inclusive attempt boundary established by the caller.
+    Pass older_before_byte to before_byte to page backwards within the same source identity.
+    """
+    def unavailable(reason: str, *, truncated: bool = False) -> dict:
+        return {"available": False, "reason": reason, "pending": False, "truncated": truncated,
+                "steps": [], "times_ps": [], "values": {}, "unit": "Å", "source": None,
+                "count": 0}
+
+    suffix = path.suffix.lower()
+    if suffix not in (".trr", ".xtc"):
+        return unavailable("live frame inspection requires an XTC or TRR trajectory")
+    if step_ps is not None and (not math.isfinite(step_ps) or step_ps <= 0):
+        return unavailable("the trajectory step duration is unavailable")
+    base = start_offset
+    try:
+        from MDAnalysis.core._get_readers import get_parser_for
+
+        from myrmidon.engines.registry import topology_format
+
+        topology_pin = topology.stat()
+        parser = get_parser_for(str(topology), format=topology_format(topology))
+        with parser(str(topology)) as reader:
+            n_atoms = reader.parse().n_atoms
+        if n_atoms <= 0 or any(not 1 <= i <= n_atoms for pair in pairs.values() for i in pair):
+            return unavailable("pair ordinals or trajectory atom count disagree with the topology")
+        with path.open("rb") as stream:
+            pin = os.fstat(stream.fileno())
+            limit = pin.st_size if before_byte is None else before_byte
+            if not 0 <= start_offset <= limit <= pin.st_size:
+                return unavailable("the requested trajectory byte boundaries are unavailable")
+            base = max(start_offset, limit - _LIVE_BYTES)
+            stream.seek(base)
+            data = stream.read(limit - base)
+            if len(data) != limit - base:
+                return unavailable("the trajectory changed while it was read")
+            offsets, complete_end = _live_frame_offsets(
+                data, base=base, start_offset=start_offset, n_atoms=n_atoms, trr=suffix == ".trr")
+            pending = complete_end < len(data)
+            if pending and before_byte is not None:
+                return unavailable("the requested end byte is not a complete frame boundary")
+            first = offsets[0] if offsets else complete_end
+            sample = data[first:complete_end]
+            ends = [offset - first for offset in [*offsets, complete_end][1:]]
+            steps, times, rows, usable = _decode_live_frames(
+                sample, suffix=suffix, offsets=ends, n_atoms=n_atoms, pairs=pairs, step_ps=step_ps,
+            ) if offsets else ([], [], [], [])
+            stream.seek(base)
+            unchanged = stream.read(len(data)) == data
+            current = path.stat()
+            if (not unchanged or _file_identity(current) != _file_identity(pin)
+                    or current.st_size < pin.st_size
+                    or (current.st_size == pin.st_size and current.st_mtime_ns != pin.st_mtime_ns)
+                    or _file_stamp(topology.stat()) != _file_stamp(topology_pin)):
+                return unavailable("the trajectory or topology changed while frames were measured")
+    except (OSError, EOFError, ImportError, ValueError, RuntimeError) as error:
+        return unavailable(str(error) or "a complete trajectory frame could not be decoded",
+                           truncated=base > start_offset)
+
+    lower = None
+    if window is not None:
+        lower = window.from_ps
+        if window.last_ps is not None and times:
+            lower = times[-1] - window.last_ps
+    selected = 0 if lower is None else int(np.searchsorted(times, lower - 1e-9))
+    sample_start = base + first
+    older = sample_start > start_offset
+    truncated = older and (lower is None or not times or lower <= times[0])
+    cursor = base + offsets[usable[selected]] if selected < len(times) else sample_start
+    result = {
+        "available": selected < len(times), "steps": steps[selected:], "times_ps": times[selected:],
+        "values": {label: [row[i] for row in rows[selected:]] for i, label in enumerate(pairs)},
+        "unit": "Å", "pending": pending, "truncated": truncated, "count": len(times) - selected,
+        "window": window.model_dump(exclude_none=True) if window is not None else None,
+        "older_before_byte": cursor if cursor > start_offset else None,
+        "last_step": steps[-1] if steps else None, "last_time_ps": times[-1] if times else None,
+        "source": {
+            "identity": f"{pin.st_dev}:{pin.st_ino}", "size_bytes": pin.st_size,
+            "segment_start_byte": start_offset,
+            "start_byte": sample_start, "end_byte": base + complete_end,
+            "sample_digest": sha256(sample).hexdigest(),
+            "last_source_change_at": datetime.fromtimestamp(pin.st_mtime_ns / 1e9, UTC).isoformat(),
+            "bound_bytes": _LIVE_BYTES, "bound_frames": _LIVE_FRAMES,
+            "frames_without_coordinates": len(offsets) - len(times),
+        },
+    }
+    if not result["available"]:
+        result["reason"] = ("no coordinate frame lies within the requested time window" if times
+                            else "no complete coordinate frame is available")
+    return result
 
 
 def has_bonds(u) -> bool:
@@ -863,6 +1094,12 @@ def _combined(d: np.ndarray, how: str | None) -> np.ndarray:
     return d.min(axis=1)[:, None] if how == "minimum" else d
 
 
+def _pair_distances(first: np.ndarray, second: np.ndarray, *, box) -> np.ndarray:
+    from MDAnalysis.lib.distances import calc_bonds
+
+    return calc_bonds(first, second, box=box)
+
+
 def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int = 0,
                   stop: int | None = None) -> tuple[np.ndarray, np.ndarray]:
     """(times, values frames × tuples): each pair's distance in Å, each triple's angle at its
@@ -871,7 +1108,7 @@ def _tuple_series(u, metric: str, tuples: dict[str, tuple[int, ...]], start: int
     from MDAnalysis.lib import distances
 
     _, name, angular = _NAMED[metric]
-    measure = getattr(distances, name)
+    measure = _pair_distances if metric == "pair_distance" else getattr(distances, name)
     width = len(next(iter(tuples.values())))
     groups = [u.atoms[[atoms[k] - 1 for atoms in tuples.values()]] for k in range(width)]
     times, rows = [], []

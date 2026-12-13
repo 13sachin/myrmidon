@@ -40,6 +40,43 @@ class StageRunError(ValueError):
     """Why a stage's run, or a file of it, cannot be read: its message is the refusal."""
 
 
+class StageAttemptError(StageRunError):
+    """The tracked job cannot establish the requested attempt's identity."""
+
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+
+
+@dataclass(frozen=True)
+class TrackedAttempt:
+    record: object
+    stage: str
+    submission: str
+    cwd: Path
+    collection_event: str = ""
+    started_ns: int | None = None
+    inputs: tuple[ArtifactRef, ...] = ()
+    preparation: tuple[str, ...] = ()
+
+
+# The executor owns the tracked attempts. Analysis uses the read-only lookup without
+# acquiring a scheduler or depending on storage and execution internals.
+_attempt_lookup = None
+
+
+def register_attempt_lookup(lookup) -> None:
+    global _attempt_lookup
+    _attempt_lookup = lookup
+
+
+def tracked_attempt(ws, *, job_id: str = "", stage: str = "", verify: bool = False
+                    ) -> TrackedAttempt | None:
+    if _attempt_lookup is None:
+        return None
+    return _attempt_lookup(ws, job_id=job_id, stage=stage, verify=verify)
+
+
 @dataclass(frozen=True)
 class Segment:
     """One submission of a stage and what its run wrote."""
