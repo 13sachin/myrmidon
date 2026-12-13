@@ -85,12 +85,17 @@ class Segment:
     outputs: tuple = ()
     inputs: tuple = ()
     collection: str = ""  # the event that records these output bytes
+    staged: tuple[ArtifactRef, ...] = ()  # files the submission placed beside the run
 
     def file(self, role: str) -> ArtifactRef | None:
         """The file of ``role`` this segment holds, as the ledger recorded it; None when it
         holds none. A role :data:`ROLES` does not name is the ledger's own."""
         where, recorded, suffix = ROLES.get(role, ("outputs", (role,), ""))
         held = self.outputs if where == "outputs" else self.inputs
+        if role == "run_input":
+            # The launch may copy or extend the prepared input. Older submissions
+            # can record only the preparation path. Choose by evidence before verification.
+            held = self.staged + self.inputs
         for name in recorded:  # a submission's input sits under its parameter: <param>.<kind>
             found = [a for a in held if a.role.split(".")[-1] == name]
             if found:
@@ -199,7 +204,7 @@ class StageRun:
                 found.append(cls(
                     stage=name, root=Path(ws.root),
                     segments=tuple(Segment(sub.event_id, tuple(ev.outputs), tuple(sub.inputs),
-                                           ev.event_id)
+                                           ev.event_id, staged=tuple(sub.outputs))
                                    for sub, ev in (segments if include_failed else kept)),
                     run_id=f"{name}@{root}", status=status, root_submission=root))
         return sorted(found, key=lambda r: order.get(r.root_submission, -1))
@@ -217,11 +222,12 @@ class StageRun:
             segment = Segment(event.event_id, inputs=tuple(event.inputs))
             sources = [event]
             run_input = segment.file("run_input")
-            if run_input is not None:
+            if run_input is not None and role != "run_input":
                 sources += [writer for writer in lin.writers.get(run_input.sha256, ())
                             if writer.event_id not in lin.submissions]
             for source in sources:
-                inputs = Segment(source.event_id, inputs=tuple(source.inputs))
+                inputs = Segment(source.event_id, inputs=tuple(source.inputs),
+                                 staged=tuple(source.outputs) if source is event else ())
                 found = inputs.file(role)
                 if found is not None:
                     dependencies = tuple(i for i in source.inputs
@@ -246,7 +252,8 @@ class StageRun:
         left = stage_left(ws, stage)
         if not left:
             raise StageRunError(f"no run of stage {stage} has been collected")
-        return cls(stage=stage, root=Path(ws.root), segments=(Segment("", tuple(left)),))
+        return cls(stage=stage, root=Path(ws.root),
+                   segments=(Segment("", tuple(left), staged=tuple(left)),))
 
     def read_by(self, run_id: str, event: str, order: dict[str, int]) -> bool:
         """Whether a measurement reads the run as it stands: it states this run

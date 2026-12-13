@@ -165,10 +165,16 @@ def test_a_run_input_outside_the_study_builds_a_job_run_in_the_study(ws_ctx, tmp
     from myrmidon.engines.registry import Layout
     from myrmidon.execution.backend import Resources
 
+    tpr = _outside(tmp_path, "md.tpr", "original input")
     job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="md"),
-                    {"tpr": _outside(tmp_path, "md.tpr")}, Layout(ntasks=1),
+                    {"tpr": tpr}, Layout(ntasks=1),
                     NS(resources=Resources, extend_ps=None))
-    assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+    submitted = job.spec.cwd / job.spec.argv[job.spec.argv.index("-s") + 1]
+    assert submitted.parent == job.spec.cwd
+    assert submitted.is_relative_to(ws_ctx.workspace.root)
+    assert job.spec.receipt_inputs == [str(submitted)]
+    tpr.unlink()
+    assert submitted.read_text() == "original input"
 
 
 @pytest.mark.parametrize("threads", [1, 64])
@@ -221,8 +227,11 @@ def test_a_single_point_reruns_every_frame_of_its_trajectory(ws_ctx, tmp_path):
                     {"tpr": tpr, "trajectory": trajectory}, Layout(ntasks=1),
                     NS(resources=Resources, extend_ps=None))
     argv = job.spec.argv
-    assert (job.kind, argv[1], argv[argv.index("-s") + 1], argv[argv.index("-rerun") + 1]) == (
-        "gromacs", "mdrun", str(tpr), str(trajectory))
+    submitted = job.spec.cwd / argv[argv.index("-s") + 1]
+    assert (job.kind, argv[1], submitted.parent, argv[argv.index("-rerun") + 1]) == (
+        "gromacs", "mdrun", job.spec.cwd, str(trajectory))
+    assert submitted.read_bytes() == tpr.read_bytes()
+    assert set(job.spec.receipt_inputs) == {str(submitted), str(trajectory)}
 
 
 def test_unread_frame_count_reaches_classical_scan_findings(ws_ctx):

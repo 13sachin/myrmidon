@@ -562,7 +562,7 @@ class JobStore:
                     or current.state != record.state
                     or current.meta.get("refresh_status") != "observed"
                     or any(current.meta.get(key) != record.meta.get(key) for key in (
-                        "mandate", "last_refresh_attempt_at", "observed_at",
+                        "mandate", "last_refresh_attempt_at", "observed_at", "cancel_poll_id",
                     ))):
                 return prior, False
             if watch_event_id is not None:

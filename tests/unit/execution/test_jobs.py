@@ -26,11 +26,11 @@ DIGEST = "d" * 64
 COMPUTE = ComputeDefaults()
 
 
-def _booked(tmp_path, outcome, polls: int):
+def _booked(tmp_path, outcome, polls: int, resources=None):
     """The job, its store and its backend after ``polls`` polls recorded in the store."""
     backend = SimulatedBackend(lambda spec: outcome, writers=[lambda spec, outcome: 0])
     spec = JobSpec(argv=["engine", "run"], cwd=tmp_path / "run",
-                   resources=Resources(ntasks=128, walltime_min=5))
+                   resources=resources or Resources(ntasks=128, walltime_min=5))
     handle = backend.submit(spec)
     (tmp_path / ".myrmidon").mkdir(exist_ok=True)
     store = open_jobstore(NS(state_dir=tmp_path / ".myrmidon"))
@@ -69,10 +69,21 @@ def test_an_ended_job_whose_billing_is_not_known_holds_its_booking(tmp_path):
     assert reopened.get(job).meta["core_h_billed"] == 0.0
 
 
-def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path):
-    job, store, backend = _booked(tmp_path, Completed(elapsed_s=18), polls=2)
-    billed_core_h(store, store.get(job), backend, COMPUTE)
-    assert billed_core_h(store, store.get(job), None, COMPUTE) == 0.64
+@pytest.mark.parametrize("resources,seconds,charge", [
+    (Resources(ntasks=128, walltime_min=5), 18, 0.64),
+    (Resources(ntasks=1, walltime_min=1), 16, 0.004),
+])
+def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path, resources, seconds, charge):
+    job, store, backend = _booked(tmp_path, Completed(elapsed_s=seconds), polls=2,
+                                  resources=resources)
+    record = store.get(job)
+    billed_core_h(store, record, backend, COMPUTE)
+    reopened = open_jobstore(NS(state_dir=store.path.parent))
+    assert billed_core_h(reopened, reopened.get(job), None, COMPUTE) == charge
+    booking = record.meta["core_h_estimate"]
+    _, owner = reopened.reserve(backend.name, record.spec, "retry",
+                                {"core_h_estimate": booking}, "retry", charge + booking, {DIGEST})
+    assert owner
 
 
 @pytest.mark.parametrize("detail,signal", [("backend observation", 9), (None, None)])
@@ -206,9 +217,11 @@ def cancellation_job(ws_ctx, monkeypatch):
         ("finished", Completed(), None, None, JobState.COMPLETED, 1),
         ("accepted", TimedOut(), None, "pending", JobState.TIMEOUT, 1),
         ("already-finished", Completed(), None, None, JobState.COMPLETED, 0),
+        ("failed-refresh", Completed(), None, "unknown", JobState.COMPLETED, 0),
+        ("stale-refresh", Completed(), None, "unknown", JobState.COMPLETED, 0),
     ],
     ids=["delayed", "denied", "lost-reply", "legacy", "completion-race", "walltime",
-         "already-ended"],
+         "already-ended", "failed-refresh", "stale-refresh"],
 )
 def test_a_cancel_request_leaves_the_job_live_until_the_scheduler_confirms_it(
     ws_ctx, monkeypatch, cancellation_job, reply, outcome, delay, status, ended, sends,
@@ -220,6 +233,7 @@ def test_a_cancel_request_leaves_the_job_live_until_the_scheduler_confirms_it(
         JobStatusRequest,
         cancel_job,
         job_status_of,
+        refresh,
     )
 
     store, spec, job, meta = cancellation_job
@@ -255,7 +269,20 @@ def test_a_cancel_request_leaves_the_job_live_until_the_scheduler_confirms_it(
     if reply == "already-finished":
         backend.poll(handle, spec)
 
-    request = cancel_job(ws_ctx, JobRequest(job_id=job))
+    with monkeypatch.context() as revalidation:
+        if reply in {"failed-refresh", "stale-refresh"}:
+            from myrmidon.execution.backend import JobStatus
+
+            assert refresh(ws_ctx, job)[1] is JobState.RUNNING
+
+            def concurrent_poll(*args, **kwargs):
+                open_jobstore(ws_ctx.workspace).set_meta(job, progress_origin={"offset": 1})
+                if reply == "failed-refresh":
+                    raise OSError("scheduler unavailable")
+                return JobStatus(state=JobState.RUNNING)
+
+            revalidation.setattr(backend, "poll", concurrent_poll)
+        request = cancel_job(ws_ctx, JobRequest(job_id=job))
     assert request.cancellation_status == status
     assert request.ok == (status not in {"refused", "unknown"})
     if not request.ok:
@@ -549,6 +576,17 @@ def test_automatic_cancellation_rechecks_approval_and_needs_an_explicit_retry(
     assert stale.cancellation_status == "refused"
     assert not calls and store.cancellation(job) is None
 
+    def failed_poll(*args):
+        open_jobstore(ws_ctx.workspace).set_meta(job, progress_origin={"offset": 1})
+        raise OSError("scheduler unavailable")
+
+    with monkeypatch.context() as revalidation:
+        revalidation.setattr(backend, "poll", failed_poll)
+        unknown = request_cancel(ws_ctx, job, **args, watch_recheck=lambda record: pytest.fail(
+            "watch revalidation requires a fresh scheduler observation"))
+        assert unknown.cancellation_status == "unknown"
+        assert not calls and store.cancellation(job) is None
+
     for dispatched in (True, False):
         result = request_cancel(ws_ctx, job, **args, recheck_approval=lambda: True)
         assert (result.cancellation_status, result.cancellation_dispatched) == (
@@ -671,7 +709,9 @@ def test_a_preview_says_a_layout_fact_its_engine_could_not_read(ws_ctx, nvt_syst
 
 @pytest.mark.parametrize("regime, edit, code", [
     ("classical", None, None),
+    ("classical", "prepared", None),
     ("classical", "launch", "RECEIPT_INPUT_CHANGED"),
+    ("legacy_classical", None, None),
     ("qmmm", None, None),
     ("qmmm", "prepared", None),
     ("qmmm", "launch", "RECEIPT_INPUT_CHANGED"),
@@ -682,7 +722,9 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
         request, ws_ctx, monkeypatch, regime, edit, code):
     from tests.conftest import REGION, coupled_study
 
-    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.stage_run import StageRun, StageRunError
+    from myrmidon.core.workspace import Workspace
     from myrmidon.execution import jobs
     from myrmidon.execution.jobs import (
         JobStatusRequest,
@@ -694,7 +736,8 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
     from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 
     ws = ws_ctx.workspace
-    if regime == "classical":
+    legacy = regime.startswith("legacy_")
+    if regime.endswith("classical"):
         stage = "nvt"
         system = request.getfixturevalue("nvt_system")
         prepared = _prepared_nvt(ws_ctx, system["structure"])
@@ -705,13 +748,19 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
         prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage=stage))
         assert prepared.ok, prepared.summary
     prepared_tpr = ws.resolve(prepared.files["tpr"])
-    if regime == "legacy_qmmm":
+    if legacy:
         submit = jobs.submit_job
 
         def submit_legacy(ctx, spec, **kwargs):
-            # Older MiMiC bookings point -s and their receipt at the shared stage TPR.
-            argv = spec.coupled[0].argv
+            # Older bookings read the shared stage TPR. Only classical launches
+            # also recorded that same file as a submission output.
+            argv = spec.coupled[0].argv if spec.coupled else spec.argv
             index = argv.index("-s") + 1
+            staged = ws.relpath(Path(argv[index]))
+            outputs = kwargs["outputs"]
+            outputs[:] = [a for a in outputs if a.path not in {staged, staged + ".myrmidon.json"}]
+            if not spec.coupled:
+                outputs.append(ArtifactRef.from_path(prepared_tpr, "tpr", root=ws.root))
             spec.receipt_inputs.remove(argv[index])
             argv[index] = str(prepared_tpr)
             spec.receipt_inputs.append(argv[index])
@@ -726,11 +775,11 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
     launch_tpr = Path(job.spec.cwd) / argv[argv.index("-s") + 1]
     digest = sha256_file(prepared_tpr)
     assert job.meta["input_hashes"][str(launch_tpr)] == digest
-    if regime == "qmmm":
+    if legacy:
+        assert launch_tpr == prepared_tpr
+    else:
         assert launch_tpr.parent == Path(job.spec.cwd) and launch_tpr != prepared_tpr
         assert str(prepared_tpr) not in job.meta["input_hashes"]
-    else:
-        assert launch_tpr == prepared_tpr
 
     if edit:
         target = launch_tpr if edit == "launch" else prepared_tpr
@@ -738,8 +787,18 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
         target.write_bytes(target.read_bytes() + b"\0")
     done = job_status_of(ws_ctx, JobStatusRequest(job_id=submitted.job_id, wait_seconds=15))
     assert (done.ok, done.error.code if done.error else None) == (code is None, code)
-    if edit == "prepared":
-        assert sha256_file(launch_tpr) == digest
+    if done.ok:
+        reopened = Workspace.open(ws.root)
+        run = StageRun.resolve(reopened, stage=stage, run=submitted.provenance_id)
+        actual = run.artifact("run_input")
+        assert (actual.path, actual.sha256) == (ws.relpath(launch_tpr), digest)
+        assert StageRun.of(reopened, stage).file("run_input") == actual
+        assert StageRun.input_for(reopened, ws.root / run.artifact("log").path,
+                                  "run_input") == actual
+        if not legacy and edit is None:
+            launch_tpr.unlink()
+            with pytest.raises(StageRunError):
+                StageRun.of(reopened, stage).artifact("run_input")
 
 
 @pytest.mark.parametrize("case, code", [
@@ -815,6 +874,9 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
 
 @pytest.mark.parametrize("change, code", [
     ("repeat", None),
+    ("missing_hashes", None),
+    ("empty_hashes", None),
+    ("mismatched_hashes", None),
     ("race", "RECOVERY_ASSIGNMENT"),
     ("stale_parent", "RECOVERY_ASSIGNMENT"),
     ("intervening_run", "RECOVERY_ASSIGNMENT"),
@@ -832,7 +894,9 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
 ])
 def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
         ws_ctx, monkeypatch, change, code):
+    import os
     from dataclasses import replace
+    from datetime import datetime
 
     from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
 
@@ -960,13 +1024,48 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
     assert result.ok is (code is None), result.summary
     if code:
         assert code in {f.id for f in result.findings}
-    assert len(store.list()) == before + (change in {"repeat", "race"})
+    assert len(store.list()) == before + (result.ok or change == "race")
     assert store.get(parent.job_id).meta["input_hashes"] == old_hashes
     if change == "race":
         claimed = store.list()[-1]
         assert claimed.meta["recovery_parent"] == first.provenance_id
         assert not claimed.handle
         assert claimed.spec.resources.walltime_min == 1
+    if change in {"missing_hashes", "empty_hashes", "mismatched_hashes"}:
+        replacement = store.get(result.job_id)
+        ws_ctx.backend.outcomes = lambda spec: Completed()
+        request = JobStatusRequest(job_id=result.job_id)
+        assert job_status_of(ws_ctx, request).state == "RUNNING"
+        assert ws_ctx.backend.poll(replacement.handle, replacement.spec).state is JobState.COMPLETED
+        node = Path(replacement.spec.receipt) / receipt.BEFORE
+        saved = node.rename(node.with_suffix(".saved"))
+        if change == "empty_hashes":
+            node.touch()
+        elif change == "mismatched_hashes":
+            digest = next(iter(replacement.meta["input_hashes"].values()))
+            node.write_text(saved.read_text().replace(digest, "0" * 64))
+
+        # Without the node timestamp the collector requires writes past the submission second.
+        finished = max(datetime.fromisoformat(replacement.submitted_at).timestamp(),
+                       saved.stat().st_mtime) + 2
+        inputs = replacement.meta["input_hashes"]
+        for path in replacement.spec.cwd.iterdir():
+            if path.is_file() and not path.is_symlink() and str(path) not in inputs:
+                os.utime(path, (finished, finished))
+        collected = job_status_of(ws_ctx, request)
+        assert not collected.ok and collected.execution["exit_code"] == 0
+        saved.replace(node)
+        if change == "mismatched_hashes":
+            assert collected.error.code == "RECEIPT_INPUT_CHANGED"
+            assert not collected.collection_pending
+            assert jobs.collection_recorded(ws, store.get(result.job_id))
+            assert not job_status_of(ws_ctx, request).ok
+        else:
+            assert collected.collection_pending and collected.kind == "observe"
+            assert collected.error.code == "RECEIPT_INPUT_UNAVAILABLE"
+            assert not jobs.collection_recorded(ws, store.get(result.job_id))
+            assert job_status_of(ws_ctx, request).ok
+            assert jobs.collection_recorded(ws, store.get(result.job_id))
     if change == "repeat":
         replacement = store.get(result.job_id)
         assert replacement.meta["recovery_parent"] == first.provenance_id
@@ -1211,19 +1310,86 @@ def test_a_job_after_another_is_accepted_on_its_inputs_or_what_that_job_wrote(
         accepted, not accepted, 0, True)
 
 
-def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
+@pytest.mark.parametrize("legacy,ceiling", [
+    pytest.param(False, 10.0, id="approved"),
+    pytest.param(True, 10.0, id="backend-key"),
+    pytest.param(True, 0.5, id="backend-key-at-ceiling"),
+])
+def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx, monkeypatch, legacy, ceiling):
+    import hashlib
+    import json
+
     from tests.conftest import sign, structure_mandate
 
-    written, _ = structure_mandate(ws_ctx, ceiling_core_h=10.0)
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.execution.jobstore import JobStore
+
+    written, _ = structure_mandate(ws_ctx, ceiling_core_h=ceiling)
     sign(ws_ctx)
     ws = ws_ctx.workspace
     (ws.root / "analysis").mkdir()
-    (ws.root / "analysis" / "ok.py").write_text("open('ok.txt', 'w').write('1')\n")
+    script = ws.root / "analysis" / "ok.py"
+    script.write_text("open('ok.txt', 'w').write('1')\n")
+    digest = sha256_file(script)
     ws_ctx.person = None
-    obs = _script(ws_ctx, script="analysis/ok.py", outputs=["ok.txt"])
-    assert (ws.ledger.get(obs.provenance_id).mandate,
-            open_jobstore(ws).get(obs.job_id).meta["mandate"]) == (written.digest,
-                                                                   written.digest)
+    call = {"script": "analysis/ok.py", "outputs": ["ok.txt"]}
+    reserve = JobStore.reserve
+
+    def reserve_with_backend(store, backend, spec, label, meta, key, limit, digests, **kwargs):
+        params = meta["submission"]["params"]
+        request = ["script_run", written.digest, backend, params, [(call["script"], digest)]]
+        request_key = hashlib.sha256(json.dumps(request, sort_keys=True).encode()).hexdigest()
+        identity = [request_key, [(script.name, digest)], [("script", digest)], []]
+        key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+        return reserve(store, backend, spec, label, {**meta, "request_key": request_key},
+                       key, limit, digests)
+
+    accepted = []
+
+    def interrupted(spec):
+        accepted.append(spec.attempt_id)
+        raise OSError("submission reply lost")
+
+    def unexpected(*args):
+        pytest.fail("another dispatch or lookup on the wrong backend")
+
+    ws_ctx.backend = NS(name="first", submit=interrupted)
+    with monkeypatch.context() as original:
+        if legacy:
+            original.setattr(JobStore, "reserve", reserve_with_backend)
+        pending = _script(ws_ctx, **call)
+    assert not pending.ok and pending.state == JobState.UNKNOWN
+    assert accepted == [pending.job_id]
+    store = open_jobstore(ws)
+    first = store.get(pending.job_id)
+    assert first.meta["input_hashes"] == {str(script): digest}
+    ws_ctx.backend = NS(name="other", submit=unexpected, reconcile=unexpected)
+    switched = _script(ws_ctx, **call)
+    assert not switched.ok and switched.state == JobState.UNKNOWN
+    assert switched.job_id == first.job_id
+    assert store.list() == [first]
+
+    def reconcile(attempt, submitted_at):
+        assert (attempt, submitted_at) == (first.job_id, first.submitted_at)
+        return "42"
+
+    ws_ctx.backend = NS(name="first", submit=unexpected, reconcile=reconcile)
+    obs = _script(ws_ctx, **call)
+    assert obs.ok and obs.job_id == first.job_id
+    assert obs.provenance_id == first.meta["event_id"]
+    recovered, = store.list()
+    assert recovered.handle == "42" and recovered.spec.receipt == first.spec.receipt
+    assert recovered.meta["input_hashes"] == first.meta["input_hashes"]
+    assert ws.ledger.get(obs.provenance_id).mandate == recovered.meta["mandate"] == written.digest
+    script.write_text("open('ok.txt', 'w').write('2')\n")
+    ws_ctx.backend = NS(name="other", submit=lambda spec: "43", reconcile=unexpected)
+    changed = _script(ws_ctx, **call)
+    if ceiling == first.meta["core_h_estimate"]:
+        assert not changed.ok and changed.error.code == "MANDATE_CEILING"
+        assert store.list() == [recovered]
+    else:
+        assert changed.ok and changed.job_id != first.job_id
+        assert store.get(changed.job_id).meta["input_hashes"] == {str(script): sha256_file(script)}
 
 
 def _submit_recorded(ctx, spec, digest, event_id, *, label="analysis"):

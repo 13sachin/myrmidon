@@ -243,7 +243,10 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     else:
         identity = [CALL_MANDATE.get(), kind, label, after,
                     spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}), hashes, meta]
+
     def legacy_key(backend: str) -> str:
+        if request_key:
+            return _booking_key([request_identity(legacy_backend=backend), *identity[1:]])
         return _booking_key([identity[0], backend, *identity[1:]])
 
     key = _booking_key(identity)
@@ -272,7 +275,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         reservation["submission"]["event_id"] = event.event_id
     job_id, owner = store.reserve(
         ctx.backend.name, spec, label, reservation, key, ceiling, digests,
-        legacy_key=None if request_key else legacy_key, recovery_parent=parent,
+        legacy_key=legacy_key, recovery_parent=parent,
     )
     record = store.get(job_id)
     if owner:
@@ -698,7 +701,8 @@ def _exit_fields(status: JobStatus, backend: str) -> dict:
     return fields
 
 
-def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
+def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
+            cancel_poll_id: str | None = None
             ) -> tuple[JobRecord, JobState, int | None, bool]:
     """(record, state, exit_code, changed) after one poll; ``changed`` is True when the
     poll moved the stored state, i.e. something actually happened."""
@@ -748,6 +752,7 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
             job_id, status.state, code, expected_revision=record.revision, observed_at=observed,
             last_refresh_attempt_at=attempted, refresh_status="observed", refresh_error=None,
             backend_detail=status.detail, exit_signal=status.exit_signal,
+            cancel_poll_id=cancel_poll_id,
             progress_clock={**clock, "observed_at": observed}, **fields)
     return record, record.state, record.exit_code, changed
 
@@ -791,7 +796,9 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
     walltime = record.spec.resources.walltime_min
     if booking is not None:
         billed = round(booking["core_h_per_hour"] * elapsed / 3600, 3)
-    elif estimate is not None and walltime > 0:
+    elif (estimate is not None and walltime > 0
+          and (compute is None or spec_core_h(record.spec, compute) != estimate)):
+        # If today's tariff differs, the legacy estimate is the only recorded price.
         billed = round(estimate * elapsed / (walltime * 60), 3)
     else:
         billed = spec_core_h(record.spec, compute, minutes=elapsed / 60)
@@ -1637,6 +1644,10 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
             # Keep the complete result and point to the evidence already in the ledger.
             obs.collection_event = prior.event_id
             obs.quiet.add("findings")
+            if obs.ok and prior.ok and obs.artifacts and obs.artifacts == prior.outputs:
+                # The linked collection holds the matching hashes and sizes.
+                obs.output_files = [{"role": a.role, "path": a.path} for a in obs.artifacts]
+                obs.quiet.add("artifacts")
         obs.kind, obs.record = "observe", False
     elif not obs.ok and getattr(obs, "collection_pending", False):
         # Record what is readable without attaching a final collection to the submission.
@@ -1661,7 +1672,8 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,
     """The job's node receipt against the inputs its submission hashed: a file that changed
     before the engine read it — other than into what a job this one waited on wrote, by its
     collection in the ledger — ran an experiment nobody approved, so the result is refused."""
-    moved, execution = receipt.changed(record.spec.receipt, record.meta.get("input_hashes", {}))
+    expected = record.meta.get("input_hashes") or {}
+    moved, execution = receipt.changed(record.spec.receipt, expected)
     if (isinstance(execution, dict) and record.handle
             and str(execution.get("job", "")) == record.handle):
         if execution != record.meta.get("receipt_execution"):
@@ -1701,6 +1713,13 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,
         obs.ok, obs.collection_pending = False, False
         obs.error = ToolError(code="PROGRAM_EXIT_MISMATCH", message=reason)
         obs.summary = f"{record.job_id} not accepted: {reason}"
+    if (record.meta.get("recovery_parent") and record.state is JobState.COMPLETED
+            and (obs.ok or obs.collection_pending) and (moved is None or not expected)):
+        reason = "The replacement's input hashes on the compute node are unavailable."
+        obs.ok, obs.collection_pending = False, True
+        obs.error = ToolError(code="RECEIPT_INPUT_UNAVAILABLE", message=reason,
+                              hint=f"Retry job_status job_id={record.job_id} with the receipt.")
+        obs.summary = f"{record.job_id}: {reason}"
     if moved:
         written = _written_by(ctx, record.meta.get("after") or [])
         moved = {p: sha for p, sha in moved.items()
@@ -1789,20 +1808,23 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
             prior.actor == "watch" or prior.observation_ref != watch_event_id
         ):
             retry_of = prior.request_key
-        record, state, _, _ = refresh(ctx, job_id, timeout=poll_timeout)
+        # A stale write returns the stored row, which can still describe a live job.
+        # Only the poll for this dispatch can authorize a stop.
+        poll_id = uuid.uuid4().hex
+        record, state, _, _ = refresh(ctx, job_id, timeout=poll_timeout, cancel_poll_id=poll_id)
         if state.terminal:
             return _note_watch_cancel(store, job_id, watch_event_id, _cancel_observation(record))
+        if (state not in (JobState.QUEUED, JobState.RUNNING) or not record.handle
+                or record.meta.get("refresh_status") != "observed"
+                or record.meta.get("cancel_poll_id") != poll_id):
+            return _note_watch_cancel(store, job_id, watch_event_id,
+                                      _cancel_observation(record, fresh=False))
         watch = None
         if watch_recheck is not None:
             watch = watch_recheck(record)
             if watch is None:
                 return _cancel_observation(record, fresh=False)
             observation_ref = watch["events"][-1]["event"]["event_id"]
-        if state not in (JobState.QUEUED, JobState.RUNNING) or (
-            record.meta.get("refresh_status") != "observed" or not record.handle
-        ):
-            return _note_watch_cancel(store, job_id, watch_event_id,
-                                      _cancel_observation(record, fresh=False))
         if watch_recheck is None and approved_term is not None and (
             not observation_ref or recheck_approval is None or not recheck_approval()
         ):

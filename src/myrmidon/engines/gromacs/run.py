@@ -6,12 +6,14 @@ from __future__ import annotations
 import json
 import math
 import re
+import shutil
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, ToolError
-from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Finding
+from myrmidon.core.provenance import CALL_INPUTS
+from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import run_gmx
 from myrmidon.engines.reading import Reading
 
@@ -428,9 +430,7 @@ def tpr_run_length_ns(ctx: ToolContext, tpr) -> Reading[float | None]:
 
 
 def beside(ctx: ToolContext, run_input: Path) -> Path:
-    """Where a run writes: beside the file it runs on (its .tpr, the checkpoint it continues)
-    when the study holds it, so the outputs and what they came from stay together for anyone
-    reading the files; else the study's own run stage (a file the researcher brought)."""
+    """Continue beside an in-study checkpoint, or in the run stage for an external file."""
     root = ctx.workspace.root.resolve()
     return (run_input.parent if run_input.resolve().is_relative_to(root)
             else ctx.workspace.stage("run"))
@@ -586,8 +586,6 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
     """What stops a classical run or is worth saying of it: the input it must have, whether the
     booked walltime can cover what its .tpr carries, a checkpoint that does not name this run's
     files, a coupled .tpr rerun as if it were classical, frames past a trajectory's end."""
-    from myrmidon.core.validation import Precondition
-
     findings: list[Finding] = []
     if frame_batch(stage) and "trajectory" not in inputs:
         return [Precondition(
@@ -687,6 +685,22 @@ def size_walltime(ctx: ToolContext, stage, inputs: dict[str, Path], layout, core
     return mdrun_walltime(ctx, tpr, cores) if tpr is not None else (None, "no run input")
 
 
+def _stage_input(root: Path, source: Path, target: Path, role: str) -> ArtifactRef:
+    """Keep the exact bytes supplied to this attempt, checked against the submission."""
+    try:
+        with source.open("rb") as old, target.open("xb") as new:
+            shutil.copyfileobj(old, new)
+        artifact = ArtifactRef.from_path(target, role, root=root)
+        original = next((a for a in CALL_INPUTS.get() or () if a.role == f"inputs.{role}"), None)
+        if original is not None and original.sha256 != artifact.sha256:
+            raise ValueError(f"{source} changed during staging")
+    except (OSError, ValueError) as exc:
+        raise Refused([Precondition(
+            id="RECEIPT_INPUT_CHANGED", message=f"cannot stage {source}: {exc}",
+            suggestion="verify the stage inputs before submitting again")]) from exc
+    return artifact
+
+
 def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request):
     """A classical stage as a job: an mdrun, its continuation from a checkpoint, a rerun over
     existing frames, or a batch minimising frames one by one."""
@@ -698,16 +712,13 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     if stage.kind == "energy_minimization" and frame_batch(stage):
         return minimize_frames_job(ctx, stage, inputs, layout, request)
     tpr = inputs["tpr"]
-    run_dir = beside(ctx, inputs.get("checkpoint", tpr))
+    ws = ctx.workspace
     name = stage.name
-    argv = [gmx_bin(ctx), "mdrun", "-s", str(tpr), "-deffnm", name]
-    if stage.kind == "single_point_calculation":
-        run_dir = ctx.workspace.run_dir(ctx.workspace.stage(name), name)
-        argv = [gmx_bin(ctx), "mdrun", "-s", str(tpr), "-rerun", str(inputs["trajectory"]),
-                "-deffnm", name, "-o", f"{name}.trr", "-e", f"{name}.edr", "-g", f"{name}.log"]
-    artifacts = [ArtifactRef.from_path(tpr, "tpr", root=ctx.workspace.root)]
+    receipt_inputs = []
     findings = []
     if "checkpoint" in inputs:
+        # Appending requires the files named in the checkpoint, in their original directory.
+        run_dir = beside(ctx, inputs["checkpoint"])
         extended = fresh_path(run_dir / f"{name}_ext.tpr")
         args = ["convert-tpr", "-s", str(tpr), "-o", str(extended)]
         if request.extend_ps:
@@ -730,11 +741,38 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
                                                 "nsteps": str(int(held["nsteps"]) + more)})
         argv = [gmx_bin(ctx), "mdrun", "-s", str(extended), "-cpi", str(inputs["checkpoint"]),
                 "-deffnm", name, "-append"]
-        artifacts = [ArtifactRef.from_path(extended, "tpr", root=ctx.workspace.root)]
+        artifacts = [ArtifactRef.from_path(extended, "tpr", root=ws.root)]
+    else:
+        run_dir = ws.run_dir(ws.stage(name), name)
+        launch = run_dir / tpr.name
+        artifacts = [_stage_input(ws.root, tpr, launch, "tpr")]
+        if _sidecar(tpr).is_file():
+            artifacts.append(_stage_input(ws.root, _sidecar(tpr), _sidecar(launch), "provenance"))
+        if ctx.recovery is not None:
+            receipt_inputs = [str(ws.root / a.path) for a in artifacts]
+        else:
+            # Keep the original receipt basenames and digests for interrupted reservations.
+            # The executor adds the companions it places beside the run input.
+            receipt_inputs = [str(launch)]
+            for ref in CALL_INPUTS.get() or ():
+                if ref.role != "inputs.tpr" and not ref.role.startswith("inputs.companion:"):
+                    receipt_inputs.append(str(ws.root / ref.path))
+        argv = [gmx_bin(ctx), "mdrun", "-s", str(launch), "-deffnm", name]
+        if stage.kind == "single_point_calculation":
+            trajectory = inputs["trajectory"]
+            if ctx.recovery is not None:
+                # A replacement binds every command input to its own directory.
+                staged = run_dir / f"rerun-input{trajectory.suffix}"
+                artifacts.append(_stage_input(ws.root, trajectory, staged, "trajectory"))
+                trajectory = staged
+            if str(trajectory) not in receipt_inputs:
+                receipt_inputs.append(str(trajectory))
+            argv += ["-rerun", str(trajectory), "-o", f"{name}.trr", "-e", f"{name}.edr",
+                     "-g", f"{name}.log"]
     if layout.cpus_per_task > 1:
         argv += ["-ntomp", str(layout.cpus_per_task)]
     spec = JobSpec(argv=argv, cwd=run_dir, stdout=f"{name}.stdout", stderr=f"{name}.stderr",
-                   resources=request.resources(),
+                   resources=request.resources(), receipt_inputs=receipt_inputs,
                    env={"OMP_NUM_THREADS": str(layout.cpus_per_task)})
     return StageJob(
         spec=spec, kind="gromacs", label=f"stage:{name}", artifacts=artifacts, findings=findings,

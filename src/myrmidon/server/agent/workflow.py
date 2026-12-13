@@ -783,10 +783,18 @@ class WorkflowRunner:
                 submission = incident["submission"]
                 recovery = incident["recovery"]
                 turns_left = OPERATOR_TURN_LIMIT - recovery["operator_turns_used"]
-                previous = {entry["episode_id"] for entry in transcript.events()
+                history = transcript.events()
+                previous = {entry["episode_id"] for entry in history
                             if entry.get("phase") == "operator"
                             and entry.get("submission") == submission
                             and entry.get("mandate_digest") == approval}
+                finished = next((entry for entry in reversed(history)
+                                 if entry.get("phase") == "operator_finished"
+                                 and entry["episode_id"] in previous), None)
+                if finished and finished["stop_reason"] in (*BUDGET_STOPS, StopReason.COMPLETED):
+                    blocked(f"The operator ended its diagnosis of {work.stage} "
+                            f"({finished['stop_reason']}). Review the stopped attempt.")
+                    return False
                 used = sum(_model_tokens(Transcript(self.transcript_dir, episode_id=key))
                            for key in previous)
                 token_budget = min(left, min(self.ctx.config.session.max_episode_tokens,

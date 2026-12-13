@@ -205,6 +205,15 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
     })
     assert not pipeline.reserve_operator(
         ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)
+    if published or incident == "watch-input-race":
+        # A restart before the first model call resumes the reserved wake at turn zero.
+        work = pipeline.advance(ws_ctx, wait_seconds=0)
+        assert (work.status, work.submission) == ("needs_operator", original.provenance_id)
+        resumed = pipeline.reserve_operator(ws_ctx, work, held.digest)
+        assert resumed["collection"] == reservation["collection"]
+        assert resumed["recovery"] == reservation["recovery"]
+        assert resumed["recovery"]["operator_turns_used"] == 0
+        assert not resumed["recovery"]["revision_published"]
     direct = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "recovery": True})
     assert not direct.ok and direct.error.code == "RECOVERY_PREPARATION_DENIED"
 
@@ -320,6 +329,8 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         if incident == "watch-input-race":
             assert results["prepare"]["error"]["code"] == "RECOVERY_PREPARATION_DENIED"
             assert not results["recovery"]["ok"]
+            assert pipeline.advance(ws_ctx, wait_seconds=0).status == "needs_researcher"
+            assert not pipeline.reserve_operator(ws_ctx, work, held.digest)
         else:
             assert episode.stop_reason == StopReason.INTERRUPTED
             assert not results["too-early"]["ok"]
@@ -335,6 +346,8 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                 saved.operator_reservations[original.provenance_id]["turns"] = (
                     continuation.OPERATOR_TURN_LIMIT)
                 saved.save()
+                assert not pipeline.reserve_operator(ws_ctx, work, held.digest)
+                assert pipeline.advance(ws_ctx, wait_seconds=0).status == "needs_researcher"
 
             def resume_model(**kwargs):
                 assert incident != "watch-turn-limit"

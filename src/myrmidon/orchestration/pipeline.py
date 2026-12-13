@@ -251,6 +251,7 @@ class Advance:
     continue_run: bool = False
     watch: dict | None = None
     submission: str = ""
+    operator_turns: int | None = None
 
 
 def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
@@ -376,25 +377,32 @@ def _recover_stage(ctx, stage, run, state, held):
     if collection and any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
         return Advance("needs_researcher", stage.name, reason)
     if job.state is JobState.CANCELLED:
+        reserved = state.operator_reservations.get(run.submission)
+        if reserved is not None:
+            turns = reserved.get("turns", 0)
+            if turns >= continuation.OPERATOR_TURN_LIMIT:
+                return Advance("needs_researcher", stage.name,
+                               f"The operator's turn allowance for {stage.name} is exhausted.")
+            # Preparation can resume on either side of the atomic publication. Submission
+            # still needs a verified revision when the operator actually calls stage_run.
+            if blocker := operator_blocker(ctx, held.digest, stage.name, run.submission,
+                                           preparing=True):
+                return Advance("needs_researcher", stage.name, blocker)
+            return Advance("needs_operator", stage.name, reason, submission=run.submission,
+                           operator_turns=turns)
         cancellation = store.cancellation(job.job_id)
-        if (_dependency_cancelled(job, {}, cancellation)
+        if (run.source_event in state.handled or _dependency_cancelled(job, {}, cancellation)
                 or not _watch_stop(ws, held, job, run.submission, cancellation)):
             return Advance("needs_researcher", stage.name, reason)
         try:
-            revision = _watch_revision(ws, stage.name, run, held)
+            if _watch_revision(ws, stage.name, run, held):
+                return Advance("needs_researcher", stage.name,
+                               "The published revision has no active operator reservation.")
         except ValueError as exc:
             return Advance("needs_researcher", stage.name, str(exc))
         if blocker := _watch_recovery_blocker(ctx, held, state, run.submission):
             return Advance("needs_researcher", stage.name, blocker)
-        reserved = state.operator_reservations.get(run.submission)
-        status = diagnosis
-        if reserved or run.source_event in state.handled:
-            if not (reserved and revision):
-                return Advance("needs_researcher", stage.name, reason)
-            if blocker := operator_blocker(ctx, held.digest, stage.name, run.submission):
-                return Advance("needs_researcher", stage.name, blocker)
-            status = "needs_operator"
-        return Advance(status, stage.name, reason, submission=run.submission)
+        return diagnose(reason)
     if _dependency_cancelled(job, {}, None):
         return Advance("needs_researcher", stage.name, reason)
     if continuing:
@@ -830,7 +838,7 @@ def _dependency_cancelled(job, jobs, request):
 
 
 def reserve_operator(ctx, outcome, mandate_digest):
-    """Reserve a diagnostic or reopen the original reservation for a published revision."""
+    """Reserve a diagnostic or resume a stopped watch attempt on its remaining turns."""
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
     if lock is None:
@@ -852,8 +860,15 @@ def reserve_operator(ctx, outcome, mandate_digest):
             return None
         run = at.present
         reserved = state.operator_reservations.get(run.submission)
-        if not reserved and (state.fixes >= held.recovery.model_fixes + state.granted
-                             or run.source_event in state.handled):
+        if reserved is not None:
+            turns = reserved.get("turns", 0)
+            if (outcome.submission != run.submission or outcome.operator_turns != turns
+                    or turns >= continuation.OPERATOR_TURN_LIMIT
+                    or operator_blocker(ctx, mandate_digest, at.name, run.submission,
+                                        preparing=True)):
+                return None
+        elif (outcome.operator_turns is not None or run.source_event in state.handled
+              or state.fixes >= held.recovery.model_fixes + state.granted):
             return None
         store = existing_jobstore(ws)
         jobs = {job.job_id: job for job in store.list()} if store else {}
@@ -880,8 +895,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
                 return None
         elif job.state is JobState.CANCELLED:
             return None
-        if reserved and (not revision or operator_blocker(ctx, mandate_digest, at.name,
-                                                          run.submission)):
+        if revision is not None and reserved is None:
             return None
         submission = view.by_id[run.submission]
         receipt_inputs = {ws.relpath(Path(path)): digest

@@ -194,7 +194,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     from myrmidon.analysis import live
     from myrmidon.core import mandate
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import recovery_revision
+    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX, recovery_revision
     from myrmidon.core.observation import JobState
     from myrmidon.core.stage_run import StageRun
     from myrmidon.core.workspace import Workspace
@@ -577,7 +577,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     def operator(model, messages, tools, **kwargs):
         nonlocal incident, operator_turns, recovering, revision, settled
         operator_turns += 1
-        phase = next(e for e in transcript.events() if e.get("phase") == "operator")
+        phase = next(e for e in reversed(transcript.events()) if e.get("phase") == "operator")
         diagnostic = Transcript(episodes, episode_id=phase["episode_id"])
         results = [e for e in diagnostic.events() if e["kind"] == "tool_result"]
         if operator_turns == 1:
@@ -595,9 +595,16 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                 "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
                 "-pp": GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top",
             })
+        if operator_turns == 2:
+            resumed = json.loads(messages[-1]["content"].rsplit("\n", 1)[-1])
+            assert resumed["submission"] == submission
+            assert resumed["collection"] == incident["collection"]
+            assert resumed["recovery"] == {**incident["recovery"], "operator_turns_used": 1}
+            assert not resumed["recovery"]["revision_published"]
+        if operator_turns <= 2:
             return FakeResponse(FakeMessage(tool_calls=[
                 FakeToolCall("stage_prepare", prepare_call, call_id="prepare_replacement")]))
-        if operator_turns == 2:
+        if operator_turns == 3:
             (preparation,) = results
             assert preparation["ok"], preparation["obs"]
             inputs_unchanged()
@@ -626,12 +633,37 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
 
     seconds = queue_s + stopped_s
     checkpoint = stopped_s
+    rename = Path.rename
+
+    def interrupt_publication(candidate, target):
+        if candidate.name.startswith(RECOVERY_CANDIDATE_PREFIX):
+            raise KeyboardInterrupt
+        return rename(candidate, target)
+
+    with monkeypatch.context() as boundary:
+        boundary.setattr(Path, "rename", interrupt_publication)
+        interrupted = run(operator=operator)
+    (first,) = interrupted.operator_episodes
+    assert (first.stop_reason, first.n_turns) == (StopReason.INTERRUPTED, 1)
+    assert (first.prompt_tokens, first.completion_tokens) == (100, 50)
+    ws_ctx.workspace = ws = Workspace.open(ws.root)
+    store = open_jobstore(ws)
+    (pending,) = [a for event in ws.ledger.events() for a in event.outputs
+                  if a.role == "recovery_revision"]
+    assert not ws.resolve(pending.path).exists()
+    assert recovery_revision(ws, stage=stage, submission=submission,
+                             mandate_digest=held.digest) is None
+    saved = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+    assert saved.fixes == 1 and saved.operator_reservations[submission]["turns"] == 1
+    assert not saved.reruns and not replacement_launches
+    inputs_unchanged()
+
     result = run(lead=synthesize, operator=operator, critic=scripted(FakeMessage(
         content='{"decision":"needs_researcher","issues":["Analysis remains open."]}')))
     (episode,) = result.operator_episodes
     assert (episode.stop_reason, episode.n_turns, episode.n_tool_calls) == (
-        StopReason.COMPLETED, operator_turns, 2), episode.error or result.blocker
-    assert episode.n_turns == 2
+        StopReason.COMPLETED, 2, 2), episode.error or result.blocker
+    assert first.n_turns + episode.n_turns == operator_turns == 3
     assert episode.tokens_known
     assert (episode.prompt_tokens, episode.completion_tokens) == (200, 100)
     diagnostic = Transcript(episodes, episode_id=episode.episode_id)
@@ -642,7 +674,9 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     assert prep_result["ok"] and submitted["ok"], submitted["obs"]
     replacement_id = submitted["obs"]["job_id"]
     assert replacement_launches == [replacement_id]
-    assert len([e for e in transcript.events() if e.get("phase") == "operator"]) == 1
+    assert [e["episode_id"] for e in transcript.events() if e.get("phase") == "operator"] == [
+        first.episode_id, episode.episode_id,
+    ]
 
     settled_spend = spend()
     account_reads = list(accounting_reads)
@@ -703,7 +737,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                for a in next_submission.inputs)
     state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     assert state.fixes == 1 and set(state.operator_reservations) == {submission}
-    assert state.operator_reservations[submission]["turns"] == episode.n_turns
+    assert state.operator_reservations[submission]["turns"] == operator_turns
     assert state.reruns == {submission: 1}
     charges = [spec_core_h(job.spec, ws_ctx.config.compute, minutes=completed_seconds / 60)
                for job in (replacement, next_job)]
