@@ -496,7 +496,8 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     board.deviations = digest.get("deviations", [])
     board.open_findings = digest.get("open_findings", [])
     board.stages = _stage_rows(view, spec, _stored_jobs(ws) or [], board.open_findings)
-    board.decisions = [{k: d.get(k) for k in ("category", "subject", "choice", "by", "event")}
+    board.decisions = [{**{k: d.get(k) for k in ("category", "subject", "choice", "by", "event")},
+                        "reason": (d.get("basis") or {}).get("says", "")}
                        for d in digest.get("decisions", [])]
     report = snapshot["report"]
     board.review = ReportReview(status=report["status"], path=report["path"],
@@ -626,28 +627,59 @@ def situation(ctx, purpose: str) -> str:
 
 
 #: the most characters of one line of a session's handoff (``handoff``): the latest items
-#: that fit, the earlier ones counted with the call that reads them
+#: that fit, the earlier ones counted with the call that reads them; the decisions' line
+#: holds ``HANDOFF_DECISIONS``, as what the study decided outweighs older detail
 HANDOFF_LINE = 600
+HANDOFF_DECISIONS = 3 * HANDOFF_LINE
 
 
-def _latest(items: list[str], more: str) -> str:
+def _latest(items: list[str], more: str, width: int = HANDOFF_LINE) -> str:
     kept: list[str] = []
     for item in reversed(items):
         item = _say(item, HANDOFF_LINE // 2)
-        if kept and len("; ".join([item, *kept])) > HANDOFF_LINE:
+        if kept and len("; ".join([item, *kept])) > width:
             break
         kept.insert(0, item)
     left = len(items) - len(kept)
     return "; ".join([*([f"{left} earlier ({more})"] if left else []), *kept]) or "none"
 
 
+def _mandate_line(ctx, spend: Spend) -> str:
+    """The mandate in one line: its revision and whether an approval holds it, the ceiling
+    with what is used, in flight and left of it, the criteria the claims are judged against
+    and the watch terms in force."""
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.report import criterion_value
+
+    ws = ctx.workspace
+    with _looking():
+        mandate = mandates.read_mandate(ws)
+        held = mandates.holding(ws) if mandate is not None else None
+        spec = read_protocol(ws)
+    if mandate is None:
+        return "none"
+    approved = held is not None and held.digest == mandate.digest
+    used = (spend.used or 0) + (spend.in_flight or 0)
+    left = mandate.ceiling_core_h - used
+    criteria = ", ".join(f"{name} = {criterion_value(c.value)}"
+                         for name, c in spec.criteria.criteria.items()) if (
+        spec is not None and spec.criteria is not None) else ""
+    watch = ", ".join(f"{k}={v}" for k, v in mandates.watch_view(mandate).items())
+    return _say(f"revision {mandate.revision}, {'approved' if approved else 'not approved'}; "
+                f"ceiling {_count(mandate.ceiling_core_h)} core-h: {_count(spend.used)} used, "
+                f"{_count(spend.in_flight)} in flight, {_count(left)} left; criteria: "
+                f"{criteria or 'none'}; watch terms: {watch or 'none'}", HANDOFF_LINE)
+
+
 def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
-    what is owed and open. The question, the mandate, each stage and how far its latest run
-    got, the jobs not yet collected, the decisions recorded and ``review``, the issues of
-    the last review as its caller recorded them. Read from the board, so it states what
-    ``study_status`` states; each line holds at most ``HANDOFF_LINE`` characters."""
+    what is owed and open. The question, the mandate (``_mandate_line``), each stage and how
+    far its latest run got, the jobs not yet collected, the decisions recorded with the
+    reason each states, and ``review``, the issues of the last review as its caller recorded
+    them. Read from the board, so it states what ``study_status`` states; each line holds at
+    most ``HANDOFF_LINE`` characters, the decisions' ``HANDOFF_DECISIONS``."""
     from myrmidon.core.studies import studies_dir
 
     if ctx.workspace is None:
@@ -657,15 +689,16 @@ def handoff(ctx, review: list[str] | None = None) -> str:
               for s in board.stages]
     jobs = [f"{j.stage or j.job_id} {j.state.lower()} ({j.job_id})" for j in board.execution.jobs]
     decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
+               + (f", reason: {d['reason']}" if d.get("reason") else "")
                for d in board.decisions]
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {_say(board.question, HANDOFF_LINE)}",
-        f"- mandate: {board.mandate_digest or 'none'}; ceiling {_count(board.spend.ceiling)} "
-        "core-h",
+        f"- mandate: {_mandate_line(ctx, board.spend)}",
         f"- stages: {_latest(stages, 'study_status reads them')}",
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
-        f"- decisions: {_latest(decided, 'study_ledger what=decisions reads them')}",
+        f"- decisions: "
+        f"{_latest(decided, 'study_ledger what=decisions reads them', HANDOFF_DECISIONS)}",
         f"- last review: {_latest(review or [], 'study_ledger what=review reads them')}", "", ""])
 
 
@@ -858,8 +891,11 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
     if request.what == "digest":
         import json
 
+        # the digest the workflow's request summarises (``digest_summary``), so that each
+        # section is as long as ``section_chars`` states
         with _looking():
-            digest = execution_digest(replace(ctx, backend=None), compact=False)
+            digest = execution_digest(replace(ctx, backend=None), (
+                ctx.operator_events() if ctx.operator_events else ()))
         if request.section in digest:
             return [json.dumps(digest[request.section], default=str)], []
         sizes = "; ".join(f"{name} ({len(json.dumps(value, default=str))} characters)"

@@ -221,9 +221,10 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
 def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs_again(
         ws_ctx, tmp_path):
     """The lead's revision is interrupted after it changed the proposal. Run again, with no
-    flag, the workflow carries the lead's session on: the lead finishes the revision the
-    critic asked for, its history kept, and the critic reviews the proposal as it now
-    stands, within the one revision allowed; nothing is reviewed twice."""
+    flag, the workflow carries the study on in a new session of the lead, which holds one
+    request (the study's record and the revision): the lead finishes the revision the
+    critic asked for, and the critic reviews the proposal as it now stands, within the one
+    revision allowed; nothing is reviewed twice."""
     _proposed(ws_ctx)
     eps = tmp_path / "eps"
     opening, finished, histories = scripted(did()), scripted(did()), []
@@ -248,7 +249,7 @@ def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs
                              critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     again = WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                            critic_completion_fn=scripted()).run(QUESTION)
-    assert (interrupted.status, asked, histories) == ("stopped", [["sampling"]], [2])
+    assert (interrupted.status, asked, histories) == ("stopped", [["sampling"]], [1])
     assert (carried.status, carried.awaits_approval, len(carried.lead_episodes),
             [(v.decision, v.digest) for v in carried.critic_verdicts]) == (
         "needs_researcher", True, 1, [("approve", review_snapshot(ws_ctx, "pre_spend")["digest"])])
@@ -905,26 +906,35 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert [names & {"stage_prepare", "stage_run", "job_status", "job_cancel"}
             for names in offered] == [set()] * len(offered)
     refused = next(e for e in events if e["kind"] == "tool_call")
-    assert (refused["error"], json.loads(refused["result_text"])["ok"]) == ("phase-scope", False)
+    told = json.loads(refused["result_text"])
+    assert (refused["error"], told["ok"]) == ("phase-scope", False)
+    assert told["summary"].startswith("stage_run is offered in the running phase")
+    assert "setup, running, analysis, report" in told["summary"]
     analysis, revision = (opened[sessions.index(name)][1]["content"]
                           for name in ("analysis", "report"))
     assert analysis.startswith(handoff(ws_ctx)) and decided in analysis
     asked = next(e["issues"] for e in events if e["kind"] == "review_revision")
     assert "the window is unstated" in asked
-    assert revision.startswith(handoff(ws_ctx, [f"post_analysis: {issue}" for issue in asked]))
+    # the revision states the review's issues once: in its request, not in the record
+    assert revision.startswith(handoff(ws_ctx)) and revision.count(asked[0]) == 1
     assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
     assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS
 
 
+@pytest.mark.parametrize("runs", [(3,), (2, 1), (1, 1, 1)],
+                         ids=["in-one-run", "resumed-after-two", "resumed-after-each"])
 def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_to_a_cap(
-        ws_ctx, tmp_path, monkeypatch):
+        ws_ctx, tmp_path, monkeypatch, runs):
     """An analysis request that ends on what its episode allows is recorded as a wait and
     asked again in a new session from the study's record; the last of ``MAX_ALLOWANCE_STOPS``
-    in a row stops the study for the researcher. No referee reads a report the lead did not
-    write."""
+    in a row stops the study for the researcher, the count carried over the resumes between
+    them (``runs``: the requests of each run, each run but the last stopped at the study's
+    ceiling), each resume starting a new session too. No referee reads a report the lead did
+    not write. The cap ends the count: what follows it is counted afresh."""
     from myrmidon.server.agent.loop import StopReason
-    from myrmidon.server.agent.workflow import MAX_ALLOWANCE_STOPS
+    from myrmidon.server.agent.workflow import MAX_ALLOWANCE_STOPS, allowance_stops
 
+    assert sum(runs) == MAX_ALLOWANCE_STOPS
     eps = tmp_path / "eps"
     run = _proposed(ws_ctx)
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
@@ -933,21 +943,37 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     looks = FakeMessage(tool_calls=[FakeToolCall("study_status", {})])
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
     monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 1)
+    allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []
+    monkeypatch.setattr(WorkflowRunner, "_allowance", lambda self: allowance(self) if left[
+        "asks"] > 0 else (0, "the study's ceiling"))
+    answer = scripted(*[looks] * MAX_ALLOWANCE_STOPS)
+
+    def lead(model, messages, tools, **kwargs):
+        sent.append([m["role"] for m in messages])
+        left["asks"] -= 1
+        return answer(model, messages, tools, **kwargs)
 
     def unexpected(*args, **kwargs):
         pytest.fail("a referee read a report the lead did not write")
 
-    result = WorkflowRunner(
-        "fake", ws_ctx, transcript_dir=eps, critic_completion_fn=unexpected,
-        lead_completion_fn=scripted(*[looks] * MAX_ALLOWANCE_STOPS)).run(QUESTION, resume=True)
+    results = []
+    for n, asks in enumerate(runs):
+        left["asks"] = asks + (n == len(runs) - 1)  # the last run stops at the cap alone
+        results.append(WorkflowRunner(
+            "fake", ws_ctx, transcript_dir=eps, critic_completion_fn=unexpected,
+            lead_completion_fn=lead).run(QUESTION, resume=True))
     events = Transcript(eps, episode_id="lead").events()
-    stopped = [StopReason.TOKEN_BUDGET] * MAX_ALLOWANCE_STOPS
-    assert (result.status, [e.stop_reason for e in result.lead_episodes]) == (
-        "needs_researcher", stopped)
+    stopped = [StopReason.TOKEN_BUDGET.value] * MAX_ALLOWANCE_STOPS
+    assert [(r.status, len(r.lead_episodes)) for r in results] == [
+        ("needs_researcher", asks) for asks in runs]
+    assert [r.blocker for r in results[:-1]] == ["the study's ceiling"] * (len(runs) - 1)
+    assert results[-1].blocker.startswith(f"the lead's last {MAX_ALLOWANCE_STOPS} requests")
+    assert sent == [["system", "user"]] * MAX_ALLOWANCE_STOPS
     assert [e["phase"] for e in events if e["kind"] == "session"] == [
         "analysis"] * MAX_ALLOWANCE_STOPS
     assert [e["stop_reason"] for e in events if e["kind"] == "allowance_wait"] == stopped
-    assert (events[-1]["kind"], events[-1]["phase"]) == ("phase", "needs_researcher")
+    assert [e["kind"] for e in events[-2:]] == ["allowance_cap", "phase"]
+    assert (events[-1]["phase"], allowance_stops(events)) == ("needs_researcher", [])
 
 
 # (what each refresh of the job says, why the wait ends): a job that ends,

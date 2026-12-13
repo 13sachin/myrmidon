@@ -311,19 +311,28 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
     assert (asked("review"), asked("decisions")) == (
         "no review of the proposal is recorded", "no decisions recorded")
     # a new session's record keeps, line by line, the latest of what is recorded that fits,
-    # and counts the rest with the call that reads them
+    # and counts the rest with the call that reads them; the decisions, each with its
+    # reason, are given more room than the rest. The mandate is stated as its summary: the
+    # ceiling with what is used and left, the criteria and the watch terms
     from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.mandate import read_mandate
     from myrmidon.core.studies import record_decision
-    from myrmidon.orchestration.lab import HANDOFF_LINE, handoff
+    from myrmidon.orchestration.lab import HANDOFF_DECISIONS, HANDOFF_LINE, handoff
 
     made = [record_decision(ctx, DecisionRequest(
         category="analysis", subject=f"window {n}", choice="the second half " * 8,
         by="model", basis="the first half drifts")).provenance_id for n in range(40)]
     record = handoff(ctx, ["post_analysis: the window is unstated"])
     lines = dict(line[2:].split(": ", 1) for line in record.splitlines()[1:] if line)
-    assert all(len(text) <= HANDOFF_LINE for text in lines.values())
+    assert all(len(text) <= HANDOFF_LINE for name, text in lines.items() if name != "decisions")
+    assert HANDOFF_LINE < len(lines["decisions"]) <= HANDOFF_DECISIONS
     assert made[-1] in lines["decisions"] and made[0] not in lines["decisions"]
     assert lines["decisions"].startswith(f"{len(made) - lines['decisions'].count('ev-')} earlier")
+    assert lines["decisions"].endswith(f"(model, {made[-1]}), reason: the first half drifts")
+    assert read_mandate(ws).digest[:12] not in lines["mandate"]
+    assert lines["mandate"].startswith("revision 1, ")
+    assert "ceiling 10 core-h: 3 used, 0 in flight, 7 left; criteria: " in lines["mandate"]
+    assert "; watch terms: " in lines["mandate"]
     assert (lines["last review"], lines["jobs not collected"]) == (
         "post_analysis: the window is unstated", "none")
 

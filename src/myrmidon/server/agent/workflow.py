@@ -26,7 +26,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
@@ -246,6 +246,27 @@ BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_C
 MAX_ALLOWANCE_STOPS = 3
 #: the event by which the lead's transcript records a request that ended on its allowance
 ALLOWANCE_EVENT = "allowance_wait"
+#: the event by which the lead's transcript records that ``MAX_ALLOWANCE_STOPS`` requests in
+#: a row ended on their allowance and the study waits for the researcher; the requests after
+#: it are counted afresh
+ALLOWANCE_CAP_EVENT = "allowance_cap"
+
+
+def allowance_stops(events: list[dict]) -> list[dict]:
+    """The ``ALLOWANCE_EVENT`` records of the lead's latest requests in a row that each ended
+    on what its episode allows, oldest first, read from its transcript so that a resume
+    carries the count on: the run ends at a request that ended otherwise, and at the cap the
+    study last stopped on (``ALLOWANCE_CAP_EVENT``)."""
+    budget = {stop.value for stop in BUDGET_STOPS}
+    spent: list[dict] = []
+    for e in reversed(events):
+        kind = e.get("kind")
+        if kind == ALLOWANCE_CAP_EVENT or (
+                kind == "episode_end" and e.get("stop_reason") not in budget):
+            break
+        if kind == ALLOWANCE_EVENT:
+            spent.insert(0, e)
+    return spent
 
 _REVISE = """\
 An independent review of the study has these issues:
@@ -460,6 +481,40 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     return verdict
 
 
+#: the most tool calls of the lead's previous request at a check that the next one states,
+#: the latest kept; and the most characters of how each one ended
+LAST_CALLS, CALL_CHARS = 12, 160
+
+
+def _last_request(said: str, calls: list[dict], ended: dict[tuple, dict]) -> str:
+    """The lead's previous request at a check as the next request states it: what the lead
+    said closing it (``said``), and each of its tool ``calls`` by name with how it ended
+    (``ended``, the call's result or its refusal, by its turn and call id), the latest
+    ``LAST_CALLS``."""
+    if not said and not calls:
+        return ""
+    lines = []
+    for call in calls[-LAST_CALLS:]:
+        end = ended.get((call.get("turn"), call.get("tool_call_id")))
+        if end is None:
+            outcome = "no result recorded"
+        elif "ok" in end:
+            summary = ((end.get("obs") or {}).get("summary") or "").strip()
+            outcome = ("ok" if end["ok"] else "failed") + (f": {summary}" if summary else "")
+        else:
+            try:
+                outcome = "refused: " + json.loads(end["result_text"]).get("summary", "")
+            except (ValueError, AttributeError):
+                outcome = "refused"
+        lines.append(f"- {call.get('tool')}: {' '.join(outcome.split())[:CALL_CHARS]}")
+    left = len(calls) - len(lines)
+    return "\n".join([
+        "", "", "Your previous request at this check (its session is not part of this one):",
+        f"- you said: {said or 'nothing'}",
+        f"- tool calls: {len(calls)}" + (f", the first {left} not listed" if left else ""),
+        *lines])
+
+
 def _saved_history(transcript: Transcript) -> list[dict]:
     """The lead's messages as its transcript holds them: every request's history, and the
     answer the last one got (an answer joins the trace only with the request after it)."""
@@ -487,7 +542,8 @@ class WorkflowRunner:
         self.critic = self.lead.override(critic_model, critic_endpoint)
         self.operator = self.lead.override(operator_model, operator_endpoint)
         self.operator_completion_fn = operator_completion_fn
-        self.ctx = ctx
+        # the study's tools read the digest as the workflow does (``_operator_events``)
+        self.ctx = replace(ctx, operator_events=self._operator_events)
         self.transcript_dir = Path(transcript_dir)
         self.lead_completion_fn = lead_completion_fn
         self.critic_completion_fn = critic_completion_fn
@@ -537,42 +593,42 @@ class WorkflowRunner:
 
         events = transcript.events() if recorded else []
         # the phase of the session the lead is in: the latest recorded, else the setup's,
-        # which a transcript of one session throughout carries; ``wake``: the walk ran since
-        # the session's last request
+        # which a transcript of one session throughout carries; ``wake``: the next request
+        # starts a new session, as the first after a resume always does (the walk ran since
+        # the session's last request)
         session = {"phase": next((e["phase"] for e in reversed(events)
-                                  if e.get("kind") == SESSION_EVENT), "setup"), "wake": False}
+                                  if e.get("kind") == SESSION_EVENT), "setup"),
+                   "wake": recorded}
         lead.phase = session["phase"]
         lead.start(workflow_system_prompt(), transcript=transcript,
                    messages=_saved_history(transcript) if recorded else None)
 
         def capped() -> bool:
             """Whether the lead's last ``MAX_ALLOWANCE_STOPS`` requests each ended on what
-            its episode allows: the study then waits for the researcher, told how each
-            ended."""
-            spent = []
-            for episode in reversed(result.lead_episodes):
-                if episode.stop_reason not in BUDGET_STOPS:
-                    break
-                spent.insert(0, episode)
+            its episode allows, in this run and in those before it (``allowance_stops``):
+            the study then waits for the researcher, told how each ended."""
+            spent = allowance_stops(transcript.events())
             if len(spent) < MAX_ALLOWANCE_STOPS:
                 return False
+            transcript.emit(ALLOWANCE_CAP_EVENT, stops=len(spent))
             blocked(f"the lead's last {len(spent)} requests each ended on what its episode "
                     "allows, each in a new session: " + "; ".join(
-                        f"{e.stop_reason.value.lower()} after {e.n_turns} turns and "
-                        f"{e.prompt_tokens + e.completion_tokens} tokens" for e in spent)
+                        f"{e['stop_reason'].lower()} after {e['n_turns']} turns and "
+                        f"{e['tokens']} tokens" for e in spent)
                     + f" (an episode allows {lead.max_turns} turns and "
                     f"{self.ctx.config.session.max_episode_tokens} tokens: [session] "
                     "max_episode_tokens)")
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
-                wake: bool = False) -> bool:
+                wake: bool = False, revision: bool = False) -> bool:
             """One request to the lead in ``phase``. A request of another phase than the
-            session's, one that wakes the lead after the walk ran, and one after a request
-            that ended on what its episode allows (recorded as ``ALLOWANCE_EVENT``) start a
-            new session: the lead's instructions, then the handoff read from the study's
-            record, then the request; the transcript keeps the earlier messages, which the
-            new session does not carry."""
+            session's, one that wakes the lead after the walk ran, the first after a resume,
+            and one after a request that ended on what its episode allows (recorded as
+            ``ALLOWANCE_EVENT``) start a new session: the lead's instructions, then the
+            handoff read from the study's record, then the request; the transcript keeps the
+            earlier messages, which the new session does not carry. The handoff states the
+            last review's issues unless the request is the ``revision`` that states them."""
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
@@ -585,7 +641,8 @@ class WorkflowRunner:
                     {"role": "system", "content": workflow_system_prompt()}])
                 transcript.emit(SESSION_EVENT, phase=phase)
                 session["phase"] = phase
-                prompt = handoff(self.ctx, last_review(transcript.events())) + prompt
+                prompt = handoff(self.ctx, None if revision else last_review(
+                    transcript.events())) + prompt
             session["wake"] = False
             lead.token_budget = self._episode_budget()
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
@@ -693,7 +750,7 @@ class WorkflowRunner:
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
                 and not self._reviewed("pre_spend", question, lambda issues: ask(
                     situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n" + issues,
-                    phase="setup"), result, transcript)):
+                    phase="setup", revision=True), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -720,6 +777,30 @@ class WorkflowRunner:
             return [f"the lead: {e['said']}" for e in transcript.events()
                     if e.get("kind") == "decision_said" and e.get("stage") == stage
                     and e.get("said")]
+
+        def last_request(stage: str) -> str:
+            """The lead's previous request at one check, for the end of the next, which a
+            new session starts: what it said closing its turn (``said_at``), and each tool it
+            called with how the call ended; "" before the first."""
+            events = transcript.events()
+            start = next((i for i in range(len(events) - 1, -1, -1)
+                          if events[i].get("kind") == "phase"
+                          and events[i].get("phase") == "decision"
+                          and events[i].get("stage") == stage), None)
+            if start is None:
+                return ""
+            calls, ended, said = [], {}, ""
+            for e in events[start + 1:]:
+                if e.get("kind") == "decision_said" and e.get("stage") == stage:
+                    said = e.get("said") or ""
+                    break
+                if e.get("kind") == "tool_call":
+                    calls.append(e)
+                    if e.get("result_text"):  # refused before it ran
+                        ended[e.get("turn"), e.get("tool_call_id")] = e
+                elif e.get("kind") == "tool_result":
+                    ended[e.get("turn"), e.get("tool_call_id")] = e
+            return _last_request(said, calls, ended)
 
         def running_watch(watch: dict) -> bool:
             """Deliver a persisted event or leave it available for the next resume."""
@@ -791,11 +872,12 @@ class WorkflowRunner:
                             [*(e["blocker"] for e in given if e.get("blocker")), work.blocker,
                              *said_at(work.stage)[-1:]])))
                         return False
+                    previous = last_request(work.stage)  # read before this request's mark
                     phase("decision", stage=work.stage, blocker=work.blocker)
                     prompt = (situation(self.ctx, PURPOSES["decision"])
                               + _DECISION.format(stage=work.stage, blocker=work.blocker,
                                                  n=len(given) + 1, limit=MAX_ASKS)
-                              + stage_criteria(self.ctx, work.stage))
+                              + stage_criteria(self.ctx, work.stage) + previous)
                     lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))
                     episodes = len(result.lead_episodes)
@@ -957,12 +1039,13 @@ class WorkflowRunner:
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
                         guide=result.guide, digest=digest()))
 
-        def until_answered(request: Callable[[], str], part: str) -> bool:
+        def until_answered(request: Callable[[], str], part: str, revision: bool = False
+                           ) -> bool:
             """Whether the lead completed ``request`` in ``part``: one that ends on what its
             episode allows is asked again in a new session (``ask`` stops the study at
             ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the report stays the
             lead's to write."""
-            while not ask(request(), phase=part):
+            while not ask(request(), phase=part, revision=revision):
                 stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
                 if (stopped not in BUDGET_STOPS or result.status != "stopped"
                         or self.ctx.workspace is None):
@@ -976,8 +1059,10 @@ class WorkflowRunner:
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
+            revises = part == "report"
             if not until_answered(lambda: synthesis(prompt + "\n" + spec_view(self.ctx),
-                                                    revision=part == "report"), part):
+                                                    revision=revises), part,
+                                  revision=revises and bool(prompt)):
                 return False
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
@@ -1128,11 +1213,14 @@ class WorkflowRunner:
         return held is not None and (
             scientific_digest(held[1]) == scientific_digest(read_spec(self.spec)))
 
+    def _operator_events(self) -> list[str]:
+        """The provenance ids of what the workflow's operator sessions did."""
+        return [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
+                for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
+                if e.get("provenance_id")]
+
     def _digest(self):
-        ids = [e["provenance_id"] for path in sorted(self.transcript_dir.glob("operator-*.jsonl"))
-               for e in Transcript(self.transcript_dir, episode_id=path.stem).events()
-               if e.get("provenance_id")]
-        return execution_digest(self.ctx, ids)
+        return execution_digest(self.ctx, self._operator_events())
 
     def _closed(self, result: WorkflowResult) -> WorkflowResult:
         if self.ctx.workspace is not None:

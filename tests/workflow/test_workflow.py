@@ -1296,6 +1296,40 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
     assert not pipeline.live_jobs(ctx.workspace) or "loses" in answers
 
 
+def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_before(
+        ws_ctx, tmp_path, monkeypatch):
+    """Each request at a check is a new session: the second states what the lead said
+    closing the first, and each tool it called there with how the call ended, a call the
+    phase does not offer among them; the first states no earlier request."""
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration import pipeline
+
+    ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
+    monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
+    asked = []
+
+    def first(messages):
+        asked.append(messages[-1]["content"])
+        ctx.workspace.ledger.append(ProvenanceEvent(
+            tool="observable_measure", measured={"conserved_energy": {"drift": 0.1}}))
+        return calls("study_status")
+
+    def second(messages):
+        asked.append(messages[-1]["content"])
+        return PROCEEDS
+
+    result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+        first, calls("fetch_pdb", pdb_id="1abc"), FakeMessage(content="Measured the drift."),
+        second, FakeMessage(content="Heating."), CLAIMS, FakeMessage(content="Done.")),
+        critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
+    assert result.status == "completed", result.blocker
+    assert "Your previous request at this check" not in asked[0]
+    previous = asked[1].split("Your previous request at this check")[1].splitlines()
+    assert previous[1:3] == ["- you said: Measured the drift.", "- tool calls: 2"]
+    assert previous[3].startswith("- study_status: ok")
+    assert previous[4].startswith("- fetch_pdb: refused: fetch_pdb is offered in the setup")
+
+
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):
     """One state characterized, with no comparison and no classical production. The report
     is held while its primary deliverable is unmeasured, then while no figure is saved, and

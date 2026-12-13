@@ -2300,10 +2300,10 @@ def _ran(ws, stage, ok=True) -> str:
     return f"{stage}@{submitted}"
 
 
-def large_digest() -> dict:
+def large_digest(claims: int = 1) -> dict:
     """An execution digest as a long study leaves it: many stages with their headline
-    checks, deliverables measured with their definitions' digests, a comparison over many
-    starts, many decisions and figures."""
+    checks, deliverables measured with their definitions' digests, ``claims`` comparisons
+    each over many starts, many decisions and figures."""
     import hashlib
 
     def sha(*key) -> str:
@@ -2339,20 +2339,25 @@ def large_digest() -> dict:
     return {"question": "Does the ligand hold the pocket open?", "mandate_digest": sha("m"),
             "core_h_used": 120.0, "core_h_booked": 130.0, "core_h_ceiling": 200.0,
             "synthetic": False, "stages": stages, "deliverables": deliverables,
-            "claim_evidence": {"pocket": comparison}, "decisions": decisions,
+            "claim_evidence": {f"pocket_{n}" if n else "pocket": comparison
+                               for n in range(claims)}, "decisions": decisions,
             "figures": [{"path": f"figures/f{n}.png", "sha256": sha("figure", n),
                          "role": "series", "shows": "distance over time"} for n in range(30)],
             "scripted_deliverables_owed": ["pocket_volume"], "open_findings": []}
 
 
+@pytest.mark.parametrize("claims", [1, 60], ids=["one-claim", "many-claims"])
 def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole(
-        ws_ctx, monkeypatch):
-    """A long study's execution digest is given in brief within its bound, each section's
-    size stated; the ledger query returns any one section whole."""
+        ws_ctx, monkeypatch, tmp_path, claims):
+    """A long study's execution digest, with one claim or many, is given in brief within its
+    bound, each section's size stated and the claims beyond those it shows counted; the
+    ledger query returns any one section whole, read from the digest the workflow
+    summarises: the same operator events, compacted alike."""
     from myrmidon.orchestration import report
     from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
+    from myrmidon.server.agent import workflow
 
-    record = large_digest()
+    record = large_digest(claims)
     brief = report.digest_summary(record)
     assert len(json.dumps(record)) > 5 * report.DIGEST_SUMMARY_CHARS
     assert len(json.dumps(brief)) <= report.DIGEST_SUMMARY_CHARS
@@ -2361,7 +2366,25 @@ def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole
     assert {name: brief[name] for name in ("question", "core_h_used",
                                            "scripted_deliverables_owed")} == {
         name: record[name] for name in ("question", "core_h_used", "scripted_deliverables_owed")}
-    monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: record)
+    named = [key for key in brief["claim_evidence"] if key != "more"]
+    assert named and named == list(record["claim_evidence"])[:len(named)]
+    assert (brief["claim_evidence"].get("more") is None) == (len(named) == claims)
+    if len(named) < claims:
+        assert brief["claim_evidence"]["more"] == f"{claims - len(named)} more entries"
+    read = []
+
+    def digest(ctx, operator_events=(), **kwargs):
+        read.append((list(operator_events), kwargs))
+        return record
+
+    monkeypatch.setattr(report, "execution_digest", digest)
+    monkeypatch.setattr(workflow, "execution_digest", digest)
+    runner = workflow.WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path / "eps")
+    monkeypatch.setattr(runner, "_operator_events", lambda: ["ev-operator"])
+    runner.ctx.operator_events = runner._operator_events
+    runner._digest()
     for section in ("deliverables", "claim_evidence"):
-        read = query_ledger(ws_ctx, LedgerQueryRequest(what="digest", section=section))
-        assert json.loads(read.summary) == record[section]
+        got = query_ledger(runner.ctx, LedgerQueryRequest(what="digest", section=section))
+        assert json.loads(got.summary) == record[section]
+        assert len(got.summary) == brief["section_chars"][section]
+    assert read == [(["ev-operator"], {})] * 3
