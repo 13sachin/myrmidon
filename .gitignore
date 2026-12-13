@@ -34,3 +34,7 @@ config.local.toml
 /*.log
 *_offsets.npz
 *_offsets.lock
+
+# process core dumps
+core.[0-9]*
+core.*.[0-9]*
