@@ -223,21 +223,25 @@ def test_every_revision_written_is_kept_beside_the_mandate(ws_ctx):
         "r1", "r2"]
 
 
-# (the later review's decision, the digest a review is read against, none for any; whether an
-# accepted review of it stands, the review shown, the later reviews listed beside it, whether
-# it blocks approval).
+# (the later reviews' decisions, the digest a review is read against, none for any; whether
+# the researcher accepts the latest later review; whether an accepted review of it stands, the
+# review shown, the later reviews listed beside it, whether it blocks approval).
 # An acceptance of the study as it stands holds for the running study when a later review
 # stands unaccepted, and that review is shown as a fact beside it; approving the study again
-# waits on the later review
-REVIEWED = [("needs_researcher", "as reviewed", True, "accepted", ["later"], True),
-            ("needs_researcher", "as reviewed later", False, "later", [], True),
-            ("needs_researcher", "", False, "accepted", ["later"], True),
-            ("approve", "", False, "accepted", ["later"], False)]
+# waits on the latest later review alone, until the researcher accepts it
+REVIEWED = [(["needs_researcher"], "as reviewed", False, True, "accepted", ["later"], True),
+            (["needs_researcher"], "as reviewed later", False, False, "later", [], True),
+            (["needs_researcher"], "", False, False, "accepted", ["later"], True),
+            (["approve"], "", False, False, "accepted", ["later"], False),
+            (["revise", "approve"], "", False, False, "accepted", ["later", "latest"],
+             False),
+            (["approve", "revise"], "", True, False, "latest", [], False)]
 
 
-@pytest.mark.parametrize("decision,digest,accepted,shown,later,blocks", REVIEWED)
+@pytest.mark.parametrize("decisions,digest,accept_latest,accepted,shown,later,blocks",
+                         REVIEWED)
 def test_an_accepted_review_stands_after_a_later_review_left_unaccepted(
-        ws_ctx, decision, digest, accepted, shown, later, blocks):
+        ws_ctx, decisions, digest, accept_latest, accepted, shown, later, blocks):
     from myrmidon.core import mandate as mandates
 
     ws = ws_ctx.workspace
@@ -246,9 +250,14 @@ def test_an_accepted_review_stands_after_a_later_review_left_unaccepted(
         ws, decision="revise", issues=["one start is too few"], digest="as reviewed")}
     mandates.accept_review(ws, mandates.proposal_review(ws, mandate),
                            reason="one start is the pilot's design", approver="researcher")
-    events["later"] = mandates.record_review(ws, decision=decision,
-                                             issues=["the critic stopped"],
-                                             digest="as reviewed later")
+    for name, decision in zip(["later", "latest"], decisions, strict=False):
+        events[name] = mandates.record_review(ws, decision=decision,
+                                              issues=["the critic stopped"],
+                                              digest="as reviewed later")
+    if accept_latest:
+        mandates.accept_review(ws, mandates.proposal_review(ws, mandate)["later"][-1],
+                               reason="the critic's stop is not a finding",
+                               approver="researcher")
     review = mandates.proposal_review(ws, mandate, [digest] if digest else [])
     assert (mandates.review_accepted(ws, mandate, *([digest] if digest else [])),
             review["event"], [r["event"] for r in review["later"]],
