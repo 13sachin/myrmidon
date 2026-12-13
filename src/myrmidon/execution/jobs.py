@@ -8,7 +8,6 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-import shutil
 import subprocess
 import time
 import uuid
@@ -196,9 +195,9 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     that reads it when it ends), its core-hour estimate, and what that collector needs.
     ``after`` names tracked jobs that must complete OK first."""
     call = CALL_SUBMISSION.get() or {}
-    revision, parent = None, None
+    parent = None
     if ctx.recovery is not None:
-        revision, parent = gate.booking_recovery(ctx, call.get("tool", ""), call.get("params", {}))
+        parent = gate.booking_recovery(ctx, call.get("tool", ""), call.get("params", {}))
         if label != parent.label or after:
             raise Refused([Precondition(
                 id="RECOVERY_ASSIGNMENT", message=f"booking {label} must replace {parent.label} "
@@ -209,24 +208,11 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 id="RECOVERY_ASSIGNMENT", message="booking resources differ from the approved "
                 "replacement's ranks, threads or walltime",
                 suggestion="size and run only the assigned stage")])
-        meta = {**(meta or {}), "recovery_parent": ctx.recovery.submission,
-                **({"recovery_revision": revision} if revision else {})}
-    if revision and (not spec.receipt_inputs or spec.cwd == parent.spec.cwd
-                     or gate.private_stage_input(ctx, str(spec.cwd))):
-        raise Refused([Precondition(
-            id="RECEIPT_INPUT_CHANGED", message=f"{spec.cwd} has no separate staged inputs",
-            suggestion="stage the replacement in a fresh attempt directory before submitting")])
+        meta = {**(meta or {}), "recovery_parent": ctx.recovery.submission}
     backend = ctx.backend
     if backend.name in ("psij-local", "psij-slurm"):
         spec = spec.model_copy(update={"executor_work_dir": ctx.workspace.state_dir / "psij"})
-    try:
-        hashes = _receipt(ctx, spec)
-    except OSError as exc:
-        if not revision:
-            raise
-        raise Refused([Precondition(
-            id="RECEIPT_INPUT_CHANGED", message=f"cannot read staged input {exc.filename}",
-            suggestion="verify the replacement inputs before submitting again")]) from exc
+    hashes = _receipt(ctx, spec)
     outputs = tuple(outputs)
     for artifact in outputs:
         path = str(ctx.workspace.root / artifact.path)
@@ -234,8 +220,6 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             raise Refused([Precondition(
                 id="RECEIPT_INPUT_CHANGED", message=f"{artifact.path} changed before submission",
                 suggestion="verify the stage inputs before submitting again")])
-    if revision:
-        _check_staged_revision(ctx, spec, revision, hashes, outputs)
     if hashes:
         meta = {**(meta or {}), "input_hashes": hashes, **({"after": after} if after else {})}
     ceiling, digests = booking_limit(ctx)
@@ -343,38 +327,6 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 command=event.command, artifacts=event.outputs, inputs=event.inputs,
                 result=event.result, summary=f"existing booking {job_id}: {record.state.value}"))
     return SubmittedJob(job_id, record.meta["core_h_estimate"])
-
-
-def _check_staged_revision(ctx, spec, revision: dict, hashes: dict, outputs) -> None:
-    """Bind the engine's attempt-local inputs to their checked staging evidence."""
-    root, cwd = ctx.workspace.root, Path(spec.cwd)
-    recorded = {str(root / a.path): a for a in outputs}
-    digests = {a.role: a for a in CALL_INPUTS.get() or ()}
-    for path, digest in hashes.items():
-        local, artifact = Path(path), recorded.get(path)
-        if (local.parent != cwd or local != local.resolve()
-                or artifact is None or artifact.sha256 != digest):
-            raise Refused([Precondition(
-                id="RECEIPT_INPUT_CHANGED", message=f"{path} lacks matching attempt-local evidence",
-                suggestion="verify the replacement inputs before submitting again")])
-    for role, name in revision["files"].items():
-        if role not in {"tpr", "cpmd_input"} and not role.startswith(COMPANION):
-            continue
-        artifact = next((a for a in outputs if a.role == role), None)
-        source = digests.get(f"inputs.{role}")
-        expected = revision["hashes"][name]
-        staged = hashes.get(str(root / artifact.path)) if artifact else None
-        sidecar = revision["hashes"].get(name + ".myrmidon.json")
-        staged_sidecar = (
-            hashes.get(str(root / (artifact.path + ".myrmidon.json"))) if artifact else None)
-        if (source is None or source.sha256 != expected or not staged
-                or (role != "cpmd_input" and staged != expected)
-                or (sidecar and not staged_sidecar)
-                or (sidecar and role == "tpr" and staged_sidecar != sidecar)):
-            raise Refused([Precondition(
-                id="RECEIPT_INPUT_CHANGED",
-                message=f"{name} does not match the replacement's submitted {role}",
-                suggestion="verify the published revision and its staged inputs")])
 
 
 def _shared_tpr_receipts(ws, outputs, hashes):
@@ -695,27 +647,13 @@ def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
                 if ev.timestamp <= event.timestamp and any(
                     linked.get(a.path) == a.sha256 for a in ev.outputs)]
     preparation = [ev.event_id for ev in prepared]
-    revision = record.meta.get("recovery_revision")
-    if revision:
-        outputs = {a.path: a for a in event.outputs}
-        for artifact in inputs:
-            path = ws.root / artifact.path
-            try:
-                matches = (path.parent == attempt.cwd and path == path.resolve()
-                           and outputs.get(artifact.path) == artifact
-                           and sha256_file(path) == artifact.sha256)
-            except OSError:
-                matches = False
-            if not matches:
-                raise StageAttemptError("LIVE_RECEIPT_MISMATCH",
-                                        f"replacement input {artifact.path} changed or is missing")
-    if _staged_compile_record(event, inputs, prepared, revision=revision):
+    if _staged_compile_record(event, inputs, prepared):
         preparation.append(event.event_id)
     return replace(attempt, started_ns=attempt_started(record), inputs=tuple(inputs),
                    preparation=tuple(preparation))
 
 
-def _staged_compile_record(event, inputs: list[ArtifactRef], prepared, *, revision=None) -> bool:
+def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> bool:
     """The submitted TPR's staged sidecar agrees with its recorded compile provenance."""
     outputs = {a.path: a for a in event.outputs}
     staged = next((a for a in inputs if a.role == "tpr" and a.path in outputs), None)
@@ -724,8 +662,6 @@ def _staged_compile_record(event, inputs: list[ArtifactRef], prepared, *, revisi
     originals = [a.path for a in event.inputs if a.role == "inputs.tpr"
                  and a.sha256 == staged.sha256]
     recorded = [{a.path: a.sha256 for a in prep.outputs} for prep in prepared]
-    if revision:
-        recorded.append(revision["hashes"])
     return any(hashes.get(path) == staged.sha256
                and hashes.get(path + ".myrmidon.json") == sidecar.sha256
                for hashes in recorded for path in originals)
@@ -938,7 +874,6 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     """A stage_run call with what it leaves to the harness filled: the files the ledger says
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
     its walltime within what the partition grants."""
-    revision = None
     if ctx.recovery is not None:
         extra = params.model_fields_set - {"stage", "walltime_min", "continue_run"}
         if extra:
@@ -947,19 +882,12 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
                 suggestion="name the assigned stage, walltime, and authorized continuation")
             return params.model_copy(update={"layout": {"findings": [finding]}})
         try:
-            revision, _, _ = gate.recovery_binding(ctx, params.stage, sizing=True)
-            if revision and (params.continue_run or (reason := ctx.recovery.check())):
-                raise Refused([Precondition(
-                    id="RECOVERY_ASSIGNMENT",
-                    message="continue_run must be false for a replacement"
-                    if params.continue_run else reason,
-                    suggestion="run the assigned stage from its published revision")])
+            gate.recovery_binding(ctx, params.stage, sizing=True)
+            if reason := ctx.recovery.check():
+                raise Refused([Precondition(id="RECOVERY_ASSIGNMENT", message=reason,
+                                            suggestion="renew the recovery assignment")])
         except Refused as exc:
             return params.model_copy(update={"layout": {"findings": exc.findings}})
-    else:
-        found = gate.recovery_findings(ctx, "stage_run", params.model_dump())
-        if found:
-            return params.model_copy(update={"layout": {"findings": found}})
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
     engine = _engine_of(stage)
@@ -968,10 +896,10 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     begins = spec.starts_from(stage)
     # a stage that starts from itself extends a run that left something to extend; until one
     # has, its run is a first run
-    continuing = not revision and (params.continue_run or "checkpoint" in params.inputs or (
+    continuing = (params.continue_run or "checkpoint" in params.inputs or (
         begins is not None and begins.name == stage.name
         and left_a_restart(ctx, stage.name)))
-    prepared = revision["files"] if revision else stage_files(ctx.workspace, stage.name)
+    prepared = stage_files(ctx.workspace, stage.name)
     inputs = {**prepared, **params.inputs}
     supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
     inputs |= {**supplied, **params.inputs}
@@ -1201,55 +1129,6 @@ def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
     return found
 
 
-def _stage_revision_command(ctx: ToolContext, stage, job: StageJob, revision: dict) -> None:
-    """Stage an adapter's single command when it leaves input transport to execution."""
-    ws, spec = ctx.workspace, job.spec
-    if spec.coupled or spec.prelude or spec.points:
-        raise Refused([Precondition(
-            id="RECOVERY_INPUT_UNBOUND", message=f"{stage.name} has no staged command receipt",
-            suggestion="use an adapter that stages each command of the replacement")])
-    stage_dir = ws.stage(stage.name)
-    cwd = spec.cwd
-    if cwd == stage_dir or not cwd.is_relative_to(stage_dir) or gate.private_stage_input(
-            ctx, str(cwd)):
-        cwd = ws.run_dir(stage_dir, stage.name)
-    inputs = {ws.root / a.path: a for a in CALL_INPUTS.get() or ()}
-    supplied = {ws.root / a.path: a for a in job.artifacts}
-    argv, staged = list(spec.argv), {}
-    for i, arg in enumerate(argv[1:], 1):
-        source = spec.cwd / arg
-        original = inputs.get(source)
-        if original is None:
-            continue
-        if source not in staged:
-            kind = supplied[source].role if source in supplied else original.role
-            staged[source] = (cwd / source.name, kind, original.sha256)
-            sidecar = original.path + ".myrmidon.json"
-            if digest := revision["hashes"].get(sidecar):
-                staged[ws.root / sidecar] = (cwd / Path(sidecar).name, "provenance", digest)
-        argv[i] = str(staged[source][0])
-    for source, (target, role, digest) in staged.items():
-        try:
-            with source.open("rb") as old, target.open("xb") as new:
-                shutil.copyfileobj(old, new)
-            artifact = ArtifactRef.from_path(target, role, root=ws.root)
-            if artifact.sha256 != digest:
-                raise ValueError(f"{source} changed during staging")
-        except (OSError, ValueError) as exc:
-            raise Refused([Precondition(
-                id="RECEIPT_INPUT_CHANGED", message=f"cannot stage {source}: {exc}",
-                suggestion="verify the published revision and its staged inputs")]) from exc
-        original = supplied.get(source)
-        if original is not None:
-            job.artifacts.remove(original)
-        job.artifacts.append(artifact)
-    job.spec = spec.model_copy(update={"cwd": cwd, "argv": argv,
-                                      "receipt_inputs": [str(path) for path, _, _ in
-                                                         staged.values()]})
-    if cwd != spec.cwd:
-        job.summary = job.summary.replace(ws.relpath(spec.cwd), ws.relpath(cwd))
-
-
 @recorded("stage_run", expensive=True, gate=submission_gate,
           contract=Contract(by_kind="inputs", consumes={"snapshot": "geometry"}))
 def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence = (),
@@ -1270,15 +1149,7 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
     layout = Layout(params.layout["ntasks"], params.layout["cpus_per_task"],
                     params.layout["partner_ntasks"], params.layout["why"])
     job = engine.build_job(ctx, stage, files, layout, params)
-    revision = gate.approved_recovery_revision() if ctx.recovery is not None else None
-    if revision and not job.spec.receipt_inputs:
-        _stage_revision_command(ctx, stage, job, revision)
     placed = stage_companions(ctx.workspace, stage, files, Path(job.spec.cwd))
-    if revision:
-        for artifact in list(placed):
-            sidecar = ctx.workspace.root / (artifact.path + ".myrmidon.json")
-            if sidecar.is_file():
-                placed.append(ArtifactRef.from_path(sidecar, "provenance", root=ctx.workspace.root))
     job.artifacts += placed
     if placed and job.spec.receipt_inputs:  # what the node reads is hashed, companions too
         job.spec.receipt_inputs = [*job.spec.receipt_inputs,

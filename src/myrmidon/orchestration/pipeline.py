@@ -387,11 +387,14 @@ def _recover_stage(ctx, stage, run, state, held):
         reserved = state.operator_reservations.get(run.submission)
         if reserved is not None:
             turns = reserved.get("turns", 0)
-            if turns >= continuation.OPERATOR_TURN_LIMIT:
-                return Advance("needs_researcher", stage.name,
-                               f"The operator's turn allowance for {stage.name} is exhausted.")
-            # Preparation can resume on either side of the atomic publication. Submission
-            # still needs a verified revision when the operator actually calls stage_run.
+            if turns >= continuation.OPERATOR_TURN_LIMIT:  # the approved spend on one recovery
+                return Advance("needs_researcher", stage.name, (
+                    f"The operator used {turns} of the {continuation.OPERATOR_TURN_LIMIT} turns "
+                    f"one recovery may take on submission {run.submission} of stage "
+                    f"{stage.name} (job {job.job_id}, {job.state.value}: {reason}). Its files "
+                    f"are kept; stage_inspect stage={stage.name} reads them. The next step is "
+                    "the researcher's: run the stage again, or grant another recovery."),
+                    submission=run.submission)
             if blocker := operator_blocker(ctx, held.digest, stage.name, run.submission,
                                            preparing=True):
                 return Advance("needs_researcher", stage.name, blocker)
@@ -401,12 +404,6 @@ def _recover_stage(ctx, stage, run, state, held):
         if (run.source_event in state.handled or _dependency_cancelled(job, {}, cancellation)
                 or not _watch_stop(ws, held, job, run.submission, cancellation)):
             return Advance("needs_researcher", stage.name, reason)
-        try:
-            if _watch_revision(ws, stage.name, run, held):
-                return Advance("needs_researcher", stage.name,
-                               "The published revision has no active operator reservation.")
-        except ValueError as exc:
-            return Advance("needs_researcher", stage.name, str(exc))
         if blocker := _watch_recovery_blocker(ctx, held, state, run.submission):
             return Advance("needs_researcher", stage.name, blocker)
         return diagnose(reason)
@@ -614,13 +611,11 @@ def _watch_recovery_blocker(ctx, held, state, submission):
     return ""
 
 
-def _watch_revision(ws, stage, run, held):
-    revision = lineage.recovery_revision(ws, stage=stage, submission=run.submission,
-                                        mandate_digest=held.digest)
-    if revision is not None and revision["collection"] != run.source_event:
-        raise ValueError(f"Recovery revision for {stage} names a different collection. "
-                         f"Review the collected attempt {run.submission}.")
-    return revision
+def _recovery_prepared(view, submission) -> bool:
+    """Whether the operator has prepared the stage again for this submission's replacement."""
+    ref = f"{lineage.RECOVERY_SUBMISSION}{submission}"
+    return any(ev.ok and ref in ev.knowledge_refs
+               for ev in view.events)
 
 
 def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
@@ -663,12 +658,7 @@ def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
     if _dependency_cancelled(job, dependencies, cancellation):
         return "the stopped dependency needs researcher authorization"
     if not preparing and job.state is not JobState.CANCELLED:
-        try:
-            revision = _watch_revision(ws, stage, at.present, held)
-        except ValueError as exc:
-            return str(exc)
-        return ("a replacement revision requires a confirmed stop under the assigned watch grant"
-                if revision else "")
+        return ""
     event = _watch_stop(ws, held, job, submission, cancellation)
     if not event or reserved.get("watch") != event:
         return "watch recovery requires a confirmed stop under the assigned watch grant"
@@ -682,14 +672,6 @@ def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
     state.reconcile_bookings(ws)
     if blocker := _watch_recovery_blocker(ctx, held, state, submission):
         return blocker
-    try:
-        revision = _watch_revision(ws, stage, at.present, held)
-    except ValueError as exc:
-        return str(exc)
-    if revision and revision["receipts"] != receipts:
-        return f"verify the original input receipt for submission {submission}"
-    if revision is None and not preparing:
-        return f"call stage_prepare with stage={stage!r} and recovery=true before stage_run"
     return ""
 
 
@@ -899,19 +881,12 @@ def reserve_operator(ctx, outcome, mandate_digest):
         if _dependency_cancelled(job, jobs, cancellation):
             return None
         watch_stop = _watch_stop(ws, held, job, run.submission, cancellation)
-        revision = None
         if watch_stop:
             state.reconcile_bookings(ws)
             if (not job.meta.get("input_hashes")
                     or _watch_recovery_blocker(ctx, held, state, run.submission)):
                 return None
-            try:
-                revision = _watch_revision(ws, at.name, run, held)
-            except ValueError:
-                return None
         elif job.state is JobState.CANCELLED:
-            return None
-        if revision is not None and reserved is None:
             return None
         submission = view.by_id[run.submission]
         receipt_inputs = {ws.relpath(Path(path)): digest
@@ -961,7 +936,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
                          - state.fixes, "reruns_remaining": max(0, held.recovery.reruns
                          - state.reruns.get(root, 0)), "deadline_h": held.recovery.deadline_h,
                          "requires_authorized_preparation": bool(watch_stop),
-                         "revision_published": revision is not None,
+                         "revision_published": _recovery_prepared(view, run.submission),
                          "operator_turns_used": reserved.get("turns", 0)},
         }
     finally:

@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import json
 import shutil
-import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
@@ -17,19 +16,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core.artifacts import ArtifactRef, consumed_inputs, fresh_path
 from myrmidon.core.contracts import Contract, Produces, includes_of
-from myrmidon.core.contracts import canonical as artifact_kind
 from myrmidon.core.evidence import StagePreparation
-from myrmidon.core.lineage import (
-    RECOVERY_CANDIDATE,
-    RECOVERY_CANDIDATE_PREFIX,
-    RECOVERY_MANIFEST,
-    check_recovery_hashes,
-    latest_outputs,
-    recovery_directory,
-    recovery_evidence,
-    recovery_publication,
-    stage_parameters,
-)
+from myrmidon.core.lineage import RECOVERY_SUBMISSION, latest_outputs, stage_parameters
 from myrmidon.core.observation import (
     InputSetSource,
     Observation,
@@ -38,10 +26,9 @@ from myrmidon.core.observation import (
     inputset_ref,
     refused,
 )
-from myrmidon.core.provenance import CALL_EVENT, ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import ToolContext, knowledge_refs, precheck, recorded
+from myrmidon.core.tool import Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
@@ -58,11 +45,9 @@ from myrmidon.engines.registry import (
     adapters,
     qm_partitioner,
     rendered_files,
-    run_kinds,
 )
 from myrmidon.execution.qm_region import partition_region, preparation_request
 from myrmidon.execution.seed import (
-    COMPANION,
     place_companions,
     prepare_compiled,
     seed_deck_findings,
@@ -122,8 +107,9 @@ class StagePrepareRequest(BaseModel):
     """A protocol stage's engine inputs, compiled in one step."""
 
     stage: str = Field(description="a stage the study's protocol names")
-    recovery: bool = Field(default=False, description="publish inputs for the "
-                           "assigned stopped attempt; give only stage with recovery=true")
+    recovery: bool = Field(default=False, description="prepare the stage again, in a new "
+                           "directory, for the assigned stopped attempt's replacement; give "
+                           "only stage with recovery=true")
     structure: str | None = Field(
         default=None, description="what the stage starts from; default: the structure the run "
         "it starts from left, or for a coupled stage and the first stage the system's")
@@ -925,183 +911,35 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         if reason := assignment.check():
             return failed("RECOVERY_PREPARATION_DENIED", reason,
                           "resolve the recorded issue before preparing this attempt")
+        from myrmidon.execution.gate import recovery_binding
+
+        try:
+            recovery_binding(ctx, params.stage, sizing=True)
+        except Refused as exc:
+            return refused(exc.findings)
         return _prepare_candidate(ctx, params, rules)
     return _prepare_stage(ctx, params, rules)
 
 
 def _prepare_candidate(ctx: ToolContext, params: StagePrepareRequest,
                        rules: Sequence) -> Observation:
-    from myrmidon.execution import receipt
-    from myrmidon.execution.backend import JobState
-    from myrmidon.execution.jobs import existing_jobstore
-
+    """The stage prepared again for the operator's replacement, in a new directory of its
+    own: the stopped attempt's files, its run input among them, stay as they were."""
     ws = ctx.workspace
-    assignment = ctx.recovery
-    key = dict(stage=params.stage, submission=assignment.submission,
-               mandate_digest=assignment.mandate_digest)
-    suggestion = "restore the recorded inputs or renew the recovery assignment"
-    try:
-        prior, collection, source = recovery_evidence(ws, **key)
-        directory = recovery_directory(ws, **key)
-        store = existing_jobstore(ws)
-        jobs = ([job for job in store.list() if job.label == f"stage:{params.stage}"]
-                if store else [])
-        parent = jobs[-1] if jobs else None
-        if (parent is None or parent.meta.get("event_id") != prior.event_id
-                or parent.meta.get("mandate") != prior.mandate or not parent.meta.get("collected")
-                or parent.state not in {JobState.FAILED, JobState.CANCELLED}
-                or (parent.meta.get("collection_event") or collection_event_id(parent.job_id))
-                != collection.event_id):
-            raise ValueError(f"submission {prior.event_id} has no matching collected job")
-        receipts = parent.meta.get("input_hashes")
-        if not isinstance(receipts, dict) or not receipts or (
-                receipts.keys() != set(parent.spec.receipt_inputs)):
-            raise ValueError(f"submission {prior.event_id} has incomplete input receipts")
-        node_receipt = None
-        if parent.spec.receipt:
-            where = Path(parent.spec.receipt)
-            node_receipt = where / receipt.BEFORE
-            if (where.parent != parent.spec.cwd or not where.is_relative_to(ws.root)
-                    or node_receipt != node_receipt.resolve()):
-                raise ValueError(f"{node_receipt} is outside the original attempt or linked")
-            if node_receipt.exists() and receipt.read_hashes(node_receipt) != receipts:
-                raise ValueError(f"{node_receipt} differs from the original submission hashes")
-        if directory is None:
-            raise ValueError(f"the original directory for stage {params.stage} is missing")
-    except (OSError, ValueError, RuntimeError) as exc:
-        return failed("RECOVERY_SOURCE_UNVERIFIED", str(exc), suggestion)
-    original = {ref.path: ref for ref in [*source.inputs, *prior.inputs, *prior.outputs]}
-    recorded = {}
-    for event in ws.ledger.events():
-        if event.event_id == prior.event_id:
-            break
-        if event.ok and RECOVERY_CANDIDATE not in event.knowledge_refs:
-            recorded.update((ref.path, ref) for ref in event.outputs)
-    original.update((ref.path, ref) for path in list(original)
-                    if (ref := recorded.get(path + ".myrmidon.json")))
-    try:
-        if node_receipt is not None and node_receipt.is_file():
-            ref = ArtifactRef.from_path(node_receipt, "input_receipt", root=ws.root)
-            original[ref.path] = ref
-        check_recovery_hashes(ws.root, {path: ref.sha256 for path, ref in original.items()})
-        check_recovery_hashes(ws.root, receipts)
-        if publication := recovery_publication(ws, **key):
-            revision, evidence = publication
-            if revision["receipts"] != receipts:
-                raise ValueError(f"submission {prior.event_id} has different input receipts")
-            return Observation(ok=True, summary=f"Published inputs verified for {params.stage}",
-                               files=revision["files"], candidate=revision["directory"],
-                               artifacts=[ref for ref in evidence.outputs
-                                          if ref.role != "recovery_revision"],
-                               provenance_id=evidence.event_id, result=evidence.result,
-                               record=False)
-    except ValueError as exc:
-        return failed("RECOVERY_SOURCE_CHANGED", str(exc), suggestion)
-
-    candidate = None
-    anchored = False
-    try:
-        directory.parent.mkdir(exist_ok=True)
-        candidate = Path(tempfile.mkdtemp(prefix=RECOVERY_CANDIDATE_PREFIX, dir=directory.parent))
-        obs = _prepare_stage(ctx, params, rules, candidate=candidate, source=source,
-                             submitted_inputs=prior.inputs)
-        if not obs.ok:
-            return _refused(obs.summary, obs.error.code, obs.findings, obs.error.hint,
-                            log_tail=obs.log_tail)
-        if any(f.id == "STAGE_RUN_INPUT_LATER" for f in obs.findings):
-            return failed("STAGE_RUN_INPUT_LATER", "recovery preparation requires every run input",
-                          "restore the recorded sources for the stage")
-        for ref in obs.inputs:
-            if (old := recorded.get(ref.path)) and old.sha256 != ref.sha256:
-                raise ValueError(f"{ref.path} differs from the original preparation evidence")
-            if side := recorded.get(ref.path + ".myrmidon.json"):
-                original[side.path] = side
-        _bind_recovery_outputs(ws.root, obs, candidate, directory)
-        check_recovery_hashes(ws.root, {path: ref.sha256 for path, ref in original.items()})
-        check_recovery_hashes(ws.root, receipts)
-        if reason := assignment.check():
-            return failed("RECOVERY_PREPARATION_DENIED", reason,
-                          "resolve the recorded issue before preparing this attempt")
-        if (store.get(parent.job_id).meta.get("input_hashes") != receipts
-                or [ev.event_id for ev in recovery_evidence(ws, **key)] != [
-                    prior.event_id, collection.event_id, source.event_id]):
-            raise ValueError(f"submission {prior.event_id} or its input receipts changed")
-        obs.summary = f"Published inputs verified for recovery of stage {params.stage}"
-        obs.candidate = str(directory.relative_to(ws.root))
-        obs.refs += [RECOVERY_CANDIDATE, f"recovery-submission:{assignment.submission}",
-                     f"recovery-mandate:{assignment.mandate_digest}",
-                     f"recovery-source:{source.event_id}", f"recovery-staged:{candidate.name}"]
-        revision = dict(**key, directory=obs.candidate, collection=collection.event_id,
-                        source_preparation=source.event_id, files=obs.files, receipts=receipts,
-                        hashes={ref.path: ref.sha256 for ref in obs.artifacts})
-        manifest = candidate / RECOVERY_MANIFEST
-        with manifest.open("x") as stream:
-            json.dump(revision, stream, sort_keys=True)
-        binding = ArtifactRef.from_path(manifest, "recovery_revision", root=ws.root).model_copy(
-            update={"path": f"{obs.candidate}/{RECOVERY_MANIFEST}"})
-        # Record the expected bytes before the directory becomes visible. A process
-        # interrupted after the rename has already left the complete preparation evidence.
-        inputs = {**original, **{ref.path: ref for ref in obs.inputs}}
-        obs.provenance_id = ws.ledger.append(ProvenanceEvent(
-            event_id=CALL_EVENT.get(), tool="stage_prepare", params=params.model_dump(mode="json"),
-            command=obs.command, engine_versions=ctx.engine_versions(),
-            inputs=list(inputs.values()), outputs=[*obs.artifacts, binding], result=obs.result,
-            findings=obs.findings, knowledge_refs=knowledge_refs(obs), mandate=prior.mandate,
-            synthetic=ws.ledger.synthetic(inputs.values(), obs.artifacts)))
-        anchored = True
-        obs.record = False
-        candidate.rename(directory)
+    directory = ws.run_dir(ws.stage(params.stage), "recovery")
+    obs = _prepare_stage(ctx, params, rules, candidate=directory)
+    if not obs.ok:
+        shutil.rmtree(directory, ignore_errors=True)
         return obs
-    except (OSError, ValueError, RuntimeError) as exc:
-        return failed("RECOVERY_CANDIDATE_INVALID", str(exc), suggestion)
-    finally:
-        if not anchored and candidate is not None:
-            shutil.rmtree(candidate)
-
-
-def _bind_recovery_outputs(root: Path, obs: Observation, candidate: Path, directory: Path) -> None:
-    """Record all candidate files and relocate generated sidecar references before hashing."""
-    outputs = {ref.path: ref for ref in obs.artifacts}
-    if not obs.files or not set(obs.files.values()) <= outputs.keys():
-        raise ValueError("the candidate has unrecorded run inputs")
-    check_recovery_hashes(root, {path: ref.sha256 for path, ref in outputs.items()},
-                          directory=candidate)
-    old_prefix, new_prefix = (str(path.relative_to(root)) + "/"
-                              for path in (candidate, directory))
-
-    def published(ref: ArtifactRef) -> ArtifactRef:
-        return ref.model_copy(update={"path": ref.path.replace(old_prefix, new_prefix, 1)}) \
-            if ref.path.startswith(old_prefix) else ref
-
-    files = {}
-    artifacts = []
-    for path in sorted(candidate.rglob("*")):
-        if path.is_symlink() or (not path.is_dir() and (
-                not path.is_file() or path.stat().st_nlink != 1)):
-            raise ValueError(f"{path.relative_to(root)} is an unsafe generated file")
-        if path.is_dir():
-            continue
-        name = str(path.relative_to(root))
-        old = outputs.get(name)
-        role = old.role if old else "preparation_evidence"
-        if path.name.endswith(".myrmidon.json"):
-            role = "provenance"
-            sidecar = path.read_text()
-            moved = sidecar.replace(old_prefix, new_prefix)
-            if moved != sidecar:
-                path.write_text(moved)
-        ref = published(ArtifactRef.from_path(path, role, root=root))
-        artifacts.append(ref)
-        key = artifact_kind(role)
-        if key in run_kinds() or key.startswith(COMPANION):
-            files[key] = ref.path
-    obs.artifacts, obs.files = artifacts, files
-    obs.inputs = [published(ref) for ref in obs.inputs]
+    obs.refs += [f"{RECOVERY_SUBMISSION}{ctx.recovery.submission}"]
+    obs.summary = (f"Stage {params.stage} prepared again in {ws.relpath(directory)} for the "
+                   f"replacement of submission {ctx.recovery.submission}; its earlier files are "
+                   "kept as they were")
+    return obs
 
 
 def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequence,
-                   *, candidate: Path | None = None, source: ProvenanceEvent | None = None,
-                   submitted_inputs: Sequence[ArtifactRef] = ()) -> Observation:
+                   *, candidate: Path | None = None) -> Observation:
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
@@ -1126,14 +964,6 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
             obs.result = StagePreparation(stage=stage.name,
                                           protocol_digest=spec.simulation_digest())
         return obs
-    if source is not None and source.result.protocol_digest != spec.simulation_digest():
-        return failed("RECOVERY_SOURCE_CHANGED", f"the protocol for stage {stage.name} changed",
-                      "seek approval for a new preparation")
-    if source is not None and (source.params.get("restraint_reference")
-                               or source.params.get("max_warn", 0)):
-        return failed("RECOVERY_SOURCE_UNVERIFIED",
-                      "the original preparation used a restraint reference or warning override",
-                      "use the recorded inputs or seek approval for a new preparation")
     if candidate is not None and spec.system.manifest is None:
         from myrmidon.engines.facts import system_manifest
 
@@ -1244,14 +1074,6 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
                             rendered.error.hint if rendered.error else "", files=prepared,
                             artifacts=partition_artifacts)
         kind = rendered_files()[template.renders][0]
-        if source is not None:
-            deck = next(ref for ref in rendered.artifacts if ref.role == kind)
-            allowed = {ref.sha256 for ref in [*source.inputs, *submitted_inputs]
-                       if ref.role in (kind, f"inputs.{kind}")}
-            if allowed != {deck.sha256}:
-                return failed("RECOVERY_SOURCE_CHANGED",
-                              f"the regenerated {kind} differs from submission evidence",
-                              "use the recorded deck or seek approval for a new preparation")
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
     held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology,
@@ -1284,12 +1106,6 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
         obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
-        if source is not None:
-            changed = _changed_compile_inputs(source, obs)
-            if changed:
-                return failed("RECOVERY_SOURCE_CHANGED",
-                              "the compiler's recorded inputs differ at " + ", ".join(changed),
-                              "use the recorded inputs or seek approval for a new preparation")
         for rendered in renders:
             obs.artifacts += rendered.artifacts
             obs.inputs += rendered.inputs
@@ -1304,19 +1120,6 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
             "periodic")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
-
-
-def _changed_compile_inputs(source: ProvenanceEvent, candidate: Observation) -> list[str]:
-    # Rendered decks are checked separately. Derived inputs can have different paths;
-    # compare the external files that supply the derived inputs or feed the compiler directly.
-    deck_roles = {kind for kind, _ in rendered_files().values()}
-    original_outputs = {ref.path for ref in source.outputs}
-    candidate_outputs = {ref.path for ref in candidate.artifacts}
-    original = {(ref.path, ref.sha256) for ref in source.inputs
-                if ref.role not in deck_roles and ref.path not in original_outputs}
-    regenerated = {(ref.path, ref.sha256) for ref in candidate.inputs
-                   if ref.role not in deck_roles and ref.path not in candidate_outputs}
-    return sorted({path for path, _ in original ^ regenerated})
 
 
 def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:

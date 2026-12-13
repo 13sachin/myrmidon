@@ -194,12 +194,13 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     from myrmidon.analysis import live
     from myrmidon.core import mandate
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX, recovery_revision
+    from myrmidon.core.lineage import RECOVERY_SUBMISSION, stage_files
     from myrmidon.core.observation import JobState
     from myrmidon.core.stage_run import StageRun
     from myrmidon.core.workspace import Workspace
     from myrmidon.engines.mimic.diagnostics import cpmd_facts
     from myrmidon.execution import collect, jobs
+    from myrmidon.execution import prepare as prepare_module
     from myrmidon.execution.accounting import spec_core_h
     from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobstore import open_jobstore
@@ -617,15 +618,10 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
             inputs_unchanged()
             assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
 
-            revision = recovery_revision(ws, stage=stage, submission=submission,
-                                         mandate_digest=held.digest)
-            assert revision is not None
-            assert revision["collection"] == incident["collection"]
-            assert revision["source_preparation"] == prepared.provenance_id
-            revised_tpr = revision["files"]["tpr"]
-            assert revision["hashes"][revised_tpr] != original_tpr_hash
-            assert revision["hashes"][revised_tpr] == sha256_file(ws.resolve(revised_tpr))
-            assert ws.resolve(revised_tpr).is_relative_to(ws.resolve(revision["directory"]))
+            revision = stage_files(ws, stage)
+            revised_tpr = revision["tpr"]
+            assert sha256_file(ws.resolve(revised_tpr)) != original_tpr_hash
+            assert ws.resolve(revised_tpr).parent.parent == original_tpr.parent
             assert spend().total == round(prior_spend + settled, 3)
             assert held.ceiling_core_h - spend().total >= attempt.meta["core_h_estimate"]
             recovering = True
@@ -640,26 +636,19 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
 
     seconds = queue_s + stopped_s
     checkpoint = stopped_s
-    rename = Path.rename
-
-    def interrupt_publication(candidate, target):
-        if candidate.name.startswith(RECOVERY_CANDIDATE_PREFIX):
-            raise KeyboardInterrupt
-        return rename(candidate, target)
+    def interrupt_preparation(*args, **kwargs):
+        raise KeyboardInterrupt
 
     with monkeypatch.context() as boundary:
-        boundary.setattr(Path, "rename", interrupt_publication)
+        boundary.setattr(prepare_module, "_prepare_stage", interrupt_preparation)
         interrupted = run(operator=operator)
     (first,) = interrupted.operator_episodes
     assert (first.stop_reason, first.n_turns) == (StopReason.INTERRUPTED, 1)
     assert (first.prompt_tokens, first.completion_tokens) == (100, 50)
     ws_ctx.workspace = ws = Workspace.open(ws.root)
     store = open_jobstore(ws)
-    (pending,) = [a for event in ws.ledger.events() for a in event.outputs
-                  if a.role == "recovery_revision"]
-    assert not ws.resolve(pending.path).exists()
-    assert recovery_revision(ws, stage=stage, submission=submission,
-                             mandate_digest=held.digest) is None
+    assert not [event for event in ws.ledger.events()
+                if f"{RECOVERY_SUBMISSION}{submission}" in event.knowledge_refs]
     saved = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     assert saved.fixes == 1 and saved.operator_reservations[submission]["turns"] == 1
     assert not saved.reruns and not replacement_launches
@@ -702,11 +691,8 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     inputs_unchanged()
 
     publication = ws.ledger.get(prep_result["provenance_id"])
-    (manifest,) = [a for a in publication.outputs if a.role == "recovery_revision"]
-    assert sha256_file(ws.resolve(manifest.path)) == manifest.sha256
-    assert json.loads(ws.resolve(manifest.path).read_text()) == revision
-    assert all(sha256_file(ws.resolve(path)) == digest
-               for path, digest in revision["hashes"].items())
+    assert f"{RECOVERY_SUBMISSION}{submission}" in publication.knowledge_refs
+    assert all(sha256_file(ws.resolve(a.path)) == a.sha256 for a in publication.outputs)
     prior_run = StageRun.resolve(ws, stage=stage, run=submission)
     assert prior_run.status == "failed"
     (prior_segment,) = prior_run.segments
@@ -717,7 +703,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     recovered_run = StageRun.resolve(ws, stage=stage, run=replacement_submission)
     assert recovered_run.status == "collected"
     (recovered_segment,) = recovered_run.segments
-    revised_tpr = revision["files"]["tpr"]
+    revised_tpr = revision["tpr"]
     compiled = next(a for a in recovered_segment.inputs if a.role == "inputs.tpr")
     assert recovered_run.verified(compiled).path == revised_tpr
     for job, tpr_hash in ((original, original_tpr_hash), (replacement, compiled.sha256)):

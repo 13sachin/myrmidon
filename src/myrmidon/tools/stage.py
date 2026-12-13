@@ -70,7 +70,8 @@ class StagePrepareParams(StagePrepareRequest):
     report_params=('stage', 'structure', 'topology', 'max_warn', 'recovery'),
     description="Prepare a stage's engine inputs with checks and value provenance. Compiled "
     "seeds are copied as approved, with overrides recorded as edits. With recovery=true, "
-    "give only the assigned stage to prepare private inputs for its stopped attempt.",
+    "give only the assigned stage to prepare it again in a new directory for the "
+    "replacement of its stopped attempt.",
     tags={"mandate", "run"},
 )
 def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:

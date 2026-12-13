@@ -892,20 +892,20 @@ def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
     ("continuation", None),
     ("sibling", "RECOVERY_ASSIGNMENT"),
     ("expired_at_booking", "RECOVERY_ASSIGNMENT"),
-    ("changed_source", "RECOVERY_INPUT_UNBOUND"),
+    # the replacement runs the stage's files as they stand, as any run of it does; its launch
+    # receipt records the bytes it read
+    ("changed_source", None),
     ("changed_staged_copy", "RECEIPT_INPUT_CHANGED"),
     ("extra_arguments", "RECOVERY_ASSIGNMENT"),
-    ("ordinary_candidate", "RECOVERY_CANDIDATE_UNBOUND"),
 ])
 def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
         ws_ctx, monkeypatch, case, code):
     from dataclasses import replace
-    from shutil import copyfile
+    from itertools import chain, repeat
 
     from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
 
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX
     from myrmidon.core.tool import RecoveryAssignment
     from myrmidon.execution import jobs
     from myrmidon.execution.jobs import StageRunRequest, existing_jobstore, submit_stage
@@ -919,8 +919,8 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
     assert not wait_for(ws_ctx, first.job_id).ok
     job = existing_jobstore(ws).get(first.job_id)
     tpr = ws.resolve(prepared.files["tpr"])
-    checks = iter(["", "the recovery reservation expired"] if case == "expired_at_booking"
-                  else ["", ""])
+    checks = chain([""], repeat("the recovery reservation expired" if case == "expired_at_booking"
+                                else ""))
     assignment = RecoveryAssignment("md", first.provenance_id, held.digest, checks.__next__)
     ctx = replace(ws_ctx, recovery=assignment)
     params = {"stage": "md"}
@@ -943,12 +943,6 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
         monkeypatch.setattr(jobs, "submit_job", submit_changed_copy)
     elif case == "extra_arguments":
         params["cores"] = 16
-    elif case == "ordinary_candidate":
-        private = ws.root / f"{RECOVERY_CANDIDATE_PREFIX}private"
-        private.mkdir()
-        candidate = copyfile(tpr, private / tpr.name)
-        params["inputs"] = {"tpr": ws.relpath(candidate)}
-        ctx = ws_ctx
     submitted = submit_stage(ctx, StageRunRequest(**params))
     assert submitted.ok is (code is None), submitted.summary
     if code is not None:
@@ -969,12 +963,8 @@ def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
     ("stale_mandate", "RECOVERY_ASSIGNMENT"),
     ("manual_stop", "RECOVERY_ASSIGNMENT"),
     ("unscoped_watch", "RECOVERY_ASSIGNMENT"),
-    ("old_receipt", "RECOVERY_INPUT_UNBOUND"),
-    ("old_node_receipt", "RECOVERY_INPUT_UNBOUND"),
-    ("new_sidecar", "RECOVERY_INPUT_UNBOUND"),
     ("staged_sidecar", "RECEIPT_INPUT_CHANGED"),
     ("changed_ranks", "RECOVERY_ASSIGNMENT"),
-    ("unscoped", "RECOVERY_CANDIDATE_UNBOUND"),
     ("budget", "MANDATE_CEILING"),
     ("late_charge", "MANDATE_CEILING"),
 ])
@@ -987,8 +977,7 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
     from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
 
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import recovery_revision
-    from myrmidon.core.stage_run import StageAttemptError, tracked_attempt
+    from myrmidon.core.stage_run import tracked_attempt
     from myrmidon.core.tool import RecoveryAssignment, Refused
     from myrmidon.execution import jobs, receipt
     from myrmidon.execution.jobs import (
@@ -1024,11 +1013,10 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
     assignment = RecoveryAssignment("md", first.provenance_id, held.digest, lambda: "")
     ctx = replace(ws_ctx, recovery=assignment)
     prepared = prepare_stage(ctx, StagePrepareRequest(stage="md", recovery=True))
-    assert prepared.ok, prepared.summary
-    revision = recovery_revision(ws, stage="md", submission=first.provenance_id,
-                                 mandate_digest=held.digest)
-    assert revision is not None
-    tpr = ws.root / revision["files"]["tpr"]
+    if change == "manual_stop":  # a stop made by hand is not the operator's to recover
+        assert prepared.error.code == "RECOVERY_ASSIGNMENT"
+    assert prepared.ok or change == "manual_stop", prepared.summary
+    tpr = ws.resolve(prepared.files["tpr"]) if prepared.ok else None
 
     def append(path):
         path.chmod(0o644)
@@ -1044,14 +1032,6 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
         intervening = submit_stage(ws_ctx, params)
         assert intervening.ok
         assert wait_for(ws_ctx, intervening.job_id).ok
-    elif change == "old_receipt":
-        path = next(p for p in old_hashes if p.endswith(".tpr"))
-        append(Path(path))
-    elif change == "old_node_receipt":
-        node = Path(parent.spec.receipt) / receipt.BEFORE
-        node.write_text(node.read_text().replace(next(iter(old_hashes.values())), "0" * 64))
-    elif change == "new_sidecar":
-        append(tpr.with_name(tpr.name + ".myrmidon.json"))
     elif change == "staged_sidecar":
         submit = jobs.submit_job
 
@@ -1070,9 +1050,6 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
             return submit(ctx, spec, **kwargs)
 
         monkeypatch.setattr(jobs, "submit_job", submit_changed_ranks)
-    elif change == "unscoped":
-        params = StageRunRequest(stage="md", inputs={"tpr": revision["files"]["tpr"]})
-        ctx = ws_ctx
     elif change == "unscoped_watch":
         ctx = ws_ctx
     elif change == "budget":
@@ -1155,24 +1132,19 @@ def test_a_replacement_checks_both_receipts_and_can_be_claimed_only_once(
     if change == "repeat":
         replacement = store.get(result.job_id)
         assert replacement.meta["recovery_parent"] == first.provenance_id
-        assert replacement.meta["recovery_revision"] == revision
         assert replacement.meta["core_h_estimate"] > 0
         assert replacement.meta.get("core_h_billed") is None
         assert all(Path(path).parent == Path(replacement.spec.cwd)
                    for path in replacement.meta["input_hashes"])
         argv = replacement.spec.coupled[0].argv
         staged_tpr = Path(argv[argv.index("-s") + 1])
-        assert sha256_file(staged_tpr) == revision["hashes"][ws.relpath(tpr)]
+        assert sha256_file(staged_tpr) == sha256_file(tpr) and staged_tpr != tpr
         assert all(sha256_file(Path(path)) == digest for path, digest in old_hashes.items())
         duplicate = submit_stage(ctx, StageRunRequest(stage="md", walltime_min=3))
         assert not duplicate.ok and len(store.list()) == before + 1
         assert job_status_of(ws_ctx, JobStatusRequest(job_id=result.job_id)).state == "RUNNING"
         live = tracked_attempt(ws, job_id=result.job_id, verify=True)
         assert live.submission in live.preparation
-        append(staged_tpr.with_name(staged_tpr.name + ".myrmidon.json"))
-        with pytest.raises(StageAttemptError) as changed:
-            tracked_attempt(ws, job_id=result.job_id, verify=True)
-        assert changed.value.code == "LIVE_RECEIPT_MISMATCH"
 
 
 def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):

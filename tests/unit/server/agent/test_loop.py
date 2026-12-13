@@ -295,8 +295,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
             before_recovery = state()
             prepare = FakeToolCall("stage_prepare", {"stage": "nvt", "recovery": True}, "prepare")
             if published:
-                return FakeResponse(FakeMessage(tool_calls=[
-                    FakeToolCall("stage_run", {"stage": "nvt"}, "too-early"), prepare]))
+                return FakeResponse(FakeMessage(tool_calls=[prepare]))
             args = {"stage": "nvt"} if watch_stop else {"stage": "nvt", "walltime_min": 7}
             return FakeResponse(FakeMessage(tool_calls=[
                 prepare, FakeToolCall("stage_run", args, "recovery")]))
@@ -333,7 +332,6 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
             assert not pipeline.reserve_operator(ws_ctx, work, held.digest)
         else:
             assert episode.stop_reason == StopReason.INTERRUPTED
-            assert not results["too-early"]["ok"]
             work = pipeline.advance(ws_ctx, wait_seconds=0)
             assert (work.status, work.submission) == ("needs_operator", original.provenance_id)
             resumed = pipeline.reserve_operator(ws_ctx, work, held.digest)

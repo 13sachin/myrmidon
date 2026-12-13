@@ -23,6 +23,7 @@ from myrmidon.core.lineage import (
     COLLECTS,
     JOINS,
     RECEIPT_CHANGED,
+    RECOVERY_SUBMISSION,
     STAGE,
     collection_chains,
     named_stage,
@@ -570,7 +571,13 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
             history = tuple(r for r in runs if r.stage == stage.name)
             state, source = prepared.state, prepared.source_event
             present, prior = None, False
-            if history and order.get(history[-1].submission, -1) >= order.get(source, -1):
+            # a preparation for the replacement of the latest run leaves that run the
+            # stage's present state until the replacement is submitted
+            replacing = history and source in view.by_id and (
+                f"{RECOVERY_SUBMISSION}{history[-1].submission}"
+                in view.by_id[source].knowledge_refs)
+            if history and (replacing
+                            or order.get(history[-1].submission, -1) >= order.get(source, -1)):
                 latest = present = history[-1]
                 state, source = latest.state, latest.source_event
                 if latest.job_id:

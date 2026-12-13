@@ -1057,34 +1057,21 @@ def _record_recovery_parent(ws, stage, inputs, receipts):
     return submission, collection, digest
 
 
-@pytest.mark.parametrize(("legacy", "change"), [
-    (True, "parent-deck"), (False, "parent-tpr"), (False, "replacement-tpr"),
-    (False, "sidecar-link"), (False, "manifest"), (False, "intervening-run"),
-    (False, "mandate"), (False, "unexpected-file"), (False, "missing-directory"),
-    (False, "replacement-submitted"),
-], ids=["shared-tpr", "attempt-copy", "replacement", "sidecar-link", "manifest", "stale",
-        "mandate", "unexpected-file", "missing-directory", "replacement-submitted"])
-def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
-        ws_ctx, nvt_system, legacy, change):
-    import json
+@pytest.mark.parametrize("legacy", [True, False], ids=["shared-tpr", "attempt-copy"])
+def test_a_recovery_preparation_keeps_the_stopped_attempts_files(ws_ctx, nvt_system, legacy):
+    """The operator's stage_prepare writes the stage again in a new directory; a failed compile
+    leaves nothing behind, and neither touches the stopped attempt's run input. The
+    replacement runs the new files, is claimed once, and can be claimed again after the
+    scheduler rejects it."""
     from dataclasses import replace
     from pathlib import Path
 
     from tests.conftest import GROMACS_FIXTURES, wait_for
 
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
-    from myrmidon.core.lineage import (
-        RECOVERY_CANDIDATE,
-        RECOVERY_CANDIDATE_PREFIX,
-        RECOVERY_MANIFEST,
-        latest_outputs,
-        lineage,
-        recovery_revision,
-        stage_files,
-    )
+    from myrmidon.core.lineage import RECOVERY_SUBMISSION, stage_files
     from myrmidon.core.tool import REGISTRY, RecoveryAssignment
-    from myrmidon.core.workspace import MANDATE_FILE, Workspace
-    from myrmidon.execution import receipt
+    from myrmidon.execution.backend import SubmissionRejected
     from myrmidon.execution.jobs import StageRunRequest, existing_jobstore, submit_stage
     from myrmidon.execution.simulated import Completed, Failed
 
@@ -1092,13 +1079,11 @@ def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
     assert original.ok, original.summary
     ws = ws_ctx.workspace
     canonical = stage_files(ws, "nvt")
-    latest = latest_outputs(ws, "stage_prepare", "nvt")
     tpr = ws.resolve(original.files["tpr"])
     original_hash = sha256_file(tpr)
     if legacy:
-        submitted = tpr
         receipts = {str(tpr): original_hash}
-        submission, collection, digest = _record_recovery_parent(ws, "nvt", [
+        submission, _, digest = _record_recovery_parent(ws, "nvt", [
             ArtifactRef.from_path(tpr, "inputs.tpr", root=ws.root)], receipts)
     else:
         ws_ctx.backend.outcomes = lambda spec: Failed(GROMACS_FIXTURES / "mdrun_settle_crash.log")
@@ -1106,124 +1091,63 @@ def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
         assert first.ok, first.summary
         assert not wait_for(ws_ctx, first.job_id).ok
         job = existing_jobstore(ws).get(first.job_id)
-        submission = first.provenance_id
-        collection, digest = job.meta["collection_event"], job.meta["mandate"]
-        argv = job.spec.argv
-        submitted = job.spec.cwd / argv[argv.index("-s") + 1]
-        assert submitted.parent == job.spec.cwd and job.spec.cwd.parent == tpr.parent
-        assert not submitted.samefile(tpr)
+        submission, digest = first.provenance_id, job.meta["mandate"]
         receipts = job.meta["input_hashes"]
-        assert str(tpr) not in receipts and receipts[str(submitted)] == original_hash
-        assert receipt.read_hashes(Path(job.spec.receipt) / receipt.BEFORE) == receipts
-        event = ws.ledger.get(submission)
-        assert sorted((Path(p).name, h) for p, h in receipts.items()) == sorted(
-            (Path(a.path).name, a.sha256) for a in event.inputs)
-        evidence = {str(ws.root / a.path): a.sha256 for a in event.outputs}
-        assert evidence[str(submitted)] == original_hash
-        assert evidence[f"{submitted}.myrmidon.json"] == sha256_file(
-            tpr.with_name(tpr.name + ".myrmidon.json"))
+        assert str(tpr) not in receipts and original_hash in receipts.values()
     ctx = replace(ws_ctx, recovery=RecoveryAssignment("nvt", submission, digest, lambda: ""))
     args = {"stage": "nvt", "recovery": True}
-    key = dict(stage="nvt", submission=submission, mandate_digest=digest)
-    assert recovery_revision(ws, **key) is None
+
+    def untouched():
+        assert sha256_file(tpr) == original_hash
+        assert all(sha256_file(Path(path)) == saved for path, saved in receipts.items())
+
+    before = sorted(tpr.parent.iterdir())
     ctx.process.answer("gromacs", "grompp", returncode=1, writes={"-o": "partial"})
     stopped = REGISTRY.call("stage_prepare", ctx, args)
     assert stopped.error.code == "GROMPP_FAILED"
-    assert not stopped.artifacts and stopped.files is None
-    assert not list((tpr.parent / "revisions").iterdir())
-    assert sha256_file(tpr) == original_hash
-    assert all(sha256_file(Path(path)) == saved for path, saved in receipts.items())
-    assert stage_files(ws, "nvt") == canonical
+    assert sorted(tpr.parent.iterdir()) == before and stage_files(ws, "nvt") == canonical
+    untouched()
 
     ctx.process.answer("gromacs", "grompp", writes={
         "-o": "regenerated input", "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
         "-pp": GROMACS_FIXTURES / "grompp_pp_complex_none.top"})
-    candidate = REGISTRY.call("stage_prepare", ctx, args)
-    assert candidate.ok, candidate.summary
-    private = ws.resolve(candidate.candidate)
-    assert private.parent == tpr.parent / "revisions"
-    assert not list(private.parent.glob(f"{RECOVERY_CANDIDATE_PREFIX}*"))
-    assert ws.resolve(candidate.files["tpr"]).read_text() == "regenerated input"
-    event = ws.ledger.get(candidate.provenance_id)
-    assert {RECOVERY_CANDIDATE, f"recovery-submission:{submission}",
-            f"recovery-mandate:{digest}",
-            f"recovery-source:{original.provenance_id}"} <= set(event.knowledge_refs)
-    assert {"mdp", "tpr", "provenance"} <= {a.role for a in event.outputs}
-    assert all(sha256_file(ws.resolve(a.path)) == a.sha256 for a in event.outputs)
-    assert lineage(ws).rendered_from(canonical["mdp"], sha256_file(ws.resolve(canonical["mdp"])))
-    assert stage_files(ws, "nvt") == canonical
-    assert latest_outputs(ws, "stage_prepare", "nvt") == latest
-    assert sha256_file(tpr) == original_hash
-    assert all(sha256_file(Path(path)) == saved for path, saved in receipts.items())
+    prepared = REGISTRY.call("stage_prepare", ctx, args)
+    assert prepared.ok, prepared.summary
+    run_input = ws.resolve(prepared.files["tpr"])
+    assert run_input.parent.parent == tpr.parent and run_input.parent.name.endswith("_recovery")
+    assert run_input.read_text() == "regenerated input"
+    assert f"{RECOVERY_SUBMISSION}{submission}" in ws.ledger.get(
+        prepared.provenance_id).knowledge_refs
+    assert stage_files(ws, "nvt")["tpr"] == prepared.files["tpr"]
+    untouched()
 
-    reopened = Workspace.open(ws.root)
-    revision = recovery_revision(reopened, **key)
-    assert revision == {**key, "directory": candidate.candidate, "collection": collection,
-                        "source_preparation": original.provenance_id, "files": candidate.files,
-                        "hashes": {a.path: a.sha256 for a in candidate.artifacts},
-                        "receipts": receipts}
-    assert recovery_revision(reopened, **{**key, "submission": "another"}) is None
-    assert recovery_revision(reopened, **{**key, "mandate_digest": "another"}) is None
-    assert recovery_revision(reopened, **{**key, "stage": "sibling"}) is None
-    again = REGISTRY.call("stage_prepare", replace(ctx, workspace=reopened), args)
-    assert again.ok
-    assert (again.candidate, again.files, again.artifacts, again.provenance_id) == (
-        candidate.candidate, candidate.files, candidate.artifacts, candidate.provenance_id)
-    assert list(private.parent.iterdir()) == [private]
+    if legacy:
+        return
+    ctx.backend.outcomes = lambda spec: Completed()
+    submit = ctx.backend.submit
+    rejected = []
 
-    run_input = ws.resolve(revision["files"]["tpr"])
-    sidecar = run_input.with_name(run_input.name + ".myrmidon.json")
-    assert ws.relpath(sidecar) in revision["hashes"]
-    processed = json.loads(sidecar.read_text())["preprocessed"]
-    assert processed in revision["hashes"]
+    def reject_once(spec):
+        if not rejected:
+            rejected.append(spec.attempt_id)
+            raise SubmissionRejected("the scheduler rejected the booking")
+        return submit(spec)
 
-    def link_sidecar():
-        copy = private.parent / sidecar.name
-        sidecar.rename(copy)
-        sidecar.symlink_to(copy)
-
-    def run_again():
-        ws_ctx.backend.outcomes = lambda spec: Completed()
-        other = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
-        assert other.ok, other.summary
-        # A queued run must survive the removal of its preparation file.
-        moved = tpr.rename(tpr.with_suffix(".saved"))
-        assert wait_for(ws_ctx, other.job_id).ok
-        moved.rename(tpr)
-        assert all(sha256_file(Path(path)) == saved for path, saved in receipts.items())
-
-    def submit_replacement():
-        ctx.backend.outcomes = lambda spec: Completed()
-        replacement = submit_stage(ctx, StageRunRequest(stage="nvt"))
-        assert replacement.ok, replacement.summary
-        assert wait_for(ws_ctx, replacement.job_id).ok
-        record = existing_jobstore(ws).get(replacement.job_id)
-        assert record.meta["recovery_parent"] == submission
-        assert record.spec.cwd.parent == tpr.parent and record.spec.cwd != submitted.parent
-        launch = record.spec.cwd / record.spec.argv[record.spec.argv.index("-s") + 1]
-        assert launch.parent == record.spec.cwd and not launch.samefile(run_input)
-        assert record.meta["input_hashes"] == {
-            str(launch): revision["hashes"][ws.relpath(run_input)],
-            f"{launch}.myrmidon.json": revision["hashes"][ws.relpath(sidecar)]}
-        assert all(sha256_file(Path(path)) == saved for path, saved in receipts.items())
-
-    paths = {"parent-deck": ws.resolve(canonical["mdp"]), "parent-tpr": submitted,
-             "replacement-tpr": run_input, "manifest": private / RECOVERY_MANIFEST,
-             "mandate": ws.root / MANDATE_FILE, "unexpected-file": private / "unbound.dat"}
-    changes = {key: lambda p=path: p.write_text("changed evidence")
-               for key, path in paths.items()}
-    changes.update({
-        "sidecar-link": link_sidecar,
-        "replacement-submitted": submit_replacement,
-        "missing-directory": lambda: private.rename(private.parent / "moved"),
-        "intervening-run": run_again,
-    })
-    changes[change]()
-    with pytest.raises(ValueError):
-        recovery_revision(reopened, **key)
-    published = list(private.parent.iterdir())
-    assert not REGISTRY.call("stage_prepare", ctx, args).ok
-    assert list(private.parent.iterdir()) == published
+    ctx.backend.submit = reject_once
+    refused = submit_stage(ctx, StageRunRequest(stage="nvt"))
+    assert not refused.ok and rejected
+    store = existing_jobstore(ws)
+    assert store.get(rejected[0]).meta["rejected"]
+    replacement = submit_stage(ctx, StageRunRequest(stage="nvt"))
+    assert replacement.ok, replacement.summary
+    record = store.get(replacement.job_id)
+    assert record.meta["recovery_parent"] == submission
+    launch = record.spec.cwd / record.spec.argv[record.spec.argv.index("-s") + 1]
+    assert record.meta["input_hashes"][str(launch)] == sha256_file(run_input)
+    duplicate = submit_stage(ctx, StageRunRequest(stage="nvt"))
+    assert not duplicate.ok and duplicate.error.code == "RECOVERY_ASSIGNMENT"
+    assert wait_for(ws_ctx, replacement.job_id).ok
+    untouched()
 
 
 @pytest.mark.parametrize(("assigned", "args", "reason", "code"), [
@@ -1234,7 +1158,7 @@ def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
      "RECOVERY_PREPARATION_DENIED"),
     # a key stage_prepare does not take is set aside: the assignment names the submission
     (True, {"stage": "nvt", "recovery": True, "submission": "attempt-b"}, "",
-     "RECOVERY_SOURCE_UNVERIFIED"),
+     "RECOVERY_ASSIGNMENT"),
     (True, {"stage": "nvt", "recovery": True}, "the recorded tpr changed",
      "RECOVERY_PREPARATION_DENIED"),
 ])
@@ -1242,7 +1166,6 @@ def test_recovery_preparation_requires_current_server_authority(
         ws_ctx, assigned, args, reason, code):
     from dataclasses import replace
 
-    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX
     from myrmidon.core.tool import REGISTRY, RecoveryAssignment
 
     assignment = RecoveryAssignment("nvt", "attempt-a", "digest", lambda: reason)
@@ -1251,7 +1174,7 @@ def test_recovery_preparation_requires_current_server_authority(
     assert not result.ok and result.error.code == code
     assert (getattr(result, "ignored_parameters", None) or []) == sorted(
         set(args) - {"stage", "recovery", "overrides"})
-    assert not list(ctx.workspace.root.glob(f"{RECOVERY_CANDIDATE_PREFIX}*"))
+    assert not list(ctx.workspace.root.glob("*/*_recovery"))
     assert not ctx.process.argv("gromacs", "grompp")
 
 
@@ -1336,11 +1259,12 @@ def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
 
 def test_recovery_preparation_reuses_the_recorded_qm_partition(ws_ctx):
     from dataclasses import replace
+    from pathlib import Path
 
     from tests.conftest import coupled_study
 
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
-    from myrmidon.core.lineage import recovery_revision, stage_files
+    from myrmidon.core.lineage import stage_files
     from myrmidon.core.tool import RecoveryAssignment
 
     stage = "anneal"
@@ -1364,12 +1288,15 @@ def test_recovery_preparation_reuses_the_recorded_qm_partition(ws_ctx):
     assert candidate.ok, candidate.summary
     assert {"index", "mdp", "cpmd_input", "tpr", "provenance"} <= {
         a.role for a in candidate.artifacts}
-    revision = recovery_revision(ws, stage=stage, submission=submission, mandate_digest=digest)
-    copy = revision["files"]["companion:data/companion.dat"]
-    assert revision["hashes"][copy] == sha256_file(companion)
-    assert revision["hashes"][f"{copy}.myrmidon.json"] == sha256_file(
-        ws.root / f"{copy}.myrmidon.json")
-    assert stage_files(ws, stage) == prepared
+    hashes = {a.path: a.sha256 for a in candidate.artifacts}
+    now = stage_files(ws, stage)
+    copy = now["companion:data/companion.dat"]
+    assert hashes[copy] == sha256_file(companion)
+    directory = Path(candidate.files["tpr"]).parent
+    # the region's own files are the recorded partition's; the rest are written anew
+    assert {k for k, v in now.items() if Path(v).parent != directory
+            and directory not in Path(v).parents} == {"pp_info"}
+    assert all(now[k] != v for k, v in prepared.items() if k != "pp_info")
     assert [e.event_id for e in ws.ledger.events() if e.tool == "qm_region"] == partitions
 
 
