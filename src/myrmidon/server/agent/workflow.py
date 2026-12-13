@@ -1,6 +1,8 @@
-"""A study worked by one lead session between two independent reviews.
+"""A study worked by a lead between two independent reviews.
 
-The lead is one stateful session on the study's tools. Before anything is booked, and again
+The lead works in sessions on the study's tools, one for each phase of the workflow and one
+for each request after the walk ran, each opened with the study's record and offered the
+phase's tools. Before anything is booked, and again
 before the report stands, a critic reads the study in a session of its own: a fresh history,
 the read-only ``critic`` tool profile, one verdict. A critic that asks for a revision gets
 one; what it still does not approve goes to the researcher.
@@ -239,6 +241,11 @@ Watch record
 {record}"""
 #: how a lead's episode ends when it has spent what it was allowed
 BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
+#: requests to the lead in a row that may end on what their episode allows, each recorded
+#: as a wait and followed by a new session, before the study waits for the researcher
+MAX_ALLOWANCE_STOPS = 3
+#: the event by which the lead's transcript records a request that ended on its allowance
+ALLOWANCE_EVENT = "allowance_wait"
 
 _REVISE = """\
 An independent review of the study has these issues:
@@ -538,16 +545,39 @@ class WorkflowRunner:
         lead.start(workflow_system_prompt(), transcript=transcript,
                    messages=_saved_history(transcript) if recorded else None)
 
+        def capped() -> bool:
+            """Whether the lead's last ``MAX_ALLOWANCE_STOPS`` requests each ended on what
+            its episode allows: the study then waits for the researcher, told how each
+            ended."""
+            spent = []
+            for episode in reversed(result.lead_episodes):
+                if episode.stop_reason not in BUDGET_STOPS:
+                    break
+                spent.insert(0, episode)
+            if len(spent) < MAX_ALLOWANCE_STOPS:
+                return False
+            blocked(f"the lead's last {len(spent)} requests each ended on what its episode "
+                    "allows, each in a new session: " + "; ".join(
+                        f"{e.stop_reason.value.lower()} after {e.n_turns} turns and "
+                        f"{e.prompt_tokens + e.completion_tokens} tokens" for e in spent)
+                    + f" (an episode allows {lead.max_turns} turns and "
+                    f"{self.ctx.config.session.max_episode_tokens} tokens: [session] "
+                    "max_episode_tokens)")
+            return True
+
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
                 wake: bool = False) -> bool:
             """One request to the lead in ``phase``. A request of another phase than the
-            session's, or one that wakes the lead after the walk ran, starts a new session:
-            the lead's instructions, then the handoff read from the study's record, then the
-            request; the transcript keeps the earlier messages, which the new session does
-            not carry."""
+            session's, one that wakes the lead after the walk ran, and one after a request
+            that ended on what its episode allows (recorded as ``ALLOWANCE_EVENT``) start a
+            new session: the lead's instructions, then the handoff read from the study's
+            record, then the request; the transcript keeps the earlier messages, which the
+            new session does not carry."""
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
+                return False
+            if capped():
                 return False
             if wake or session["wake"] or phase != session["phase"]:
                 lead.phase = phase  # the phase's tools (tools/profiles.yaml, lead_<phase>)
@@ -562,6 +592,12 @@ class WorkflowRunner:
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:
                 result.blocker = episode.error or ""
+            if episode.stop_reason in BUDGET_STOPS:
+                # what was done stays in the study: the next request starts a new session
+                transcript.emit(ALLOWANCE_EVENT, phase=phase,
+                                stop_reason=episode.stop_reason.value, n_turns=episode.n_turns,
+                                tokens=episode.prompt_tokens + episode.completion_tokens)
+                session["wake"] = True
             return (episode.stop_reason is StopReason.COMPLETED
                     and self.ctx.workspace is not None)
 
@@ -747,6 +783,8 @@ class WorkflowRunner:
                     if not self._allowance()[0]:  # the lead's turn waits for the ceiling
                         blocked(self._allowance()[1])
                         return False
+                    if capped():
+                        return False
                     given = asked_at(work.stage)
                     if len(given) >= MAX_ASKS:  # the lead has had its turns at this check
                         blocked("; ".join(dict.fromkeys(
@@ -769,6 +807,8 @@ class WorkflowRunner:
                         transcript.emit("decision_uncounted", stage=work.stage,
                                         stop_reason=stop.value)
                         continue
+                    if stop is None and result.status == "needs_researcher":
+                        return False  # stopped before the request: the ceiling, or the cap
                     if not asked and stop not in (*BUDGET_STOPS, StopReason.WAITING):
                         blocked(result.blocker or work.blocker)
                         return False
@@ -797,12 +837,8 @@ class WorkflowRunner:
                         if settled.blocker:
                             blocked(settled.blocker)
                             return False
-                    if waits:  # the lead is asked again once they have ended
+                    if waits or stop in BUDGET_STOPS:  # asked again, a new session after a wait
                         continue
-                    if stop in BUDGET_STOPS and not moved:
-                        blocked(f"the lead's turn at {work.stage} ended on its allowance "
-                                f"({stop.value.lower()}) before it measured or acted")
-                        return False
                     if not moved:
                         blocked(f"the lead neither decided, measured nor acted successfully at "
                                 f"{work.stage}; the researcher decides: "
@@ -921,14 +957,16 @@ class WorkflowRunner:
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
                         guide=result.guide, digest=digest()))
 
-        def spent() -> bool:
-            """Whether the lead's last episode stopped on what it was allowed: its report is
-            then the harness's, drafted from what exists and sent to the referee."""
-            stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
-            if (stopped not in BUDGET_STOPS or self.ctx.workspace is None
-                    or not self._allowance()[0]):  # the study's ceiling is no episode's
-                return False
-            drafted()
+        def until_answered(request: Callable[[], str], part: str) -> bool:
+            """Whether the lead completed ``request`` in ``part``: one that ends on what its
+            episode allows is asked again in a new session (``ask`` stops the study at
+            ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the report stays the
+            lead's to write."""
+            while not ask(request(), phase=part):
+                stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
+                if (stopped not in BUDGET_STOPS or result.status != "stopped"
+                        or self.ctx.workspace is None):
+                    return False
             return True
 
         def synthesize(prompt, part="analysis"):
@@ -938,9 +976,9 @@ class WorkflowRunner:
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
-            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx), revision=part == "report"),
-                       phase=part):
-                return spent()
+            if not until_answered(lambda: synthesis(prompt + "\n" + spec_view(self.ctx),
+                                                    revision=part == "report"), part):
+                return False
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
                 result.awaits_approval = True
@@ -953,8 +991,8 @@ class WorkflowRunner:
                 needs_draft = (after["live_job_ids"]
                                and snapshot("post_analysis")["report"]["status"] != "current")
                 if changed or needs_draft:
-                    if not ask(synthesis(), phase=part):
-                        return spent()
+                    if not until_answered(synthesis, part):
+                        return False
                     if snapshot("post_analysis")["work_outstanding"]:
                         return execute()
             return True

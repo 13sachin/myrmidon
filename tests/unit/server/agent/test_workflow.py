@@ -916,6 +916,40 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS
 
 
+def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_to_a_cap(
+        ws_ctx, tmp_path, monkeypatch):
+    """An analysis request that ends on what its episode allows is recorded as a wait and
+    asked again in a new session from the study's record; the last of ``MAX_ALLOWANCE_STOPS``
+    in a row stops the study for the researcher. No referee reads a report the lead did not
+    write."""
+    from myrmidon.server.agent.loop import StopReason
+    from myrmidon.server.agent.workflow import MAX_ALLOWANCE_STOPS
+
+    eps = tmp_path / "eps"
+    run = _proposed(ws_ctx)
+    WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+                   critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    _drafted(ws_ctx, monkeypatch, run=run, reported=False)
+    looks = FakeMessage(tool_calls=[FakeToolCall("study_status", {})])
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
+    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 1)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a referee read a report the lead did not write")
+
+    result = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=eps, critic_completion_fn=unexpected,
+        lead_completion_fn=scripted(*[looks] * MAX_ALLOWANCE_STOPS)).run(QUESTION, resume=True)
+    events = Transcript(eps, episode_id="lead").events()
+    stopped = [StopReason.TOKEN_BUDGET] * MAX_ALLOWANCE_STOPS
+    assert (result.status, [e.stop_reason for e in result.lead_episodes]) == (
+        "needs_researcher", stopped)
+    assert [e["phase"] for e in events if e["kind"] == "session"] == [
+        "analysis"] * MAX_ALLOWANCE_STOPS
+    assert [e["stop_reason"] for e in events if e["kind"] == "allowance_wait"] == stopped
+    assert (events[-1]["kind"], events[-1]["phase"]) == ("phase", "needs_researcher")
+
+
 # (what each refresh of the job says, why the wait ends): a job that ends,
 # failed or killed at its walltime among them, ends the wait; five refreshes in a row that
 # read no state (an unknown or missing state, a failed refresh) stop it, naming the job

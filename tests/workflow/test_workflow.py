@@ -1198,8 +1198,8 @@ def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its
 # whether the token ceiling is spent, the requests made in this run, whether the study
 # completes); a turn that records a measurement is one of the requests; one that ends while
 # a job of the study runs is not (one it looked at, or a script it started), nor one that
-# ends on its token budget after measuring, while one that ends on it having done nothing
-# stops for the researcher; a job whose state cannot be read stops for the researcher; a
+# ends on its token budget, which is asked again in a new session, the third in a row
+# stopping for the researcher; a job whose state cannot be read stops for the researcher; a
 # turn that neither decides, records a measurement, runs a stage nor writes the protocol
 # (one that only inspects) leaves the check to the researcher at once, in the lead's words
 @pytest.mark.parametrize(("answers", "before", "elsewhere", "spent", "asked", "completes"), [
@@ -1212,14 +1212,15 @@ def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its
     (["loses"], 0, 0, False, 1, False),
     (["inspects"], 0, 0, False, 1, False),
     (["spends", "reruns", "reruns", "decides"], 0, 0, False, 4, True),
-    (["idles"], 0, 0, False, 1, False),
+    (["idles", "decides"], 0, 0, False, 2, True),
+    (["idles"] * 3, 0, 0, False, 3, False),
     (["leaves"], 0, 0, False, 1, False),
     ([], 3, 0, False, 0, False),
     (["decides"], 0, 3, False, 1, True),
     ([], 0, 0, True, 0, False),
 ], ids=["first", "third", "fourth", "measured", "waited-on-a-job", "waited-on-its-script",
         "lost-a-job", "only-inspected", "spent-after-measuring",
-        "spent-having-done-nothing", "left-to-the-researcher",
+        "spent-having-done-nothing", "spent-three-times-in-a-row", "left-to-the-researcher",
         "after-three-before-a-resume", "another-checks-requests", "token-ceiling"])
 def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_researcher(
         ws_ctx, tmp_path, monkeypatch, answers, before, elsewhere, spent, asked, completes):
