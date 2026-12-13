@@ -2298,3 +2298,70 @@ def _ran(ws, stage, ok=True) -> str:
         outputs=[ArtifactRef(path=f"{stage}/traj.xtc", role="trajectory", sha256="0" * 64,
                              size_bytes=1)]))
     return f"{stage}@{submitted}"
+
+
+def large_digest() -> dict:
+    """An execution digest as a long study leaves it: many stages with their headline
+    checks, deliverables measured with their definitions' digests, a comparison over many
+    starts, many decisions and figures."""
+    import hashlib
+
+    def sha(*key) -> str:
+        return hashlib.sha256(repr(key).encode()).hexdigest()
+
+    stages = [{"stage": f"stage_{n}", "kind": "molecular_dynamics", "reached": f"{n * 500} steps",
+               "target": f"{n * 500} steps", "core_h_booked": 1.5, "jobs": 1,
+               "synthetic": False, "reader_findings": [],
+               "checks": [{"label": label, "unit": unit, "value": 300.0 + n}
+                          for label, unit in (("temperature", "K"), ("pressure", "bar"),
+                                              ("density", "kg/m^3"))]} for n in range(60)]
+    deliverables = {f"distance_{n}": {
+        "event": f"ev-{n:012x}", "file": f"analysis/distance_{n}.npz", "frames": 501,
+        "manifest": sha("manifest", n), "observable_digest": sha("definition", n),
+        "of": {f"selection:{sha('selection', n, k)}": sha("atoms", n, k) for k in range(3)},
+        "measured": True, "property": "distance", "stage": f"stage_{n}",
+        "quantities": [{"name": "distance", "unit": "nm", "statistics": {
+            "mean": 0.3 + n / 100, "standard_error": 0.01, "effective_samples": 40.0}}],
+        "window": {"start_ps": 100.0, "end_ps": 1000.0}} for n in range(60)}
+    arms = [{"start": f"start_{s}", "arm": arm, "stage": f"{arm}_{s}", "run": "completed",
+             "value": 0.5, "unit": "nm", "uncertainty": 0.02, "event": f"ev-{s:012x}",
+             "reason": "", "window": {"start_ps": 0.0, "end_ps": 500.0},
+             "controls": {"control": None, "stopped_at": ""}}
+            for s in range(80) for arm in ("bound", "apo")]
+    comparison = {"arms": arms, "observable": "distance", "unit": "nm",
+                  "contrast_arms": ["bound", "apo"], "completed_starts": 80,
+                  "statement": "bound minus apo of distance: " + "0.01 nm, " * 80}
+    decisions = [{"event": f"ev-{n:012x}", "category": "protocol", "subject": f"stage_{n}",
+                  "choice": "continue from the annealed structure", "by": "model",
+                  "basis": {"says": "the conserved energy drifts less than the kinetic energy "
+                            "gained over the heating " * 4, "references": [
+                                {"kind": "event", "ref": f"ev-{n:012x}"}]}} for n in range(40)]
+    return {"question": "Does the ligand hold the pocket open?", "mandate_digest": sha("m"),
+            "core_h_used": 120.0, "core_h_booked": 130.0, "core_h_ceiling": 200.0,
+            "synthetic": False, "stages": stages, "deliverables": deliverables,
+            "claim_evidence": {"pocket": comparison}, "decisions": decisions,
+            "figures": [{"path": f"figures/f{n}.png", "sha256": sha("figure", n),
+                         "role": "series", "shows": "distance over time"} for n in range(30)],
+            "scripted_deliverables_owed": ["pocket_volume"], "open_findings": []}
+
+
+def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole(
+        ws_ctx, monkeypatch):
+    """A long study's execution digest is given in brief within its bound, each section's
+    size stated; the ledger query returns any one section whole."""
+    from myrmidon.orchestration import report
+    from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
+
+    record = large_digest()
+    brief = report.digest_summary(record)
+    assert len(json.dumps(record)) > 5 * report.DIGEST_SUMMARY_CHARS
+    assert len(json.dumps(brief)) <= report.DIGEST_SUMMARY_CHARS
+    assert brief["section_chars"] == {name: len(json.dumps(value))
+                                      for name, value in record.items()}
+    assert {name: brief[name] for name in ("question", "core_h_used",
+                                           "scripted_deliverables_owed")} == {
+        name: record[name] for name in ("question", "core_h_used", "scripted_deliverables_owed")}
+    monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: record)
+    for section in ("deliverables", "claim_evidence"):
+        read = query_ledger(ws_ctx, LedgerQueryRequest(what="digest", section=section))
+        assert json.loads(read.summary) == record[section]

@@ -128,7 +128,8 @@ class StudyLedgerParams(LedgerQueryRequest):
     query_ledger,
     description="What the ledger records, bounded, one kind at a time: findings (open or "
     "resolved, stage, message), review (the pre-run review's points and what the researcher "
-    "accepted, and why), runs (job state, simulated or real data, core-hours), decisions.",
+    "accepted, and why), runs (job state, simulated or real data, core-hours), decisions, "
+    "digest (one section of the execution digest whole).",
     tags={"workspace"},
 )
 def study_ledger(ctx: ToolContext, params: StudyLedgerParams) -> Observation:

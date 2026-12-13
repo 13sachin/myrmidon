@@ -2575,6 +2575,69 @@ def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> d
     return record
 
 
+#: the most characters the execution digest takes in brief (``digest_summary``), as JSON
+DIGEST_SUMMARY_CHARS = 20_000
+#: the most characters of one text the brief keeps
+BRIEF_TEXT = 200
+#: the most rows of a section the brief starts from (its stages, deliverables, comparisons),
+#: and the most of a list within a row (a comparison's arms, a deliverable's quantities)
+BRIEF_ROWS, BRIEF_NESTED = 40, 4
+#: the levels of a section the brief starts from: a section of rows whose fields hold lists
+#: of mappings (a deliverable's quantities and their statistics)
+BRIEF_DEPTH = 5
+#: the characters of a SHA-256 digest as the digest states one
+SHA256_HEX = "0123456789abcdef"
+
+
+def _brief(value, depth: int, rows: int, head: bool = True):
+    """``value`` kept down to ``depth`` levels: a text cut at ``BRIEF_TEXT`` characters, a
+    SHA-256 digest left out of a mapping, the first ``rows`` rows of a section (``head``: a
+    list, or a mapping by name) and the first ``BRIEF_NESTED`` of a list within it, with
+    the count of the rest; below ``depth`` a mapping or a list is its count."""
+    if isinstance(value, str):
+        return value if len(value) <= BRIEF_TEXT else value[:BRIEF_TEXT - 1] + "…"
+    if not isinstance(value, dict | list):
+        return value
+    if depth <= 0:
+        return f"{len(value)} {'entries' if isinstance(value, dict) else 'rows'}"
+    if isinstance(value, list):
+        kept = [_brief(item, depth - 1, BRIEF_NESTED, False) for item in value[:rows]]
+        return kept + ([f"{len(value) - rows} more rows"] if len(value) > rows else [])
+    entries = [(key, item) for key, item in value.items()
+               if not (isinstance(item, str) and len(item) == 64
+                       and not item.strip(SHA256_HEX))]
+    shown = entries[:rows] if head else entries
+    kept = {key: _brief(item, depth - 1, BRIEF_NESTED, False) for key, item in shown}
+    if len(shown) < len(entries):
+        kept["more"] = f"{len(entries) - rows} more entries"
+    return kept
+
+
+def digest_summary(record: dict) -> dict:
+    """The execution digest (``execution_digest``) in brief, at most about
+    ``DIGEST_SUMMARY_CHARS`` characters as JSON: every section by its name, kept as far as
+    the bound allows (``_brief``), the largest shortened first, by its rows and then by its
+    levels; and ``section_chars``, the characters each section takes whole, which
+    ``study_ledger`` (what="digest") returns."""
+    import json
+
+    kept = {name: [BRIEF_DEPTH, BRIEF_ROWS] for name in record}
+    while True:
+        brief = {name: _brief(value, *kept[name]) for name, value in record.items()}
+        sizes = {name: len(json.dumps(value, default=str)) for name, value in brief.items()}
+        shorter = [name for name in kept if kept[name][0] > 0]
+        if sum(sizes.values()) <= DIGEST_SUMMARY_CHARS or not shorter:
+            break
+        largest = kept[max(shorter, key=sizes.get)]
+        if largest[1] > BRIEF_NESTED:
+            largest[1] //= 2
+        else:
+            largest[0] -= 1
+    brief["section_chars"] = {name: len(json.dumps(value, default=str))
+                              for name, value in record.items()}
+    return brief
+
+
 def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_analysis"]
                     ) -> dict:
     """What an independent review of the study at ``checkpoint`` is a review of, read and

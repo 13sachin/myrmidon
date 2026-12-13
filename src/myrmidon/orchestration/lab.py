@@ -827,11 +827,13 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
 
 
 class LedgerQueryRequest(BaseModel):
-    what: Literal["findings", "review", "runs", "decisions"] = Field(
+    what: Literal["findings", "review", "runs", "decisions", "digest"] = Field(
         description="findings: those the stages' collections and inspections recorded, open "
         "or resolved; review: the pre-run review's points and what the researcher accepted "
         "of them; runs: each stage's run, job state, simulated or real data and core-hours; "
-        "decisions: the choices recorded, by whom, and why")
+        "decisions: the choices recorded, by whom, and why; digest: one section of the "
+        "execution digest whole, as JSON (without section: each section's name and size)")
+    section: str = Field(default="", description="the digest's section (digest)")
     stage: str = Field(default="", description="only this stage's rows (findings, runs)")
     status: Literal["", "open", "resolved"] = Field(
         default="", description="only findings in this state")
@@ -853,6 +855,17 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
     from myrmidon.orchestration.report import decision_rows, execution_digest, finding_rows
 
     ws = ctx.workspace
+    if request.what == "digest":
+        import json
+
+        with _looking():
+            digest = execution_digest(replace(ctx, backend=None), compact=False)
+        if request.section in digest:
+            return [json.dumps(digest[request.section], default=str)], []
+        sizes = "; ".join(f"{name} ({len(json.dumps(value, default=str))} characters)"
+                          for name, value in digest.items())
+        return ([f"sections: {sizes}"] if digest else []), (
+            [f"no section {request.section!r}"] if request.section and digest else [])
     view, spec = LedgerView.read(ws), read_protocol(ws)
     mandate = mandates.read_mandate(ws)
     if request.what == "review":

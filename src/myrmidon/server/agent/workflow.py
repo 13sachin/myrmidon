@@ -45,6 +45,7 @@ from myrmidon.orchestration.lab import handoff, situation
 from myrmidon.orchestration.report import (
     criteria_lines,
     criterion_value,
+    digest_summary,
     draft_report,
     execution_digest,
     review_digests,
@@ -181,6 +182,8 @@ _SYNTHESIZE = """Use the recorded execution digest and the applicable guides bel
 If a declared follow-up is needed, record its trigger evidence and protocol and end this turn
 so approved work can run.
 {guide}
+The execution digest in brief; study_ledger(what="digest", section=NAME) returns one section
+whole, its size in characters given under section_chars:
 {digest}"""
 #: the first instruction of a synthesis whose deliverables are not all measured yet
 _OUTSTANDING = """Complete the outstanding scripted measurements and figures, preserve
@@ -583,7 +586,7 @@ class WorkflowRunner:
 
         def digest():
             result.execution_digest = self._digest()
-            return json.dumps(result.execution_digest, default=str)
+            return json.dumps(digest_summary(result.execution_digest), default=str)
 
         def blocked(reason):
             result.status, result.blocker = "needs_researcher", reason
@@ -658,9 +661,9 @@ class WorkflowRunner:
         carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
-                and not self._reviewed("pre_spend", question,
-                                       lambda prompt: ask(prompt, phase="setup"), result,
-                                       transcript)):
+                and not self._reviewed("pre_spend", question, lambda issues: ask(
+                    situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n" + issues,
+                    phase="setup"), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -912,12 +915,14 @@ class WorkflowRunner:
             phase("report_drafted", path=written.path or "", ok=written.ok)
             return (written.path or "") if written.ok else ""
 
-        def synthesis(lead_in: str = "") -> str:
-            """A synthesis request: the study's situation and what it is for, then the
-            digest and the guides; its first instruction is the draft's where the harness
-            drafted the report, else the measurements outstanding."""
+        def synthesis(lead_in: str = "", *, revision: bool = False) -> str:
+            """A synthesis request: the study's situation and what it is for (a revision's,
+            whose issues ``lead_in`` states), then the digest in brief and the guides; its
+            first instruction is the draft's where the harness drafted the report, else the
+            measurements outstanding."""
             path = drafted()
-            return (situation(self.ctx, PURPOSES["drafted" if path else "outstanding"])
+            purpose = "revise" if revision else "drafted" if path else "outstanding"
+            return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
                         guide=result.guide, digest=digest()))
@@ -939,7 +944,8 @@ class WorkflowRunner:
                 blocked(before["approval_blocker"] or "the approved mandate changed")
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
-            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx)), phase=part):
+            if not ask(synthesis(prompt + "\n" + spec_view(self.ctx), revision=part == "report"),
+                       phase=part):
                 return spent()
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:
@@ -968,7 +974,7 @@ class WorkflowRunner:
             return self._closed(result)
         phase("referee", mandate_digest=proposal["approval"])
         if self._reviewed("post_analysis", question,
-                          lambda prompt: synthesize(prompt, part="report"), result, transcript):
+                          lambda issues: synthesize(issues, part="report"), result, transcript):
             current = snapshot("post_analysis")
             if current["approval"] != proposal["approval"]:
                 return blocked("the reviewed mandate changed")
@@ -978,10 +984,11 @@ class WorkflowRunner:
             result.status = "completed"
         return self._closed(result)
 
-    def _reviewed(self, checkpoint: Checkpoint, question: str, ask: Callable[[str], bool],
+    def _reviewed(self, checkpoint: Checkpoint, question: str, revise: Callable[[str], bool],
                   result: WorkflowResult, transcript: Transcript) -> bool:
         """Whether the critic of this checkpoint approves the study as it stands, the lead
-        given its one revision; a refusal that stands sets the result's status.
+        given its one revision (``revise``, a request to the lead that states the review's
+        issues once); a refusal that stands sets the result's status.
 
         The study is read before each review and again once it ends. A proposal that
         states no guided design is the lead's to complete before a critic is asked, and a
@@ -1001,8 +1008,7 @@ class WorkflowRunner:
         issues = []
         if previous.get("kind") == "review_revision":  # the lead's revision, interrupted
             issue_list = "\n".join(f"- {issue}" for issue in previous.get("issues", []))
-            if not ask(situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
-                       + _REVISE.format(issues=issue_list)):
+            if not revise(_REVISE.format(issues=issue_list)):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])
@@ -1060,8 +1066,7 @@ class WorkflowRunner:
             transcript.emit("review_revision", checkpoint=checkpoint, digest=snapshot["digest"],
                             issues=issues)
             issue_list = "\n".join(f"- {issue}" for issue in issues)
-            if not ask(situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n"
-                       + _REVISE.format(issues=issue_list)):
+            if not revise(_REVISE.format(issues=issue_list)):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])

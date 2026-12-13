@@ -17,6 +17,7 @@ from tests.unit.orchestration.test_report import (
     _measured_again,
     _report_edited,
     _single_state_study,
+    large_digest,
 )
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, HTTPError, scripted
 from tests.unit.server.agent.test_transcript import Provider
@@ -39,6 +40,9 @@ from myrmidon.server.agent.workflow import (
 
 PROMPTS = {"pre_spend": PRE_SPEND_CRITIC_PROMPT, "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 QUESTION = "Which atoms hold the ion in the resting state?"
+#: the most characters a request of the lead's analysis takes on a long study's digest: the
+#: digest in brief (``DIGEST_SUMMARY_CHARS``) with the record, the situation and the guides
+SYNTHESIS_CHARS = 30_000
 #: the bytes a PNG file opens with
 PNG = pydantic_adapter.IMAGE_SIGNATURES["image/png"]
 
@@ -859,7 +863,8 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     the lead's analysis starts a session of its own: the lead's instructions and one request
     headed by the study's record, with none of the setup's messages. The revision the referee
     asks for starts another, as does each request after the walk ran. The record states the
-    decisions the ledger holds and the issues of the last review."""
+    decisions the ledger holds and the issues of the last review. A long study's digest is
+    sent in brief, once per request, the revision's included."""
     from myrmidon.core.evidence import DecisionRequest
     from myrmidon.core.studies import record_decision
     from myrmidon.orchestration.lab import handoff
@@ -879,6 +884,7 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
         return answer(model, messages, tools, **kwargs)
 
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
+    monkeypatch.setattr(WorkflowRunner, "_digest", lambda self: large_digest())
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=lead,
                    critic_completion_fn=scripted(says("revise", "the window is unstated"),
                                                  says("approve"))).run(QUESTION, resume=True)
@@ -896,6 +902,8 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     asked = next(e["issues"] for e in events if e["kind"] == "review_revision")
     assert "the window is unstated" in asked
     assert revision.startswith(handoff(ws_ctx, [f"post_analysis: {issue}" for issue in asked]))
+    assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
+    assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS
 
 
 # (what each refresh of the job says, why the wait ends): a job that ends,
