@@ -1260,8 +1260,14 @@ def _watch_sample(ctx, record, digest, terms, progress, *, pending_stop):
 def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
     ws = ctx.workspace
     job_id = record.job_id
+    held = gate.mandates.read_mandate(ws)
+    if held is None or held.digest != record.meta.get("mandate"):
+        held = None
     evidence = {**decision.evidence, "provisional": True, "observed_at": now.isoformat(),
                 "rules": terms.model_dump(mode="json", exclude_none=True),
+                # the researcher states watch terms in the mandate, or the defaults apply
+                "rules_source": None if held is None else
+                "defaults" if held.recovery.watch is None else "mandate",
                 "unavailable": decision.unavailable,
                 "prior_decisions": [{"event_id": entry["event"]["event_id"], **entry["decision"]}
                                     for entry in prior if entry.get("decision")]}
@@ -1293,7 +1299,7 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
         age_s = (now - datetime.fromisoformat(changed_at)).total_seconds()
         evidence["evidence_age_s"] = max(0, age_s)
         evidence["progress"] = {**evidence["progress"], **details, "source": paths["log"]}
-    if (held := gate.mandates.read_mandate(ws)) and held.digest == record.meta.get("mandate"):
+    if held is not None:
         spent = spent_under_mandates(ws, gate.mandates.approved_digests(ws), None,
                                      ctx.config.compute)
         evidence["core_h_remaining"] = round(held.ceiling_core_h - spent.total, 3)
@@ -1330,8 +1336,11 @@ def _watch_summary(event):
         if (limit := scheduler.get("effective_limit_s")) is not None:
             clock += f" ({share * limit:g} s / {limit:g} s)"
         reasons.append(clock)
-    action = "Lead wake" if event["action"] == "wake" else "Approved cancellation trigger"
-    return f"{action} for {event['job_id']}" + (f": {', '.join(reasons)}." if reasons else ".")
+    action = "Lead wake" if event["action"] == "wake" else "Cancellation trigger"
+    source = {"defaults": " under the default watch terms",
+              "mandate": " under the mandate's watch terms"}.get(evidence.get("rules_source"), "")
+    return (f"{action} for {event['job_id']}{source}"
+            + (f": {', '.join(reasons)}." if reasons else "."))
 
 
 def _status_tick(ctx, store, job_id, *, timeout, deadline):
@@ -1378,8 +1387,11 @@ def _status_tick(ctx, store, job_id, *, timeout, deadline):
         remaining = deadline - time.monotonic() if deadline is not None else _STATUS_POLL_S
         if remaining > 0:
             term = "cancel_no_step_share"
+            source = watch["events"][-1]["event"]["evidence"].get("rules_source")
+            share = {"defaults": "the default watch term's",
+                     "mandate": "the mandate's watch term's"}.get(source, "the watch term's")
             request_cancel(ctx, job_id, request_key=f"watch:{digest}:{term}",
-                           actor="watch", reason="No step completed at the approved time share.",
+                           actor="watch", reason=f"No step completed at {share} time share.",
                            approved_term=term, watch_recheck=recheck,
                            poll_timeout=min(_STATUS_POLL_S, remaining))
     else:

@@ -582,7 +582,7 @@ def _followup(ctx, spec, state, baseline):
 
 
 def _watch_stop(ws, held, job, submission, cancellation_request):
-    """The confirmed cancellation issued under this attempt's approved watch term."""
+    """The confirmed cancellation issued under this attempt's watch term."""
     grant = mandates.watch_terms(held)
     if (job.state is not JobState.CANCELLED or job.meta.get("mandate") != held.digest
             or grant is None or grant.cancel_no_step_share is None or cancellation_request is None

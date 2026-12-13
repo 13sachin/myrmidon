@@ -133,8 +133,8 @@ class WatchTerms(_Strict):
         "this fraction of the booking's execution limit with verified zero completed MD steps.")
     cancel_min_execution_s: int | None = Field(
         default=None, strict=True, ge=0, description="No cancellation before this many "
-        "seconds of execution, whatever the share: startup and the first wavefunction "
-        "optimisation of a short booking take this long.")
+        "seconds of execution, whatever the share: startup and the first steps of a short "
+        "booking take this long.")
     wake_on_inner_limit: bool | None = Field(
         default=None, strict=True, description="Wake when the current inner block reaches "
         "its positive submitted iteration limit.")
@@ -153,7 +153,7 @@ class WatchTerms(_Strict):
 
 #: the terms a mandate that states none is watched under
 DEFAULT_WATCH = WatchTerms(wake_no_step_share=0.1, cancel_no_step_share=0.25,
-                           cancel_min_execution_s=600, wake_on_inner_limit=True)
+                           cancel_min_execution_s=900, wake_on_inner_limit=True)
 
 
 class Recovery(_Strict):

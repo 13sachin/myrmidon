@@ -223,7 +223,7 @@ PURPOSES = {
                "the recorded numbers are final: do not re-derive them",
     "revise": "correct what the review's issues name, once; change nothing else",
 }
-_RUNNING_WATCH = """A running simulation reached an approved watch term.
+_RUNNING_WATCH = """A running simulation reached a watch term.
 {summary}
 
 The watch record below holds what was measured; live measurements are provisional. The

@@ -2433,6 +2433,7 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     assert "cancel_no_step_share" not in active.watch["unavailable"]
     notification, = jobs.watch_records(ws_ctx.workspace, job_id=job)
     assert notification["evidence"]["progress"] == wake["evidence"]["progress"]
+    assert wake["evidence"]["rules_source"] == "mandate"
     assert wake["evidence"]["progress"]["steps_completed"] == 0
     ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
     assert open_jobstore(ws_ctx.workspace).pending_watch(job) == wake
