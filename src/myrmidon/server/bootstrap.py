@@ -17,7 +17,7 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from myrmidon.config import executable_defaults
+from myrmidon.config import backend_family, executable_defaults, validate_backend
 
 CONFIG_DIR = Path("~/.config/myrmidon")
 CONFIG_NAME = "config.toml"
@@ -79,6 +79,7 @@ class InitPlan:
 def discover_plan(backend: str = "local", studies_root: str | None = None,
                   env_script: str | None = None, partition: str = "",
                   account: str = "") -> InitPlan:
+    validate_backend(backend, require_extra=True)
     plan = InitPlan(backend=backend, env_script=env_script, partition=partition,
                     account=account)
     plan.studies_root = studies_root or str(Path("~/myrmidon-workspaces").expanduser())
@@ -86,7 +87,7 @@ def discover_plan(backend: str = "local", studies_root: str | None = None,
         value, ok = _first_on_path(tuple(executable["candidates"]), executable["default"])
         setattr(plan, attr, value)
         plan.found[attr] = ok
-    if backend == "slurm":
+    if backend_family(backend) == "slurm":
         from myrmidon.execution.billing import read_partitions
 
         plan.partitions, plan.default_partition = read_partitions()
@@ -132,7 +133,7 @@ def render_config(plan: InitPlan) -> str:
                 else "NOT on PATH — fix or load its module")
         return f"{key} = {_q(value)}    # {note}"
 
-    slurm = plan.backend == "slurm"
+    slurm = backend_family(plan.backend) == "slurm"
     env_line = (f"env_script = {_q(plan.env_script)}" if plan.env_script else
                 '# env_script = "~/.config/myrmidon/env_engines.sh"')
     lines = [
@@ -156,7 +157,8 @@ def render_config(plan: InitPlan) -> str:
         "# must be a filesystem the compute nodes see (scratch), never /tmp.",
         f"studies_root = {_q(plan.studies_root)}",
         "",
-        '# "local" runs jobs as subprocesses; "slurm" submits them with sbatch.',
+        '# "local" and "slurm" use native execution. "psij-local" and "psij-slurm"',
+        "# use PSI/J and require the myrmidon[psij] extra.",
         f"backend = {_q(plan.backend)}",
         "",
         "# The agent client `myrmidon` starts: pi | claude | qwen | goose. A project overrides",

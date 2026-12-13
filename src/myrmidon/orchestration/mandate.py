@@ -15,6 +15,7 @@ from difflib import get_close_matches
 
 from pydantic import BaseModel, Field
 
+from myrmidon.config import BACKEND_CHOICES
 from myrmidon.core import mandate as mandates
 from myrmidon.core import simulation
 from myrmidon.core.artifacts import ArtifactRef
@@ -81,7 +82,7 @@ def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
     from myrmidon.knowledge.methods import TemplateStore, running_adapter, templates_for
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
-    backends = {"slurm", "local", str(getattr(ctx.config, "backend", ""))}
+    backends = {*BACKEND_CHOICES, str(getattr(ctx.config, "backend", ""))}
     known = {"*", *backends, *booking}
     # a finding a researcher's decision accepts: its keys are the evidence it is bound to
     from myrmidon.engines.registry import adapters
@@ -157,7 +158,12 @@ def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
 
     out = []
     for d in decisions:
-        target = simulation.canonical_template(d.target.split("@")[0])
+        name, suffix, _ = d.target.partition("@")
+        if suffix and name in backends:
+            out.append(f"the lock \"{d.said}\" has a version suffix on a backend target. "
+                       f"Use {name!r} as the target.")
+            continue
+        target = simulation.canonical_template(name)
         if target not in known:
             out.append(f"the lock \"{d.said}\" targets {d.target!r}, which no submission "
                        "reads: name a stage of the protocol, a template a stage is told with "

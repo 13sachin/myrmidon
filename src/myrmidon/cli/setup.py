@@ -13,10 +13,13 @@ from myrmidon.cli._app import (
     CONFIG_HELP,
     PANEL_SETUP,
     app,
-    config_file,
     serve_context,
 )
 from myrmidon.client_registry import REGISTRY
+from myrmidon.config import BACKEND_CHOICES, MyrmidonConfig, backend_family
+from myrmidon.errors import ConfigError
+
+_BACKEND_HELP = " | ".join(BACKEND_CHOICES)
 
 
 @app.command(hidden=True)
@@ -66,9 +69,8 @@ def serve(
                        if delivery_limit is not None else None)
     if check:
         from myrmidon.execution.envscript import EnvScriptStatus
-        from myrmidon.server.mcp_server import build_context
 
-        ctx = build_context(config_file(config))
+        ctx = _serve_context(config=config)
         typer.echo(EnvScriptStatus(**ctx.env_script).describe() if ctx.env_script
                    else "env_script: not set")
         missing = [(n, i.hint) for n, i in ctx.engines.items() if not i.available]
@@ -108,7 +110,7 @@ def serve(
                     else listen(Path(socket)) if socket else None)
     except (OSError, ValueError) as exc:
         raise typer.BadParameter(str(exc), param_hint='--socket') from None
-    ctx = serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
+    ctx = _serve_context(workspace=workspace, mock=mock, unattended=unattended, config=config)
     if where is not None:  # what the launcher grants the confined client of the engines
         import json
 
@@ -128,13 +130,18 @@ def serve(
     record.close(where / "relay-usage.json")  # beside it, the relay's count
 
 
+def _serve_context(**kwargs):
+    try:
+        return serve_context(**kwargs)
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
+
+
 @app.command(rich_help_panel=PANEL_SETUP)
 def doctor() -> None:
     """Report discovered engines, versions, and what is missing."""
-    from myrmidon.server.mcp_server import build_context
-
-    ctx = build_context()
-    _print_doctor(ctx)
+    _run_doctor()
 
 
 def _describe_compute(ctx) -> str:
@@ -144,7 +151,7 @@ def _describe_compute(ctx) -> str:
     time, when the reason for them has left the screen.
     """
     c = ctx.config.compute
-    if ctx.config.backend != "local":
+    if backend_family(ctx.config.backend) != "local":
         name, node = c.billing()
         shape = (f"{node.cores_per_node} cores per node"
                  + (", billed whole" if node.node_exclusive else "")
@@ -165,7 +172,7 @@ def _describe_compute(ctx) -> str:
 def _compute_drift(ctx) -> list[str]:
     """Where the config's partitions and what the scheduler says now disagree: a price
     computed from a stale table is wrong without a word."""
-    if ctx.config.backend != "slurm":
+    if backend_family(ctx.config.backend) != "slurm":
         return []
     from myrmidon.execution.billing import read_partitions
 
@@ -228,12 +235,12 @@ def _print_doctor(ctx) -> None:
 
 @app.command(hidden=True)
 def init(
-    backend: str = typer.Option("local", help="local | slurm"),
+    backend: str = typer.Option("local", help=_BACKEND_HELP),
     studies_root: str = typer.Option("", "--studies-root",
                                      help="where studies live (HPC: on scratch)"),
     env_script: str = typer.Option("", help="shell script that provides the engines"),
-    partition: str = typer.Option("", help="SLURM partition (backend=slurm)"),
-    account: str = typer.Option("", help="SLURM account (backend=slurm)"),
+    partition: str = typer.Option("", help="Slurm partition"),
+    account: str = typer.Option("", help="Slurm account"),
     force: bool = typer.Option(False, "--force", help="overwrite an existing config"),
     path: str = typer.Option("", help="config file (default: $MYRMIDON_CONFIG or "
                              "~/.config/myrmidon/config.toml)"),
@@ -245,11 +252,12 @@ def init(
 
     from myrmidon.server.bootstrap import discover_plan, init_config
 
-    if backend not in ("local", "slurm"):
-        typer.echo("backend must be local or slurm")
-        raise typer.Exit(2)
-    plan = discover_plan(backend=backend, studies_root=studies_root or None,
-                         env_script=env_script or None, partition=partition, account=account)
+    try:
+        plan = discover_plan(backend=backend, studies_root=studies_root or None,
+                             env_script=env_script or None, partition=partition, account=account)
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
     result = init_config(plan, Path(path).expanduser() if path else None, force=force)
     if not result.written:
         typer.echo(f"{result.path} exists — not overwritten (use --force). "
@@ -266,10 +274,7 @@ def init(
         typer.echo(f"  created {result.path.parent / 'secrets.env'} (chmod 600) "
                    "for ANTHROPIC_API_KEY")
     typer.echo("")
-    from myrmidon.config import MyrmidonConfig
-    from myrmidon.server.mcp_server import build_context
-
-    _print_doctor(build_context(MyrmidonConfig.load(result.path)))
+    _run_doctor(result.path)
 
 
 def _say(line: str) -> None:
@@ -285,8 +290,6 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
     import shutil
     from pathlib import Path
 
-    from myrmidon.config import MyrmidonConfig
-    from myrmidon.errors import ConfigError
     from myrmidon.execution.envscript import apply_env_script
     from myrmidon.server.bootstrap import (
         config_path,
@@ -330,19 +333,21 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
     # the scheduler, from the machine
     backend = backend or (existing.backend if existing else
                           ("slurm" if shutil.which("sbatch") else "local"))
-    if backend not in ("local", "slurm"):
-        _say("backend must be local or slurm")
-        raise typer.Exit(2)
-    _say("  scheduler  " + ("slurm (sbatch found); partitions and billing read from it"
-                            if backend == "slurm" else "none found: jobs run here as processes"))
+    try:
+        plan = discover_plan(backend=backend)
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
+    slurm = backend_family(backend) == "slurm"
+    _say(f"  backend    {backend}" + (
+        " (partition and billing discovery via Slurm)" if slurm else " (local processes)"))
 
     # the engines, on PATH and after the script that loads them
-    plan = discover_plan(backend=backend)
     engines = lambda pl: "   ".join(  # noqa: E731
         f"{'✓' if ok else '✗'} {key[:-4]}" for key, ok in pl.found.items())
     _say(f"  engines    {engines(plan)}")
     env = env_script or (str(existing.env_script) if existing and existing.env_script else "")
-    if not env and (backend == "slurm" or not all(plan.found.values())):
+    if not env and (slurm or not all(plan.found.values())):
         candidate = Path("~/.config/myrmidon/env_engines.sh").expanduser()
         env = ask("script that loads your engines (module loads, one per line; Enter for none)",
                   str(candidate) if candidate.is_file() else "")
@@ -367,7 +372,7 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
 
     # the scheduler's partition and account
     part = acct = ""
-    if backend == "slurm":
+    if slurm:
         part = partition or (existing.slurm.partition if existing else "") \
             or plan.default_partition or ""
         part = ask("partition submissions go to", part)
@@ -465,19 +470,28 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         except (ValueError, NotImplementedError, RuntimeError) as exc:
             _say(f"  {chosen:9s}  not wired: {exc}")
 
-    from myrmidon.server.mcp_server import build_context
-
     _say("")
-    _print_doctor(build_context(MyrmidonConfig.load(cfg_path)))
+    _run_doctor(cfg_path)
     _say("")
     _say(f"Next: cd into your project and run `myrmidon` — it starts {chosen} there, wired.")
+
+
+def _run_doctor(path=None) -> None:
+    from myrmidon.server.mcp_server import build_context
+
+    try:
+        ctx = build_context(MyrmidonConfig.load(path))
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
+    _print_doctor(ctx)
 
 
 @app.command(rich_help_panel=PANEL_SETUP)
 def setup(
     yes: bool = typer.Option(False, "--yes", "-y", help="take every default without asking"),
     client: str = typer.Option("", "--client", help=f"the agent to start: {CLIENT_KEYS}"),
-    backend: str = typer.Option("", "--backend", help="local | slurm (default: slurm when "
+    backend: str = typer.Option("", "--backend", help=f"{_BACKEND_HELP} (default: slurm when "
                                 "sbatch is found)"),
     studies_root: str = typer.Option("", "--studies-root", help="where studies live"),
     env_script: str = typer.Option("", "--env-script", help="shell script that provides the "

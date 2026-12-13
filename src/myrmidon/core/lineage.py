@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
 
+from myrmidon.config import BACKEND_CHOICES, backend_family
 from myrmidon.core.artifacts import sha256_file
 
 #: how a collection names the submission it collects, in its event's knowledge_refs
@@ -826,6 +827,7 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     none): an input that does not come from its pinned system (``MANDATE_SYSTEM``), or a
     value that is not what the researcher locked (``MANDATE_DECISION``), read from the job's
     parameter files on disk now, the call's own parameters and its booking.
+    A native backend target covers its resource family. A PSI/J target covers that adapter.
     ``expect(kind, stage)`` says what a parameter file of a kind, written for a stage
     (None: no stage the protocol names), must hold for the
     researcher's locks: ``({key: (constraint, said, must_set)}, what cannot be
@@ -1006,12 +1008,14 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
 
+    # Existing mandates may carry a version suffix accepted by older validation.
+    booking = target if target == backend else target.partition("@")[0]
     # a key the call or its booking cannot hold is no reading of it (mandate_write says so)
     if key in params and target in (tool, "*"):
         yield tool, str(params[key]), ""
-    if key in resources and target in (backend, "*"):
+    if key in resources and (target == "*" or booking in (backend, backend_family(backend))):
         yield f"the {backend} booking", str(resources[key]), ""
-    if target in (tool, backend):
+    if target == tool or booking in (backend, *BACKEND_CHOICES):
         return
     for path, sha, kind in files:
         if not lin.names(target, path, sha):
@@ -1040,7 +1044,8 @@ def _unattributed(lin: Lineage, ws, spec, mandate, tool: str, backend: str,
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.validation import Precondition
 
-    aimed = [d for d in mandate.locks if d.target not in ("*", tool, backend)]
+    aimed = [d for d in mandate.locks if d.target not in ("*", tool, backend)
+             and d.target.partition("@")[0] not in (backend, *BACKEND_CHOICES)]
     findings = []
     for path, sha, kind in files:
         stage = spec.stage(lin.stage_of(path, sha)) if spec is not None else None

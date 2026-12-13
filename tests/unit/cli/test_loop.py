@@ -1,6 +1,7 @@
 """`myrmidon approve`: the researcher reads the mandate and signs the digest they read."""
 
 import json
+import re
 from datetime import UTC, datetime
 from threading import Event
 
@@ -157,3 +158,109 @@ def test_watch_readback_shows_a_stored_stop_request_and_its_confirmation(
     assert confirmed["cancellation"]["confirmed"]
     assert confirmed["cancellation"]["status"] == "confirmed"
     assert (confirmed["charge"]["status"], confirmed["charge"]["core_h"]) == ("settled", 0.5)
+
+
+@pytest.mark.parametrize(("backend", "family", "project_backend", "repair"), [
+    ("local", "local", "psij-local", None),
+    ("slurm", "slurm", "psij-slurm", None),
+    ("psij-local", "local", "local", None),
+    ("psij-slurm", "slurm", "slurm", None),
+    ("psij-slurm", "slurm", "local", "python -m pip install 'myrmidon[psij]'"),
+    ("unknown", "unknown", "local", "Set backend to one of"),
+], ids=["local", "slurm", "psij-local", "psij-slurm", "missing-extra", "unknown"])
+def test_the_selected_backend_survives_setup_override_and_readback(
+        cli_env, ws_ctx, tmp_path, monkeypatch, backend, family, project_backend, repair):
+    from myrmidon import config
+    from myrmidon.config import MyrmidonConfig, PartitionCompute, backend_family
+    from myrmidon.engines import discovery
+    from myrmidon.engines.process import Completed
+    from myrmidon.errors import ConfigError
+    from myrmidon.execution import billing, envscript
+    from myrmidon.server import bootstrap, mcp_server
+
+    home = tmp_path / "home"
+    home.mkdir()
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.delenv("MYRMIDON_CONFIG")
+    monkeypatch.delenv("MYRMIDON_BACKEND", raising=False)
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(home / "endpoints.toml"))
+    monkeypatch.delenv("MYRMIDON_ENV_SCRIPT", raising=False)
+    # Keep the empty command path from cli_env even when building a real context.
+    monkeypatch.setattr(envscript, "ensure_own_bin_on_path", lambda: None)
+
+    assert MyrmidonConfig.load().backend == "local"
+    assert backend_family(backend) == family
+    assert [backend_family(name) for name in ("simulated", "test")] == ["simulated", "test"]
+    runner = CliRunner()
+    help_text = runner.invoke(app, ["setup", "--help"]).output
+    assert all(name in help_text for name in ("local", "slurm", "psij-local", "psij-slurm"))
+
+    def setup():
+        return runner.invoke(app, ["setup", "--backend", backend, "--yes", "--client", "pi",
+                                   "--studies-root", str(cli_env)])
+
+    machine = bootstrap.config_path()
+    if repair:
+        monkeypatch.setattr(config, "find_spec", lambda name: None)
+        result = setup()
+        assert result.exit_code == 2 and repair in result.output
+        assert not machine.exists()
+        monkeypatch.setenv("MYRMIDON_BACKEND", backend)
+        with pytest.raises(ConfigError, match=re.escape(repair)):
+            mcp_server.build_backend(MyrmidonConfig.load())
+        # Config copies bypass field validation. The builder still refuses.
+        with pytest.raises(ConfigError):
+            mcp_server.build_backend(MyrmidonConfig().model_copy(update={"backend": backend}))
+        return
+
+    if config.find_spec("psij") is None:
+        from myrmidon.execution import psij_backend
+
+        class FakePsijBackend:
+            def __init__(self, config):
+                self.name = config.backend
+
+        monkeypatch.setattr(config, "find_spec", lambda name: object())
+        monkeypatch.setattr(psij_backend, "PsijBackend", FakePsijBackend)
+    partition = PartitionCompute(cores_per_node=32, billed_per_node_h=48,
+                                 max_walltime_min=20)
+    monkeypatch.setattr(billing, "read_partitions", lambda: ({"batch": partition}, "batch"))
+    monkeypatch.setattr(bootstrap, "default_account", lambda: "project")
+    monkeypatch.setattr(bootstrap, "local_cores", lambda: 8)
+    monkeypatch.setattr(discovery, "_which",
+                        lambda name: "/engine" if name == "gmx" else None)
+    monkeypatch.setattr(discovery.process, "run",
+                        lambda ctx, engine, argv, **kw: Completed(argv, 0,
+                                                                  "MPI library: thread_mpi\n"))
+
+    configured = setup()
+    assert configured.exit_code == 0, configured.exception
+    saved = MyrmidonConfig.from_file(machine)
+    assert saved.backend == backend
+    assert mcp_server.build_backend(saved).name == backend
+    if family == "slurm":
+        assert (saved.slurm.partition, saved.slurm.account) == ("batch", "project")
+        assert saved.compute.billing() == ("batch", partition)
+    else:
+        assert saved.slurm.partition is None and saved.compute.cores_per_node == 8
+    assert bool(discovery.find_gromacs(saved).hint) == (family == "slurm")
+
+    (project / ".myrmidon.toml").write_text(f'backend = "{project_backend}"\n')
+    assert MyrmidonConfig.load().backend == project_backend
+    monkeypatch.setenv("MYRMIDON_BACKEND", backend)
+
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add(project_backend, "handle", JobSpec(argv=["engine"], cwd=ws.root),
+                    "script_run", {"kind": "script"})
+    store.observe(job, JobState.RUNNING, None, refresh_status="observed")
+    status = runner.invoke(app, ["status", "--json", "--study", str(ws.root)])
+    assert status.exit_code == 0, status.exception
+    assert json.loads(status.output)["backend"] == backend
+    feed = runner.invoke(app, ["watch", str(ws.root), "--once"])
+    assert feed.exit_code == 0, feed.exception
+    job_line, = [line.split() for line in feed.output.splitlines() if "  job       " in line]
+    assert job_line[2:5] == [job, JobState.RUNNING.value, f"[{project_backend}]"]

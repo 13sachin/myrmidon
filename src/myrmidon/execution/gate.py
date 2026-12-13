@@ -18,6 +18,7 @@ from collections.abc import Collection
 from contextvars import ContextVar
 from pathlib import Path
 
+from myrmidon.config import backend_family
 from myrmidon.core import lineage
 from myrmidon.core import mandate as mandates
 from myrmidon.core.access import SessionPolicy, authorize
@@ -298,7 +299,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
     on_synthetic = _on_synthetic(ctx, params)
     if on_synthetic:
         return on_synthetic, [*checked, "synthetic_inputs"]
-    if ctx.config.backend == "local":
+    if backend_family(ctx.config.backend) == "local":
         checked.append("machine_fit")
     est, findings = budget_warnings(resources, ctx.config.compute, ctx.config.backend)
     ws = ctx.workspace

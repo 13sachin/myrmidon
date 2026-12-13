@@ -23,12 +23,33 @@ import json
 import os
 import tomllib
 from functools import cache
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field, PrivateAttr, model_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
 from myrmidon.errors import ConfigError
+
+_PSIJ_FAMILIES = {"psij-local": "local", "psij-slurm": "slurm"}
+BACKEND_CHOICES = ("local", "slurm", *_PSIJ_FAMILIES)
+
+
+def backend_family(name: str) -> str:
+    """Return the resource family while preserving all other backend names."""
+    return _PSIJ_FAMILIES.get(name, name)
+
+
+def validate_backend(name: str, *, require_extra: bool = False) -> str:
+    """Check a configured adapter and, before use, its optional dependency."""
+    if name not in BACKEND_CHOICES:
+        choices = ", ".join(BACKEND_CHOICES)
+        raise ConfigError(f"Unknown execution backend {name!r}. Set backend to one of {choices}.")
+    if require_extra and name in _PSIJ_FAMILIES and find_spec("psij") is None:
+        raise ConfigError(f"Backend {name!r} requires PSI/J. Install it with "
+                          "`python -m pip install 'myrmidon[psij]'` or, from a checkout, "
+                          "`python -m pip install -e '.[psij]'`")
+    return name
 
 
 @cache
@@ -219,7 +240,7 @@ class MyrmidonConfig(BaseModel):
     mpirun_bin: str = "mpirun"
     # mimicpy prepqm's interactive prompt: command that ends the session
     mimicpy_quit_cmd: str = "q"
-    backend: str = "local"  # "local" | "slurm"
+    backend: str = "local"
     # the agent client `myrmidon client` starts here: a key in client_registry.py.
     # One flat key, so a project file can state it in a line (`init-project --client`
     # records it); without this field pydantic would drop the setting silently
@@ -249,6 +270,11 @@ class MyrmidonConfig(BaseModel):
     # the criteria set (<name>@<version>) this lab judges its studies' claims against where a
     # spec names none; unset, the set the design's template names
     criteria_set: str | None = None
+
+    @field_validator("backend")
+    @classmethod
+    def _known_backend(cls, name: str) -> str:
+        return validate_backend(name)
 
     @property
     def pace_file(self) -> Path:

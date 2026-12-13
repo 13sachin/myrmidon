@@ -74,6 +74,8 @@ class JobSpec(BaseModel):
     # the node receipt (execution/receipt.py): where it is written, and the files it hashes
     receipt: str | None = None
     receipt_inputs: list[str] = Field(default_factory=list)
+    #: directory that holds per-study executor state for PSI/J submission recovery
+    executor_work_dir: Path | None = None
 
 
 def confined(spec: JobSpec) -> list[str]:

@@ -13,7 +13,7 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from myrmidon.config import MyrmidonConfig
+from myrmidon.config import MyrmidonConfig, backend_family
 from myrmidon.engines import process
 
 
@@ -83,7 +83,7 @@ def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
     mm = re.search(r"MPI library:\s*(\S+)", text)
     mpi_library = mm.group(1) if mm else ""
     hint = ""
-    if (mpi_library in ("thread_mpi", "none") and config.backend == "slurm"
+    if (mpi_library in ("thread_mpi", "none") and backend_family(config.backend) == "slurm"
             and config.compute.billing()[1].cores_per_node > 1):
         # srun starts one process per task; only a build linked to the MPI library makes
         # them the ranks of one run

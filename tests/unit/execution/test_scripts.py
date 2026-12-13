@@ -419,6 +419,134 @@ def test_a_script_is_placed_by_what_it_asks_and_records_what_it_read_and_wrote(
         "call", True, True, True)
 
 
+@pytest.mark.parametrize("backend_name,accepted", [
+    ("local", True), ("slurm", True), ("psij-local", False), ("psij-slurm", False),
+])
+def test_script_gate_requires_native_dependencies(ws_ctx, backend_name, accepted):
+    from types import SimpleNamespace
+
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ws_ctx.backend = SimpleNamespace(name=backend_name)
+    ws_ctx.config.sandbox.mode = "off"
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    predecessor = store.add(backend_name, "1", JobSpec(argv=["example"], cwd=ws.root))
+    findings, _ = script_gate(ws_ctx, ScriptRequest(code="pass", after=[predecessor]))
+    assert {f.id for f in findings} == (set() if accepted else {"SCRIPT_DEPENDENCIES_UNSUPPORTED"})
+
+
+@pytest.mark.parametrize("name,after", [("psij-local", []), ("psij-slurm", ["predecessor"])])
+def test_submission_capability_is_validated_before_reservation(ws_ctx, name, after):
+    from types import SimpleNamespace
+
+    from myrmidon.execution.backend import JobSpec, SubmissionRejected
+    from myrmidon.execution.jobs import submit_job
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ws = ws_ctx.workspace
+
+    def reject(spec, *, after: bool):
+        assert spec.executor_work_dir == ws.state_dir / "psij"
+        assert after == expects_dependency
+        raise SubmissionRejected("unsupported request")
+
+    expects_dependency = bool(after)
+    ws_ctx.backend = SimpleNamespace(name=name, validate_submission=reject,
+                                     submit=lambda _: pytest.fail("unexpected submit"))
+    with pytest.raises(SubmissionRejected):
+        submit_job(ws_ctx, JobSpec(argv=["example"], cwd=ws.root), kind="script",
+                   label="script:example", after=after)
+    assert open_jobstore(ws).list() == []
+
+
+def test_reconciliation_uses_the_saved_spec_on_its_original_adapter(ws_ctx):
+    from types import SimpleNamespace
+
+    from myrmidon.core.tool import StandingBooking
+    from myrmidon.execution.backend import JobSpec, JobStatus
+    from myrmidon.execution.jobs import refresh, submit_job
+    from myrmidon.execution.jobstore import open_jobstore
+
+    def interrupted(spec):
+        dispatched.append(spec)
+        raise OSError("submission reply lost")
+
+    def unexpected(*args):
+        pytest.fail("unexpected dispatch or lookup")
+
+    dispatched = []
+    ws = ws_ctx.workspace
+    spec = JobSpec(argv=["example"], cwd=ws.root)
+    ws_ctx.backend = SimpleNamespace(name="psij-local", submit=interrupted)
+    with pytest.raises(StandingBooking) as pending:
+        submit_job(ws_ctx, spec, kind="script", label="script:example")
+    job_id = pending.value.observation.job_id
+    original = open_jobstore(ws).get(job_id)
+    assert original.backend == "psij-local" and original.spec == dispatched[0]
+    assert original.spec.executor_work_dir == ws.state_dir / "psij"
+
+    ws_ctx.backend = SimpleNamespace(
+        name="local", submit=unexpected, poll=unexpected, reconcile_spec=unexpected,
+    )
+    assert refresh(ws_ctx, job_id)[0].handle == ""
+    with pytest.raises(StandingBooking) as replay:
+        submit_job(ws_ctx, spec, kind="script", label="script:example")
+    assert (replay.value.observation.job_id, replay.value.observation.backend) == (
+        job_id, "psij-local")
+
+    lookups = []
+
+    def reconcile(saved, reserved_at):
+        lookups.append((saved, reserved_at))
+        return "123"
+
+    ws_ctx.backend = SimpleNamespace(
+        name="psij-local", reconcile_spec=reconcile, reconcile=unexpected, submit=unexpected,
+        poll=lambda handle, spec: JobStatus(state=JobState.RUNNING, detail=handle),
+    )
+    recovered, state, _, _ = refresh(ws_ctx, job_id)
+    assert lookups == [(original.spec, original.submitted_at)]
+    assert (recovered.backend, recovered.handle, state) == ("psij-local", "123", JobState.RUNNING)
+    assert open_jobstore(ws).get(job_id).spec == original.spec
+
+
+@pytest.mark.parametrize("legacy_backend_key", [False, True])
+def test_a_preexisting_native_booking_key_survives_the_executor_directory_field(
+        ws_ctx, legacy_backend_key):
+    import hashlib
+    import json
+    from types import SimpleNamespace
+
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobs import submit_job
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ws = ws_ctx.workspace
+    spec = JobSpec(argv=["example"], cwd=ws.root)
+    original_spec = spec.model_dump(mode="json", exclude={"attempt_id", "receipt"})
+    original_spec.pop("executor_work_dir")
+    # This is the request identity of a booking written before the executor directory field.
+    store = open_jobstore(ws)
+    predecessor = store.add("local", "1", spec)
+    identity = ["", *(["local"] if legacy_backend_key else []), "script", "script:example",
+                [predecessor], original_spec, {}, None]
+    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    job_id, _ = store.reserve("local", spec, "script:example", {"core_h_estimate": 1.0},
+                              key, 10.0, set())
+    store.attach(job_id, "2", expected_revision=store.get(job_id).revision)
+    assert store.get(job_id).handle == "2"
+    ws_ctx.backend = SimpleNamespace(
+        name="local", submit_with_deps=lambda *args: pytest.fail("duplicate dispatch"),
+    )
+
+    submitted = submit_job(ws_ctx, spec, kind="script", label="script:example",
+                           after=[predecessor])
+    assert submitted.job_id == job_id
+    assert {record.job_id for record in store.list()} == {predecessor, job_id}
+
+
 def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(tmp_path):
     from myrmidon.execution.scripts import collect_outputs
 

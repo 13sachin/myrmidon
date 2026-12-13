@@ -310,6 +310,33 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
     assert not [f for f in found if f.severity == "block"] if not change else found
 
 
+@pytest.mark.parametrize(("target", "backend", "ntasks", "blocked"), [
+    ("slurm", "slurm", 8, True),
+    ("slurm", "psij-slurm", 8, True),
+    ("slurm", "psij-slurm", 4, False),
+    ("local", "psij-local", 8, True),
+    ("local", "psij-slurm", 8, False),
+    ("psij-slurm", "psij-slurm", 8, True),
+    ("psij-slurm", "slurm", 8, False),
+    ("psij-local", "local", 8, False),
+    ("simulated", "simulated", 8, True),
+    ("test@adapter", "test@adapter", 8, True),
+    ("slurm@v1", "psij-slurm", 8, True),  # accepted by earlier mandate validation
+])
+def test_booking_locks_follow_the_backend_family_or_exact_adapter(
+        ws_ctx, target, backend, ntasks, blocked):
+    from myrmidon.core.lineage import submission_findings
+    from myrmidon.core.mandate import LockRule, Mandate
+
+    mandate = Mandate(question="Run the calculation", locks=[
+        LockRule(said="Use up to four tasks", target=target, keys={"ntasks": {"max": 4}}),
+    ])
+    findings = submission_findings(ws_ctx.workspace, None, mandate, "script_run",
+                                  {}, {"ntasks": ntasks}, backend)
+    assert [(f.id, f.severity) for f in findings] == (
+        [("MANDATE_DECISION", "block")] if blocked else [])
+
+
 # --- a stage's files and runs on a study's ledger ---------------------------------------
 
 def test_a_run_belongs_to_the_stage_it_was_submitted_for(ws_ctx):

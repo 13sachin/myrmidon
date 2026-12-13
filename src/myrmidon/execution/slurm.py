@@ -160,7 +160,9 @@ class SlurmBackend(ExecutionBackend):
         lines += ["exit $rc", ""]
         return "\n".join(lines)
 
-    def _render_multi_prog(self, spec: JobSpec) -> list[str]:
+    def _render_multi_prog(
+        self, spec: JobSpec, *, prefix: str = "multiprog", kill_on_bad_exit: bool = False,
+    ) -> list[str]:
         """One ``srun --multi-prog`` step: contiguous rank ranges per program.
 
         Each program runs through a small wrapper so that only its first rank
@@ -175,7 +177,7 @@ class SlurmBackend(ExecutionBackend):
         for i, (argv, ranks, stdout, stderr) in enumerate(programs):
             last = first + ranks - 1
             joined = " ".join(shquote(a) for a in argv)
-            wrapper = f"multiprog-{i}.sh"
+            wrapper = f"{prefix}-{i}.sh"
             lines += [
                 f"cat > {wrapper} <<'MYRMIDON_PROG'",
                 "#!/bin/sh",
@@ -189,11 +191,13 @@ class SlurmBackend(ExecutionBackend):
             ]
             conf.append(f"{first}-{last} ./{wrapper}")
             first = last + 1
-        lines += ["cat > multiprog.conf <<'MYRMIDON_CONF'", *conf, "MYRMIDON_CONF"]
+        lines += [f"cat > {prefix}.conf <<'MYRMIDON_CONF'", *conf, "MYRMIDON_CONF"]
         extra = " ".join(shquote(a) for a in self.defaults.srun_args)
-        lines.append(
-            f"srun --ntasks={first} {extra + ' ' if extra else ''}--multi-prog multiprog.conf"
-        )
+        options = [f"--ntasks={first}", extra]
+        if kill_on_bad_exit:
+            options.append("--kill-on-bad-exit=1")
+        options += ["--multi-prog", f"{prefix}.conf"]
+        lines.append(" ".join(["srun", *filter(None, options)]))
         return lines
 
     # -- backend interface -------------------------------------------------
@@ -241,10 +245,7 @@ class SlurmBackend(ExecutionBackend):
             wait_s = self.retry_wait_for(refusal, attempt)
             if wait_s is None:
                 reason = f"sbatch failed (exit {proc.returncode}): {refusal[:500]}"
-                confirmed = self.retry_wait_for(refusal, 0) is not None or re.search(
-                    r"invalid (account|partition|time|constraint)|requested node configuration "
-                    r"is not available|job violates accounting", refusal, re.I)
-                if confirmed:
+                if self.confirms_rejection(refusal):
                     raise SubmissionRejected(reason)
                 raise MyrmidonError(reason)
             with (run_dir / "submit.log").open("a") as fh:
@@ -258,6 +259,12 @@ class SlurmBackend(ExecutionBackend):
         if job_id is None:
             raise MyrmidonError(f"could not parse sbatch output: {proc.stdout[:200]!r}")
         return job_id
+
+    def confirms_rejection(self, message: str) -> bool:
+        return self.retry_wait_for(message, 0) is not None or bool(re.search(
+            r"invalid (account|partition|time|constraint)|requested node configuration "
+            r"is not available|job violates accounting", message, re.I
+        ))
 
     def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
         start = (datetime.fromisoformat(reserved_at).astimezone()

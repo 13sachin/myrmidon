@@ -707,7 +707,9 @@ class ScriptRequest(BaseModel):
         "(e.g. a second project's budget)",
     )
     after: list[str] = Field(
-        default_factory=list, description="tracked job ids that must complete OK first"
+        default_factory=list, description="tracked job ids that must complete OK first. "
+        "Requires a backend with scheduler dependencies. For PSI/J, verify completion "
+        "with job_status before submitting without after",
     )
     wait_seconds: int = Field(
         default=0, ge=0, le=600,
@@ -928,6 +930,15 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
                 needs=["inputs"],
             ))
     if params.after:
+        backend = ctx.backend.name if ctx.backend is not None else ctx.config.backend
+        if backend in ("psij-local", "psij-slurm"):
+            warnings.append(Precondition(
+                id="SCRIPT_DEPENDENCIES_UNSUPPORTED",
+                message=f"{backend} cannot submit scripts with scheduler dependencies",
+                suggestion="verify the predecessors' completion with job_status, then submit "
+                "the script without after",
+                needs=["after"],
+            ))
         store = open_jobstore(ctx.workspace)
         for job_id in params.after:
             try:
@@ -1104,17 +1115,19 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
         deadline = time.monotonic() + params.wait_seconds
         interval = 0.2  # first look soon, then back off to every 2 s (as job_status does)
         while True:
-            _, state, exit_code, _ = refresh(ctx, job_id)
-            if state.terminal or time.monotonic() >= deadline:
+            _, state, exit_code, _ = refresh(
+                ctx, job_id, timeout=max(0.001, min(60.0, deadline - time.monotonic())))
+            remaining = deadline - time.monotonic()
+            if state.terminal or remaining <= 0:
                 break
-            time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
+            time.sleep(min(interval, remaining))
             interval = min(2.0, interval * 2)
 
     where_run = ws.relpath(cwd)
     version = f" @ {commit}{'+dirty' if dirty else ''}" if commit else ""
     common = dict(
         job_id=job_id, state=state.value, exit_code=exit_code, command=argv,
-        inputs=inputs, core_h_estimate=est, placement="job", **identity,
+        inputs=inputs, core_h_estimate=est, placement="job", backend=ctx.backend.name, **identity,
     )
     if not state.terminal:
         return Observation(

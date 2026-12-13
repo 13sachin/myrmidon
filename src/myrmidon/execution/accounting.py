@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import math
 
-from myrmidon.config import ComputeDefaults
+from myrmidon.config import ComputeDefaults, backend_family
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.execution.backend import JobSpec, Resources
 
@@ -91,7 +91,7 @@ def fit_warning(
     Silent when ``cores_per_node`` is 1, the field's default, which means the config
     does not record how big the machine is. ``myrmidon init`` writes the real count.
     """
-    if backend != "local" or compute.cores_per_node <= 1:
+    if backend_family(backend) != "local" or compute.cores_per_node <= 1:
         return None
     want = max(1, res.ntasks) * max(1, res.cpus_per_task)
     if want <= compute.cores_per_node:

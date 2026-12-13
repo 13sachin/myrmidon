@@ -326,6 +326,7 @@ def follow(ws, poll_s: float = 2.0, once: bool = False):
                 states[record.job_id] = record.state.value
                 if not first or record.state in live:
                     yield (f"{_clock()}  job       {record.job_id:<18} {record.state.value}"
+                           f" [{record.backend}]"
                            + (f"  {record.label}" if record.label else ""))
             if record.state in live:
                 # the engine's own counter: without it a twenty-minute segment is a frozen

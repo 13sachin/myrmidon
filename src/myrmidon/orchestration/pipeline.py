@@ -15,6 +15,7 @@ from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
+from myrmidon.config import backend_family
 from myrmidon.core import lineage
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import sha256_cached
@@ -1107,7 +1108,8 @@ def _advance_once(ctx, mandate_digest, polls, previous):
 
 def poll_seconds_of(ctx: ToolContext) -> float:
     """The longest wait between passes over live work on this context's backend."""
-    return POLL_SECONDS.get(ctx.backend.name if ctx.backend else ctx.config.backend, 1.0)
+    name = ctx.backend.name if ctx.backend is not None else ctx.config.backend
+    return POLL_SECONDS.get(backend_family(name), 1.0)
 
 
 def pending_watch(status: Observation) -> dict | None:

@@ -135,6 +135,12 @@ NVT = [{"name": "nvt", "kind": "molecular_dynamics", "ensemble": "NVT", "tempera
 # researcher approved and is refused as MANDATE_TARGET_UNREAD. An mdp key the installed
 # catalog lacks is left to grompp of the version that reads it
 LOCK_TARGETS = [
+    ("slurm", {"ntasks": {"max": 4}}, [], None, True),
+    ("psij-slurm", {"ntasks": {"max": 4}}, [], None, True),
+    ("psij-local", {"walltime_min": 20}, [], None, True),
+    ("psij-local", {"nsteps": 500}, [], None, False),
+    ("psij-other", {"ntasks": 4}, [], None, False),
+    ("slurm@v1", {"ntasks": 4}, [], None, False),
     ("gromacs.production", {"nsteps": 500000, "dt": 0.002}, [], None, True),
     ("gromacs.nvt", {"define": "-DPOSRES -DPOSRES_LIG"}, [], None, True),
     ("*", {"ref_t": 300}, [], None, True),

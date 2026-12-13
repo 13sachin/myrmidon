@@ -183,14 +183,19 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         # now would simply have no myrmidon tools, and nothing would say so
         raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
                           f"run `myrmidon mcp install --client {key}` first.")
-    changed = ensure_project(cwd, key)
     import secrets
     import uuid
 
-    from myrmidon.config import MyrmidonConfig
+    from myrmidon.config import MyrmidonConfig, validate_backend
+    from myrmidon.errors import ConfigError
 
     os.chdir(cwd)  # the project's own config is found from here, as the client finds it
-    config = MyrmidonConfig.load()
+    try:
+        config = MyrmidonConfig.load()
+        validate_backend(config.backend, require_extra=True)
+    except ConfigError as exc:
+        raise LaunchError(str(exc)) from None
+    changed = ensure_project(cwd, key)
     mode = config.sandbox.mode
     session, secret = uuid.uuid4().hex[:12], secrets.token_urlsafe(32)
     keys = endpoint_keys()  # out of this environment before any child inherits it
@@ -533,6 +538,7 @@ def status_lines(cwd: Path) -> list[str]:
 
     Best effort: a status line is not worth failing a launch over.
     """
+    lines = []
     try:
         from myrmidon.config import MyrmidonConfig
         from myrmidon.core.studies import active_workspace_path
@@ -542,15 +548,16 @@ def status_lines(cwd: Path) -> list[str]:
         from myrmidon.server.mcp_server import build_backend
 
         config = MyrmidonConfig.load()
+        lines.append(f"  backend     {config.backend}")
         path = active_workspace_path(Path(config.studies_root), cwd)
         if path is None:
-            return []
+            return lines
         ws = Workspace.open(path)
         ctx = ToolContext(config=config, workspace=ws, backend=build_backend(config))
         jobs = pending_lines(ctx)
     except Exception:
-        return []
-    lines = [f"  study       {ws.meta.get('name', ws.root.name)}  {ws.root}"]
+        return lines
+    lines.append(f"  study       {ws.meta.get('name', ws.root.name)}  {ws.root}")
     lines += [f"  job         {line}" for line in jobs]
     if not jobs:
         lines.append("  jobs        none running or waiting to be collected")

@@ -352,9 +352,14 @@ def status_cmd(
     import json
 
     from myrmidon.cli._app import studies_root_path
+    from myrmidon.errors import ConfigError
     from myrmidon.orchestration.lab import render_board, study_board
 
-    ctx = loop_context(study, config, mock=False)
+    try:
+        ctx = loop_context(study, config, mock=False)
+    except ConfigError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
     if refresh:
         from myrmidon.execution.collect import pending_lines
 
@@ -362,6 +367,8 @@ def status_cmd(
             typer.echo(f"refreshed: {line}", err=as_json)
     board = study_board(ctx, studies_root_path(ctx.config))
     if as_json:
-        typer.echo(json.dumps(board.model_dump(mode="json"), ensure_ascii=False, indent=2))
+        data = {"backend": ctx.config.backend, **board.model_dump(mode="json")}
+        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
     else:
+        typer.echo(f"Backend       {ctx.config.backend}")
         typer.echo(render_board(board))

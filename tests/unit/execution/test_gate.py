@@ -393,3 +393,30 @@ def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, made_for, st
                         {"hot", "cold"}).get("qm_atoms")
     counted = qm_geometry(parse_cpmd(deck.read_text())).value["n_atoms"]
     assert (str(found.value) if found else None) == (str(counted) if read else None)
+
+
+@pytest.mark.parametrize(("backend", "local"), [
+    ("local", True),
+    ("psij-local", True),
+    ("slurm", False),
+    ("psij-slurm", False),
+])
+def test_backend_families_share_compute_limits(ws_ctx, backend, local):
+    from myrmidon.config import ComputeDefaults, MyrmidonConfig, PartitionCompute, SlurmDefaults
+
+    partitions = {} if local else {
+        "batch": PartitionCompute(cores_per_node=32, billed_per_node_h=48,
+                                  max_walltime_min=20),
+    }
+    ws_ctx.config = MyrmidonConfig(
+        backend=backend,
+        slurm=SlurmDefaults(partition=None if local else "batch"),
+        compute=ComputeDefaults(cores_per_node=8, node_exclusive=False,
+                                partitions=partitions, block_core_h=10),
+    )
+    findings, checks = submission_gate(
+        ws_ctx, ScriptRequest(ntasks=12, walltime_min=30), "script_run")
+    assert ("machine_fit" in checks) is local
+    assert {finding.id for finding in findings} == (
+        {"LOCAL_OVERSUBSCRIBED", "MANDATE_ABSENT"} if local else
+        {"COMPUTE_BUDGET_EXCEEDED", "WALLTIME_EXCEEDS_PARTITION_LIMIT", "MANDATE_ABSENT"})
