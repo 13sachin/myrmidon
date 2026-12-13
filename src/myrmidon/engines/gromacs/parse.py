@@ -59,30 +59,78 @@ def dynamics_end(text: str, stderr: str) -> tuple[bool, int | None, int | None, 
             int(resumed[-1]) if resumed else None, int(stats[-1].group(1)) if stats else None)
 
 
-def has_energy_header(path: Path) -> bool:
-    """Check the GROMACS XDR energy name table without launching gmx or reading the series."""
-    with path.open("rb") as stream:
-        def integer() -> int:
-            data = stream.read(4)
-            if len(data) != 4:
-                raise EOFError("truncated energy name table")
-            return struct.unpack(">i", data)[0]
+def has_energy_frame(path: Path) -> bool:
+    """Check one XDR frame (GROMACS enxio.cpp, do_eheader and do_enx).
 
-        if integer() != -55555:
-            return False
-        version, terms = integer(), integer()
+    The analysis reader runs gmx energy. Collection needs just the first sample
+    and must also work without the engine, regardless of the series length.
+    """
+    with path.open("rb") as stream:
+        def read(fmt: str) -> tuple:
+            size = struct.calcsize(">" + fmt)
+            data = stream.read(size)
+            if len(data) != size:
+                raise EOFError("truncated energy table or frame")
+            return struct.unpack(">" + fmt, data)
+
+        magic, version, terms = read("iii")
         size = path.stat().st_size
-        if version < 2 or terms <= 0 or terms > size // 8:
+        if magic != -55555 or not 2 <= version <= 5 or not 0 < terms <= size // 8:
             return False
         for index in range(2 * terms):  # each term has a name and a unit
-            length = integer()
+            length, = read("i")
             if length < 0 or (index % 2 == 0 and length == 0):
                 return False
             padded = (length + 3) & ~3
             if stream.tell() + padded > size:
                 return False
             stream.seek(padded, 1)
-        return len(stream.read(4)) == 4  # the file must also hold energy data
+
+        # The sentinel is in the writer's real precision. Time is always double.
+        marker, = read("f")
+        real = "f"
+        if marker != -2e10:
+            stream.seek(-4, 1)
+            if read("d")[0] != -2e10:
+                return False
+            real = "d"
+        width = struct.calcsize(real)
+        frame_magic, frame_version, _, _, sums = read("iidqi")
+        if frame_magic != -7777777 or frame_version != version or sums < 0:
+            return False
+        if version >= 3:
+            read("q")  # integration steps
+        if version >= 5:
+            read("d")  # dt
+        count, restraints, blocks = read("iii")
+        if count != terms or blocks < 0 or restraints < 0:
+            return False
+        extra = 2 * restraints * width if version < 4 else 0
+        for _ in range(blocks):
+            if version < 4:
+                length, = read("i")
+                if length < 0:
+                    return False
+                extra += length * width
+                continue
+            _, subblocks = read("ii")
+            if subblocks < 0:
+                return False
+            for _ in range(subblocks):
+                kind, length = read("ii")
+                # XDR int, float, double, int64 and char. Unknown or variable
+                # length data cannot be verified from its element count.
+                if not 0 <= kind < 5 or length < 0:
+                    return False
+                extra += (4, 4, 8, 8, 4)[kind] * length
+        energy_size, _, _ = read("iii")
+        # e_size always counts four reals per term, but only the instantaneous
+        # value and, when accumulated, two statistics are actually written.
+        if energy_size != 4 * width * terms:
+            return False
+        for _ in range(terms):
+            read(real * (3 if sums else 1))
+        return stream.tell() + extra <= size
 
 
 def parse_progress(log_path: Path) -> RunProgress | None:

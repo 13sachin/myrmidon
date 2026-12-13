@@ -15,7 +15,7 @@ from myrmidon.engines.gromacs.parse import (
     TIME_LIMIT,
     dynamics_end,
     dynamics_parameters,
-    has_energy_header,
+    has_energy_frame,
     is_gromacs_text,
     parse_nsteps,
     parse_progress,
@@ -193,6 +193,17 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
         return _collect_force_partner(ctx, request, log_path, engine_log)
     integrator = ""
     mode_log = engine_log
+    successful = (state is JobState.COMPLETED and request.exit_code in (0, None)
+                  and program_exit in (0, None))
+    if successful and standalone and "-rerun" in request.argv:
+        expected = [log_path, _output_path(request, "-o", ".trr"),
+                    _output_path(request, "-e", ".edr")]
+        artifacts, missing = _collect_outputs(ctx, request, expected, set())
+        if not is_gromacs_text(engine_log):
+            missing.setdefault(ctx.workspace.relpath(log_path), "not an mdrun log")
+        if missing:
+            return _missing_outputs(request, "rerun", artifacts, missing)
+        return _completed(ctx, request, artifacts, log_path, engine_log)
     if state is JobState.COMPLETED and standalone and "-rerun" not in request.argv:
         if output_issue(log_path, cwd, request.started_at):
             mode_log = ""
@@ -225,8 +236,7 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
             continue
         artifacts.append(ArtifactRef.from_path(path, ROLE_BY_SUFFIX[path.suffix],
                                                root=ctx.workspace.root))
-    if (state is JobState.COMPLETED and request.exit_code in (0, None)
-            and program_exit in (0, None)):
+    if successful:
         from myrmidon.engines.gromacs.run import EM_INTEGRATORS
 
         return _completed(ctx, request, artifacts, log_path, mode_log,
@@ -309,8 +319,8 @@ def _read_output(path: Path) -> None:
     elif path.suffix == ".edr":
         synthetic = written(path)
         if not (synthetic.get("terms") and synthetic.get("time_ps") if synthetic is not None
-                else has_energy_header(path)):
-            raise ValueError("the energy file has no readable term table")
+                else has_energy_frame(path)):
+            raise ValueError("the energy file has no complete readable energy frame")
 
 
 def _collect_outputs(ctx: ToolContext, request: PartnerCollectionRequest, expected: list[Path],
@@ -443,6 +453,18 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
     return outcome
 
 
+def _missing_outputs(request: PartnerCollectionRequest, mode: str,
+                     artifacts: list[ArtifactRef], missing: dict[str, str]) -> Observation:
+    return failed("GMX_MDRUN_OUTPUTS_MISSING",
+                  f"missing or unreadable {mode} outputs: " + ", ".join(missing),
+                  f"job_status job_id={request.job_id} when its files are available",
+                  job_id=request.job_id, state=request.state.value, exit_code=request.exit_code,
+                  artifacts=artifacts, missing_outputs=missing, collection_pending=True,
+                  findings=[Finding(id="GMX_MDRUN_OUTPUTS_MISSING",
+                                    message=f"{mode.capitalize()} output evidence is incomplete",
+                                    details={"missing_outputs": missing})])
+
+
 def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
                artifacts: list[ArtifactRef], log_path: Path, engine_log: str, *,
                minimisation: bool = False) -> Observation:
@@ -467,15 +489,11 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
         checked, missing = _collect_outputs(ctx, request, expected, set())
         paths = {ctx.workspace.relpath(path) for path in expected}
         artifacts = [a for a in artifacts if a.path not in paths] + checked
+        if "minimisation_converged" not in ran and not (
+                ran.get("finished_normally") and "minimisation_steps" in ran):
+            missing.setdefault(ctx.workspace.relpath(log_path), "no minimisation end evidence")
         if missing:
-            return failed("GMX_MDRUN_OUTPUTS_MISSING",
-                          "missing or unreadable minimisation outputs: " + ", ".join(missing),
-                          f"job_status job_id={job_id} when its files are available",
-                          job_id=job_id, state=state.value, exit_code=exit_code,
-                          artifacts=artifacts, missing_outputs=missing, collection_pending=True,
-                          findings=[Finding(id="GMX_MDRUN_OUTPUTS_MISSING",
-                                            message="Minimisation output evidence is incomplete",
-                                            details={"missing_outputs": missing})])
+            return _missing_outputs(request, "minimisation", artifacts, missing)
     progress = parse_progress(log_path)
     from myrmidon.engines.gromacs.pace import gromacs_pace
     from myrmidon.execution.pace import record_pace

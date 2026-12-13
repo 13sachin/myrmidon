@@ -5,6 +5,7 @@ import pytest
 from myrmidon.engines.gromacs.collect import diagnose_log
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+EDR = GMX.parent / "mimic_stage" / "coupled_excerpt" / "qm_production.edr"
 LAUNCH_NS = 946_684_800_500_000_000
 
 
@@ -121,6 +122,7 @@ MINIMISATIONS = [
     ("mdrun_em_not_converged.log", True, True, None, [("MINIMISATION_NOT_CONVERGED", "info")]),
     ("mdrun_em_completed.log", True, True, None, []),
     ("mdrun_em_completed.log", False, False, "GMX_MDRUN_OUTPUTS_MISSING", []),
+    (None, True, False, "GMX_MDRUN_OUTPUTS_MISSING", []),
 ]
 
 
@@ -144,7 +146,7 @@ def test_a_minimisation_collects_by_its_steps_and_convergence(
     began = LAUNCH_NS
     os.utime(before, ns=(began, began))
     (receipt / EXECUTION).write_text('{"exit_code": 0}')
-    (stage / "em.log").write_text((GMX / log).read_text())
+    (stage / "em.log").write_text((GMX / log).read_text() if log else "integrator = steep\n")
     gro = stage / "em.gro"
     gro.write_bytes((GMX / "acetate_water.gro").read_bytes())
     finished = began + 100_000_000
@@ -160,7 +162,42 @@ def test_a_minimisation_collects_by_its_steps_and_convergence(
             [(f.id, f.severity) for f in obs.findings if f.id.startswith("MINIMISATION_")]
             ) == (ok, code, findings)
     assert any(a.role == "structure" for a in obs.artifacts) == current
-    assert bool(obs.collection_pending) == (not current)
+    assert bool(obs.collection_pending) == (not current or log is None)
+    if log is None:
+        assert set(obs.missing_outputs) == {ws_ctx.workspace.relpath(stage / "em.log")}
+
+
+def test_a_rerun_waits_for_its_declared_outputs(ws_ctx):
+    import os
+    from types import SimpleNamespace
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.receipt import BEFORE, EXECUTION
+
+    stage = ws_ctx.workspace.stage("sp")
+    receipt = stage / "receipt"
+    receipt.mkdir()
+    (receipt / BEFORE).touch()
+    os.utime(receipt / BEFORE, ns=(LAUNCH_NS, LAUNCH_NS))
+    (receipt / EXECUTION).write_text('{"exit_code": 0}')
+    argv = ["gmx", "mdrun", "-s", "sp.tpr", "-rerun", "input.xtc", "-deffnm", "sp",
+            "-o", "forces.trr", "-e", "energy.edr", "-g", "run.log"]
+    record = SimpleNamespace(job_id="job", label="sp", meta={},
+                             spec=JobSpec(argv=argv, cwd=stage, receipt=str(receipt)))
+    sources = {"forces.trr": GMX.parent / "force_matching" / "frame0_rerun.trr",
+               "energy.edr": EDR, "run.log": GMX / "mdrun_npt_completed.log"}
+    missing = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
+    assert not missing.ok and missing.collection_pending
+    assert {Path(path).name for path in missing.missing_outputs} == set(sources)
+    finished = LAUNCH_NS + 100_000_000
+    for name, source in sources.items():
+        (stage / name).write_bytes(source.read_bytes())
+        os.utime(stage / name, ns=(finished, finished))
+    complete = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
+    assert complete.ok
+    assert {Path(a.path).name for a in complete.artifacts} == set(sources)
 
 
 @pytest.mark.parametrize("recorded,argv,companions,prefix", [
@@ -237,6 +274,8 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
         (0, None, 10, 11, "missing", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "trajectory", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "energy", 0, 10, 0, None),
+        (0, None, 10, 11, "frame-start", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 10, 11, "frame-short", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "truncated-energy", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "stale", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 3, 4, "missing", 0, 3, 7, "GMX_MDRUN_SHORT"),
@@ -252,7 +291,7 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
         (0, None, 10, 11, "stale-log", 0, None, None, "GMX_MDRUN_UNVERIFIED"),
     ],
     ids=["three-of-ten", "sparse-short", "missing-output", "declared-trajectory", "energy",
-         "truncated-energy", "stale-output",
+         "frame-start", "frame-short", "truncated-energy", "stale-output",
          "both-defects", "unreadable",
          "complete", "sparse-counted", "sparse-unverified", "resumed", "resumed-unverified",
          "program-failed", "conflicting-work", "missing-footer", "stale-log"],
@@ -277,7 +316,9 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
     tpr.write_bytes(b"compiled input")
 
     digest = sha256_file(tpr)
-    energy_files = {"energy", "truncated-energy"}
+    # The excerpt's name table ends at byte 340 and its first double-precision
+    # frame occupies bytes 340 through 511 inclusive.
+    energy_files = {"energy": 512, "truncated-energy": 8, "frame-start": 344, "frame-short": 511}
     write_sidecar(tpr, run_input={"sha256": digest, "integrator": "md", "nsteps": "10",
                                   "init-step": str(start),
                                   "nstenergy": "5" if output in energy_files else "0",
@@ -299,9 +340,8 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
                        "final structure\n    1\n    1MOL      X    1   0.000   0.000   0.000\n"
                        "   3.00000   3.00000   3.00000\n")
     if output in energy_files:
-        edr = GMX.parent / "mimic_stage" / "coupled_excerpt" / "qm_production.edr"
-        with edr.open("rb") as source:
-            (stage / "md.edr").write_bytes(source.read(8 if output == "truncated-energy" else -1))
+        with EDR.open("rb") as source:
+            (stage / "md.edr").write_bytes(source.read(energy_files[output]))
     submitted = datetime.fromtimestamp(LAUNCH_NS // 1_000_000_000, UTC)
     receipt = stage / ".receipt"
     receipt.mkdir()
@@ -331,6 +371,7 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
                 10, resumed if resumed is not None else start, start + 10, step, remaining)
     expected_missing = {"stale": {"md.gro"}, "missing": {"md.gro"}, "invalid": {"md.gro"},
                         "trajectory": {"md.xtc"}, "truncated-energy": {"md.edr"},
+                        "frame-start": {"md.edr"}, "frame-short": {"md.edr"},
                         "stale-log": {"md.log"}}
     assert {Path(path).name for path in obs.missing_outputs} == expected_missing.get(output, set())
     assert obs.step_source == (None if step is None else ws_ctx.workspace.relpath(stage / "md.log"))
