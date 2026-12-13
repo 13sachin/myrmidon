@@ -441,7 +441,9 @@ def test_a_booked_walltime_is_held_against_the_run_its_input_carries(
 CONTINUED = [
     ("md", 0, (GMX / "dump_cp_md.out").read_text(), []),
     ("prod", 0, (GMX / "dump_cp_md.out").read_text(), ["CPT_NAME_MISMATCH"]),
-    ("md", 1, "", ["CPT_UNREADABLE"]),
+    ("md", 1, (GMX / "dump_cp_md.out").read_text(), ["CPT_UNREADABLE"]),
+    ("md", 0, "output filename = md.log\noutput filename = md.log\n", ["CPT_UNREADABLE"]),
+    ("md", 0, "output filename = ../md.log\n", ["CPT_NAME_MISMATCH"]),
 ]
 
 
@@ -458,7 +460,7 @@ def test_a_continuation_names_the_files_its_checkpoint_records(ws_ctx, engine, n
     engine.answer("gromacs", "dump", returncode=returncode, stdout=dumped)
     stage = SimpleNamespace(name=name, kind="molecular_dynamics", scan=None)
     found = job_findings(ws_ctx, stage, {"tpr": tpr, "checkpoint": where / "md.cpt"}, 60)
-    assert [f.id for f in found] == said
+    assert [(f.id, f.severity) for f in found] == [(code, "block") for code in said]
 
 
 # (the run input a classical rerun of a trajectory is given, as gmx dump -s read it; what is

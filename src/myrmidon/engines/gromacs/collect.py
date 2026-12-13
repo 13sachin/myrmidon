@@ -187,11 +187,19 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
             return _complete_dynamics(ctx, request, record, params, source, engine_log, stderr,
                                       program_exit)
 
-    artifacts = [
-        ArtifactRef.from_path(p, ROLE_BY_SUFFIX[p.suffix], root=ctx.workspace.root)
-        for p in sorted(cwd.glob(f"{deffnm}*"))
-        if p.suffix in ROLE_BY_SUFFIX and p.is_file()
-    ]
+    artifacts = []
+    checkpoint = _output_path(request, "-cpo", ".cpt")
+    outputs = set(cwd.glob(f"{deffnm}*"))
+    if standalone:
+        outputs.add(checkpoint)
+    for path in sorted(outputs):
+        if path.suffix not in ROLE_BY_SUFFIX or not path.is_file():
+            continue
+        if standalone and path.suffix == ".cpt" and (
+                path != checkpoint or _output_issue(path, cwd, _attempt_started(record))):
+            continue
+        artifacts.append(ArtifactRef.from_path(path, ROLE_BY_SUFFIX[path.suffix],
+                                               root=ctx.workspace.root))
     if (state is JobState.COMPLETED and request.exit_code in (0, None)
             and program_exit in (0, None)):
         return _completed(ctx, request, artifacts, log_path, engine_log)
@@ -252,6 +260,15 @@ def _expected_outputs(request: PartnerCollectionRequest, parameters: dict) -> li
     return [_output_path(request, flag, suffix) for flag, suffix in outputs]
 
 
+def _attempt_started(record: JobRecord | None) -> float | None:
+    receipt = record.spec.receipt if record else None
+    before = Path(receipt) / BEFORE if receipt else None
+    if before and before.is_file():
+        return before.stat().st_mtime
+    submitted = getattr(record, "submitted_at", None)
+    return datetime.fromisoformat(submitted).timestamp() if submitted else None
+
+
 def _output_issue(path: Path, cwd: Path, began: float | None) -> str | None:
     """Reject paths without evidence of a write in this run's directory and time window."""
     if path.is_symlink() or path.resolve().parent != cwd.resolve():
@@ -292,11 +309,7 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
                        log: str, stderr: str, program_exit: int | None) -> Observation:
     """Verify standalone dynamics in absolute steps, using current-attempt outputs."""
     spec_receipt = record.spec.receipt if record else None
-    submitted = getattr(record, "submitted_at", None)
-    began = datetime.fromisoformat(submitted).timestamp() if submitted else None
-    before = Path(spec_receipt) / BEFORE if spec_receipt else None
-    if before and before.is_file():
-        began = before.stat().st_mtime
+    began = _attempt_started(record)
     log_path = _output_path(request, "-g", ".log")
     normal, logged, resumed, statistics = dynamics_end(log, stderr)
     init = int(parameters.get("init-step", 0))
@@ -355,14 +368,17 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
                        message=f"mdrun recorded step {observed}; submitted target step {target}",
                        details=facts)
     reason = None
+    pending = False
     code = "GMX_MDRUN_UNVERIFIED"
     if request.exit_code not in (0, None) or program_exit not in (0, None):
         code = "GMX_MDRUN_FAILED"
         reason = f"scheduler exit {request.exit_code}, program exit {program_exit}"
     elif spec_receipt and type(program_exit) is not int:
         reason = "missing the program exit in the execution receipt"
+        pending = True
     elif not current_log or not normal or requested is None or not parameters.get("integrator"):
         reason = "missing current mdrun completion, integrator or run length"
+        pending = True
     elif start is not None and (start < init or (target is not None and start > target)):
         reason = f"start step {start} is outside the submitted segment"
     elif target is not None and observed != target:
@@ -371,11 +387,15 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
             reason = f"mdrun counted work through step {observed} of {target}"
         else:
             reason = f"target step {target} cannot be verified from observed step {observed}"
+            pending = observed is None or observed < target
     elif missing:
         code = "GMX_MDRUN_OUTPUTS_MISSING"
         reason = "missing or unreadable outputs: " + ", ".join(missing)
+        pending = True
     if reason:
-        return failed(code, reason, f"job_status job_id={request.job_id} to re-collect the run",
+        hint = (f"job_status job_id={request.job_id} to re-collect when the evidence is available"
+                if pending else "stage_inspect the partial or conflicting run evidence")
+        return failed(code, reason, hint, collection_pending=pending,
                       log_tail=tail(log, ERROR_TAIL_LINES), job_id=request.job_id,
                       state=request.state.value, exit_code=request.exit_code, artifacts=artifacts,
                       findings=[evidence], **facts)

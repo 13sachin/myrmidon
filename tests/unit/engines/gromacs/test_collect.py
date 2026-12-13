@@ -286,6 +286,8 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
                        meta={"input_hashes": {str(tpr): digest}})
     obs = collect_run(ws_ctx, record, record.state, 0)
     assert (obs.ok, obs.error.code if obs.error else None) == (code is None, code)
+    assert bool(obs.collection_pending) == (
+        code in {"GMX_MDRUN_OUTPUTS_MISSING", "GMX_MDRUN_UNVERIFIED"})
     assert (obs.requested_steps, obs.start_step, obs.target_step,
             obs.observed_step, obs.remaining_steps) == (
                 10, resumed if resumed is not None else start, start + 10, step, remaining)

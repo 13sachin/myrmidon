@@ -1,6 +1,8 @@
 """The approved stages walked by one call: each stage taken from where the study's position
 says it stands, through its own calls, until a step needs judgment or the wait is used."""
 
+from pathlib import Path
+
 import pytest
 from tests.conftest import (
     GROMACS_FIXTURES,
@@ -12,6 +14,7 @@ from tests.conftest import (
 )
 
 from myrmidon.config import PartitionCompute
+from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
@@ -185,31 +188,60 @@ def test_a_scientific_successor_waits_for_verified_collection(two_stages, monkey
     ctx = two_stages
     submit = ctx.backend.submit
     poll = ctx.backend.poll
-    submitted = []
+    elapsed = ctx.backend.elapsed_s
+    submitted, billed = [], []
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=60)
 
     def queue(spec):
-        submitted.append(spec.cwd)
+        submitted.append(Path(spec.cwd))
         return submit(spec)
 
     def complete_without_structure(handle, spec, **kwargs):
         observed = poll(handle, spec, **kwargs)
-        if observed.state == JobState.COMPLETED:
-            from pathlib import Path
-
-            (Path(spec.cwd) / "nvt.gro").unlink(missing_ok=True)
+        structure = Path(spec.cwd) / "nvt.gro"
+        if observed.state == JobState.COMPLETED and structure.is_file():
+            structure.rename(structure.with_name("late.gro"))
         return observed
+
+    def account(handle, spec):
+        billed.append(handle)
+        return elapsed(handle, spec)
 
     monkeypatch.setattr(ctx.backend, "submit", queue)
     monkeypatch.setattr(ctx.backend, "poll", complete_without_structure)
+    monkeypatch.setattr(ctx.backend, "elapsed_s", account)
     stopped = _walk(ctx, "nvt", "longer")
     assert (stopped.ok, stopped.stopped_at, stopped.error.code) == (
         False, "nvt", "GMX_MDRUN_OUTPUTS_MISSING")
-    assert len(submitted) == 1
+    predecessor, = open_jobstore(ctx.workspace).list()
+    assert predecessor.state is JobState.COMPLETED
+    assert not predecessor.meta.get("collected")
+    pending = ctx.workspace.ledger.get(stopped.stopped_event)
+    assert pending.kind == "observe" and not pending.ok
+    digests = {predecessor.meta["mandate"]}
+    compute = ctx.config.compute
+    before = spent_under_mandates(ctx.workspace, digests, ctx.backend, compute)
+    assert before.used > 0 and before.in_flight == 0
 
     ctx.workspace = Workspace.open(ctx.workspace.root)
     reopened = _walk(ctx, "nvt", "longer")
-    assert (reopened.ok, reopened.stopped_at) == (False, "nvt")
-    assert len(submitted) == 1
+    assert (reopened.ok, reopened.stopped_at, reopened.error.code) == (
+        False, "nvt", "GMX_MDRUN_OUTPUTS_MISSING")
+    result = pipeline.advance(ctx)
+    assert result.status == "running"
+    directory, = submitted
+    assert spent_under_mandates(ctx.workspace, digests, ctx.backend, compute) == before
+
+    (directory / "late.gro").rename(directory / "nvt.gro")
+    assert _walk(ctx, "nvt", "longer").ok
+    ctx.workspace = Workspace.open(ctx.workspace.root)
+    assert _walk(ctx, "nvt", "longer").ok
+    assert _calls(ctx, "stage_run") == [("stage_run", "nvt"), ("stage_run", "longer")]
+    assert len(submitted) == 2
+    assert billed.count(predecessor.handle) == 1
+    collections = [ev for ev in ctx.workspace.ledger.events()
+                   if f"{COLLECTS}{predecessor.meta['event_id']}" in ev.knowledge_refs]
+    assert len(collections) == 1 and collections[0].ok
 
 
 def test_a_walk_stopped_at_the_walltime_names_the_continuation(two_stages):

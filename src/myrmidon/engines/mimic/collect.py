@@ -129,7 +129,7 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
         obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
     cpmd_out = cwd / "cpmd.out"
     text = ""
-    if cpmd_out.exists():
+    if cpmd_out.is_file():
         obs.artifacts.append(ArtifactRef.from_path(cpmd_out, "qm_log", root=root))
         # CPMD's own error file witnesses an abort whatever the exit code says, and a run
         # that ended normally without doing what it was asked — a wavefunction
@@ -153,6 +153,17 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
             obs.diagnosis = ("CPMD ended before it did what it was asked: "
                              + incomplete_run_note(facts))
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
+    if obs.ok and state is JobState.COMPLETED and (not before or not cpmd_out.is_file()):
+        code, reason = (
+            ("CPMD_LOG_MISSING", "the coupled run has no CPMD completion log")
+            if not cpmd_out.is_file()
+            else ("MM_OUTPUTS_NOT_FOUND", "the coupled run has no recorded MM outputs")
+        )
+        obs.ok = False
+        obs.collection_pending = True
+        hint = f"job_status job_id={record.job_id} when its files are available"
+        obs.error = ToolError(code=code, message=reason, hint=hint)
+        obs.summary = f"{record.job_id}: {reason}"
     if not obs.ok:
         words = cpmd_last_words(cwd)
         # The scheduler's timeout or cancellation stays the cause; the engine's own

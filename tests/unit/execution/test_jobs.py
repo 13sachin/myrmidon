@@ -1247,3 +1247,44 @@ def test_reconciled_stage_recovers_its_original_submission_before_collection(
     assert run.root_submission == original and run.segments[-1].collection
     assert ws_ctx.workspace.ledger.get(original).params["stage"] == "nvt"
     assert len(open_jobstore(ws_ctx.workspace).list()) == len(handles) == 1
+
+
+@pytest.mark.parametrize("candidate,code", [
+    ("recorded", None),
+    ("modified", "STAGE_CHECKPOINT_CHANGED"),
+    ("different", "STAGE_CHECKPOINT_UNRECORDED"),
+    ("unreadable", "CPT_UNREADABLE"),
+])
+def test_a_continuation_requires_the_latest_recorded_checkpoint(
+    ws_ctx, nvt_ran_once, monkeypatch, candidate, code,
+):
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.engines.gromacs import run
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+
+    ws = ws_ctx.workspace
+    recorded = StageRun.of(ws, "nvt")
+    checkpoint = recorded.file("checkpoint")
+    path = ws.resolve(checkpoint.path)
+    inputs = {}
+    if candidate == "modified":
+        path.write_bytes(b"checkpoint replaced since collection")
+    elif candidate == "different":
+        different = path.with_name("another.cpt")
+        different.write_bytes(path.read_bytes())
+        inputs["checkpoint"] = ws.relpath(different)
+    elif candidate == "unreadable":
+        monkeypatch.setattr(run, "checkpoint_output_names", lambda *_: [])
+    ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "extended run input"})
+
+    result = submit_stage(ws_ctx, StageRunRequest(stage="nvt", continue_run=True, inputs=inputs))
+    assert (result.ok, result.error.code if result.error else None) == (code is None, code)
+    assert len(open_jobstore(ws).list()) == (2 if code is None else 1)
+    if result.ok:
+        event = ws.ledger.get(result.provenance_id)
+        source = next(f for f in event.findings if f.id == "STAGE_CHECKPOINT_SOURCE")
+        assert source.details == {
+            "path": checkpoint.path, "sha256": checkpoint.sha256,
+            "submission": recorded.segments[-1].submission,
+            "collection": recorded.segments[-1].collection,
+        }

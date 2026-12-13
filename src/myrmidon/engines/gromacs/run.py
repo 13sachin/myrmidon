@@ -495,13 +495,19 @@ _CPT_OUTPUT_RE = re.compile(r"output filename\s*=\s*(\S+)")
 def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     """The output file names recorded in a checkpoint (``gmx dump -cp``) —
     what mdrun -append will compare VERBATIM against its own -deffnm expansion."""
+    from myrmidon.engines.process import TimeoutExpired
     from myrmidon.engines.synthetic import written
+    from myrmidon.errors import EngineNotFoundError
 
     held = written(cpt)  # a simulated run's checkpoint states its outputs beside it
     if held is not None:
-        return list(held["outputs"])
-    proc = run_gmx(ctx, ["dump", "-cp", str(cpt)], cwd=cpt.parent)
-    return _CPT_OUTPUT_RE.findall(proc.stdout)
+        names = held.get("outputs")
+        return names if isinstance(names, list) and all(isinstance(n, str) for n in names) else []
+    try:
+        proc = run_gmx(ctx, ["dump", "-cp", str(cpt)], cwd=cpt.parent, timeout=30)
+    except (OSError, TimeoutExpired, EngineNotFoundError):
+        return []
+    return [] if proc.returncode else _CPT_OUTPUT_RE.findall(proc.stdout)
 
 
 def stage_inputs(ctx: ToolContext, spec, stage, prepared: dict, continuing: bool
@@ -624,14 +630,16 @@ def job_findings(ctx: ToolContext, stage, inputs: dict[str, Path], walltime_min:
         names = checkpoint_output_names(ctx, inputs["checkpoint"])
         where = beside(ctx, inputs["checkpoint"])
         wrong = [n for n in names if Path(n).stem != stage.name
-                 or (Path(n).is_absolute() and Path(n).parent != where)]
+                 or (where / n).parent.resolve() != where.resolve()]
+        filenames = [Path(n).name for n in names]
         if extend_ps:
             findings.append(throughput_warning(extend_ps / 1000.0, walltime_min, ctx))
-        if not names:
-            findings.append(Finding(
+        if not names or len(set(filenames)) != len(filenames) or not any(
+                n.endswith(".log") for n in filenames):
+            findings.append(Precondition(
                 id="CPT_UNREADABLE",
-                message=f"could not read output names from {inputs['checkpoint'].name} (gmx dump "
-                "-cp); cannot verify that this run's files match the run it continues"))
+                message=f"{inputs['checkpoint'].name} has no unambiguous checkpoint output list",
+                suggestion="use the checkpoint and files recorded for the run being continued"))
         elif wrong:
             findings.append(Precondition(
                 id="CPT_NAME_MISMATCH",

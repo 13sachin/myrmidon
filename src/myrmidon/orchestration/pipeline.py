@@ -354,8 +354,8 @@ def _recover_stage(ctx, stage, run, state, held):
         return Advance("needs_researcher", stage.name, reason)
     if continuing:
         tracks = StageRun.all(ws, stage.name, include_failed=True)
-        if not tracks:
-            return Advance(diagnosis, stage.name, "no recorded segment")
+        if not tracks or tracks[-1].segments[-1].collection != run.source_event:
+            return Advance(diagnosis, stage.name, "this attempt has no recorded restart segment")
         track = tracks[-1]
         checkpoint = track.file("checkpoint") or track.file("restart")
         if not checkpoint:
@@ -671,6 +671,9 @@ def _advance_once(ctx, mandate_digest):
             if stopped:
                 if blocker:
                     continue  # only collect a sibling already in flight after a blocker
+                if getattr(stopped, "collection_pending", False):
+                    deferred = True
+                    continue
                 if stopped.error and stopped.error.code == "MANDATE_CEILING" and live_jobs(ws):
                     deferred = True
                     continue

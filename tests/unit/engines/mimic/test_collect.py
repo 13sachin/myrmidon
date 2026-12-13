@@ -152,6 +152,9 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written,
     record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
                              spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
     obs = _collect_mimic_job(ws_ctx, record, JobState.COMPLETED, 0)
+    assert obs.ok == bool(written)
+    assert bool(obs.collection_pending) == (not written)
+    assert (obs.error.code if obs.error else None) == (said[0] if said else None)
     assert [f.id for f in obs.findings if f.id == "MM_OUTPUTS_NOT_FOUND"] == said
     assert {Path(a.path).name: a.role for a in obs.artifacts
             if a.role in ("qm_log", "dipole", "esp_charges")} == qm

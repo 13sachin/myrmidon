@@ -549,9 +549,57 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
             message=f"stage {stage.name} has left nothing to continue from: no run of it wrote a "
             "checkpoint or a restart, or its job has not been collected",
             suggestion=f"job_status on its job, or stage_run stage={stage.name} from the start")]
-    return [*_source_findings(ctx, params, files), *engine.job_findings(
+    restart = []
+    if "checkpoint" in files:
+        if not params.continue_run:
+            return [Precondition(id="STAGE_CHECKPOINT_WITHOUT_CONTINUE",
+                                 message="a checkpoint input requires continue_run=true",
+                                 needs=["continue_run"])]
+        source = _checkpoint_source(ctx, stage.name, files["checkpoint"])
+        if source.severity == "block":
+            return [source]
+        restart.append(source)
+    return [*restart, *_source_findings(ctx, params, files), *engine.job_findings(
         ctx, stage, files, params.walltime_min or 60, params.extend_ps, params.continue_run,
         rules=rules)]
+
+
+def _checkpoint_source(ctx: ToolContext, stage: str, checkpoint: Path) -> Finding:
+    """Hold a continuation to the recorded checkpoint of the latest attempt."""
+    ws = ctx.workspace
+    store = existing_jobstore(ws)
+    jobs = [job for job in store.list() if job.label == f"stage:{stage}"
+            and not job.meta.get("rejected")] if store else []
+    latest = jobs[-1] if jobs else None
+    tracks = StageRun.all(ws, stage, include_failed=True)
+    segment = tracks[-1].segments[-1] if tracks else None
+    candidates = [a for a in segment.outputs if a.role == "checkpoint"] if segment else []
+    suggestion = "collect the latest attempt and use the checkpoint it recorded"
+    if not candidates or latest and (
+            segment.submission != latest.meta.get("event_id")
+            or not collection_recorded(ws, latest)):
+        return Precondition(id="STAGE_CHECKPOINT_UNRECORDED",
+                            message=f"stage {stage} has no checkpoint from its latest collection",
+                            suggestion=suggestion)
+    if len(candidates) != 1:
+        return Precondition(id="STAGE_CHECKPOINT_AMBIGUOUS",
+                            message=f"stage {stage} recorded multiple checkpoint files",
+                            details={"paths": [a.path for a in candidates]},
+                            suggestion="resolve which checkpoint belongs to that attempt")
+    expected = candidates[0]
+    recorded_path = ws.root / expected.path
+    if recorded_path.is_symlink() or checkpoint.absolute() != recorded_path.absolute():
+        return Precondition(id="STAGE_CHECKPOINT_UNRECORDED",
+                            message=f"the latest collection identifies {expected.path}",
+                            suggestion=suggestion)
+    try:
+        tracks[-1].verified(expected)
+    except (StageRunError, OSError) as exc:
+        return Precondition(id="STAGE_CHECKPOINT_CHANGED", message=str(exc), suggestion=suggestion)
+    return Finding(id="STAGE_CHECKPOINT_SOURCE",
+                   message=f"the restart candidate {expected.path} comes from {segment.collection}",
+                   details={"path": expected.path, "sha256": expected.sha256,
+                            "submission": segment.submission, "collection": segment.collection})
 
 
 def _source_findings(ctx: ToolContext, params, files: dict) -> list[Finding]:
@@ -712,7 +760,8 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
 
     The first look after the end is the collection — a ``call`` event carrying the
     artifacts (they are in the ledger because *this* call is the one that finds out).
-    Every later look returns the same outcome as an observation.
+    Missing evidence is recorded as an observation until a terminal collection is possible.
+    A later look at a final collection cannot replace it.
     """
     store = open_jobstore(ctx.workspace)
     record = store.get(job_id)
@@ -730,7 +779,22 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     if not obs.summary.startswith(job_id):
         obs.summary = f"{job_id} {state.value.lower()}: {obs.summary}"
     if already:
+        prior = ctx.workspace.ledger.get(record.meta.get("collection_event", ""))
+        if prior is not None and not prior.ok and (
+                obs.ok or obs.error != prior.error or obs.collection_pending):
+            # A change in the files cannot revise a final failed collection.
+            reason = prior.error.message if prior.error else state.value
+            return Observation(ok=False, kind="observe", record=False, error=prior.error,
+                               summary=f"{job_id} collected with a failure: {reason}",
+                               artifacts=prior.outputs, findings=prior.findings,
+                               log_tail=prior.log_tail, job_id=job_id, state=state.value,
+                               exit_code=exit_code,
+                               core_h_estimate=record.meta.get("core_h_estimate"))
         obs.kind, obs.record = "observe", False
+    elif not obs.ok and getattr(obs, "collection_pending", False):
+        # Record what is readable without attaching a final collection to the submission.
+        # The terminal attempt and its billing remain in the job store.
+        obs.kind = "observe"
     else:
         # Every collector of this job uses one stable identity, including a retry
         # after process loss between the SQLite update and the ledger append.
@@ -752,6 +816,13 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, record) -> None:
     moved, execution = receipt.changed(record.spec.receipt, record.meta.get("input_hashes", {}))
     if execution:
         obs.execution = execution
+    program_exit = execution.get("exit_code") if isinstance(execution, dict) else None
+    if (record.state is JobState.COMPLETED and type(program_exit) is int and program_exit != 0
+            and (obs.ok or obs.collection_pending)):
+        reason = f"scheduler exit {record.exit_code}, program exit {program_exit}"
+        obs.ok, obs.collection_pending = False, False
+        obs.error = ToolError(code="PROGRAM_EXIT_MISMATCH", message=reason)
+        obs.summary = f"{record.job_id} not accepted: {reason}"
     if moved:
         written = _written_by(ctx, record.meta.get("after") or [])
         moved = {p: sha for p, sha in moved.items()
@@ -766,6 +837,8 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, record) -> None:
         suggestion="build the input again and submit it anew; the run's files are kept but "
         "not accepted")
     obs.ok = False
+    if getattr(obs, "collection_pending", False):
+        obs.collection_pending = False
     obs.findings = [refusal, *obs.findings]
     obs.error = ToolError(code=refusal.id, message=refusal.message, hint=refusal.suggestion)
     obs.summary = f"{record.job_id} not accepted: {refusal.message}"
