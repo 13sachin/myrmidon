@@ -101,6 +101,7 @@ def prepare_partition(ctx: ToolContext,
     if manual_commands is not None:
         call["components"] = []
         call["selections"] = manual_commands
+        call["atomtypes_map"] = latest.params.get("atomtypes_map", {})
     artifacts = []
     if table:
         path = fresh_path(ws.stage(stage.name) / "pp_info.dat")
