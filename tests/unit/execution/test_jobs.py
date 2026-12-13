@@ -228,15 +228,16 @@ def test_terminal_refresh_does_not_invent_an_observation_time(ws_ctx, monkeypatc
 
 
 def test_resume_shares_one_refresh_budget_and_marks_unvisited_jobs(ws_ctx, monkeypatch):
-    from myrmidon.execution import collect
+    from myrmidon.execution import collect, jobs
     from myrmidon.execution.backend import JobStatus
 
     store = open_jobstore(ws_ctx.workspace)
-    jobs = [store.add(ws_ctx.backend.name, str(i),
+    job_ids = [store.add(ws_ctx.backend.name, str(i),
                      JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root),
                      meta={'kind': 'test_job'}) for i in range(2)]
     clock = iter([100.0, 100.0, 121.0])
-    monkeypatch.setattr(collect.time, 'monotonic', lambda: next(clock))
+    monkeypatch.setattr(collect, "time", NS(monotonic=lambda: next(clock)))
+    monkeypatch.setattr(jobs, "time", NS(monotonic=lambda: 100.0))
     timeouts = []
     def poll(handle, spec, *, timeout):
         timeouts.append(timeout)
@@ -244,10 +245,10 @@ def test_resume_shares_one_refresh_budget_and_marks_unvisited_jobs(ws_ctx, monke
     monkeypatch.setattr(ws_ctx.backend, 'poll', poll)
     lines = collect.pending_lines(ws_ctx)
     assert timeouts == [20.0]
-    assert store.get(jobs[0]).meta['refresh_status'] == 'observed'
-    assert store.get(jobs[1]).meta['refresh_status'] == 'not_refreshed'
-    assert 'last_refresh_attempt_at' not in store.get(jobs[1]).meta
-    assert any(jobs[1] in line and 'budget' in line for line in lines)
+    assert store.get(job_ids[0]).meta['refresh_status'] == 'observed'
+    assert store.get(job_ids[1]).meta['refresh_status'] == 'not_refreshed'
+    assert 'last_refresh_attempt_at' not in store.get(job_ids[1]).meta
+    assert any(job_ids[1] in line and 'budget' in line for line in lines)
 
 
 @pytest.fixture
@@ -1627,8 +1628,11 @@ def test_interrupted_submission_reconciles_its_reservation(
     reserve = JobStore.reserve
 
     def legacy_key(backend_name, spec, label, hashes):
+        # The historical JobSpec does not include an executor state directory.
         identity = [mandate.digest, backend_name, "script", label, None,
-                    spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}),
+                    spec.model_dump(mode="json", exclude={
+                        "attempt_id", "receipt", "executor_work_dir",
+                    }),
                     hashes, {"input_hashes": hashes}]
         return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 

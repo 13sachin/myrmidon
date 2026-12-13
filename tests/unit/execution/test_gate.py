@@ -420,3 +420,71 @@ def test_backend_families_share_compute_limits(ws_ctx, backend, local):
     assert {finding.id for finding in findings} == (
         {"LOCAL_OVERSUBSCRIBED", "MANDATE_ABSENT"} if local else
         {"COMPUTE_BUDGET_EXCEEDED", "WALLTIME_EXCEEDS_PARTITION_LIMIT", "MANDATE_ABSENT"})
+
+
+@pytest.mark.parametrize("backend", ["slurm", "psij-slurm"])
+@pytest.mark.parametrize(("site", "request_route", "locked", "route"), [
+    (("other", "other", None), {}, True, None),
+    ((None, "other", "other"), {}, True, None),
+    (("batch", "project", None), {}, True, ("batch", "project")),
+    (("other", "other", None), {"partition": "batch", "account": "project"}, True,
+     ("batch", "project")),
+    ((None, None, None), {}, True, None),
+    ((None, None, None), {}, False, (None, None)),
+], ids=["conflicting-slurm-defaults", "conflicting-default-partition",
+        "matching-defaults", "explicit-routing", "unknown-route-with-lock",
+        "unknown-route-without-lock"])
+def test_slurm_routing_is_checked_before_booking(
+        ws_ctx, monkeypatch, tmp_path, backend, site, request_route, locked, route):
+    from types import SimpleNamespace
+
+    from tests.conftest import sign, write_study
+
+    from myrmidon.config import ComputeDefaults, MyrmidonConfig, SlurmDefaults
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.execution.scripts import run_script
+
+    fake_bin = tmp_path / "fake-bin"
+    fake_bin.mkdir()
+    monkeypatch.setenv("PATH", str(fake_bin))
+    monkeypatch.setenv("HOME", str(tmp_path))
+    partition, account, default_partition = site
+    ws_ctx.config = MyrmidonConfig(
+        backend=backend,
+        slurm=SlurmDefaults(partition=partition, account=account),
+        compute=ComputeDefaults(default_partition=default_partition),
+    )
+    submitted = []
+
+    def submit(spec):
+        submitted.append(spec)
+        return "handle"
+
+    ws_ctx.backend = SimpleNamespace(name=backend, submit=submit)
+    ws = ws_ctx.workspace
+    (ws.stage("input") / "conf.gro").write_text("structure\n")
+    locks = [{"said": "Use the approved partition and account", "target": "slurm",
+              "keys": {"partition": "batch", "account": "project"}}] if locked else []
+    mandate = write_study(ws_ctx, {
+        "question": "Analyse the starting structure",
+        "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}],
+        "ceiling_core_h": 10, "locks": locks,
+    })
+    assert mandate.ok and mandate.status == "ready", mandate.summary
+    sign(ws_ctx)
+
+    obs = run_script(ws_ctx, ScriptRequest(
+        code="pass", walltime_min=10, **request_route))
+    assert obs.ok is (route is not None), obs.summary
+    store = existing_jobstore(ws)
+    if route is None:
+        assert obs.failure == "gate_refused"
+        assert [f.id for f in obs.findings if f.severity == "block"] == ["MANDATE_DECISION"] * 2
+        assert not submitted and store is None
+    else:
+        (spec,) = submitted
+        (record,) = store.list()
+        assert record.backend == backend
+        assert (spec.resources.partition, spec.resources.account) == route
+        assert record.spec.resources == spec.resources
+        assert record.meta["mandate"] == mandate.digest

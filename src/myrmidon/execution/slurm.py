@@ -266,14 +266,17 @@ class SlurmBackend(ExecutionBackend):
             r"is not available|job violates accounting", message, re.I
         ))
 
-    def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
+    def reconcile(self, attempt_id: str, reserved_at: str, *,
+                  timeout: float | None = None) -> str | None:
+        if timeout is not None and timeout <= 0:
+            return None
         start = (datetime.fromisoformat(reserved_at).astimezone()
                  .replace(tzinfo=None, microsecond=0))
         try:
             proc = subprocess.run(  # noqa: S603
                 [self.sacct, "-S", start.isoformat(), "-X", "-n", "-P", "--duplicates",
                  "--name", attempt_id, "-o", f"{_ACCOUNTING_ID},Submit"],
-                capture_output=True, text=True, timeout=60)
+                capture_output=True, text=True, timeout=60 if timeout is None else timeout)
         except (OSError, subprocess.SubprocessError):
             return None
         if proc.returncode:

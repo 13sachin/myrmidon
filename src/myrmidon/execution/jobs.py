@@ -15,13 +15,14 @@ import uuid
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
+from inspect import signature
 from math import isfinite
 from pathlib import Path
 from typing import Annotated, ClassVar, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
 
-from myrmidon.config import ComputeDefaults, backend_family
+from myrmidon.config import ComputeDefaults
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
 from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
@@ -261,14 +262,9 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         return _booking_key([identity[0], backend, *identity[1:]])
 
     key = _booking_key(identity)
-    if backend_family(backend.name) == "slurm":
-        defaults = getattr(backend, "defaults", ctx.config.slurm)
-        resources = spec.resources
-        spec = spec.model_copy(update={"resources": resources.model_copy(update={
-            "partition": resources.partition or defaults.partition or
-            ctx.config.compute.default_partition,
-            "account": resources.account or defaults.account,
-        })})
+    resources = gate.booking_resources(ctx, spec.resources, backend.name)
+    if resources is not spec.resources:
+        spec = spec.model_copy(update={"resources": resources})
     if validate := getattr(backend, "validate_submission", None):
         validate(spec, after=bool(after))
     store = open_jobstore(ctx.workspace)
@@ -431,17 +427,35 @@ def _attach(store, record, handle):
     return record
 
 
-def _adopt(store, record, backend):
+def _refresh_time_left(deadline: float | None) -> float | None:
+    if deadline is None:
+        return None
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise TimeoutError("job refresh deadline expired")
+    return remaining
+
+
+def _adopt(store, record, backend, *, deadline: float | None = None):
     backend = booked_on(backend, record)
     lookup_spec = getattr(backend, "reconcile_spec", None)
-    lookup = getattr(backend, "reconcile", None) if lookup_spec is None else None
-    if (lookup_spec is None and lookup is None) or record.state.terminal:
+    lookup = lookup_spec if lookup_spec is not None else getattr(backend, "reconcile", None)
+    if lookup is None or record.state.terminal:
         return store.get(record.job_id)
     with store.reconcile_submission(record) as owner:
         record = store.get(record.job_id)
         if owner and not record.handle and not record.state.terminal:
-            handle = (lookup_spec(record.spec, record.submitted_at) if lookup_spec is not None
-                      else lookup(record.job_id, record.submitted_at))
+            args = (record.spec if lookup_spec is not None else record.job_id, record.submitted_at)
+            options = {}
+            if deadline is not None:
+                # Bind before calling so even a legacy lookup runs only once.
+                try:
+                    signature(lookup).bind(*args, timeout=0)
+                except (TypeError, ValueError):
+                    _refresh_time_left(deadline)
+                else:
+                    options["timeout"] = _refresh_time_left(deadline)
+            handle = lookup(*args, **options)
             if isinstance(handle, str) and handle:
                 return _attach(store, record, handle)
         return record
@@ -745,6 +759,7 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
             ) -> tuple[JobRecord, JobState, int | None, bool]:
     """(record, state, exit_code, changed) after one poll; ``changed`` is True when the
     poll moved the stored state, i.e. something actually happened."""
+    deadline = None if timeout is None else time.monotonic() + timeout
     store = open_jobstore(ctx.workspace)
     record = store.get(job_id)
     if record.state.terminal:
@@ -756,7 +771,7 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
         if backend is None:
             raise MyrmidonError(f"reconcile {job_id} on its {record.backend} backend")
         if not record.handle:
-            record = _adopt(store, record, backend)
+            record = _adopt(store, record, backend, deadline=deadline)
             if record.state.terminal:
                 recover_submission(ctx, record)
                 return record, record.state, record.exit_code, False
@@ -764,8 +779,9 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
                 raise MyrmidonError(f"ask the researcher to reconcile attempt {job_id} "
                                     f"on its {record.backend} backend before another submission")
         recover_submission(ctx, record)
+        remaining = _refresh_time_left(deadline)
         status = backend.poll(record.handle, record.spec, **(
-            {'timeout': timeout} if timeout is not None else {}))
+            {"timeout": remaining} if remaining is not None else {}))
     except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
         error = f"{type(exc).__name__}: {exc}"
     else:

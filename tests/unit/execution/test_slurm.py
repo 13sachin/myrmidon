@@ -20,22 +20,70 @@ from myrmidon.execution.slurm import (
 SLURM = Path(__file__).parents[2] / "fixtures" / "slurm"
 
 
-def test_poll_passes_only_remaining_time_to_accounting(tmp_path, monkeypatch):
+@pytest.mark.parametrize(("lookup", "lookup_seconds", "timeouts", "state"), [
+    ("attached", 0, [0.5, 0.375], JobState.RUNNING),
+    ("attempt", 0.125, [0.5, 0.375, 0.25], JobState.RUNNING),
+    ("attempt", 0.5, [0.5], JobState.QUEUED),
+    ("spec", 0.125, [0.5, 0.375, 0.25], JobState.RUNNING),
+    ("legacy", 0.125, [60, 0.375, 0.25], JobState.RUNNING),
+], ids=["attached", "recovered", "deadline-spent", "spec-capability", "legacy-capability"])
+def test_poll_passes_only_remaining_time_to_accounting(
+        ws_ctx, monkeypatch, lookup, lookup_seconds, timeouts, state):
     from types import SimpleNamespace
 
-    from myrmidon.execution import slurm
+    from myrmidon.execution import jobs, slurm
+    from myrmidon.execution.jobstore import open_jobstore
 
-    clock = iter([100.0, 100.0, 103.0])
-    monkeypatch.setattr(slurm.time, 'monotonic', lambda: next(clock))
-    timeouts = []
-    def command(argv, **kwargs):
-        timeouts.append(kwargs['timeout'])
-        return SimpleNamespace(returncode=0, stdout='', stderr='')
-    monkeypatch.setattr(slurm.subprocess, 'run', command)
-    backend = SlurmBackend(SlurmDefaults())
-    result = backend.poll('42', JobSpec(argv=['engine'], cwd=tmp_path), timeout=5)
-    assert result.state == JobState.UNKNOWN
-    assert timeouts == [5, 2]
+    clock = 100.0
+    fake_time = SimpleNamespace(monotonic=lambda: clock)
+    monkeypatch.setattr(slurm, "time", fake_time)
+    monkeypatch.setattr(jobs, "time", fake_time)
+    backend = ws_ctx.backend = SlurmBackend()
+    store = open_jobstore(ws_ctx.workspace)
+    spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root)
+    if lookup == "attached":
+        job_id = store.add(backend.name, "42", spec)
+    else:
+        job_id, _ = store.reserve(backend.name, spec, "test", {"core_h_estimate": 0},
+                                  "attempt", float("inf"), set())
+
+    reconcile = backend.reconcile
+    if lookup == "spec":
+        def reconcile_spec(reserved_spec, reserved_at, **options):
+            assert reserved_spec.attempt_id == job_id
+            return reconcile(reserved_spec.attempt_id, reserved_at, **options)
+
+        def unexpected(*args, **kwargs):
+            pytest.fail("the spec lookup must own reconciliation")
+
+        monkeypatch.setattr(backend, "reconcile_spec", reconcile_spec, raising=False)
+        monkeypatch.setattr(backend, "reconcile", unexpected)
+    elif lookup == "legacy":
+        def legacy_reconcile(attempt_id, reserved_at):
+            return reconcile(attempt_id, reserved_at)
+
+        monkeypatch.setattr(backend, "reconcile", legacy_reconcile)
+
+    observed_timeouts = []
+
+    def command(argv, *, capture_output, text, timeout):
+        nonlocal clock
+        observed_timeouts.append(timeout)
+        if "--name" in argv:
+            clock += lookup_seconds
+            since = argv[argv.index("-S") + 1]
+            return CompletedProcess(argv, 0, f"42|42|{job_id}|{since}", "")
+        if argv[0] == "squeue":
+            clock += 0.125
+            return CompletedProcess(argv, 0, "", "")
+        assert argv[0] == "sacct"
+        return CompletedProcess(argv, 0, f"42|42|{job_id}|RUNNING|0:0|1|1", "")
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    record, observed, _, changed = jobs.refresh(ws_ctx, job_id, timeout=0.5)
+    assert observed_timeouts == timeouts
+    assert (record.handle, observed, changed) == ("42", state, state == JobState.RUNNING)
+    assert record.meta["refresh_status"] == ("observed" if changed else "failed")
 
 
 def test_poll_does_not_start_accounting_after_deadline(tmp_path, monkeypatch):
@@ -92,7 +140,7 @@ def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch
             accounting_rows.append(f"42|42|{job_name}|{submitted}")
             return CompletedProcess(argv, 0, stdout="Submitted batch job 42\n", stderr="")
 
-        assert argv[0] == "sacct"
+        assert argv[0] == "sacct" and kwargs["timeout"] == 60
         # A query after midnight without -S would default to the new day and miss job 42.
         assert argv[argv.index("-S") + 1] == submitted
         assert "--duplicates" in argv

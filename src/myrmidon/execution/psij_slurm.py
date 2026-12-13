@@ -9,6 +9,7 @@ from hashlib import sha256
 from pathlib import Path
 from typing import IO, TYPE_CHECKING
 
+from myrmidon.errors import MyrmidonError
 from myrmidon.execution.backend import SubmissionRejected
 
 if TYPE_CHECKING:
@@ -161,6 +162,16 @@ def __getattr__(name: str) -> object:
                 source.rstrip() + ' || exit 1\nexit "$_PSIJ_EXIT_CODE"\n'
             )
             super().__init__(url=url, config=config)
+
+        def job_id_from_submit_output(self, out: str) -> str:
+            """Require an unambiguous sbatch acknowledgment before binding an allocation."""
+            match = re.fullmatch(r"Submitted batch job ([1-9][0-9]*)", out.strip())
+            if match is None:
+                raise MyrmidonError(
+                    "Slurm returned an ambiguous submission response. "
+                    "Reconcile the job by its attempt identifier."
+                )
+            return match[1]
 
         def generate_submit_script(
             self, job: Job, context: dict[str, object], submit_file: IO[str],

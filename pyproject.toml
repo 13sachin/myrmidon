@@ -94,6 +94,7 @@ addopts = "--import-mode=importlib"
 markers = [
     "gromacs: requires a real GROMACS installation (auto-skipped otherwise)",
     "slurm: requires a real SLURM scheduler (auto-skipped otherwise)",
+    "psij_local_mpi: opt-in localhost MPI with the PSI/J local executor",
     "mimic: requires real CPMD + MiMiC-enabled GROMACS + mimicpy (auto-skipped otherwise)",
     "acpype: requires a real acpype (AmberTools) and Open Babel (auto-skipped otherwise)",
     "vmd: requires a real VMD that draws without a display, with POV-Ray (auto-skipped otherwise)",

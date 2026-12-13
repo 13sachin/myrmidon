@@ -8,6 +8,7 @@ import os
 import re
 import signal
 import subprocess
+import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -25,7 +26,6 @@ from myrmidon.execution.backend import (
     JobState,
     JobStatus,
     SubmissionRejected,
-    confined,
     scan_lines,
 )
 from myrmidon.execution.slurm import SlurmBackend
@@ -40,6 +40,7 @@ _MISSING_EXTRA = "Install Myrmidon with the PSI/J extra using pip install 'myrmi
 _SAFE_PATH = re.compile(r"[a-zA-Z0-9_./+@%=,:-]+")
 _ATTEMPT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 _ENV_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
+_SHELL_STARTUP = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"}
 
 
 class _LocalAttempt(NamedTuple):
@@ -48,6 +49,12 @@ class _LocalAttempt(NamedTuple):
     started_at: float
     boot_id: str
     process_start: str
+
+
+class _LocalLaunchFailure(NamedTuple):
+    handle: str
+    exit_code: int | None
+    ended_at: float
 
 
 class PsijBackend(ExecutionBackend):
@@ -87,8 +94,11 @@ class PsijBackend(ExecutionBackend):
         if spec.points or spec.point_reads:
             raise SubmissionRejected(f"{self.name} does not accept scan jobs. "
                                      "Use the native backend or submit each point separately.")
-        if spec.sandbox and (spec.coupled or spec.prelude):
-            raise SubmissionRejected("A confined job must run as a single program.")
+        if spec.sandbox and (
+            spec.coupled or spec.prelude or spec.mpi_ranks is not None
+            or spec.resources.ntasks != 1
+        ):
+            raise SubmissionRejected("A confined job requires one task without MPI or a prelude.")
         if not spec.argv or (spec.prelude is not None and not spec.prelude):
             raise SubmissionRejected("Supply an executable for the job and any prelude.")
         if spec.attempt_id is not None and not _ATTEMPT.fullmatch(spec.attempt_id):
@@ -111,6 +121,10 @@ class PsijBackend(ExecutionBackend):
             raise SubmissionRejected("Use a distinct stdout and stderr path for each program.")
         if any(not _ENV_NAME.fullmatch(key) or "\0" in val for key, val in spec.env.items()):
             raise SubmissionRejected("Use shell environment names and values without NUL bytes.")
+        if startup := _SHELL_STARTUP.intersection(spec.env):
+            names = ", ".join(sorted(startup))
+            raise SubmissionRejected(f"Remove shell startup overrides from the job environment: "
+                                     f"{names}.")
         if spec.executor_work_dir is None:
             raise SubmissionRejected(f"Provide a persistent study work directory for {self.name}.")
         path = spec.executor_work_dir.resolve()
@@ -135,7 +149,7 @@ class PsijBackend(ExecutionBackend):
             executable="/bin/bash", arguments=[str(attempt_dir / "launch.sh")],
             stdout_path=attempt_dir / "launcher.out" if redirects else spec.stdout,
             stderr_path=attempt_dir / "launcher.err" if redirects else spec.stderr,
-            environment=spec.env,
+            environment={} if spec.sandbox else spec.env,
         )
         if self._slurm:
             from myrmidon.execution.psij_slurm import configure_slurm
@@ -143,6 +157,14 @@ class PsijBackend(ExecutionBackend):
             configure_slurm(job_spec, spec, self._config)
         else:
             res = spec.resources
+            if spec.sandbox:
+                # Only trusted utility lookup and HOME are needed before confinement.
+                path = os.environ.get("PATH", os.defpath).split(os.pathsep)
+                job_spec.inherit_environment = False
+                job_spec.environment = {
+                    "HOME": str(Path.home()),
+                    "PATH": os.pathsep.join(p for p in path if Path(p).is_absolute()) or os.defpath,
+                }
             job_spec.resources = self._psij.ResourceSpecV1(
                 node_count=1, process_count=res.ntasks, cpu_cores_per_process=res.cpus_per_task)
             job_spec.attributes = self._psij.JobAttributes(
@@ -155,7 +177,8 @@ class PsijBackend(ExecutionBackend):
             if self._config.env_script:
                 env_script = str(self._config.env_script.expanduser())
                 lines.append(f". {shquote(env_script)} || exit $?")
-            lines.extend(f"export {name}={shquote(value)}" for name, value in spec.env.items())
+            if not spec.sandbox:
+                lines.extend(f"export {name}={shquote(value)}" for name, value in spec.env.items())
             lines.append("export SRUN_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-1}")
             job_id = "${SLURM_JOB_ID:-}"
         else:
@@ -181,7 +204,14 @@ class PsijBackend(ExecutionBackend):
             ], attempt_dir)
         else:
             ranks = spec.mpi_ranks or (spec.resources.ntasks if self._slurm else None)
-            command = self._command(confined(spec), ranks)
+            argv = spec.argv
+            if spec.sandbox:
+                # Run the known bootstrap directly without Python startup hooks or cwd imports.
+                # Apply the request's environment only after the bootstrap confines the process.
+                payload = ["/usr/bin/env", "--", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
+                argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("sandbox.py")),
+                        "--policy", spec.sandbox, "--", *payload]
+            command = self._command(argv, ranks)
             if not all(_SAFE_PATH.fullmatch(path) for path in (spec.stdout, spec.stderr)):
                 command += f" > {shquote(spec.stdout)} 2> {shquote(spec.stderr)}"
             # Local cancellation signals the wrapper, which owns and reaps the command group.
@@ -221,6 +251,16 @@ class PsijBackend(ExecutionBackend):
         except OSError as exc:
             raise SubmissionRejected(f"Cannot write the PSI/J launch record: {exc}") from exc
         job = self._psij.Job(job_spec)
+        if not self._slurm:
+            def record_failure(job: psij.Job, status: psij.JobStatus) -> None:
+                handle = job.native_id
+                if (status.state is self._psij.JobState.FAILED and _native_id(handle)
+                        and not (attempt_dir / "start").exists()):
+                    path = attempt_dir / "launcher-failure.tmp"
+                    path.write_text(json.dumps({"handle": handle, "exit_code": status.exit_code}))
+                    path.replace(attempt_dir / "launcher-failure")
+
+            job.set_job_status_callback(record_failure)
         try:
             executor.submit(job)
         except (self._psij.InvalidJobException, FileNotFoundError) as exc:
@@ -243,26 +283,35 @@ class PsijBackend(ExecutionBackend):
         raise SubmissionRejected(f"{self.name} does not accept job dependencies. "
                                  f"{_WAIT_AND_SUBMIT}")
 
-    def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
-        return self._slurm.reconcile(attempt_id, reserved_at) if self._slurm else None
+    def reconcile(
+        self, attempt_id: str, reserved_at: str, *, timeout: float | None = None,
+    ) -> str | None:
+        if self._slurm:
+            options = {} if timeout is None else {"timeout": timeout}
+            return self._slurm.reconcile(attempt_id, reserved_at, **options)
+        return None
 
-    def reconcile_spec(self, spec: JobSpec, reserved_at: str) -> str | None:
+    def reconcile_spec(
+        self, spec: JobSpec, reserved_at: str, *, timeout: float | None = None,
+    ) -> str | None:
         if spec.attempt_id is None:
             return None
         if self._slurm:
-            return self.reconcile(spec.attempt_id, reserved_at)
+            return self.reconcile(spec.attempt_id, reserved_at, timeout=timeout)
         directory = _attempt_dir(spec)
-        mark = _read_local_mark(directory) if directory else None
-        if mark is None or mark.started_at < datetime.fromisoformat(reserved_at).timestamp():
+        if directory is None:
             return None
-        return mark.handle
+        reserved = datetime.fromisoformat(reserved_at).timestamp()
+        if mark := _read_local_mark(directory):
+            return mark.handle if mark.started_at >= reserved else None
+        failure = _read_local_launch_failure(directory)
+        return failure.handle if failure and failure.ended_at >= reserved else None
 
-    def _job(self, directory: Path, handle: str, *, attach: bool) -> psij.Job | None:
+    def _attach(self, directory: Path, handle: str) -> None:
         key = (directory.parent, directory.name, handle)
         with self._lock:
-            job = self._jobs.get(key)
-        if job is not None or not attach:
-            return job
+            if key in self._jobs:
+                return
         executor = self._executor(directory.parent)
         with self._lock:
             if key not in self._jobs:
@@ -274,9 +323,8 @@ class PsijBackend(ExecutionBackend):
                     executor.attach(job, handle)
                 except (self._psij.InvalidJobException, self._psij.SubmitException,
                         OSError, ProcessError):
-                    return None
+                    return
                 self._jobs[key] = job
-            return self._jobs[key]
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         directory = _attempt_dir(spec)
@@ -291,8 +339,13 @@ class PsijBackend(ExecutionBackend):
         native = self._slurm.poll(handle, spec, timeout=timeout)
         if not native.state.terminal:
             if native.state is not JobState.UNKNOWN and time.monotonic() < deadline:
-                self._job(directory, handle, attach=True)
+                self._attach(directory, handle)
             return native
+        return self._verified_slurm_status(native, directory, handle, spec)
+
+    def _verified_slurm_status(
+        self, native: JobStatus, directory: Path, handle: str, spec: JobSpec,
+    ) -> JobStatus:
         executor = self._executor(directory.parent)
         return _guard_slurm(native, executor.work_directory / f"{handle}.ec",
                             directory / "launch.sh", handle, spec)
@@ -303,11 +356,16 @@ class PsijBackend(ExecutionBackend):
                            unavailable_reason="missing_local_attempt_evidence")
         mark = _read_local_mark(directory)
         if mark is None:
-            # A freshly submitted PSI/J handle can precede the wrapper's first write.
-            job = self._job(directory, handle, attach=False)
-            if job is not None and not job.status.final:
-                status.state = JobState.QUEUED
-                status.unavailable_reason = "missing_execution_start"
+            failure = _read_local_launch_failure(directory)
+            if failure and failure.handle == handle:
+                return status.model_copy(update={
+                    "state": JobState.FAILED, "execution_s": 0.0, "exit_code": failure.exit_code,
+                    "scheduler_exit_code": failure.exit_code,
+                    "scheduler_exit_source": "psij_local_launcher",
+                    "detail": "The PSI/J launcher exited before the job wrapper started.",
+                    "unavailable_reason": "not_running",
+                })
+            # Missing or temporarily unreadable evidence cannot move a running job to queued.
             return status
         if mark.handle != handle:
             status.unavailable_reason = "allocation_identity_mismatch"
@@ -327,7 +385,7 @@ class PsijBackend(ExecutionBackend):
                 status.program_exit_source = "psij_local_wrapper"
             return status
         if _live_wrapper(mark):
-            self._job(directory, handle, attach=True)
+            self._attach(directory, handle)
             status.state = JobState.RUNNING
             status.requested_limit_s = status.effective_limit_s = spec.resources.walltime_min * 60
             status.execution_s = max(0.0, now.timestamp() - mark.started_at)
@@ -354,8 +412,15 @@ class PsijBackend(ExecutionBackend):
 
     def accounting(self, handle: str, spec: JobSpec) -> JobStatus | None:
         if self._slurm:
-            return self._slurm.accounting(handle, spec)
-        status = self.poll(handle, spec)
+            directory = _attempt_dir(spec)
+            if directory is None or not _native_id(handle):
+                return None
+            native = self._slurm.accounting(handle, spec)
+            if native is None:
+                return None
+            status = self._verified_slurm_status(native, directory, handle, spec)
+        else:
+            status = self.poll(handle, spec)
         return status if status.state.terminal else None
 
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
@@ -505,6 +570,20 @@ def _concurrent(commands: list[str], directory: Path) -> list[str]:
         "exec 9>&-",
         "pids=()",
     ]
+
+
+def _read_local_launch_failure(directory: Path) -> _LocalLaunchFailure | None:
+    try:
+        with (directory / "launcher-failure").open() as stream:
+            record = json.load(stream)
+            ended = os.fstat(stream.fileno()).st_mtime
+    except (OSError, ValueError):
+        return None
+    if isinstance(record, dict):
+        handle, code = record.get("handle"), record.get("exit_code")
+        if isinstance(handle, str) and _native_id(handle) and (code is None or type(code) is int):
+            return _LocalLaunchFailure(handle, code, ended)
+    return None
 
 
 def _read_local_mark(directory: Path) -> _LocalAttempt | None:

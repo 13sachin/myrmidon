@@ -1,17 +1,13 @@
-"""Real-engine tests run only when the developer says so.
-
-Engine discovery answers "can this run?", and on a cluster the answer is yes, which
-would let a bare `pytest` queue a real QM/MM job. Whether it *should* run is a
-separate decision, so every test in this directory is skipped unless
-`MYRMIDON_REAL_ENGINES=1` is set for the invocation. The per-test markers still decide
-which engines a test needs once it is authorised.
-"""
+"""Require explicit opt-in for real engines and the localhost MPI toy."""
 
 import os
+from pathlib import Path
 
 import pytest
 
-AUTHORISED = os.environ.get("MYRMIDON_REAL_ENGINES") == "1"
+AUTHORISED = os.getenv("MYRMIDON_REAL_ENGINES") == "1"
+LOCAL_MPI = os.getenv("MYRMIDON_TEST_LOCAL_MPI") == "1"
+LIVE_SLURM = os.getenv("MYRMIDON_TEST_LIVE_SLURM") == "1"
 
 if AUTHORISED:
     # the test modules look for the engines on import: without the machine's env script a
@@ -23,15 +19,26 @@ if AUTHORISED:
 
 
 def pytest_collection_modifyitems(config, items):
-    if AUTHORISED:
-        return
-    skip = pytest.mark.skip(
-        reason="real-engine test: set MYRMIDON_REAL_ENGINES=1 to authorise it"
-    )
-    here = os.path.dirname(__file__)
+    here = Path(__file__).parent
+    toy = here / "test_psij_mpi.py"
+    selection = config.getoption("markexpr").strip()
     for item in items:
-        if str(item.path).startswith(here):
-            item.add_marker(skip)
+        if not item.path.is_relative_to(here):
+            continue
+        if item.path == toy and item.get_closest_marker("psij_local_mpi"):
+            if selection != "psij_local_mpi" or not LOCAL_MPI:
+                item.add_marker(pytest.mark.skip(
+                    reason="select -m psij_local_mpi and set MYRMIDON_TEST_LOCAL_MPI=1"
+                ))
+        elif not AUTHORISED:
+            item.add_marker(pytest.mark.skip(
+                reason="real-engine test: set MYRMIDON_REAL_ENGINES=1 to authorise it"
+            ))
+        elif (item.path == toy and item.get_closest_marker("slurm")
+              and (selection != "slurm" or not LIVE_SLURM)):
+            item.add_marker(pytest.mark.skip(
+                reason="select -m slurm and set MYRMIDON_TEST_LIVE_SLURM=1 for the MPI toy"
+            ))
 
 
 def pytest_runtest_setup(item):
