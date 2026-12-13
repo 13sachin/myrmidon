@@ -26,7 +26,7 @@ import json
 import math
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
@@ -543,7 +543,8 @@ class WorkflowRunner:
         self.operator = self.lead.override(operator_model, operator_endpoint)
         self.operator_completion_fn = operator_completion_fn
         # the study's tools read the digest as the workflow does (``_operator_events``)
-        self.ctx = replace(ctx, operator_events=self._operator_events)
+        ctx.operator_events = self._operator_events
+        self.ctx = ctx
         self.transcript_dir = Path(transcript_dir)
         self.lead_completion_fn = lead_completion_fn
         self.critic_completion_fn = critic_completion_fn
