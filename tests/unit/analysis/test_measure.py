@@ -28,11 +28,16 @@ def _energy(ctx, rel, times, value):
 
 
 def test_a_stage_measurement_reads_every_segment(ws_ctx):
-    planted_segments(ws_ctx, "md", [_energy(ws_ctx, "md/0/md.edr", [0.0, 1.0, 2.0], 1000.0),
-                                    _energy(ws_ctx, "md/1/md.edr", [3.0, 4.0, 5.0], 1010.0)])
-    params = resolve_measurement(ws_ctx, MeasurementSpec(stage="md", property="density"))
-    obs = execute_measurement(ws_ctx, params)
-    assert {"md/0/md.edr", "md/1/md.edr"} <= {i.path for i in obs.inputs}
+    first, _ = planted_segments(ws_ctx, "md", [
+        _energy(ws_ctx, "md/0/md.edr", [0.0, 1.0, 2.0], 1000.0),
+        _energy(ws_ctx, "md/1/md.edr", [3.0, 4.0, 5.0], 1010.0)])
+    planted_segments(ws_ctx, "md", [_energy(ws_ctx, "md/2/md.edr", [0.0, 1.0], 1020.0)])
+    obs = execute_measurement(ws_ctx, MeasurementSpec(run=f"md@{first}", property="density"))
+    assert obs.ok, obs.summary
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert {i.path for i in event.inputs if i.path.endswith(".edr")} == {
+        "md/0/md.edr", "md/1/md.edr"}
+    assert event.measured["context"]["run_id"] == f"md@{first}"
 
 
 FIXTURES = Path(__file__).parents[2] / "fixtures"

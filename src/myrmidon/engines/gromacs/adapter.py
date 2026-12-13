@@ -32,6 +32,7 @@ from myrmidon.engines.gromacs.common import (
     energy_terms,
     join_trajectories,
     live_energy_series,
+    live_frames,
 )
 from myrmidon.engines.gromacs.partner import PARTNER
 from myrmidon.engines.gromacs.partner import seed_findings as partner_seed_findings
@@ -262,6 +263,7 @@ ADAPTER = EngineAdapter(
     observable_reader=(OBSERVABLE_READERS | OPTIONAL_READERS).get,
     live_histories={"gromacs": _live_history},
     live_sources=_live_sources,
+    live_frames={".trr": partial(live_frames, trr=True), ".xtc": partial(live_frames, trr=False)},
     simulate=simulated.simulate,
     file_kinds=("topology", "index", "structure"),
     stage_index=system.stage_index,

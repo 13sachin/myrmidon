@@ -410,6 +410,13 @@ def test_live_frame_window_pages_from_verified_boundaries(tmp_path, monkeypatch,
                                  step_ps=None)
     assert (selected["steps"], selected["truncated"]) == ([50], False)
 
+    # The same adapter owns structure files, which have no live frame reader.
+    structure = path.with_suffix(".gro")
+    shutil.copyfile(path, structure)
+    unsupported = live_frame_window(structure, topology=topology, pairs={},
+                                    window=None, step_ps=None)
+    assert (unsupported["available"], unsupported["steps"]) == (False, [])
+
     topology.write_text(FOUR_PDB)
     assert not read()["available"]
 

@@ -10,8 +10,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.contracts import Contract, Produces
-from myrmidon.core.lineage import collection_chains, named_stage
-from myrmidon.core.observable import measurement_records
+from myrmidon.core.lineage import JOINS, collection_chains, named_stage
+from myrmidon.core.observable import Measurement, measurement_records
 from myrmidon.core.observation import JobState, LiveEvidence, Observation
 from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
@@ -424,12 +424,16 @@ def provisional_evidence(events, sections: dict, record: dict) -> None:
                      f"Observation `{live.observation_id}` at {live.observed_at}.")
         if live.property:
             final = None
-            if collected and collected.ok:
+            if live.available and collected and collected.ok:
                 segments = list(chain)
-                later = segments[segments.index(live.segment) + 1:]
+                at = segments.index(live.segment)
+                later = segments[at + 1:]
                 end = indexed[chain[later[0]][1].event_id] if later else len(events)
+                # Appended segments can share a path and leave only one combined input.
+                prior = {a.path for segment in segments[:at] for a in chain[segment][1].outputs}
                 final = _final_watch_measurement(
-                    events[indexed[collection] + 1:end], live, event.params, collected,
+                    events[indexed[collection] + 1:end], live, event.params,
+                    outputs=[a for a in collected.outputs if a.path not in prior],
                     run_id=f"{live.stage}@{segments[0]}")
             row["final_measurement"] = final
             lines.append(f"  Final measurement `{final['event']}`." if final else
@@ -439,27 +443,50 @@ def provisional_evidence(events, sections: dict, record: dict) -> None:
         record["provisional_observations"] = evidence
 
 
-def _final_watch_measurement(events, live: LiveEvidence, params: dict,
-                             collected: ProvenanceEvent, *, run_id: str) -> dict | None:
-    """Find a final measurement bound to this run segment and measurement definition."""
-    outputs = {(a.path, a.sha256) for a in collected.outputs}
+def _final_watch_measurement(events, live: LiveEvidence, params: dict, *,
+                             outputs: list, run_id: str) -> dict | None:
+    """Pair only a verified series over the same segment, selectors and sampled window."""
+    coverage = live.evidence.get("coverage") or {}
+    span = (coverage.get("first_time_ps"), coverage.get("last_time_ps"),
+            coverage.get("sample_count"))
+    if None in span or not span[2] or coverage.get("requested") != (params.get("window") or {}):
+        return None
+    definition = {"property": live.property, "over": live.stage}
+    if coverage["requested"]:
+        definition["window"] = coverage["requested"]
+    ordinals = {}
+    if live.property == "pair_distance":
+        definition["pairs"] = params.get("pairs")
+        ordinals = {name: [atom.get("ordinal") for atom in atoms]
+                    for name, atoms in live.evidence.get("pairs", {}).items()}
+        if not ordinals:
+            return None
     for event in reversed(events):
-        if (not event.ok or event.kind != "call" or getattr(event.result, "provisional", False)
-                or not any((a.path, a.sha256) in outputs for a in event.inputs)):
+        result = event.result
+        if not event.ok or event.kind != "call" or not isinstance(result, Measurement):
             continue
-        if live.property == "pair_distance":
-            observable = getattr(event.result, "observable", None)
-            pairs = (observable.model_dump(mode="json").get("pairs") if observable
-                     else event.params.get("pairs"))
-            if pairs != params.get("pairs"):
-                continue
-        for stated in measurement_records(measured_of(event)):
-            context = stated.get("context") or {}
-            measured_run = event.params.get("run") or context.get("run_id")
-            if (measured_run in (run_id, run_id.rpartition("@")[2])
-                    and stated.get("stage") == live.stage
-                    and stated.get("property") == live.property and stated.get("quantities")):
-                return {"event": event.event_id, **stated}
+        context = result.context
+        if (not context or context.provenance != "tool_verified" or context.run_id != run_id
+                or (context.coverage and context.coverage.segments != 1)
+                or event.params.get("run") not in (None, "", run_id, run_id.rpartition("@")[2])
+                or any(ref.startswith(JOINS) and ref != JOINS + live.segment
+                       for ref in event.knowledge_refs)):
+            continue
+        # A run ID spans continuations. The measured inputs name each segment actually read.
+        sources = [a for a in result.inputs if a.role not in {"analysis_topology", "run_input"}]
+        if len(sources) != 1 or sources[0] not in outputs or sources[0] not in event.inputs:
+            continue
+        observable = result.observable.model_dump(mode="json", exclude_defaults=True,
+                                                  exclude={"statistics"})
+        if observable != definition or not result.quantities:
+            continue
+        if ordinals and (sources[0].role != "trajectory" or event.params.get("pairs") != ordinals
+                         or {q.name for q in result.quantities} != ordinals.keys()):
+            continue
+        if all(q.unit == live.evidence.get("unit") and q.progress
+               and (q.progress.start_ps, q.progress.end_ps, q.progress.points) == span
+               for q in result.quantities):
+            return {"event": event.event_id, **result.measured()}
     return None
 
 

@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import json
 import math
+import os
 import re
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -135,6 +136,51 @@ def live_input_settings(record) -> dict:
     return reading.value
 
 
+def live_clock_prefix(record, *, header: str, tail: str, offset: int) -> str | None:
+    """Verify continuity to the submitted CPMD header without extending the sample window."""
+    origin = record.meta.get("progress_origin") or {}
+    start = origin.get("offset")
+    if (origin.get("source") != LOG_NAME or origin.get("uncertain") or origin.get("partial")
+            or start is None or start < 0 or offset < start):
+        return None
+    size = offset - start
+    if size == 0:
+        return ""
+    # Never infer continuity across unseen bytes. Limit the additional startup scan
+    # even when the caller requests a page far into a long production run.
+    if size > 1024 * 1024 or not header or record.spec.stdout != LOG_NAME:
+        return None
+    if "\ufffd" in header or "\ufffd" in tail:
+        return None
+    head, sample = header.encode(), tail.encode()
+    if size <= len(head):
+        if head[size - 1:size] != b"\n" or not sample.startswith(head[size:]):
+            return None
+        return head[:size].decode()
+    path = record.spec.cwd / LOG_NAME
+    try:
+        if path.is_symlink() or not path.is_file():
+            return None
+        with path.open("rb") as stream:
+            stat = os.fstat(stream.fileno())
+            identity = f"{stat.st_dev}:{stat.st_ino}"
+            if origin.get("identity", identity) != identity:
+                return None
+            stream.seek(start)
+            prefix = stream.read(size)
+            if (len(prefix) != size or not prefix.startswith(head) or not prefix.endswith(b"\n")
+                    or stream.read(len(sample)) != sample):
+                return None
+            stream.seek(start)
+            if stream.read(size) != prefix or not os.path.samestat(stat, path.stat()):
+                return None
+            return prefix.decode()
+    except (OSError, UnicodeError):
+        # No data lost: None disables the prefix and deck clock. The pinned tail still
+        # supplies its own samples and live_step_clock reports any missing clock.
+        return None
+
+
 def live_step_clock(text: str, *, timestep_au: float | None) -> tuple[float | None, str | None]:
     """Resolve the live ionic timestep and reject conflicting clock evidence."""
     from myrmidon.engines.mimic.diagnostics import _step_ps
@@ -149,7 +195,7 @@ def live_step_clock(text: str, *, timestep_au: float | None) -> tuple[float | No
                 return None, "The log's ionic timestep is unreadable."
             clocks.append(logged.value)
     if timestep_au is not None:
-        clocks.append(timestep_au * AU_TIME_PS)
+        clocks.insert(0, timestep_au * AU_TIME_PS)
     if not clocks:
         return None, "The ionic timestep is unverified for this log window."
     # CPMD prints the clock rounded to four decimal places in atomic time units.

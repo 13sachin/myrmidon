@@ -404,6 +404,7 @@ def test_a_live_inspection_identifies_the_attempt_and_preserves_the_active_histo
 def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx):
     from myrmidon.analysis.live import LOG_BYTES
     from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.mimic.reader import AU_TIME_PS
 
     fixture = plant_live_attempt(ws_ctx)
     header, body = fixture.fixture.split("        INFR", 1)
@@ -413,8 +414,14 @@ def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx):
     assert read.result.available and read.result.sources[0]["truncated"]
     inspection = REGISTRY.call("stage_inspect", ws_ctx, {"job_id": fixture.job_id,
                                                         "detail": "recent"}).result
-    assert inspection.evidence["frames"]["reason"] == inspection.evidence["clock_reason"]
-    assert not inspection.evidence["frames"]["available"]
+    assert inspection.evidence["frame_clock"] == "ionic"
+    assert inspection.evidence["step_ps"] == pytest.approx(10 * AU_TIME_PS)
+    assert inspection.evidence["clock_reason"] is None
+    assert read.result.evidence["steps"] == [2]
+    assert read.result.evidence["times_ps"] == pytest.approx([20 * AU_TIME_PS])
+    frames = inspection.evidence["frames"]
+    assert not frames["available"] and not fixture.frames.exists()
+    assert ws_ctx.workspace.relpath(fixture.frames) in frames["omitted_sources"]
     source = read.result.sources[0]
     original = fixture.log.read_bytes()
     start = original.index(b"10.0000", original.index(b"TIME STEP FOR IONS:"))

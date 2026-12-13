@@ -5,8 +5,10 @@ from __future__ import annotations
 import os
 import re
 import tempfile
-from collections.abc import Mapping
+from collections import deque
+from collections.abc import Iterator, Mapping
 from pathlib import Path
+from struct import pack, unpack_from
 
 import numpy as np
 
@@ -19,6 +21,112 @@ from myrmidon.engines.registry import EnergySeries
 from myrmidon.engines.structure import gro
 from myrmidon.errors import EngineNotFoundError
 from myrmidon.text import tail  # noqa: F401  (engines import it from here)
+
+_TRR_HEADER = pack(">iii", 1993, 13, 12) + b"GMX_trn_file"
+
+
+def _xdr_frame_end(data: bytes, pos: int, n_atoms: int, trr: bool) -> int:
+    """Exclusive record end from XDR framing. A short header raises EOFError."""
+    header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
+    remaining = len(data) - pos
+    if not data.startswith(header[:remaining], pos):
+        raise ValueError("trajectory frame header or atom count differs from the topology")
+    if trr:
+        if remaining < 76:
+            raise EOFError
+        sizes = unpack_from(">10i", data, pos + 24)
+        if unpack_from(">i", data, pos + 64)[0] != n_atoms:
+            raise ValueError("trajectory frame atom count differs from the topology")
+        # Current TRR stores only box, virial, pressure, coordinates, velocities and forces.
+        ir, energy, box, virial, pressure, top, symbols, x, v, f = sizes
+        width = box // 9 if box else (x or v or f) // (3 * n_atoms)
+        if (width not in (4, 8) or any((ir, energy, top, symbols))
+                or any(size not in (0, 9 * width) for size in (box, virial, pressure))
+                or any(size not in (0, 3 * n_atoms * width) for size in (x, v, f))):
+            raise ValueError("invalid or unsupported TRR frame layout")
+        return pos + 76 + 2 * width + sum(sizes)
+
+    if remaining < 56:
+        raise EOFError
+    if unpack_from(">i", data, pos + 52)[0] != n_atoms:
+        raise ValueError("XTC coordinate count differs from the topology")
+    if n_atoms <= 9:
+        return pos + 56 + 12 * n_atoms
+    if remaining < 92:
+        raise EOFError
+    length = unpack_from(">i", data, pos + 88)[0]
+    if not 0 < length <= 4 * (int(3 * n_atoms * 1.2) - 3):
+        raise ValueError("invalid XTC compressed frame length")
+    return pos + 92 + ((length + 3) & ~3)
+
+
+def live_frames(
+    data: bytes, *, base: int, start_offset: int, n_atoms: int, max_frames: int, trr: bool,
+) -> tuple[list[int], int, Iterator[tuple]]:
+    """Locate contiguous XDR records and stream coordinates from the complete sample.
+
+    Offsets and the exclusive end are relative to the bounded buffer. Preserve record
+    indices when skipping TRR records that contain only velocities or forces.
+    """
+    pos = 0
+    if base > start_offset and not trr and n_atoms <= 9:
+        # Uncompressed XTC has a fixed stride from the verified segment boundary.
+        pos = (start_offset - base) % (56 + 12 * n_atoms)
+        if pos >= len(data):
+            raise ValueError("no complete frame boundary within the bounded trajectory window")
+    elif base > start_offset:
+        header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
+        pos = data.find(header)
+        while pos != -1:
+            if (base + pos - start_offset) % 4 == 0:
+                try:
+                    end = _xdr_frame_end(data, pos, n_atoms, trr)
+                    # The next header corroborates the length at a discovered boundary.
+                    if end <= len(data) and data.startswith(header[:len(data) - end], end):
+                        break
+                except (ValueError, EOFError):
+                    # No data lost: a marker inside payload is only a candidate. If none
+                    # verifies, the window is unavailable. Errors at known boundaries propagate.
+                    pass
+            pos = data.find(header, pos + 1)
+        if pos == -1:
+            raise ValueError("no complete frame boundary within the bounded trajectory window")
+    offsets: deque[int] = deque(maxlen=max_frames)
+    while pos < len(data):
+        try:
+            end = _xdr_frame_end(data, pos, n_atoms, trr)
+        except EOFError:
+            # No data lost: returning the short header's start marks the tail as pending.
+            break
+        if end > len(data):
+            break
+        offsets.append(pos)
+        pos = end
+    starts = list(offsets)
+    return starts, pos, _coordinate_frames(data, starts, pos, n_atoms, trr)
+
+
+def _coordinate_frames(
+    data: bytes, starts: list[int], end: int, n_atoms: int, trr: bool,
+) -> Iterator[tuple]:
+    """Decode a private snapshot with the low-level reader, without generating an index."""
+    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+
+    if not starts:
+        return
+    opener = TRRFile if trr else XTCFile
+    with tempfile.TemporaryDirectory() as directory:
+        snapshot = Path(directory) / "frames"
+        snapshot.write_bytes(memoryview(data)[starts[0]:end])
+        with opener(str(snapshot)) as frames:
+            if frames.n_atoms != n_atoms:
+                raise ValueError("trajectory frame atom count differs from the topology")
+            for index, boundary in enumerate([*starts[1:], end]):
+                frame = frames.read()
+                if frames._bytes_tell() != boundary - starts[0]:
+                    raise ValueError("trajectory reader consumed an inconsistent frame length")
+                if getattr(frame, "hasx", True):
+                    yield index, int(frame.step), float(frame.time), frame.x, frame.box
 
 
 def live_energy_series(rows: list, properties: Mapping[str, tuple[str, str]]) -> dict:

@@ -239,17 +239,13 @@ def _live_sources(record) -> dict:
             "properties": tuple(diagnostics.LOG_SERIES), "frame_clock": "ionic"}
 
 
-def _live_history(record, *, log_text: str, header: str, offset: int) -> dict:  # noqa: ARG001
-    origin = record.meta.get("progress_origin") or {}
-    attempt_start = (origin.get("offset") if origin.get("source") == reader.LOG_NAME
-                     and not origin.get("uncertain") else None)
+def _live_history(record, *, log_text: str, header: str, offset: int) -> dict:
+    prefix = reader.live_clock_prefix(record, header=header, tail=log_text, offset=offset)
     text, segment_offset, submitted = diagnostics.live_segment(
-        log_text, offset, attempt_start=attempt_start)
-    # A gap between the initial header and this window can conceal another invocation.
-    # The submitted deck describes the invocation at the recorded launch boundary.
+        log_text, offset, prefix=prefix)
     settings = reader.live_input_settings(record) if submitted else {}
     step_ps, clock_reason = reader.live_step_clock(
-        text, timestep_au=settings.get("timestep_au"))
+        prefix + text if submitted and prefix else text, timestep_au=settings.get("timestep_au"))
     result = diagnostics.live_log_history(
         text, offset=segment_offset, step_ps=step_ps,
         scf_limit=settings.get("scf_limit"), scf_criterion=settings.get("scf_criterion"))

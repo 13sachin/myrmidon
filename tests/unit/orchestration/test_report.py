@@ -389,9 +389,17 @@ def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
     from tests.unit.analysis.test_inspection import plant_live_attempt
     from typer.testing import CliRunner
 
+    from myrmidon.analysis.series import series_progress
     from myrmidon.cli import app
     from myrmidon.cli import loop as cli_loop
     from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observable import (
+        Measurement,
+        MeasurementContext,
+        Observable,
+        Quantity,
+        Series,
+    )
     from myrmidon.core.observation import JobState
     from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
     from myrmidon.core.workspace import Workspace
@@ -454,15 +462,19 @@ def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
         assert store_before == store.path.read_bytes()
         return data
 
-    def final_temperature(run_id, log, mean):
-        return ws.ledger.append(ProvenanceEvent(tool="observable_measure", inputs=[log], measured={
-            "stage": stage, "property": "qm_temperature", "context": {"run_id": run_id},
-            "quantities": [{"name": "QM temperature", "unit": "K",
-                            "statistics": {"mean": mean}}],
-        }))
+    def measure(run_id, inputs, observable, quantity):
+        result = Measurement.of(observable, inputs=inputs, quantities=[quantity],
+                                context=MeasurementContext(run_id=run_id))
+        return ws.ledger.append(ProvenanceEvent(
+            tool="observable_measure", inputs=inputs, result=result, measured=result.measured(),
+            params=observable.model_dump(mode="json", exclude_none=True)))
 
+    temperature = Observable(over=stage, property="qm_temperature")
+    series = Series(time_ps=live.evidence["times_ps"], values=live.evidence["values"])
+    sample = Quantity(name="QM temperature", unit="K", statistics={"mean": 2.81},
+                      progress=series_progress(series))
     earlier_log = ArtifactRef.from_path(ws.root / "collected/cpmd.out", "qm_log", ws.root)
-    final_temperature(f"{stage}@{fixture.earlier}", earlier_log, 98.21)
+    measure(f"{stage}@{fixture.earlier}", [earlier_log], temperature, sample)
     initial = read_from_disk()
     waited, refused, pending = initial["watch_events"]
     assert waited["decision"] == wait
@@ -480,24 +492,57 @@ def test_a_fresh_report_separates_requested_confirmed_and_unsettled_outcomes(
     store.observe(job_id, JobState.COMPLETED, 0)
     store.set_meta(job_id, core_h_billed=0.25)
     final_log = ArtifactRef.from_path(fixture.log, "qm_log", ws.root)
+    first = ArtifactRef(path="first.trr", role="trajectory", sha256="a" * 64, size_bytes=128)
     collection = ws.ledger.append(ProvenanceEvent(
         event_id=collection_event_id(job_id), tool="job_status", exit_code=0,
         knowledge_refs=[f"collects:{submission}"],
-        outputs=[final_log],
+        outputs=[final_log, first],
     ))
-    measurement = final_temperature(f"{stage}@{submission}", final_log, 301.25)
+    run = f"{stage}@{submission}"
+    measurement = measure(run, [final_log], temperature, sample)
     # A run context can identify the latest collection even when a call names an older source.
-    final_temperature(f"{stage}@{submission}", earlier_log, 98.21)
+    measure(run, [earlier_log], temperature, sample)
+    measure(run, [final_log], Observable(over=stage, property="qm_temperature",
+                                         window={"last_ps": 1.0}), sample)
+    measure(run, [final_log], temperature, sample.model_copy(update={
+        "progress": series_progress(Series(time_ps=[0.0, 1.0], values=[2.81, 3.0]))}))
+
+    # A continuation shares the run ID. Even equal clocks and selectors cannot make a
+    # measurement joined across both trajectories local to the second attempt.
+    continuation = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": stage, "continue_run": True},
+        knowledge_refs=[f"stage:{stage}"]))
+    pair = Observable(over=stage, property="pair_distance", pairs={"d": (1, 2)})
+    distance = Quantity(name="d", unit="Å", statistics={"mean": 2.0},
+                        progress=series_progress(Series(time_ps=[0.0], values=[2.0])))
+    second = first.model_copy(update={"path": "second.trr", "sha256": "b" * 64})
+    ws.ledger.append(ProvenanceEvent(
+        tool="observable_measure", kind="observe", event_id="distance",
+        params=pair.model_dump(mode="json", exclude_none=True),
+        result=live.model_copy(update={
+            "segment": continuation, "attempt_id": "continuation", "observation_id": "distance",
+            "property": "pair_distance", "evidence": {
+                "unit": "Å", "pairs": {"d": [{"ordinal": 1}, {"ordinal": 2}]},
+                "coverage": {"requested": {}, "sample_count": 1, "first_time_ps": 0.0,
+                             "last_time_ps": 0.0}}})))
+    ws.ledger.append(ProvenanceEvent(tool="job_status", outputs=[second],
+                                     knowledge_refs=[f"collects:{continuation}"]))
+    measure(run, [second], Observable(over=stage, property="pair_distance",
+                                      pairs={"d": (1, 3)}), distance)
+    measure(run, [first, second], pair, distance)
     settled = read_from_disk()
     waited, refused, pending = settled["watch_events"]
     assert waited["evidence"] == initial["watch_events"][0]["evidence"]
     assert refused["cancellation"]["status"] == "refused"
     assert refused["charge"]["status"] == "settled" and refused["charge"]["core_h"] == 0.25
     assert pending["state"] == "superseded" and pending["delivered_at"] is None
-    observed, = settled["provisional_observations"]
+    observed, continued = settled["provisional_observations"]
+    assert continued["final_measurement"] is None
     assert observed["evidence"] == provisional["evidence"]
     assert observed["terminal_collection_event"] == collection
     assert observed["final_measurement"]["event"] == measurement
+    matched = measure(run, [second], pair, distance)
+    assert read_from_disk()["provisional_observations"][1]["final_measurement"]["event"] == matched
 
 
 def _fitting_study(ws):

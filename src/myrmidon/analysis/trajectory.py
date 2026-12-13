@@ -13,12 +13,9 @@ from __future__ import annotations
 
 import math
 import os
-from collections import deque
 from datetime import UTC, datetime
 from hashlib import sha256
 from pathlib import Path
-from struct import pack, unpack_from
-from tempfile import TemporaryDirectory
 from typing import Literal
 
 import numpy as np
@@ -50,7 +47,6 @@ _NAMED = {"pair_distance": ("pairs", "calc_bonds", False),
 
 _LIVE_BYTES = 16 * 1024 * 1024
 _LIVE_FRAMES = 256
-_TRR_HEADER = pack(">iii", 1993, 13, 12) + b"GMX_trn_file"
 
 
 class TrajectoryMetric(Extracted):
@@ -178,116 +174,28 @@ def universe(structure, *trajectories):
     return mda.Universe(str(structure), *(str(t) for t in trajectories), **named)
 
 
-def _xdr_frame_end(data: bytes, pos: int, n_atoms: int, trr: bool) -> int:
-    """Exclusive record end from XDR framing. A short header raises EOFError."""
-    header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
-    remaining = len(data) - pos
-    if not data.startswith(header[:remaining], pos):
-        raise ValueError("trajectory frame header or atom count differs from the topology")
-    if trr:
-        if remaining < 76:
-            raise EOFError
-        sizes = unpack_from(">10i", data, pos + 24)
-        if unpack_from(">i", data, pos + 64)[0] != n_atoms:
-            raise ValueError("trajectory frame atom count differs from the topology")
-        # Current TRR stores only box, virial, pressure, coordinates, velocities and forces.
-        ir, energy, box, virial, pressure, top, symbols, x, v, f = sizes
-        width = box // 9 if box else (x or v or f) // (3 * n_atoms)
-        if (width not in (4, 8) or any((ir, energy, top, symbols))
-                or any(size not in (0, 9 * width) for size in (box, virial, pressure))
-                or any(size not in (0, 3 * n_atoms * width) for size in (x, v, f))):
-            raise ValueError("invalid or unsupported TRR frame layout")
-        return pos + 76 + 2 * width + sum(sizes)
-
-    if remaining < 56:
-        raise EOFError
-    if unpack_from(">i", data, pos + 52)[0] != n_atoms:
-        raise ValueError("XTC coordinate count differs from the topology")
-    if n_atoms <= 9:
-        return pos + 56 + 12 * n_atoms
-    if remaining < 92:
-        raise EOFError
-    length = unpack_from(">i", data, pos + 88)[0]
-    if not 0 < length <= 4 * (int(3 * n_atoms * 1.2) - 3):
-        raise ValueError("invalid XTC compressed frame length")
-    return pos + 92 + ((length + 3) & ~3)
-
-
-def _live_frame_offsets(
-    data: bytes, *, base: int, start_offset: int, n_atoms: int, trr: bool,
-) -> tuple[deque[int], int]:
-    """Find a whole record after the byte limit, then follow contiguous XDR boundaries."""
-    pos = 0
-    if base > start_offset and not trr and n_atoms <= 9:
-        # Uncompressed XTC has a fixed stride from the verified segment boundary.
-        pos = (start_offset - base) % (56 + 12 * n_atoms)
-        if pos >= len(data):
-            raise ValueError("no complete frame boundary within the bounded trajectory window")
-    elif base > start_offset:
-        header = _TRR_HEADER if trr else pack(">ii", 1995, n_atoms)
-        pos = data.find(header)
-        while pos != -1:
-            if (base + pos - start_offset) % 4 == 0:
-                try:
-                    end = _xdr_frame_end(data, pos, n_atoms, trr)
-                    # The next header corroborates the length at a discovered boundary.
-                    if end <= len(data) and data.startswith(header[:len(data) - end], end):
-                        break
-                except (ValueError, EOFError):
-                    pass
-            pos = data.find(header, pos + 1)
-        if pos == -1:
-            raise ValueError("no complete frame boundary within the bounded trajectory window")
-    offsets: deque[int] = deque(maxlen=_LIVE_FRAMES)
-    while pos < len(data):
-        try:
-            end = _xdr_frame_end(data, pos, n_atoms, trr)
-        except EOFError:
-            break
-        if end > len(data):
-            break
-        offsets.append(pos)
-        pos = end
-    return offsets, pos
-
-
 def _decode_live_frames(
-    sample: bytes, *, suffix: str, offsets: list[int], n_atoms: int,
-    pairs: dict[str, tuple[int, int]], step_ps: float | None,
+    frames, *, pairs: dict[str, tuple[int, int]], step_ps: float | None,
 ) -> tuple[list[int], list[float], list[list[float]], list[int]]:
-    from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
     from MDAnalysis.lib.mdamath import triclinic_box
 
     steps, times, rows, usable = [], [], [], []
     indices = np.asarray(list(pairs.values()), dtype=int).reshape(-1, 2).T - 1
-    opener = TRRFile if suffix == ".trr" else XTCFile
-    with TemporaryDirectory() as directory:
-        snapshot = Path(directory) / f"frames{suffix}"
-        snapshot.write_bytes(sample)
-        with opener(str(snapshot)) as frames:
-            if frames.n_atoms != n_atoms:
-                raise ValueError("trajectory frame atom count differs from the topology")
-            for index, end in enumerate(offsets):
-                frame = frames.read()
-                if frames._bytes_tell() != end:
-                    raise ValueError("trajectory reader consumed an inconsistent frame length")
-                if not getattr(frame, "hasx", True):
-                    continue
-                step = int(frame.step)
-                time = float(frame.time) if step_ps is None else step * step_ps
-                if not math.isfinite(time) or (steps and (step < steps[-1] or time < times[-1])):
-                    raise ValueError("trajectory frame clock is inconsistent within this window")
-                if not np.isfinite(frame.x).all() or not np.isfinite(frame.box).all():
-                    raise ValueError("trajectory frame contains nonfinite coordinates or box")
-                if pairs:
-                    box = triclinic_box(*frame.box)
-                    box[:3] *= 10
-                    rows.append(_pair_distances(frame.x[indices[0]] * 10,
-                                                frame.x[indices[1]] * 10,
-                                                box=box if box.any() else None).tolist())
-                steps.append(step)
-                times.append(time)
-                usable.append(index)
+    for index, step, stored_time, positions, vectors in frames:
+        time = stored_time if step_ps is None else step * step_ps
+        if not math.isfinite(time) or (steps and (step < steps[-1] or time < times[-1])):
+            raise ValueError("trajectory frame clock is inconsistent within this window")
+        if not np.isfinite(positions).all() or not np.isfinite(vectors).all():
+            raise ValueError("trajectory frame contains nonfinite coordinates or box")
+        if pairs:
+            box = triclinic_box(*vectors)
+            box[:3] *= 10
+            rows.append(_pair_distances(positions[indices[0]] * 10,
+                                        positions[indices[1]] * 10,
+                                        box=box if box.any() else None).tolist())
+        steps.append(step)
+        times.append(time)
+        usable.append(index)
     return steps, times, rows, usable
 
 
@@ -310,21 +218,22 @@ def live_frame_window(
     start_offset, which is the inclusive attempt boundary established by the caller.
     Pass older_before_byte to before_byte to page backwards within the same source identity.
     """
+    from myrmidon.engines.registry import adapter_owning, topology_format
+
     def unavailable(reason: str, *, truncated: bool = False) -> dict:
         return {"available": False, "reason": reason, "pending": False, "truncated": truncated,
                 "steps": [], "times_ps": [], "values": {}, "unit": "Å", "source": None,
                 "count": 0}
 
-    suffix = path.suffix.lower()
-    if suffix not in (".trr", ".xtc"):
-        return unavailable("live frame inspection requires an XTC or TRR trajectory")
+    engine = adapter_owning(path)
+    read_frames = engine.live_frames.get(path.suffix.lower()) if engine else None
+    if read_frames is None:
+        return unavailable("no live frame reader for this trajectory format")
     if step_ps is not None and (not math.isfinite(step_ps) or step_ps <= 0):
         return unavailable("the trajectory step duration is unavailable")
     base = start_offset
     try:
         from MDAnalysis.core._get_readers import get_parser_for
-
-        from myrmidon.engines.registry import topology_format
 
         topology_pin = topology.stat()
         parser = get_parser_for(str(topology), format=topology_format(topology))
@@ -342,17 +251,16 @@ def live_frame_window(
             data = stream.read(limit - base)
             if len(data) != limit - base:
                 return unavailable("the trajectory changed while it was read")
-            offsets, complete_end = _live_frame_offsets(
-                data, base=base, start_offset=start_offset, n_atoms=n_atoms, trr=suffix == ".trr")
+            offsets, complete_end, frames = read_frames(
+                data, base=base, start_offset=start_offset, n_atoms=n_atoms,
+                max_frames=_LIVE_FRAMES)
             pending = complete_end < len(data)
             if pending and before_byte is not None:
                 return unavailable("the requested end byte is not a complete frame boundary")
             first = offsets[0] if offsets else complete_end
             sample = data[first:complete_end]
-            ends = [offset - first for offset in [*offsets, complete_end][1:]]
             steps, times, rows, usable = _decode_live_frames(
-                sample, suffix=suffix, offsets=ends, n_atoms=n_atoms, pairs=pairs, step_ps=step_ps,
-            ) if offsets else ([], [], [], [])
+                frames, pairs=pairs, step_ps=step_ps)
             stream.seek(base)
             unchanged = stream.read(len(data)) == data
             current = path.stat()

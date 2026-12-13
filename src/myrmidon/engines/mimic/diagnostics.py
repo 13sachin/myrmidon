@@ -468,11 +468,13 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]],
             unavailable_reason=f"{issue.reason}: {issue.first_row}")
 
 
-def live_segment(text: str, offset: int, *, attempt_start: int | None) -> tuple[str, int, bool]:
+def live_segment(text: str, offset: int, *, prefix: str | None) -> tuple[str, int, bool]:
     """Keep the last invocation and establish whether it reaches the submitted boundary."""
-    starts = list(re.finditer(r"^[ \t]*PROGRAM CPMD STARTED\b", text, re.MULTILINE))
+    marker = re.compile(r"^[ \t]*PROGRAM CPMD STARTED\b", re.MULTILINE)
+    starts = list(marker.finditer(text))
     start = starts[-1].start() if starts else 0
-    submitted = offset == attempt_start and len(starts) <= 1
+    submitted = (prefix is not None and len(marker.findall(prefix)) + len(starts) <= 1
+                 and "PROGRAM CPMD ENDED" not in prefix)
     return text[start:], offset + len(text[:start].encode()), submitted
 
 

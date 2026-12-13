@@ -841,8 +841,8 @@ def measurement_context(ctx: ToolContext, params: MeasurementSpec,
     manifest its sides resolved in, the reference the frames were superposed to (a
     structure's bytes, or the trajectory's frame and its time), the transformations asked
     and applied, and the window it covers."""
-    run_id = ""
-    if params._over:
+    run_id = params.run
+    if params._over and not run_id:
         try:
             run_id = StageRun.of(ctx.workspace, params._over).run_id
         except StageRunError:

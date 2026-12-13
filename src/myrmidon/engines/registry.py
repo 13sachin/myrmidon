@@ -406,6 +406,10 @@ class EngineAdapter:
     live_histories: Mapping[str, Callable[..., dict]] = field(default_factory=dict)
     #: recorded submission -> declared log, coordinate streams, input and supported quantities
     live_sources: Callable[..., dict] | None = None
+    #: By suffix, a bounded buffer -> record starts, exclusive end and coordinate frames
+    #: (record index, step, stored time in ps, positions and box vectors in nm).
+    live_frames: Mapping[str, Callable[..., tuple[list[int], int, Iterator[tuple]]]] = field(
+        default_factory=dict)
     #: (ctx, an input file as the call named it, the file, the run input it pairs with, the
     #: researcher's locks) -> what the engine says of it as it is on disk; None for a file
     #: that is not its own

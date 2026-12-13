@@ -122,12 +122,15 @@ def test_live_cpmd_tail_cannot_use_an_earlier_invocations_clock(tmp_path):
     deck.write_text("&CPMD\n MOLECULAR DYNAMICS BO\n TIMESTEP\n 10.0\n&END\n")
     record = JobRecord(
         job_id="job-coupled", backend="synthetic", handle="coupled",
-        spec=JobSpec(argv=["cpmd", deck.name], cwd=tmp_path), state=JobState.RUNNING,
+        spec=JobSpec(argv=["cpmd", deck.name], cwd=tmp_path, stdout="cpmd.out"),
+        state=JobState.RUNNING,
         submitted_at="synthetic", meta={
             "kind": "mimic", "input_hashes": {str(deck): sha256(deck.read_bytes()).hexdigest()},
             "progress_origin": {"source": "cpmd.out", "offset": 0},
         },
     )
+    path = tmp_path / record.spec.stdout
+    path.write_bytes(contents)
     history = live_history(record, log_text=tail, header=header, offset=offset)
     assert history["available"]
     assert history["step_ps"] is None
@@ -141,6 +144,20 @@ def test_live_cpmd_tail_cannot_use_an_earlier_invocations_clock(tmp_path):
                               header=header, offset=0)
     assert contiguous["step_ps"] == pytest.approx(12 * AU_TIME_PS)
     assert contiguous["series"]["qm_temperature"]["times_ps"] == pytest.approx([24 * AU_TIME_PS])
+
+    uninterrupted = (EXCERPT / "cpmd.out").read_bytes()
+    path.write_bytes(uninterrupted)
+    start = uninterrupted.index(b"\n", len(uninterrupted) - 64 * 1024) + 1
+    header = uninterrupted[:16 * 1024].rsplit(b"\n", 1)[0].decode() + "\n"
+    tail = uninterrupted[start:].decode()
+    recent = live_history(record, log_text=tail, header=header, offset=start)
+    temperatures = recent["series"]["qm_temperature"]
+    assert len(temperatures["steps"]) == 64
+    assert recent["step_ps"] == pytest.approx(STEP_PS)
+    assert temperatures["times_ps"] == pytest.approx([n * STEP_PS for n in temperatures["steps"]])
+    changed = live_history(record, log_text=tail, header=header.replace("10.0000", "12.0000"),
+                           offset=start)
+    assert changed["step_ps"] is None
 
 
 def _log_to_step(step: int) -> str:
