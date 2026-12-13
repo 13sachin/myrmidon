@@ -223,18 +223,21 @@ def test_every_revision_written_is_kept_beside_the_mandate(ws_ctx):
         "r1", "r2"]
 
 
-# (the digest a review is read against, none for any; whether an accepted review of it
-# stands, the review shown, the later reviews listed beside it, whether it blocks approval).
-# An acceptance of the study as it stands holds when a later review stands unaccepted, and
-# that review is shown as a fact beside it
-REVIEWED = [("as reviewed", True, "accepted", ["later"], False),
-            ("as reviewed later", False, "later", [], True),
-            ("", False, "accepted", ["later"], False)]
+# (the later review's decision, the digest a review is read against, none for any; whether an
+# accepted review of it stands, the review shown, the later reviews listed beside it, whether
+# it blocks approval).
+# An acceptance of the study as it stands holds for the running study when a later review
+# stands unaccepted, and that review is shown as a fact beside it; approving the study again
+# waits on the later review
+REVIEWED = [("needs_researcher", "as reviewed", True, "accepted", ["later"], True),
+            ("needs_researcher", "as reviewed later", False, "later", [], True),
+            ("needs_researcher", "", False, "accepted", ["later"], True),
+            ("approve", "", False, "accepted", ["later"], False)]
 
 
-@pytest.mark.parametrize("digest,accepted,shown,later,blocks", REVIEWED)
+@pytest.mark.parametrize("decision,digest,accepted,shown,later,blocks", REVIEWED)
 def test_an_accepted_review_stands_after_a_later_review_left_unaccepted(
-        ws_ctx, digest, accepted, shown, later, blocks):
+        ws_ctx, decision, digest, accepted, shown, later, blocks):
     from myrmidon.core import mandate as mandates
 
     ws = ws_ctx.workspace
@@ -243,7 +246,7 @@ def test_an_accepted_review_stands_after_a_later_review_left_unaccepted(
         ws, decision="revise", issues=["one start is too few"], digest="as reviewed")}
     mandates.accept_review(ws, mandates.proposal_review(ws, mandate),
                            reason="one start is the pilot's design", approver="researcher")
-    events["later"] = mandates.record_review(ws, decision="needs_researcher",
+    events["later"] = mandates.record_review(ws, decision=decision,
                                              issues=["the critic stopped"],
                                              digest="as reviewed later")
     review = mandates.proposal_review(ws, mandate, [digest] if digest else [])

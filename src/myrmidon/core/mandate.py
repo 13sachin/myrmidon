@@ -998,14 +998,18 @@ def accept_review(ws, review: dict, *, reason: str, approver: str) -> str:
 
 def review_blocker(review: dict | None, required: bool) -> str:
     """Why a review keeps a mandate from approval: one that did not approve it and whose
-    findings the researcher has not accepted, or none where one is ``required``; "" else."""
+    findings the researcher has not accepted, a later one of the same kind beside an accepted
+    review, or none where one is ``required``; "" else."""
     if review is None:
         return ("the proposal has not been reviewed: run the workflow to have a critic "
                 "review it" if required else "")
-    if review["decision"] == "approve" or review["accepted"] is not None:
+    standing = [later for later in review["later"] if later["decision"] != "approve"]
+    if review["decision"] != "approve" and review["accepted"] is None:
+        standing.insert(0, review)
+    if not standing:
         return ""
-    return (f"the proposal's review asks for changes ({review['decision']}): "
-            + "; ".join(review["findings"] or ["no finding stated"])
+    return (f"the proposal's review asks for changes ({standing[-1]['decision']}): "
+            + "; ".join(standing[-1]["findings"] or ["no finding stated"])
             + ". Revise the spec, or proceed past them: approve --accept-review REASON")
 
 
