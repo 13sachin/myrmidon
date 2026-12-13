@@ -50,6 +50,8 @@ def configure_slurm(job_spec: PsijJobSpec, spec: JobSpec, config: MyrmidonConfig
         )
 
     partition = res.partition or config.slurm.partition or config.compute.default_partition
+    if partition and "," in partition:
+        raise SubmissionRejected("A Slurm partition list cannot be priced. Choose one partition.")
     account = res.account or config.slurm.account
     for field, value in (("job name", spec.attempt_id), ("partition", partition),
                          ("account", account)):

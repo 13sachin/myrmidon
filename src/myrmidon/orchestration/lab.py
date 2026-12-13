@@ -444,6 +444,8 @@ class StudyBoard(StudyCard):
     conclusion, decision), the stage ladder, the deliverables and comparisons, what stands
     against trusting the answer, the spend and where to read further."""
 
+    #: The configured adapter for this session. Older boards omit it.
+    backend: str = Field(default="", exclude_if=lambda name: not name)
     mandate_digest: str = ""
     #: whether a simulated run wrote any of the study's evidence
     synthetic: bool = False
@@ -475,7 +477,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     look = replace(ctx, backend=None)
     with _looking():
         card = _card(ws.root, studies_root, None)
-        board = StudyBoard(**card.model_dump())
+        board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""))
         try:
             view = LedgerView.read(ws)
         except (OSError, ValueError, ValidationError):
@@ -668,9 +670,11 @@ def render_attention(items: list[AttentionItem]) -> str:
 
 
 def render_board(board: StudyBoard) -> str:
-    """The study board as a researcher reads it, every line from a record."""
+    """The selected backend and the study's recorded state."""
     lines = [board.question or board.name, f"{board.path} · {board.state}"
              + (f" · mandate {board.mandate_digest}" if board.mandate_digest else "")]
+    if board.backend:
+        lines.insert(0, f"Backend       {board.backend}")
     for key in ("execution", "evidence", "conclusion", "decision"):
         line = board.handoff.get(key)
         if line is not None:

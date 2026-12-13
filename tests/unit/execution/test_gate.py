@@ -423,26 +423,33 @@ def test_backend_families_share_compute_limits(ws_ctx, backend, local):
 
 
 @pytest.mark.parametrize("backend", ["slurm", "psij-slurm"])
-@pytest.mark.parametrize(("site", "request_route", "locked", "route"), [
-    (("other", "other", None), {}, True, None),
-    ((None, "other", "other"), {}, True, None),
-    (("batch", "project", None), {}, True, ("batch", "project")),
+@pytest.mark.parametrize(("site", "request_route", "locked", "route", "refusals"), [
+    (("other", "other", None), {}, True, None, ["MANDATE_DECISION"] * 2),
+    ((None, "other", "other"), {}, True, None, ["MANDATE_DECISION"] * 2),
+    (("batch", "project", None), {}, True, ("batch", "project"), []),
     (("other", "other", None), {"partition": "batch", "account": "project"}, True,
-     ("batch", "project")),
-    ((None, None, None), {}, True, None),
-    ((None, None, None), {}, False, (None, None)),
+     ("batch", "project"), []),
+    ((None, None, None), {}, True, None, ["MANDATE_DECISION"] * 2),
+    ((None, None, None), {}, False, (None, None), []),
+    ((None, None, None), {"partition": "cheap,exclusive"}, False, None,
+     ["SLURM_PARTITION_LIST"]),
+    (("cheap,exclusive", None, None), {}, False, None, ["SLURM_PARTITION_LIST"]),
+    ((None, None, "cheap,exclusive"), {}, False, None, ["SLURM_PARTITION_LIST"]),
+    (("cheap,exclusive", None, None), {"partition": "cheap"}, False, ("cheap", None), []),
+    ((None, None, None), {"partition": "exclusive"}, False, None, ["COMPUTE_BUDGET_EXCEEDED"]),
 ], ids=["conflicting-slurm-defaults", "conflicting-default-partition",
         "matching-defaults", "explicit-routing", "unknown-route-with-lock",
-        "unknown-route-without-lock"])
+        "unknown-route-without-lock", "request-list", "slurm-default-list", "compute-default-list",
+        "affordable-single-partition", "unaffordable-single-partition"])
 def test_slurm_routing_is_checked_before_booking(
-        ws_ctx, monkeypatch, tmp_path, backend, site, request_route, locked, route):
-    from types import SimpleNamespace
-
+        ws_ctx, monkeypatch, tmp_path, backend, site, request_route, locked, route, refusals):
     from tests.conftest import sign, write_study
 
-    from myrmidon.config import ComputeDefaults, MyrmidonConfig, SlurmDefaults
+    from myrmidon.config import ComputeDefaults, MyrmidonConfig, PartitionCompute, SlurmDefaults
     from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.execution.psij_backend import PsijBackend
     from myrmidon.execution.scripts import run_script
+    from myrmidon.execution.slurm import SlurmBackend
 
     fake_bin = tmp_path / "fake-bin"
     fake_bin.mkdir()
@@ -452,7 +459,15 @@ def test_slurm_routing_is_checked_before_booking(
     ws_ctx.config = MyrmidonConfig(
         backend=backend,
         slurm=SlurmDefaults(partition=partition, account=account),
-        compute=ComputeDefaults(default_partition=default_partition),
+        compute=ComputeDefaults(
+            default_partition=default_partition,
+            block_core_h=10,
+            partitions={
+                "cheap": PartitionCompute(cores_per_node=8, billed_per_node_h=8),
+                "exclusive": PartitionCompute(cores_per_node=128, billed_per_node_h=128,
+                                              node_exclusive=True),
+            },
+        ),
     )
     submitted = []
 
@@ -460,7 +475,13 @@ def test_slurm_routing_is_checked_before_booking(
         submitted.append(spec)
         return "handle"
 
-    ws_ctx.backend = SimpleNamespace(name=backend, submit=submit)
+    if backend == "psij-slurm":
+        pytest.importorskip("psij")
+        ws_ctx.backend = PsijBackend(ws_ctx.config)
+        monkeypatch.setattr(ws_ctx.backend, "_executor", lambda _: None)
+    else:
+        ws_ctx.backend = SlurmBackend(ws_ctx.config.slurm)
+    monkeypatch.setattr(ws_ctx.backend, "submit", submit)
     ws = ws_ctx.workspace
     (ws.stage("input") / "conf.gro").write_text("structure\n")
     locks = [{"said": "Use the approved partition and account", "target": "slurm",
@@ -468,7 +489,7 @@ def test_slurm_routing_is_checked_before_booking(
     mandate = write_study(ws_ctx, {
         "question": "Analyse the starting structure",
         "system_files": [{"path": "01_input/conf.gro", "kind": "structure"}],
-        "ceiling_core_h": 10, "locks": locks,
+        "ceiling_core_h": 30, "locks": locks,
     })
     assert mandate.ok and mandate.status == "ready", mandate.summary
     sign(ws_ctx)
@@ -479,7 +500,7 @@ def test_slurm_routing_is_checked_before_booking(
     store = existing_jobstore(ws)
     if route is None:
         assert obs.failure == "gate_refused"
-        assert [f.id for f in obs.findings if f.severity == "block"] == ["MANDATE_DECISION"] * 2
+        assert [f.id for f in obs.findings if f.severity != "info"] == refusals
         assert not submitted and store is None
     else:
         (spec,) = submitted

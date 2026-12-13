@@ -10,10 +10,12 @@ import time
 from datetime import UTC, datetime, timedelta
 from importlib.util import find_spec
 from pathlib import Path
+from unittest.mock import patch
 
 import pytest
 
 from myrmidon.config import MyrmidonConfig, SlurmDefaults
+from myrmidon.errors import MyrmidonError
 from myrmidon.execution.backend import CoupledCmd, JobSpec, JobState, Resources, SubmissionRejected
 from myrmidon.execution.psij_backend import PsijBackend
 
@@ -287,6 +289,10 @@ def _check_slurm_restart(root):
     ({"sandbox": "policy", "env": {"BASH_ENV": "shell-hook"}}, False),
     ({"resources": Resources(gpus=1)}, False),
     ({"resources": Resources(ntasks=2), "mpi_ranks": 3}, False),
+    ({"stdout": "missing/output"}, False),
+    ({"stderr": "missing/error"}, False),
+    ({"stderr": "."}, False),
+    ({"stdout": "output/"}, False),
 ])
 def test_unsupported_jobs_fail_before_executor_creation(isolated_commands, tmp_path, update, after):
     backend = PsijBackend(MyrmidonConfig(backend="psij-local"))
@@ -295,6 +301,7 @@ def test_unsupported_jobs_fail_before_executor_creation(isolated_commands, tmp_p
         backend.validate_submission(spec.model_copy(update=update), after=after)
     assert backend._executors == {}
     assert not spec.executor_work_dir.exists()
+    assert not (tmp_path / "job.out").exists()
 
 
 @pytest.mark.parametrize("cancel", [False, True])
@@ -340,6 +347,7 @@ def _check_local_partner(root, cancel):
                 break
             time.sleep(0.02)
         assert status.state is (JobState.CANCELLED if cancel else JobState.FAILED)
+        assert status.exit_code == (None if cancel else 7)
         assert status.program_exit_code == (None if cancel else 7)
         assert resumed.reconcile_spec(spec, before) == handle
         child = (tmp_path / "child.pid").read_text().strip()
@@ -352,7 +360,9 @@ def _check_local_partner(root, cancel):
         resumed.cancel(handle, spec)
 
 
-@pytest.mark.parametrize("outcome", ["completed", "launcher_failure", "unreadable_policy"])
+@pytest.mark.parametrize(
+    "outcome", ["completed", "launcher_failure", "unreadable_policy", "interrupted"],
+)
 def test_local_completion_uses_the_attempt_exit_after_restart(isolated_commands, tmp_path, outcome):
     _in_isolated_process("_check_local_completion", tmp_path, outcome)
 
@@ -371,6 +381,22 @@ def _check_local_completion(root, outcome):
     )
     if outcome == "launcher_failure":
         spec = spec.model_copy(update={"stdout": "missing/output"})
+        parent = tmp_path / "missing"
+        parent.mkdir()
+    elif outcome == "interrupted":
+        reserved = datetime.now(UTC).isoformat()
+        directory = spec.executor_work_dir / spec.attempt_id
+        directory.mkdir(parents=True)
+        (directory / "launch.sh").touch()
+        resumed = PsijBackend(config)
+        assert resumed.reconcile_spec(spec, reserved) is None
+        status = resumed.poll("711", spec)
+        assert status.state is JobState.UNKNOWN and status.exit_code is None
+        assert status.unavailable_reason == "missing_local_attempt_evidence"
+        with pytest.raises(MyrmidonError) as unresolved:
+            resumed.submit(spec)
+        assert not isinstance(unresolved.value, SubmissionRejected)
+        return
     elif outcome == "unreadable_policy":
         hook = tmp_path / "shell-hook"
         shell_marker = tmp_path / "shell-hook-ran"
@@ -385,7 +411,18 @@ def _check_local_completion(root, outcome):
             "env": {"PYTHONPATH": str(tmp_path)}, "receipt": None, "receipt_inputs": [],
         })
     reserved = datetime.now(UTC).isoformat()
-    handle = backend.submit(spec)
+    if outcome == "launcher_failure":
+        executor = backend._executor(spec.executor_work_dir)
+        submit = executor.submit
+
+        def lose_log_directory(job):
+            parent.rmdir()
+            return submit(job)
+
+        with patch.object(executor, "submit", lose_log_directory):
+            handle = backend.submit(spec)
+    else:
+        handle = backend.submit(spec)
     resumed = PsijBackend(config)
     deadline = time.monotonic() + 5
     status = resumed.poll(handle, spec)
@@ -409,7 +446,7 @@ def _check_local_completion(root, outcome):
         assert not (tmp_path / spec.stdout).read_text()
         return
     assert status.state is JobState.COMPLETED
-    assert status.program_exit_code == 0
+    assert status.exit_code == status.program_exit_code == 0
     assert (tmp_path / spec.stdout).read_text() == "hello world"
     assert json.loads((tmp_path / "receipt" / "execution.json").read_text())["job"] == handle
     assert resumed.elapsed_s(handle, spec) is not None
@@ -422,6 +459,24 @@ def _check_local_completion(root, outcome):
         unavailable = fresh.poll(handle, spec)
     assert unavailable.state is JobState.UNKNOWN
     assert unavailable.unavailable_reason == "missing_program_exit"
+
+
+def test_confined_payload_preserves_executable_with_equals(isolated_commands, tmp_path):
+    executable = tmp_path / "program=variant"
+    executable.write_text('#!/bin/sh\nprintf "%s\\n" "$PAYLOAD_VALUE" "$1"\n')
+    executable.chmod(0o700)
+    backend = PsijBackend(MyrmidonConfig(backend="psij-local"))
+    spec = JobSpec(argv=[str(executable), "/bin/false"], cwd=tmp_path, sandbox="policy",
+                   env={"PAYLOAD_VALUE": "a=b"})
+    # Exercise the generated payload vector at the confinement boundary without depending
+    # on the kernel's sandbox support.
+    command = next(line for line in backend._wrapper(spec, tmp_path).splitlines()
+                   if " --policy " in line)
+    argv = shlex.split(command.removesuffix(" & pids[0]=$!"))
+    payload = argv[argv.index("--") + 1:]
+    proc = subprocess.run(payload, cwd=tmp_path, capture_output=True, text=True, timeout=5)
+    assert proc.returncode == 0
+    assert proc.stdout.splitlines() == ["a=b", "/bin/false"]
 
 
 def _run_batch(root, handle, cwd, *, block_sidecar=False):

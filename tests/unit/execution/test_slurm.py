@@ -25,7 +25,7 @@ SLURM = Path(__file__).parents[2] / "fixtures" / "slurm"
     ("attempt", 0.125, [0.5, 0.375, 0.25], JobState.RUNNING),
     ("attempt", 0.5, [0.5], JobState.QUEUED),
     ("spec", 0.125, [0.5, 0.375, 0.25], JobState.RUNNING),
-    ("legacy", 0.125, [60, 0.375, 0.25], JobState.RUNNING),
+    ("legacy", 0.125, [], JobState.QUEUED),
 ], ids=["attached", "recovered", "deadline-spent", "spec-capability", "legacy-capability"])
 def test_poll_passes_only_remaining_time_to_accounting(
         ws_ctx, monkeypatch, lookup, lookup_seconds, timeouts, state):
@@ -82,6 +82,16 @@ def test_poll_passes_only_remaining_time_to_accounting(
     monkeypatch.setattr(slurm.subprocess, "run", command)
     record, observed, _, changed = jobs.refresh(ws_ctx, job_id, timeout=0.5)
     assert observed_timeouts == timeouts
+    if lookup == "legacy":
+        assert (record.handle, observed, changed) == ("", state, False)
+        assert record.meta["refresh_status"] == "failed"
+        assert f"job_status job_id={job_id}" in record.meta["refresh_error"]
+
+        adopted, observed, _, changed = jobs.refresh(ws_ctx, job_id)
+        assert observed_timeouts == [60, 60, 59.875]
+        assert (adopted.handle, observed, changed) == ("42", JobState.RUNNING, True)
+        assert adopted.meta["refresh_status"] == "observed"
+        return
     assert (record.handle, observed, changed) == ("42", state, state == JobState.RUNNING)
     assert record.meta["refresh_status"] == ("observed" if changed else "failed")
 

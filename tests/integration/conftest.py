@@ -25,7 +25,8 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if not item.path.is_relative_to(here):
             continue
-        if item.path == toy and item.get_closest_marker("psij_local_mpi"):
+        if (item.path == toy and item.get_closest_marker("psij_local_mpi")
+                and not item.get_closest_marker("slurm")):
             if selection != "psij_local_mpi" or not LOCAL_MPI:
                 item.add_marker(pytest.mark.skip(
                     reason="select -m psij_local_mpi and set MYRMIDON_TEST_LOCAL_MPI=1"

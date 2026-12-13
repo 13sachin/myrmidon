@@ -7,6 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from myrmidon.config import ComputeDefaults, MyrmidonConfig, SlurmDefaults
 from myrmidon.core.tool import StandingBooking
 from myrmidon.execution import local, psij_backend
 from myrmidon.execution.backend import CoupledCmd, JobSpec, JobState, Resources, SubmissionRejected
@@ -21,6 +22,7 @@ from myrmidon.execution.jobs import (
     submit_job,
 )
 from myrmidon.execution.jobstore import open_jobstore
+from myrmidon.execution.psij_slurm import configure_slurm
 from myrmidon.execution.simulated import Completed, SimulatedBackend
 from myrmidon.execution.slurm import SlurmBackend
 from myrmidon.orchestration.pipeline import live_jobs
@@ -206,7 +208,7 @@ class Allocation:
             self.now += timedelta(seconds=_ELAPSED)
         else:
             target = self.directory / ("exit" if self.psij else ".exit")
-            target.write_text("0\n")
+            target.write_text("7\n" if self.name == "psij-local" else "0\n")
             started = self.evidence.stat().st_mtime
             os.utime(target, (started + _ELAPSED, started + _ELAPSED))
 
@@ -234,7 +236,8 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
         raise OSError("submission reply lost")
 
     def book():
-        return submit_job(ws_ctx, spec, kind="script", label="script:probe")
+        meta = {"outputs": ["result.txt"]} if name == "psij-local" else None
+        return submit_job(ws_ctx, spec, kind="script", label="script:probe", meta=meta)
 
     monkeypatch.setattr(first, "submit", lose_reply)
     with pytest.raises(StandingBooking) as lost:
@@ -264,8 +267,8 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
         # Supply the known handle so the remaining sequence can exercise a fresh client.
         store.attach(job_id, handle, expected_revision=reserved.revision)
 
+    active, state, _, _ = refresh(ws_ctx, job_id, timeout=5)
     replayed = book()
-    active, state, _, _ = refresh(ws_ctx, job_id)
     assert replayed.job_id == active.job_id == job_id
     assert active.handle == handle and state is JobState.RUNNING
     assert active.spec == reserved.spec
@@ -314,6 +317,15 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
         assert not collection_recorded(ws, store.get(job_id))
         (reserved.spec.executor_work_dir / f"{handle}.ec").write_text("7\n")
         expected = JobState.FAILED
+    if name == "psij-local":
+        diagnosis = "RuntimeError: probe failed"
+        output = reserved.spec.cwd / "result.txt"
+        output.write_text("result\n")
+        (reserved.spec.cwd / reserved.spec.stderr).write_text(f"{diagnosis}\n")
+        expected = JobState.FAILED
+        refreshed, state, code, changed = refresh(ws_ctx, job_id, timeout=5)
+        assert (state, code, changed) == (expected, 7, True)
+        assert refreshed.meta["program_exit_code"] == 7
 
     final = job_status_of(ws_ctx, request)
     assert (final.state, final.ok) == (expected, expected is JobState.COMPLETED)
@@ -322,6 +334,15 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
     if name == "psij-slurm":
         assert (final.scheduler["scheduler_exit_code"], final.scheduler["program_exit_code"]) == (
             0, 7)
+        assert final.scheduler["program_exit_mismatch"] is True
+    if name == "psij-local":
+        assert finished.exit_code == final.exit_code == final.scheduler["program_exit_code"] == 7
+        assert final.error.code == "SCRIPT_FAILED"
+        assert final.log_tail == final.diagnosis == diagnosis
+        assert final.outputs_missing == []
+        assert [artifact.path for artifact in final.artifacts] == [
+            output.relative_to(ws.root).as_posix(),
+        ]
     assert cancel_job(ws_ctx, stop).cancellation_status != "confirmed"
     assert len(store.cancellations(job_id)) == 2
     if allocation.batch:
@@ -347,3 +368,18 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
     assert settled.handle == handle and settled.meta["core_h_billed"] == spend.used
 
     assert unread_outcome == (JobState.RUNNING, False, "failed")
+
+
+@pytest.mark.parametrize("source", ["request", "slurm", "compute"])
+def test_psij_slurm_spec_rejects_partition_lists(source, command_state):
+    psij = pytest.importorskip("psij")
+    partitions = "cheap,exclusive"
+    config = MyrmidonConfig(
+        backend="psij-slurm",
+        slurm=SlurmDefaults(partition=partitions if source == "slurm" else None),
+        compute=ComputeDefaults(default_partition=partitions if source == "compute" else None),
+    )
+    spec = JobSpec(argv=["program"], cwd=command_state,
+                   resources=Resources(partition=partitions if source == "request" else None))
+    with pytest.raises(SubmissionRejected):
+        configure_slurm(psij.JobSpec(), spec, config)

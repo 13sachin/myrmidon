@@ -69,6 +69,7 @@ from myrmidon.execution import gate, receipt
 from myrmidon.execution.accounting import spec_booking, spec_core_h
 from myrmidon.execution.backend import (
     CancelResult,
+    ExecutionBackend,
     JobSpec,
     JobState,
     JobStatus,
@@ -440,7 +441,8 @@ def _adopt(store, record, backend, *, deadline: float | None = None):
     backend = booked_on(backend, record)
     lookup_spec = getattr(backend, "reconcile_spec", None)
     lookup = lookup_spec if lookup_spec is not None else getattr(backend, "reconcile", None)
-    if lookup is None or record.state.terminal:
+    if (lookup is None or getattr(lookup, "__func__", None) is ExecutionBackend.reconcile
+            or record.state.terminal):
         return store.get(record.job_id)
     with store.reconcile_submission(record) as owner:
         record = store.get(record.job_id)
@@ -448,13 +450,15 @@ def _adopt(store, record, backend, *, deadline: float | None = None):
             args = (record.spec if lookup_spec is not None else record.job_id, record.submitted_at)
             options = {}
             if deadline is not None:
-                # Bind before calling so even a legacy lookup runs only once.
                 try:
                     signature(lookup).bind(*args, timeout=0)
-                except (TypeError, ValueError):
-                    _refresh_time_left(deadline)
-                else:
-                    options["timeout"] = _refresh_time_left(deadline)
+                except (TypeError, ValueError) as exc:
+                    raise MyrmidonError(
+                        f"{record.backend} does not support bounded submission reconciliation. "
+                        f"Run job_status job_id={record.job_id} without a wait to reconcile the "
+                        "attempt before submitting again."
+                    ) from exc
+                options["timeout"] = _refresh_time_left(deadline)
             handle = lookup(*args, **options)
             if isinstance(handle, str) and handle:
                 return _attach(store, record, handle)

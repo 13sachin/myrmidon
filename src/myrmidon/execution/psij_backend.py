@@ -7,6 +7,7 @@ import json
 import os
 import re
 import signal
+import stat
 import subprocess
 import sys
 import time
@@ -41,6 +42,9 @@ _SAFE_PATH = re.compile(r"[a-zA-Z0-9_./+@%=,:-]+")
 _ATTEMPT = re.compile(r"[a-zA-Z0-9][a-zA-Z0-9_-]*")
 _ENV_NAME = re.compile(r"[a-zA-Z_][a-zA-Z0-9_]*")
 _SHELL_STARTUP = {"BASH_ENV", "ENV", "SHELLOPTS", "BASHOPTS"}
+_LOCAL_RECOVERY = ("Wait for the local launch evidence, then refresh this attempt on its "
+                   "original host. If it stays missing, ask the researcher to reconcile the "
+                   "attempt before submitting again.")
 
 
 class _LocalAttempt(NamedTuple):
@@ -116,7 +120,21 @@ class PsijBackend(ExecutionBackend):
         ranks = sum(ranks or 1 for _, ranks, _, _ in programs)
         if ranks > res.ntasks or (spec.coupled and ranks != res.ntasks):
             raise SubmissionRejected("Match the program ranks to the requested task allocation.")
-        logs = [(spec.cwd / path).resolve() for _, _, out, err in programs for path in (out, err)]
+        if not self._slurm and not spec.cwd.is_dir():
+            raise SubmissionRejected("Choose an existing working directory for the local job.")
+        logs = []
+        for _, _, out, err in programs:
+            for name in (out, err):
+                if not name or "\0" in name or name.endswith("/"):
+                    raise SubmissionRejected("Use a file path for each stdout and stderr log.")
+                target = spec.cwd / name
+                try:
+                    resolved = target.resolve()
+                    if not self._slurm:
+                        _check_local_log(target, resolved)
+                except (OSError, RuntimeError) as exc:
+                    raise SubmissionRejected(f"Cannot use log path {target}: {exc}") from exc
+                logs.append(resolved)
         if len(set(logs)) != len(logs):
             raise SubmissionRejected("Use a distinct stdout and stderr path for each program.")
         if any(not _ENV_NAME.fullmatch(key) or "\0" in val for key, val in spec.env.items()):
@@ -208,6 +226,9 @@ class PsijBackend(ExecutionBackend):
             if spec.sandbox:
                 # Run the known bootstrap directly without Python startup hooks or cwd imports.
                 # Apply the request's environment only after the bootstrap confines the process.
+                # env treats any leading argument containing '=' as an assignment, even after --.
+                if "=" in argv[0]:
+                    argv = ["/bin/bash", "-c", 'exec -- "$@"', "job-payload", *argv]
                 payload = ["/usr/bin/env", "--", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
                 argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("sandbox.py")),
                         "--policy", spec.sandbox, "--", *payload]
@@ -246,8 +267,11 @@ class PsijBackend(ExecutionBackend):
             (attempt_dir / "launch.sh").write_text(self._wrapper(spec, attempt_dir))
         except FileExistsError as exc:
             # Evidence may belong to a submission whose response was lost.
-            raise MyrmidonError("This attempt already has a PSI/J launch record. "
-                                "Reconcile the reservation before submitting again.") from exc
+            repair = (_LOCAL_RECOVERY if not self._slurm else
+                      "Reconcile the reservation before submitting again.")
+            raise MyrmidonError(
+                f"This attempt already has a PSI/J launch record. {repair}"
+            ) from exc
         except OSError as exc:
             raise SubmissionRejected(f"Cannot write the PSI/J launch record: {exc}") from exc
         job = self._psij.Job(job_spec)
@@ -366,6 +390,7 @@ class PsijBackend(ExecutionBackend):
                     "unavailable_reason": "not_running",
                 })
             # Missing or temporarily unreadable evidence cannot move a running job to queued.
+            status.detail = _LOCAL_RECOVERY
             return status
         if mark.handle != handle:
             status.unavailable_reason = "allocation_identity_mismatch"
@@ -381,6 +406,7 @@ class PsijBackend(ExecutionBackend):
             else:
                 code = int(value)
                 status.state = JobState.FAILED if code else JobState.COMPLETED
+                status.exit_code = code
                 status.program_exit_code = code
                 status.program_exit_source = "psij_local_wrapper"
             return status
@@ -426,6 +452,21 @@ class PsijBackend(ExecutionBackend):
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
         status = self.accounting(handle, spec)
         return status.execution_s if status else None
+
+
+def _check_local_log(target: Path, resolved: Path) -> None:
+    if not target.parent.is_dir():
+        raise SubmissionRejected(f"Create the log directory {target.parent} before submitting.")
+    try:
+        mode = target.stat().st_mode
+    except FileNotFoundError as exc:
+        if not resolved.parent.is_dir() or not os.access(resolved.parent, os.W_OK | os.X_OK):
+            raise SubmissionRejected(
+                f"Use an existing, writable log directory for {target}."
+            ) from exc
+    else:
+        if not (stat.S_ISREG(mode) or stat.S_ISCHR(mode)) or not os.access(target, os.W_OK):
+            raise SubmissionRejected(f"Use a writable file or character device for log {target}.")
 
 
 def _native_id(handle: str | None) -> bool:

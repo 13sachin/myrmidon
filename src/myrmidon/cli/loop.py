@@ -367,8 +367,6 @@ def status_cmd(
             typer.echo(f"refreshed: {line}", err=as_json)
     board = study_board(ctx, studies_root_path(ctx.config))
     if as_json:
-        data = {"backend": ctx.config.backend, **board.model_dump(mode="json")}
-        typer.echo(json.dumps(data, ensure_ascii=False, indent=2))
+        typer.echo(json.dumps(board.model_dump(mode="json"), ensure_ascii=False, indent=2))
     else:
-        typer.echo(f"Backend       {ctx.config.backend}")
         typer.echo(render_board(board))
