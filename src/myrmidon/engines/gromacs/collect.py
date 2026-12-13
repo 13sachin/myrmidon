@@ -191,9 +191,10 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
             return failed("MM_PARTNER_UNVERIFIED", "the recorded MM prefix differs from mdrun's",
                           recorded_prefix=request.prefix, submitted_prefix=prefix)
         return _collect_force_partner(ctx, request, log_path, engine_log)
+    integrator = ""
+    mode_log = engine_log
     if state is JobState.COMPLETED and standalone and "-rerun" not in request.argv:
-        mode_log = engine_log
-        if "-s" in request.argv and output_issue(log_path, cwd, request.started_at):
+        if output_issue(log_path, cwd, request.started_at):
             mode_log = ""
         params, source = _run_parameters(request, mode_log)
         integrator = params.get("integrator", "").lower()
@@ -209,12 +210,15 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
                         ("-x", ".xtc"), ("-c", ".gro"))} if coupled else set()
     outputs = partner_outputs if coupled else set(cwd.glob(f"{deffnm}*"))
     if standalone:
-        outputs.add(checkpoint)
+        outputs.update((checkpoint, log_path, _output_path(request, "-c", ".gro")))
     for path in sorted(outputs):
         if path.suffix not in ROLE_BY_SUFFIX or not path.is_file():
             continue
         if (coupled and request.started_at is not None
                 and output_issue(path, cwd, request.started_at)):
+            continue
+        if standalone and state is JobState.COMPLETED and output_issue(
+                path, cwd, request.started_at):
             continue
         if standalone and path.suffix == ".cpt" and (
                 path != checkpoint or output_issue(path, cwd, request.started_at)):
@@ -223,7 +227,10 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
                                                root=ctx.workspace.root))
     if (state is JobState.COMPLETED and request.exit_code in (0, None)
             and program_exit in (0, None)):
-        return _completed(ctx, request, artifacts, log_path, engine_log)
+        from myrmidon.engines.gromacs.run import EM_INTEGRATORS
+
+        return _completed(ctx, request, artifacts, log_path, mode_log,
+                          minimisation=integrator in EM_INTEGRATORS)
     if state is JobState.COMPLETED:
         return failed("GMX_MDRUN_FAILED",
                       f"scheduler exit {request.exit_code}, program exit {program_exit}",
@@ -319,6 +326,7 @@ def _collect_outputs(ctx: ToolContext, request: PartnerCollectionRequest, expect
                 artifacts.append(ArtifactRef.from_path(path, ROLE_BY_SUFFIX[path.suffix],
                                                        root=ctx.workspace.root))
         except (OSError, ValueError, EOFError, StopIteration, KeyError) as exc:
+            # No data lost: Declared outputs are reported below by path; optional files are omitted.
             issue = str(exc) or "unreadable"
         if issue and path in expected:
             missing[ctx.workspace.relpath(path)] = issue
@@ -369,14 +377,14 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
     restart_candidate = next((a.path for a in artifacts if a.role == "checkpoint"), None)
     current_log = ctx.workspace.relpath(log_path) not in missing
     observed = logged if current_log else None
+    # The closing nsteps_sim includes each step from init, even those without energy
+    # samples. A continuation can restore this counter from an earlier segment.
     counted = (init + statistics - 1 if statistics and "-cpi" not in request.argv
-               and normal and current_log else None)
-    counted_end = counted is not None and (
-        counted == logged or (counted == target and (logged is None or logged < counted)))
-    if counted_end:
-        # GROMACS's closing energy statistics count the initial and final steps.
-        observed = counted
+               and resumed is None and normal and current_log else None)
     conflict = counted is not None and logged is not None and counted < logged
+    counted_end = counted is not None and not conflict
+    if counted_end:
+        observed = counted
     verified = not conflict and observed is not None and (observed == target or counted_end)
     remaining = max(0, target - observed) if target is not None and verified else None
     facts = dict(
@@ -431,11 +439,13 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
     outcome.findings.append(evidence)
     for key, value in facts.items():
         setattr(outcome, key, value)
+    outcome.quiet.update(facts)
     return outcome
 
 
 def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
-               artifacts: list[ArtifactRef], log_path: Path, engine_log: str) -> Observation:
+               artifacts: list[ArtifactRef], log_path: Path, engine_log: str, *,
+               minimisation: bool = False) -> Observation:
     """Completed engine work, including zero-step and unconverged minimisation evidence."""
     job_id, state, exit_code = request.job_id, request.state, request.exit_code
     ran = run_facts(engine_log).value if engine_log else {}
@@ -450,6 +460,22 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
             summary=f"{job_id} completed without minimising: 0 steps, not converged",
             job_id=job_id, state=state.value, exit_code=exit_code, artifacts=artifacts,
             log_tail=tail(engine_log, ERROR_TAIL_LINES))
+    if minimisation:
+        expected = [log_path]
+        if "-noconfout" not in request.argv:
+            expected.append(_output_path(request, "-c", ".gro"))
+        checked, missing = _collect_outputs(ctx, request, expected, set())
+        paths = {ctx.workspace.relpath(path) for path in expected}
+        artifacts = [a for a in artifacts if a.path not in paths] + checked
+        if missing:
+            return failed("GMX_MDRUN_OUTPUTS_MISSING",
+                          "missing or unreadable minimisation outputs: " + ", ".join(missing),
+                          f"job_status job_id={job_id} when its files are available",
+                          job_id=job_id, state=state.value, exit_code=exit_code,
+                          artifacts=artifacts, missing_outputs=missing, collection_pending=True,
+                          findings=[Finding(id="GMX_MDRUN_OUTPUTS_MISSING",
+                                            message="Minimisation output evidence is incomplete",
+                                            details={"missing_outputs": missing})])
     progress = parse_progress(log_path)
     from myrmidon.engines.gromacs.pace import gromacs_pace
     from myrmidon.execution.pace import record_pace
@@ -471,11 +497,11 @@ def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
             details={"steps": ran.get("minimisation_steps"),
                      "final_max_force_kj_mol_nm": ran.get("final_max_force_kj_mol_nm"),
                      "emtol": float(tolerance.group(1)) if tolerance else None})]
+    # The coupled collector adds the driver artifacts to the partner's count.
+    output_label = "output artifact(s)" if request.companions else "outputs"
     return Observation(
         ok=True,
-        summary=f"{job_id} completed: {len(artifacts)} output artifact(s). "
-        "Analyze with observable_measure; do not report values not present in its "
-        "observations.",
+        summary=f"{job_id} completed, {len(artifacts)} {output_label}.",
         job_id=job_id,
         state=state.value,
         exit_code=exit_code,

@@ -5,6 +5,7 @@ import pytest
 from myrmidon.engines.gromacs.collect import diagnose_log
 
 GMX = Path(__file__).parents[3] / "fixtures" / "gromacs"
+LAUNCH_NS = 946_684_800_500_000_000
 
 
 def test_an_mdrun_log_that_stopped_short_is_diagnosed_as_not_finished():
@@ -116,28 +117,50 @@ def test_a_run_ended_by_the_scheduler_is_failed_and_a_walltime_kill_records_its_
 # (id, severity) of its minimisation findings): no step taken, steps taken short of the
 # tolerance, converged
 MINIMISATIONS = [
-    ("mdrun_em_zero_steps.log", False, "MINIMISATION_DID_NOT_RUN", []),
-    ("mdrun_em_not_converged.log", True, None, [("MINIMISATION_NOT_CONVERGED", "info")]),
-    ("mdrun_em_completed.log", True, None, []),
+    ("mdrun_em_zero_steps.log", True, False, "MINIMISATION_DID_NOT_RUN", []),
+    ("mdrun_em_not_converged.log", True, True, None, [("MINIMISATION_NOT_CONVERGED", "info")]),
+    ("mdrun_em_completed.log", True, True, None, []),
+    ("mdrun_em_completed.log", False, False, "GMX_MDRUN_OUTPUTS_MISSING", []),
 ]
 
 
-@pytest.mark.parametrize("log, ok, code, findings", MINIMISATIONS)
-def test_a_minimisation_collects_by_its_steps_and_convergence(ws_ctx, log, ok, code, findings):
+@pytest.mark.parametrize("log, current, ok, code, findings", MINIMISATIONS)
+def test_a_minimisation_collects_by_its_steps_and_convergence(
+    ws_ctx, log, current, ok, code, findings,
+):
+    import os
     from types import SimpleNamespace
 
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import collect_run
     from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.receipt import BEFORE, EXECUTION
 
     stage = ws_ctx.workspace.stage("em")
+    receipt = stage / "receipt"
+    receipt.mkdir()
+    before = receipt / BEFORE
+    before.touch()
+    began = LAUNCH_NS
+    os.utime(before, ns=(began, began))
+    (receipt / EXECUTION).write_text('{"exit_code": 0}')
     (stage / "em.log").write_text((GMX / log).read_text())
+    gro = stage / "em.gro"
+    gro.write_bytes((GMX / "acetate_water.gro").read_bytes())
+    finished = began + 100_000_000
+    os.utime(stage / "em.log", ns=(finished, finished))
+    structure_time = finished if current else began - 1
+    os.utime(gro, ns=(structure_time, structure_time))
+    if not current:
+        assert gro.stat().st_mtime_ns // 1_000_000_000 == began // 1_000_000_000
     record = SimpleNamespace(job_id="job", label="em", meta={"deffnm": "em"}, spec=JobSpec(
-        argv=["gmx", "mdrun"], cwd=stage, stderr="em.stderr"))
+        argv=["gmx", "mdrun"], cwd=stage, stderr="em.stderr", receipt=str(receipt)))
     obs = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
     assert (obs.ok, obs.error.code if obs.error else None,
             [(f.id, f.severity) for f in obs.findings if f.id.startswith("MINIMISATION_")]
             ) == (ok, code, findings)
+    assert any(a.role == "structure" for a in obs.artifacts) == current
+    assert bool(obs.collection_pending) == (not current)
 
 
 @pytest.mark.parametrize("recorded,argv,companions,prefix", [
@@ -210,6 +233,7 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
     "start,resumed,last,count,output,program_exit,step,remaining,code",
     [
         (0, None, 3, 4, "good", 0, 3, 7, "GMX_MDRUN_SHORT"),
+        (0, None, 0, 4, "good", 0, 3, 7, "GMX_MDRUN_SHORT"),
         (0, None, 10, 11, "missing", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "trajectory", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
         (0, None, 10, 11, "energy", 0, 10, 0, None),
@@ -221,14 +245,14 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
         (0, None, 3, 11, "good", 0, 10, 0, None),
         (0, None, 3, None, "good", 0, 3, None, "GMX_MDRUN_UNVERIFIED"),
         (100, 103, 110, None, "good", 0, 110, 0, None),
-        (100, 103, 105, None, "good", 0, 105, None, "GMX_MDRUN_UNVERIFIED"),
+        (100, 103, 105, 11, "good", 0, 105, None, "GMX_MDRUN_UNVERIFIED"),
         (0, None, 10, 11, "good", 1, 10, 0, "GMX_MDRUN_FAILED"),
         (0, None, 10, 4, "good", 0, 10, None, "GMX_MDRUN_CONFLICT"),
         (0, None, 3, 11, "unfinished", 0, 3, None, "GMX_MDRUN_UNVERIFIED"),
         (0, None, 10, 11, "stale-log", 0, None, None, "GMX_MDRUN_UNVERIFIED"),
     ],
-    ids=["three-of-ten", "missing-output", "declared-trajectory", "energy", "truncated-energy",
-         "stale-output",
+    ids=["three-of-ten", "sparse-short", "missing-output", "declared-trajectory", "energy",
+         "truncated-energy", "stale-output",
          "both-defects", "unreadable",
          "complete", "sparse-counted", "sparse-unverified", "resumed", "resumed-unverified",
          "program-failed", "conflicting-work", "missing-footer", "stale-log"],
@@ -238,7 +262,7 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
 ):
     import json
     import os
-    from datetime import UTC, datetime, timedelta
+    from datetime import UTC, datetime
 
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observation import JobState
@@ -278,13 +302,17 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
         edr = GMX.parent / "mimic_stage" / "coupled_excerpt" / "qm_production.edr"
         with edr.open("rb") as source:
             (stage / "md.edr").write_bytes(source.read(8 if output == "truncated-energy" else -1))
-    submitted = datetime.now(UTC) - timedelta(seconds=2)
+    submitted = datetime.fromtimestamp(LAUNCH_NS // 1_000_000_000, UTC)
     receipt = stage / ".receipt"
     receipt.mkdir()
     before = receipt / BEFORE
     before.touch()
-    began = int(submitted.timestamp()) * 1_000_000_000 + 500_000_000
+    began = LAUNCH_NS
     os.utime(before, ns=(began, began))
+    finished = began + 100_000_000
+    for candidate in (stage / "md.log", gro, stage / "md.edr"):
+        if candidate.is_file():
+            os.utime(candidate, ns=(finished, finished))
     if output in {"stale", "stale-log"}:
         stale = gro if output == "stale" else stage / "md.log"
         os.utime(stale, ns=(began - 1, began - 1))

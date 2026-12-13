@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
@@ -138,6 +138,7 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     ("partner.trr", "rename", "MM_OUTPUTS_NOT_FOUND"),
     ("partner.edr", "corrupt", "MM_OUTPUTS_NOT_FOUND"),
     ("cpmd.out", "stale", "CPMD_LOG_MISSING"),
+    ("cpmd.out", "same-time", "CPMD_LOG_MISSING"),
     ("cpmd.out", "sparse", "CPMD_NOT_FINISHED"),
     ("", "receipt-failed", "PROGRAM_EXIT_MISMATCH"),
     ("", "receipt-missing", "PROGRAM_EXIT_UNVERIFIED"),
@@ -159,8 +160,11 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected
     stage = ws_ctx.workspace.stage("qmmm")
     receipt = stage / "receipt"
     receipt.mkdir()
-    (receipt / BEFORE).touch()
-    began = (receipt / BEFORE).stat().st_mtime_ns
+    submitted = datetime(2000, 1, 1, tzinfo=UTC)
+    began = int(submitted.timestamp()) * 1_000_000_000 + 500_000_000
+    before = receipt / BEFORE
+    before.touch()
+    os.utime(before, ns=(began, began))
     deck, tpr = stage / "run.inp", stage / "run.tpr"
     deck.write_text("&CPMD\n MOLECULAR DYNAMICS\n MAXSTEP\n 10\n&END\n")
     tpr.write_bytes(b"compiled partner input")
@@ -173,9 +177,7 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected
     if change != "receipt-missing":
         (receipt / EXECUTION).write_text(json.dumps({"exit_code": int(change == "receipt-failed")}))
     path = stage / affected
-    if change == "stale":
-        os.utime(path, ns=(began - 1, began - 1))
-    elif change == "rename":
+    if change == "rename":
         path.rename(stage / "partner_backup.trr")
     elif change == "corrupt":
         path.write_bytes(b"invalid")
@@ -183,9 +185,17 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected
     elif change == "sparse":
         path.write_text(re.sub(r"^\s*10\s+\d+\.\d+\s+-.*$", "", path.read_text(),
                                flags=re.MULTILINE))
+    # Receipt and output writes can share a filesystem clock tick. Order the fixture explicitly.
+    finished = began + 100_000_000
+    for output in stage.iterdir():
+        if output.is_file() and output not in (deck, tpr):
+            os.utime(output, ns=(finished, finished))
+    if change in {"stale", "same-time"}:
+        written = began if change == "same-time" else began - 100_000_000
+        os.utime(path, ns=(written, written))
+        assert path.stat().st_mtime_ns == written
     record = JobRecord(job_id="job", backend="simulated", handle="h", spec=spec,
-                       state=JobState.COMPLETED,
-                       submitted_at=(datetime.now(UTC) - timedelta(seconds=2)).isoformat(),
+                       state=JobState.COMPLETED, submitted_at=submitted.isoformat(),
                        meta={"kind": "mimic"})
     obs = _collect_mimic_job(ws_ctx, record, record.state, 0)
     assert (obs.ok, obs.error.code if obs.error else None) == (code is None, code)
@@ -193,7 +203,7 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected
         "MM_OUTPUTS_NOT_FOUND", "CPMD_LOG_MISSING", "PROGRAM_EXIT_UNVERIFIED"})
     paths = {Path(a.path).name for a in obs.artifacts}
     assert "partner_backup.trr" not in paths
-    if change in {"stale", "rename", "corrupt"}:
+    if change in {"stale", "same-time", "rename", "corrupt"}:
         assert affected not in paths
     if code is None:
         assert {"partner.log", "partner.trr", "partner.edr", "cpmd.out", "RESTART.1"} <= paths

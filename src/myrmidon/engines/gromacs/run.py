@@ -506,6 +506,7 @@ def checkpoint_output_names(ctx: ToolContext, cpt) -> list[str]:
     try:
         proc = run_gmx(ctx, ["dump", "-cp", str(cpt)], cwd=cpt.parent, timeout=30)
     except (OSError, TimeoutExpired, EngineNotFoundError):
+        # No data lost: No checkpoint names can be verified; CPT_UNREADABLE blocks continuation.
         return []
     return [] if proc.returncode else _CPT_OUTPUT_RE.findall(proc.stdout)
 
