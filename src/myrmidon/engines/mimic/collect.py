@@ -6,11 +6,11 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.observation import JobState, Observation, ToolError
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Finding
+from myrmidon.engines.mimic.cpmd_deck import keyword_value
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
 from myrmidon.engines.mimic.diagnostics import (
     NVE_TRENDS,
@@ -29,8 +29,9 @@ from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.reader import halves_agree
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.engines.reading import Reading
-from myrmidon.execution.collect import collector, progress
+from myrmidon.execution.collect import attempt_started, collector, output_issue, progress
 from myrmidon.execution.jobstore import JobRecord
+from myrmidon.execution.receipt import changed
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
 #: what CPMD writes a run's restarts as (``RESTART.1``, ``RESTART.2``, ... with ``&CPMD/RESTFILE``
@@ -60,25 +61,14 @@ def latest_restart(cwd: Path) -> Path | None:
     return None
 
 
-def cpmd_last_words(cwd: Path) -> str | None:
-    """CPMD's own words for a run that stopped, at most the engine error's length: the
-    error messages of its ``LocalError-*.log`` (where CPMD 4.3 writes an abort), the lines
-    of ``cpmd.err`` (each once, without the Fortran runtime's floating-point note every
-    STOP prints), and ``cpmd.out`` from its last line holding "PROGRAM STOPS" or "ERROR" to
-    its end; None when none of them says anything."""
-    parts = [read_local_errors(cwd) or ""]
-    err = cwd / "cpmd.err"
-    if err.is_file():
-        parts.append("\n".join(dict.fromkeys(
-            ln for ln in err.read_text(errors="replace").splitlines()
-            if ln.strip() and not ln.startswith(_FPE_NOTE))))
-    out = cwd / "cpmd.out"
-    if out.is_file():
-        lines = out.read_text(errors="replace").splitlines()
-        stops = [i for i, ln in enumerate(lines) if _STOPS.search(ln)]
-        if stops:
-            parts.append("\n".join(lines[stops[-1]:]).strip())
-    words = "\n".join(part for part in parts if part)
+def cpmd_last_words(local_error: str | None, stdout: str, stderr: str) -> str | None:
+    """The current CPMD streams and LocalError messages, without repeated runtime notes."""
+    lines = stdout.splitlines()
+    stops = [i for i, line in enumerate(lines) if _STOPS.search(line)]
+    stderr = "\n".join(dict.fromkeys(
+        line for line in stderr.splitlines() if line.strip() and not line.startswith(_FPE_NOTE)))
+    words = "\n".join(part for part in (
+        local_error, stderr, "\n".join(lines[stops[-1]:]).strip() if stops else "") if part)
     return cut_at_line(words) if words else None
 
 
@@ -102,34 +92,35 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     """A MiMiC run that has ended: the MM engine's outputs by role, plus the CPMD log,
     the reference outputs it wrote, and — for a run that failed — CPMD's own error
     message and the tail of its log, for the reader."""
-    collected = partner_engine().collect(ctx, _partner_request(record, state, exit_code))
-    obs = collected.observation
-    # the count the GROMACS half put in its own summary, before the QM half adds to it
+    request = _partner_request(record, state, exit_code)
+    obs = partner_engine().collect(ctx, request).observation
+    if not request.companions and state is JobState.COMPLETED:
+        obs.artifacts.clear()
     before = len(obs.artifacts)
-    if before == 0 and state.value == "COMPLETED":
-        # a coupled run that produced no MM outputs is either misconfigured or was
-        # collected under the wrong prefix; neither is a success
-        obs.findings.append(Finding(
-            id="MM_OUTPUTS_NOT_FOUND",
-            message=(f"the run completed but no MM outputs were found under "
-                     f"'{collected.prefix}.*' in {record.spec.cwd} — the QM side is "
-                     "collected below, the GROMACS trajectory and energies are not. "
-                     "Measurements from them would have no recorded provenance."),
-        ))
-    cwd = Path(record.spec.cwd)
+    cwd = request.cwd
     root = ctx.workspace.root
-    err = cwd / "cpmd.err"
-    for diagnostic in (err, *sorted(cwd.glob("LocalError-*.log"))):
-        if diagnostic.is_file():
-            obs.artifacts.append(ArtifactRef.from_path(diagnostic, "log", root=root))
-    cpmd_error = read_local_errors(cwd)
+
+    def current(path: Path) -> bool:
+        if request.started_at is None and (
+                state is not JobState.COMPLETED or exit_code not in (0, None)):
+            return path.is_file()  # historical diagnostics without a launch timestamp
+        return output_issue(path, cwd, request.started_at) is None
+
+    err = cwd / record.spec.stderr
+    local_errors = [p for p in cwd.glob("LocalError-*.log") if current(p)]
+    for diagnostic in [*local_errors, *([err] if current(err) else [])]:
+        obs.artifacts.append(ArtifactRef.from_path(diagnostic, "log", root=root))
+    cpmd_error = read_local_errors(cwd, files=local_errors)
     if cpmd_error and not obs.diagnosis:
-        obs.ok = False
+        obs.ok = obs.collection_pending = False
         obs.diagnosis = f"CPMD aborted: {cpmd_error}"
         obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
-    cpmd_out = cwd / "cpmd.out"
+        if state is JobState.COMPLETED:
+            obs.error = ToolError(code="CPMD_ABORTED", message=cpmd_error)
+    cpmd_out = cwd / record.spec.stdout
+    driver_current = current(cpmd_out)
     text = ""
-    if cpmd_out.is_file():
+    if driver_current:
         obs.artifacts.append(ArtifactRef.from_path(cpmd_out, "qm_log", root=root))
         # CPMD's own error file witnesses an abort whatever the exit code says, and a run
         # that ended normally without doing what it was asked — a wavefunction
@@ -143,20 +134,33 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
             from myrmidon.engines.mimic.pace import cpmd_pace, cpmd_run_input
             from myrmidon.execution.pace import record_pace
 
-            pace, pace_findings = cpmd_pace(cpmd_out, cpmd_run_input(record), record.spec.resources,
+            deck = cpmd_run_input(record)
+            if deck and (not (digest := request.input_hashes.get(str(deck.resolve())))
+                         or digest == sha256_cached(deck)):
+                asked = keyword_value(parse_cpmd(deck.read_text()), "&CPMD/MAXSTEP")
+                if asked and not (facts.get("properties_calculated")
+                                  or "wavefunction_converged" in facts):
+                    facts["md_steps_requested"] = int(asked)
+            pace, pace_findings = cpmd_pace(cpmd_out, deck, record.spec.resources,
                              f"{root.name} {record.label or record.job_id}")
             obs.findings.extend(pace_findings)
             if pace is not None:
                 record_pace(ctx.config.pace_file, pace)
-        if obs.ok and not run_completed(facts):
+        dynamics = not (facts.get("properties_calculated") or "wavefunction_converged" in facts)
+        work_missing = bool(request.companions and dynamics and (
+            facts.get("md_steps_requested") is None or facts.get("md_steps_completed") is None))
+        if (obs.ok or obs.collection_pending) and (work_missing or not run_completed(facts)):
             obs.ok = False
+            obs.collection_pending = work_missing or not facts.get("finished_normally", False)
             obs.diagnosis = ("CPMD ended before it did what it was asked: "
                              + incomplete_run_note(facts))
             obs.summary = f"{record.job_id} {state.value.lower()}: {obs.diagnosis}"
-    if obs.ok and state is JobState.COMPLETED and (not before or not cpmd_out.is_file()):
+            obs.error = ToolError(code="CPMD_NOT_FINISHED", message=obs.diagnosis)
+    if state is JobState.COMPLETED and (obs.ok or obs.collection_pending) and (
+            not driver_current or not request.companions):
         code, reason = (
             ("CPMD_LOG_MISSING", "the coupled run has no CPMD completion log")
-            if not cpmd_out.is_file()
+            if not driver_current
             else ("MM_OUTPUTS_NOT_FOUND", "the coupled run has no recorded MM outputs")
         )
         obs.ok = False
@@ -164,8 +168,25 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
         hint = f"job_status job_id={record.job_id} when its files are available"
         obs.error = ToolError(code=code, message=reason, hint=hint)
         obs.summary = f"{record.job_id}: {reason}"
+    if state is JobState.COMPLETED and (obs.ok or obs.collection_pending):
+        _, execution = changed(record.spec.receipt, request.input_hashes)
+        program_exit = execution.get("exit_code") if isinstance(execution, dict) else None
+        if type(program_exit) is int and program_exit != 0:
+            obs.ok = obs.collection_pending = False
+            reason = f"scheduler exit {exit_code}, program exit {program_exit}"
+            obs.error = ToolError(code="PROGRAM_EXIT_MISMATCH", message=reason)
+            obs.summary = f"{record.job_id}: {reason}"
+        elif (record.spec.receipt and type(program_exit) is not int
+              or exit_code is None and program_exit is None):
+            obs.ok = False
+            obs.collection_pending = True
+            reason = "the coupled launcher has no verified program exit"
+            hint = f"job_status job_id={record.job_id} when the receipt arrives"
+            obs.error = ToolError(code="PROGRAM_EXIT_UNVERIFIED", message=reason, hint=hint)
+            obs.summary = f"{record.job_id}: {reason}"
     if not obs.ok:
-        words = cpmd_last_words(cwd)
+        stderr = err.read_text(errors="replace") if current(err) else ""
+        words = cpmd_last_words(cpmd_error, text, stderr)
         # The scheduler's timeout or cancellation stays the cause; the engine's own
         # words remain available even when stdout was never written.
         if words and (obs.error is None or obs.error.code == "GMX_MDRUN_FAILED"):
@@ -173,19 +194,20 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
         obs.log_tail = "\n".join(part for part in (
             obs.log_tail,
             "--- CPMD error ---" if words else "", words,
-            "--- cpmd.err ---" if err.is_file() else "",
-            tail(err.read_text(errors="replace"), ERROR_TAIL_LINES) if err.is_file() else "",
+            "--- cpmd.err ---" if stderr else "", tail(stderr, ERROR_TAIL_LINES) if stderr else "",
             "--- cpmd.out ---" if text else "", tail(text, ERROR_TAIL_LINES)) if part)
     for fm_json in force_references(cwd):
-        obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))
+        if current(fm_json):
+            obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))
     # what the next segment restarts from, and what a decision about it reads. Without
     # these a continuation has nothing to reference, and CPMD stops in ZHRWF when no
     # restart reaches its directory.
     # with restarts written in rotation, the one LATEST names is the state the run ended in;
     # each other is an older state, kept as a backup, never handed to the next segment
-    latest = latest_restart(cwd)
+    index = cwd / LATEST_NAME
+    latest = latest_restart(cwd) if not index.exists() or current(index) else None
     for path in sorted(cwd.glob(RESTART_GLOB)):
-        if path.is_file():
+        if current(path):
             obs.artifacts.append(ArtifactRef.from_path(
                 path, "restart" if path == latest else "restart_backup", root=root))
     for name, role in (
@@ -195,8 +217,10 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
         ("DIPOLE", "dipole"), ("CHOUT", "esp_charges"),
     ):
         path = cwd / name
-        if path.exists():
-            obs.artifacts.append(ArtifactRef.from_path(path, role, root=root))
+        if current(path):
+            artifact = ArtifactRef.from_path(path, role, root=root)
+            if artifact.sha256 != request.input_hashes.get(str(path.resolve())):
+                obs.artifacts.append(artifact)
     if obs.ok and len(obs.artifacts) != before:
         # the GROMACS half counted its own before the QM half was collected
         obs.summary = obs.summary.replace(
@@ -216,7 +240,8 @@ def _partner_request(record: JobRecord, state: JobState,
         argv=tuple(record.spec.argv),
         companions=tuple(PartnerCommand(tuple(p.argv), p.stdout, p.stderr)
                          for p in record.spec.coupled or []),
-        prefix=str(prefix) if prefix else None,
+        prefix=str(prefix) if prefix else None, started_at=attempt_started(record),
+        input_hashes=record.meta.get("input_hashes", {}),
         resources=PartnerResources(resources.ntasks, resources.cpus_per_task,
                                    resources.walltime_min, resources.partition))
 

@@ -47,14 +47,16 @@ def dynamics_end(text: str, stderr: str) -> tuple[bool, int | None, int | None, 
     """
     starts = list(_SEGMENT.finditer(text))
     segment = text[starts[-1].start():] if starts else text
-    steps = _STEP_TIME.findall(segment)
+    steps = list(_STEP_TIME.finditer(segment))
     resumed = re.findall(r"continuing from step\s+(-?\d+)\b", segment + "\n" + stderr,
                          re.IGNORECASE)
-    normal = bool(re.search(r"^Finished mdrun on rank", segment, re.MULTILINE))
-    stats = re.findall(r"^\s*Statistics over (\d+) steps using \d+ frames", segment,
-                       re.MULTILINE)
-    return (normal, int(steps[-1][0]) if steps else None,
-            int(resumed[-1]) if resumed else None, int(stats[-1]) if stats else None)
+    finishes = list(re.finditer(r"^Finished mdrun on rank", segment, re.MULTILINE))
+    stats = list(re.finditer(r"^\s*Statistics over (\d+) steps using \d+ frames", segment,
+                             re.MULTILINE))
+    last_evidence = max(steps[-1].end() if steps else 0, stats[-1].end() if stats else 0)
+    normal = bool(finishes and finishes[-1].start() >= last_evidence)
+    return (normal, int(steps[-1].group(1)) if steps else None,
+            int(resumed[-1]) if resumed else None, int(stats[-1].group(1)) if stats else None)
 
 
 def has_energy_header(path: Path) -> bool:

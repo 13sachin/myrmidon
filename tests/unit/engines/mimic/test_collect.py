@@ -1,3 +1,4 @@
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -48,8 +49,8 @@ def test_a_single_point_stopped_at_its_step_cap_is_collected_as_a_run_that_did_n
     log = Path(__file__).parents[3] / "fixtures" / "cpmd_singlepoint" / "unconverged.out"
     code = simulate(spec, Completed(log=log))
     record = JobRecord(job_id="j1", backend="simulated", handle="h", spec=spec,
-                       state=JobState.COMPLETED, submitted_at="0", label="stage:reference",
-                       meta={"kind": "mimic"})
+                       state=JobState.COMPLETED, submitted_at="2000-01-01T00:00:00Z",
+                       label="stage:reference", meta={"kind": "mimic"})
     obs = collect_job(ws_ctx, record, JobState.COMPLETED, code)
     assert (code, obs.ok, bool(obs.log_tail),
             any(a.role == "restart" for a in obs.artifacts)) == (0, False, True, True)
@@ -75,8 +76,8 @@ def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, loc
 
     stage = ws_ctx.workspace.stage("qmmm")
     sources = _diagnostic_files(stage, log, local_error, stderr)
-    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
-                             spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
+    spec = JobSpec(argv=["cpmd.x"], cwd=stage, stdout="cpmd.out", stderr="cpmd.err")
+    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"}, spec=spec)
     obs = _collect_mimic_job(ws_ctx, record, JobState(state), 1)
     assert (obs.ok, obs.error.code, len(obs.error.message) <= 1200) == (False, code, True)
     evidence = obs.error.message + "\n" + (obs.log_tail or "")
@@ -131,33 +132,71 @@ def test_a_run_that_did_not_work_is_coded_by_what_stopped_it(ws_ctx, log, local_
     assert diagnose_log(ws_ctx, stage / "cpmd.out").error.code == code
 
 
-# (the files a completed coupled run left beside its log, what collection says, the QM
-# files it records by role): the QM half is collected either way, its dipole series and
-# atomic charges where it wrote them, and a run whose MM half wrote nothing is said to have
-# left its trajectory and energies unrecorded
-@pytest.mark.parametrize("written,said,qm", [
-    ([], ["MM_OUTPUTS_NOT_FOUND"], {"cpmd.out": "qm_log"}),
-    (["mimic.log", "mimic.edr", "DIPOLE", "CHOUT"], [],
-     {"cpmd.out": "qm_log", "DIPOLE": "dipole", "CHOUT": "esp_charges"})])
-def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, written, said, qm):
-    from types import SimpleNamespace
+@pytest.mark.parametrize("affected,change,code", [
+    ("", "", None),
+    ("partner.edr", "stale", "MM_OUTPUTS_NOT_FOUND"),
+    ("partner.trr", "rename", "MM_OUTPUTS_NOT_FOUND"),
+    ("partner.edr", "corrupt", "MM_OUTPUTS_NOT_FOUND"),
+    ("cpmd.out", "stale", "CPMD_LOG_MISSING"),
+    ("cpmd.out", "sparse", "CPMD_NOT_FINISHED"),
+    ("", "receipt-failed", "PROGRAM_EXIT_MISMATCH"),
+    ("", "receipt-missing", "PROGRAM_EXIT_UNVERIFIED"),
+])
+def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected, change, code):
+    import json
+    import os
+    import re
 
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observation import JobState
-    from myrmidon.execution.backend import JobSpec
+    from myrmidon.engines.gromacs.run import write_sidecar
+    from myrmidon.engines.mimic.simulated import simulate
+    from myrmidon.execution.backend import CoupledCmd, JobSpec
+    from myrmidon.execution.jobstore import JobRecord
+    from myrmidon.execution.receipt import BEFORE, EXECUTION
+    from myrmidon.execution.simulated import Completed
 
     stage = ws_ctx.workspace.stage("qmmm")
-    (stage / "cpmd.out").write_text((FIXTURES / "cpmd/mimic_nve_finished.out").read_text())
-    for name in written:
-        (stage / name).write_bytes(b"recorded")
-    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"},
-                             spec=JobSpec(argv=["cpmd.x"], cwd=stage, stderr="mimic.stderr"))
-    obs = _collect_mimic_job(ws_ctx, record, JobState.COMPLETED, 0)
-    assert obs.ok == bool(written)
-    assert bool(obs.collection_pending) == (not written)
-    assert (obs.error.code if obs.error else None) == (said[0] if said else None)
-    assert [f.id for f in obs.findings if f.id == "MM_OUTPUTS_NOT_FOUND"] == said
-    assert {Path(a.path).name: a.role for a in obs.artifacts
-            if a.role in ("qm_log", "dipole", "esp_charges")} == qm
+    receipt = stage / "receipt"
+    receipt.mkdir()
+    (receipt / BEFORE).touch()
+    began = (receipt / BEFORE).stat().st_mtime_ns
+    deck, tpr = stage / "run.inp", stage / "run.tpr"
+    deck.write_text("&CPMD\n MOLECULAR DYNAMICS\n MAXSTEP\n 10\n&END\n")
+    tpr.write_bytes(b"compiled partner input")
+    write_sidecar(tpr, run_input={"sha256": sha256_file(tpr), "integrator": "mimic",
+                                  "nsteps": "3", "nstenergy": "1", "nstxout": "1"})
+    spec = JobSpec(argv=["cpmd.x", deck.name], cwd=stage, stdout="cpmd.out", stderr="cpmd.err",
+                   receipt=str(receipt), coupled=[CoupledCmd(
+                       argv=["gmx", "mdrun", "-s", tpr.name, "-deffnm", "partner"])])
+    assert simulate(spec, Completed()) == 0
+    if change != "receipt-missing":
+        (receipt / EXECUTION).write_text(json.dumps({"exit_code": int(change == "receipt-failed")}))
+    path = stage / affected
+    if change == "stale":
+        os.utime(path, ns=(began - 1, began - 1))
+    elif change == "rename":
+        path.rename(stage / "partner_backup.trr")
+    elif change == "corrupt":
+        path.write_bytes(b"invalid")
+        path.with_name(path.name + ".myrmidon.json").unlink()
+    elif change == "sparse":
+        path.write_text(re.sub(r"^\s*10\s+\d+\.\d+\s+-.*$", "", path.read_text(),
+                               flags=re.MULTILINE))
+    record = JobRecord(job_id="job", backend="simulated", handle="h", spec=spec,
+                       state=JobState.COMPLETED,
+                       submitted_at=(datetime.now(UTC) - timedelta(seconds=2)).isoformat(),
+                       meta={"kind": "mimic"})
+    obs = _collect_mimic_job(ws_ctx, record, record.state, 0)
+    assert (obs.ok, obs.error.code if obs.error else None) == (code is None, code)
+    assert bool(obs.collection_pending) == (code in {
+        "MM_OUTPUTS_NOT_FOUND", "CPMD_LOG_MISSING", "PROGRAM_EXIT_UNVERIFIED"})
+    paths = {Path(a.path).name for a in obs.artifacts}
+    assert "partner_backup.trr" not in paths
+    if change in {"stale", "rename", "corrupt"}:
+        assert affected not in paths
+    if code is None:
+        assert {"partner.log", "partner.trr", "partner.edr", "cpmd.out", "RESTART.1"} <= paths
 
 
 # (the restarts a run left, what its LATEST says, the one it ended in): restarts written in

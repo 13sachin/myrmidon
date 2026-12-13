@@ -4,7 +4,6 @@ what it returns once it has ended."""
 from __future__ import annotations
 
 import re
-from datetime import datetime
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
@@ -17,6 +16,7 @@ from myrmidon.engines.gromacs.parse import (
     dynamics_end,
     dynamics_parameters,
     has_energy_header,
+    is_gromacs_text,
     parse_nsteps,
     parse_progress,
     run_facts,
@@ -25,8 +25,9 @@ from myrmidon.engines.gromacs.parse import (
 )
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.execution.backend import JobState
+from myrmidon.execution.collect import attempt_started, output_issue
 from myrmidon.execution.jobstore import JobRecord
-from myrmidon.execution.receipt import BEFORE, changed
+from myrmidon.execution.receipt import changed
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
 # the lines GROMACS heads its error block with, before its own words
@@ -103,7 +104,8 @@ def collection_request(record: JobRecord, state: JobState,
         argv=tuple(record.spec.argv),
         companions=tuple(PartnerCommand(tuple(p.argv), p.stdout, p.stderr)
                          for p in record.spec.coupled or []),
-        prefix=str(prefix) if prefix else None,
+        prefix=str(prefix) if prefix else None, started_at=attempt_started(record),
+        input_hashes=record.meta.get("input_hashes", {}),
         resources=PartnerResources(resources.ntasks, resources.cpus_per_task,
                                    resources.walltime_min, resources.partition))
 
@@ -179,8 +181,21 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
     if state is JobState.COMPLETED and standalone and spec_receipt:
         _, execution = changed(spec_receipt, record.meta.get("input_hashes", {}))
     program_exit = execution.get("exit_code") if isinstance(execution, dict) else None
+    coupled = bool(request.companions)
+    if coupled and state is JobState.COMPLETED and request.exit_code in (0, None):
+        partners = [p for p in request.companions if "mdrun" in p.argv]
+        if len(partners) != 1:
+            return failed("MM_PARTNER_UNVERIFIED", "the launch names no unique mdrun force partner")
+        prefix = _argument(partners[0].argv, "-deffnm", "md")
+        if request.prefix and request.prefix != prefix:
+            return failed("MM_PARTNER_UNVERIFIED", "the recorded MM prefix differs from mdrun's",
+                          recorded_prefix=request.prefix, submitted_prefix=prefix)
+        return _collect_force_partner(ctx, request, log_path, engine_log)
     if state is JobState.COMPLETED and standalone and "-rerun" not in request.argv:
-        params, source = _run_parameters(request, record, engine_log)
+        mode_log = engine_log
+        if "-s" in request.argv and output_issue(log_path, cwd, request.started_at):
+            mode_log = ""
+        params, source = _run_parameters(request, mode_log)
         integrator = params.get("integrator", "").lower()
         if (integrator in _DYNAMICS and params.get("nsteps") != "0"
                 or not integrator and "-s" in request.argv):
@@ -189,14 +204,20 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
 
     artifacts = []
     checkpoint = _output_path(request, "-cpo", ".cpt")
-    outputs = set(cwd.glob(f"{deffnm}*"))
+    partner_outputs = {_output_path(request, flag, suffix) for flag, suffix in
+                       (("-g", ".log"), ("-e", ".edr"), ("-o", ".trr"),
+                        ("-x", ".xtc"), ("-c", ".gro"))} if coupled else set()
+    outputs = partner_outputs if coupled else set(cwd.glob(f"{deffnm}*"))
     if standalone:
         outputs.add(checkpoint)
     for path in sorted(outputs):
         if path.suffix not in ROLE_BY_SUFFIX or not path.is_file():
             continue
+        if (coupled and request.started_at is not None
+                and output_issue(path, cwd, request.started_at)):
+            continue
         if standalone and path.suffix == ".cpt" and (
-                path != checkpoint or _output_issue(path, cwd, _attempt_started(record))):
+                path != checkpoint or output_issue(path, cwd, request.started_at)):
             continue
         artifacts.append(ArtifactRef.from_path(path, ROLE_BY_SUFFIX[path.suffix],
                                                root=ctx.workspace.root))
@@ -221,35 +242,39 @@ def _argument(argv: tuple[str, ...], flag: str, default: str) -> str:
     return argv[argv.index(flag) + 1] if flag in argv else default
 
 
+def _mdrun_argv(request: PartnerCollectionRequest) -> tuple[str, ...]:
+    return next((p.argv for p in request.companions if "mdrun" in p.argv), request.argv)
+
+
 def _output_path(request: PartnerCollectionRequest, flag: str, suffix: str) -> Path:
-    return request.cwd / _argument(request.argv, flag, f"{partner_prefix(request)}{suffix}")
+    return request.cwd / _argument(_mdrun_argv(request), flag, f"{partner_prefix(request)}{suffix}")
 
 
-def _run_parameters(request: PartnerCollectionRequest, record: JobRecord | None,
-                    log: str) -> tuple[dict[str, str], Path]:
+def _run_parameters(request: PartnerCollectionRequest, log: str) -> tuple[dict[str, str], Path]:
     """Prefer the submitted run input's parameters over mdrun's log copy."""
     from myrmidon.engines.gromacs.run import run_input_held
 
     log_path = _output_path(request, "-g", ".log")
     parameters = dynamics_parameters(log)
-    tpr = request.cwd / _argument(request.argv, "-s", f"{partner_prefix(request)}.tpr")
+    argv = _mdrun_argv(request)
+    tpr = request.cwd / _argument(argv, "-s", f"{partner_prefix(request)}.tpr")
     if tpr.is_file():
         held = run_input_held(tpr).value
-        hashes = record.meta.get("input_hashes", {}) if record else {}
-        expected = hashes.get(str(tpr.resolve()))
+        expected = request.input_hashes.get(str(tpr.resolve()))
         if held and (expected is None or held.get("sha256") == expected):
             parameters.update(held)
             log_path = tpr
-    override = _argument(request.argv, "-nsteps", "-2")
+    override = _argument(argv, "-nsteps", "-2")
     if override != "-2":
         parameters["nsteps"] = override
     return parameters, log_path
 
 
-def _expected_outputs(request: PartnerCollectionRequest, parameters: dict) -> list[Path]:
+def _expected_outputs(request: PartnerCollectionRequest, parameters: dict, *,
+                      structure: bool = True) -> list[Path]:
     """The mdrun outputs enabled by its command and compiled output intervals."""
     outputs = [("-g", ".log")]
-    if "-noconfout" not in request.argv:
+    if structure and "-noconfout" not in _mdrun_argv(request):
         outputs.append(("-c", ".gro"))
     if int(parameters.get("nstenergy", 1000)) > 0:
         outputs.append(("-e", ".edr"))
@@ -258,29 +283,6 @@ def _expected_outputs(request: PartnerCollectionRequest, parameters: dict) -> li
     if any(int(parameters.get(k, 0)) > 0 for k in ("nstxout", "nstvout", "nstfout")):
         outputs.append(("-o", ".trr"))
     return [_output_path(request, flag, suffix) for flag, suffix in outputs]
-
-
-def _attempt_started(record: JobRecord | None) -> float | None:
-    receipt = record.spec.receipt if record else None
-    before = Path(receipt) / BEFORE if receipt else None
-    if before and before.is_file():
-        return before.stat().st_mtime
-    submitted = getattr(record, "submitted_at", None)
-    return datetime.fromisoformat(submitted).timestamp() if submitted else None
-
-
-def _output_issue(path: Path, cwd: Path, began: float | None) -> str | None:
-    """Reject paths without evidence of a write in this run's directory and time window."""
-    if path.is_symlink() or path.resolve().parent != cwd.resolve():
-        return "outside the attempt directory or a symbolic link"
-    if not path.is_file():
-        return "missing"
-    stat = path.stat()
-    if began is None or int(stat.st_mtime) < int(began):
-        return "no write after the attempt started"
-    if not stat.st_size:
-        return "empty"
-    return None
 
 
 def _read_output(path: Path) -> None:
@@ -304,45 +306,67 @@ def _read_output(path: Path) -> None:
             raise ValueError("the energy file has no readable term table")
 
 
+def _collect_outputs(ctx: ToolContext, request: PartnerCollectionRequest, expected: list[Path],
+                     optional: set[Path]) -> tuple[list[ArtifactRef], dict[str, str]]:
+    """Read declared role files drawn from exact names in the command."""
+    missing = {}
+    artifacts = []
+    for path in dict.fromkeys([*expected, *sorted(optional)]):
+        try:
+            issue = output_issue(path, request.cwd, request.started_at)
+            if not issue:
+                _read_output(path)
+                artifacts.append(ArtifactRef.from_path(path, ROLE_BY_SUFFIX[path.suffix],
+                                                       root=ctx.workspace.root))
+        except (OSError, ValueError, EOFError, StopIteration, KeyError) as exc:
+            issue = str(exc) or "unreadable"
+        if issue and path in expected:
+            missing[ctx.workspace.relpath(path)] = issue
+    return artifacts, missing
+
+
+def _collect_force_partner(ctx: ToolContext, request: PartnerCollectionRequest, log_path: Path,
+                           log: str) -> Observation:
+    """Read the force partner's output roles. CPMD accounts for completed dynamics."""
+    if output_issue(log_path, request.cwd, request.started_at) is not None:
+        log = ""
+    parameters, _ = _run_parameters(request, log)
+    expected = _expected_outputs(request, parameters, structure=False)
+    optional = {_output_path(request, flag, suffix) for flag, suffix in
+                (("-o", ".trr"), ("-x", ".xtc"), ("-e", ".edr"), ("-c", ".gro"))}
+    artifacts, missing = _collect_outputs(ctx, request, expected, optional)
+    if log and not is_gromacs_text(log):
+        log_name = ctx.workspace.relpath(log_path)
+        missing.setdefault(log_name, "not an mdrun log")
+        artifacts = [a for a in artifacts if a.path != log_name]
+    if missing:
+        message = "Missing or unreadable MM outputs: " + ", ".join(missing)
+        return failed("MM_OUTPUTS_NOT_FOUND", message,
+                      f"job_status job_id={request.job_id} when its files are available",
+                      collection_pending=True, artifacts=artifacts, findings=[Finding(
+                          id="MM_OUTPUTS_NOT_FOUND", message="MM output evidence is incomplete",
+                          details={"missing_outputs": missing})], missing_outputs=missing)
+    return _completed(ctx, request, artifacts, log_path, log)
+
+
 def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
                        record: JobRecord | None, parameters: dict, input_source: Path,
                        log: str, stderr: str, program_exit: int | None) -> Observation:
     """Verify standalone dynamics in absolute steps, using current-attempt outputs."""
     spec_receipt = record.spec.receipt if record else None
-    began = _attempt_started(record)
     log_path = _output_path(request, "-g", ".log")
     normal, logged, resumed, statistics = dynamics_end(log, stderr)
     init = int(parameters.get("init-step", 0))
     requested = int(parameters["nsteps"]) if "nsteps" in parameters else None
     target = init + requested if requested is not None and requested >= 0 else None
     start = resumed if "-cpi" in request.argv else init
-    missing: dict[str, str] = {}
-    artifacts = []
     expected = _expected_outputs(request, parameters)
     checkpoint = _output_path(request, "-cpo", ".cpt")
     # Preserve the restart artifact for the restart preflight, which reads its output names.
     optional = {checkpoint, _output_path(request, "-o", ".trr"),
                 _output_path(request, "-x", ".xtc"), _output_path(request, "-e", ".edr")}
-    restart_candidate = None
-    candidates = dict.fromkeys([*expected, *sorted(optional)])
-    for path in candidates:
-        name = ctx.workspace.relpath(path)
-        required = path in expected
-        try:
-            issue = _output_issue(path, request.cwd, began)
-            if issue:
-                if required:
-                    missing[name] = issue
-                continue
-            _read_output(path)
-            role = ROLE_BY_SUFFIX.get(path.suffix)
-            if role:
-                artifacts.append(ArtifactRef.from_path(path, role, root=ctx.workspace.root))
-            if path == checkpoint:
-                restart_candidate = name
-        except (OSError, ValueError, EOFError, StopIteration) as exc:
-            if required:
-                missing[name] = str(exc) or "unreadable"
+    artifacts, missing = _collect_outputs(ctx, request, expected, optional)
+    restart_candidate = next((a.path for a in artifacts if a.role == "checkpoint"), None)
     current_log = ctx.workspace.relpath(log_path) not in missing
     observed = logged if current_log else None
     counted = (init + statistics - 1 if statistics and "-cpi" not in request.argv
@@ -352,7 +376,8 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
     if counted_end:
         # GROMACS's closing energy statistics count the initial and final steps.
         observed = counted
-    verified = observed is not None and (observed == target or counted_end)
+    conflict = counted is not None and logged is not None and counted < logged
+    verified = not conflict and observed is not None and (observed == target or counted_end)
     remaining = max(0, target - observed) if target is not None and verified else None
     facts = dict(
         program_exit_code=program_exit, requested_steps=requested,
@@ -379,6 +404,9 @@ def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
     elif not current_log or not normal or requested is None or not parameters.get("integrator"):
         reason = "missing current mdrun completion, integrator or run length"
         pending = True
+    elif conflict:
+        code = "GMX_MDRUN_CONFLICT"
+        reason = f"closing statistics end at step {counted}, before the last logged step {logged}"
     elif start is not None and (start < init or (target is not None and start > target)):
         reason = f"start step {start} is outside the submitted segment"
     elif target is not None and observed != target:

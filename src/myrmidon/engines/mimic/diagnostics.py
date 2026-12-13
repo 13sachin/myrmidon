@@ -8,6 +8,7 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from collections.abc import Iterable
 from pathlib import Path
 
 from myrmidon.core.observable import Series, Window
@@ -157,10 +158,10 @@ def force_references(directory: Path) -> list[Path]:
                   if not p.name.endswith(".myrmidon.json"))
 
 
-def read_local_errors(directory: Path) -> str | None:
+def read_local_errors(directory: Path, *, files: Iterable[Path] | None = None) -> str | None:
     """CPMD writes LocalError-<rank>.log on abort; return its error message(s)."""
     messages: list[str] = []
-    for log in sorted(directory.glob("LocalError-*.log")):
+    for log in sorted(directory.glob("LocalError-*.log") if files is None else files):
         for line in log.read_text(errors="replace").splitlines():
             m = re.match(r"\s*error message:\s*(.+)", line)
             if m and m.group(1).strip() not in messages:

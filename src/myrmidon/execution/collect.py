@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import time
 from collections.abc import Callable
+from datetime import datetime
+from pathlib import Path
 
 from myrmidon.core.observation import Observation, RunProgress
 from myrmidon.core.tool import ToolContext
@@ -12,6 +14,7 @@ from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobs import refresh
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.pace import MEASURED_HERE
+from myrmidon.execution.receipt import BEFORE
 from myrmidon.execution.simulated import SimulatedBackend
 
 Collector = Callable[[ToolContext, JobRecord, JobState, "int | None"], Observation]
@@ -68,6 +71,38 @@ def collect_job(ctx: ToolContext, record: JobRecord, state: JobState,
         return collect(ctx, record, state, exit_code)
     finally:
         MEASURED_HERE.reset(token)
+
+
+def attempt_started(record: JobRecord | None) -> int | None:
+    """The node's input receipt time, or submission time when there is no receipt."""
+    receipt = record.spec.receipt if record else None
+    before = Path(receipt) / BEFORE if receipt else None
+    if before and before.is_file():
+        return before.stat().st_mtime_ns
+    submitted = getattr(record, "submitted_at", None)
+    if submitted:
+        try:
+            start = datetime.fromisoformat(submitted)
+            ns = int(start.timestamp()) * 1_000_000_000 + start.microsecond * 1_000
+            # A second-resolution booking gives only an upper bound on when it was made.
+            return ns if "." in submitted else ns + 999_999_999
+        except ValueError:
+            return None
+    return None
+
+
+def output_issue(path: Path, cwd: Path, began: int | None) -> str | None:
+    """A missing or empty output, or one without a write in this attempt's directory and time."""
+    if path.is_symlink() or path.resolve().parent != cwd.resolve():
+        return "outside the attempt directory or a symbolic link"
+    if not path.is_file():
+        return "missing"
+    stat = path.stat()
+    if began is None or stat.st_mtime_ns <= began:
+        return "no write after the attempt started"
+    if not stat.st_size:
+        return "empty"
+    return None
 
 
 def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:

@@ -1,6 +1,6 @@
 """Portable contracts for the classical partner of a coupled engine."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
@@ -51,6 +51,8 @@ class PartnerCollectionRequest:
     argv: tuple[str, ...]
     companions: tuple[PartnerCommand, ...]
     prefix: str | None = None
+    started_at: int | None = None
+    input_hashes: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)

@@ -80,7 +80,7 @@ def changed(receipt: str | None, expected: dict[str, str]
     """(each input whose hash on the node differs from the one recorded at submission, with
     the hash the node saw — None when the node wrote no hashes —, the job's execution
     record)."""
-    if not receipt or not expected:
+    if not receipt:
         return None, {}
     where = Path(receipt)
     try:

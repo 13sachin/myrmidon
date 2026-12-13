@@ -223,12 +223,15 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
         (100, 103, 110, None, "good", 0, 110, 0, None),
         (100, 103, 105, None, "good", 0, 105, None, "GMX_MDRUN_UNVERIFIED"),
         (0, None, 10, 11, "good", 1, 10, 0, "GMX_MDRUN_FAILED"),
+        (0, None, 10, 4, "good", 0, 10, None, "GMX_MDRUN_CONFLICT"),
+        (0, None, 3, 11, "unfinished", 0, 3, None, "GMX_MDRUN_UNVERIFIED"),
+        (0, None, 10, 11, "stale-log", 0, None, None, "GMX_MDRUN_UNVERIFIED"),
     ],
     ids=["three-of-ten", "missing-output", "declared-trajectory", "energy", "truncated-energy",
          "stale-output",
          "both-defects", "unreadable",
          "complete", "sparse-counted", "sparse-unverified", "resumed", "resumed-unverified",
-         "program-failed"],
+         "program-failed", "conflicting-work", "missing-footer", "stale-log"],
 )
 def test_bounded_dynamics_checks_work_and_current_outputs_independently(
     ws_ctx, start, resumed, last, count, output, program_exit, step, remaining, code,
@@ -243,6 +246,7 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
     from myrmidon.engines.gromacs.run import write_sidecar
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.jobstore import JobRecord
+    from myrmidon.execution.receipt import BEFORE
 
     stage = ws_ctx.workspace.stage("md")
     tpr = stage / "md.tpr"
@@ -262,7 +266,8 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
         argv += ["-cpi", "md.cpt"]
     if count is not None:
         log += f"Statistics over {count} steps using 2 frames\n"
-    (stage / "md.log").write_text(log + "Finished mdrun on rank 0\n")
+    footer = "" if output == "unfinished" else "Finished mdrun on rank 0\n"
+    (stage / "md.log").write_text(log + footer)
     gro = stage / "md.gro"
     (stage / "md_backup.gro").write_text("a file with the same prefix")
     if output != "missing":
@@ -274,11 +279,16 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
         with edr.open("rb") as source:
             (stage / "md.edr").write_bytes(source.read(8 if output == "truncated-energy" else -1))
     submitted = datetime.now(UTC) - timedelta(seconds=2)
-    if output == "stale":
-        stale = (submitted - timedelta(seconds=2)).timestamp()
-        os.utime(gro, (stale, stale))
     receipt = stage / ".receipt"
     receipt.mkdir()
+    before = receipt / BEFORE
+    before.touch()
+    began = int(submitted.timestamp()) * 1_000_000_000 + 500_000_000
+    os.utime(before, ns=(began, began))
+    if output in {"stale", "stale-log"}:
+        stale = gro if output == "stale" else stage / "md.log"
+        os.utime(stale, ns=(began - 1, began - 1))
+        assert stale.stat().st_mtime_ns // 1_000_000_000 == began // 1_000_000_000
     (receipt / "execution.json").write_text(json.dumps({"exit_code": program_exit}))
     record = JobRecord(job_id="job", backend="simulated", handle="job",
                        state=JobState.COMPLETED, submitted_at=submitted.isoformat(),
@@ -292,7 +302,8 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
             obs.observed_step, obs.remaining_steps) == (
                 10, resumed if resumed is not None else start, start + 10, step, remaining)
     expected_missing = {"stale": {"md.gro"}, "missing": {"md.gro"}, "invalid": {"md.gro"},
-                        "trajectory": {"md.xtc"}, "truncated-energy": {"md.edr"}}
+                        "trajectory": {"md.xtc"}, "truncated-energy": {"md.edr"},
+                        "stale-log": {"md.log"}}
     assert {Path(path).name for path in obs.missing_outputs} == expected_missing.get(output, set())
-    assert Path(obs.step_source).name == "md.log"
+    assert obs.step_source == (None if step is None else ws_ctx.workspace.relpath(stage / "md.log"))
     assert all(Path(artifact.path).name != "md_backup.gro" for artifact in obs.artifacts)
