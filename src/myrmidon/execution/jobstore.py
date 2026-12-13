@@ -606,6 +606,11 @@ class JobStore:
                           or prior.result and prior.result.disposition == "accepted"
                           and not unconfirmed):
                 return prior, False
+            if unconfirmed and prior.actor == "watch" and prior.result is not None:
+                # sent again, the watch's accepted stop is still the watch's
+                intent = intent.model_copy(update={
+                    "actor": "watch", "approved_term": prior.approved_term,
+                    "observation_ref": prior.observation_ref})
             try:
                 current = self._current(conn, record.job_id)
             except JobNotFoundError:
