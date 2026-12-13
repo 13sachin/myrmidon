@@ -111,13 +111,49 @@ def test_prepqm_reads_the_whole_frame_and_the_record_states_it(ws_ctx, engine):
     assert held["qm_cell_bohr"] and held["qm_extent_bohr"] and obs.periodic == held
 
 
-def test_a_whole_region_is_prepared_from_the_frame_as_given(ws_ctx, engine):
-    whole = _gro([(1.0, 1.0, 1.0 + 0.15 * i) for i in range(4)]
-                 + [(1.3, 1.0, 1.15 + 0.15 * i) for i in range(4)])
-    obs = _partition(ws_ctx, engine, CHAINS_TOP.format(funct=1), whole)
-    assert obs.ok and len(engine.argv("mimicpy", "prepqm")) == 1
-    assert obs.periodic["unwrapped"] is False
-    assert not any(a.role == "whole_structure" for a in obs.artifacts)
+@pytest.mark.parametrize(("span", "without_record"), [
+    (0.6, []), (2.2, ["QM_REGION_SPLIT_ACROSS_BOX"]),
+], ids=["compact", "over-half-box"])
+def test_a_whole_region_is_prepared_from_the_frame_as_given(ws_ctx, engine, span, without_record):
+    from tests.conftest import QM_HAMILTONIAN, _qmmm, compiles
+
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.mimic.periodic import BOHR_PER_NM
+    from myrmidon.engines.mimic.preparation import compile_structure, stage_partition
+
+    # Each bonded chain spans 0.45 nm. Their centres are within half the box
+    # of each other even when the combined region spans 2.2 nm.
+    ws = ws_ctx.workspace
+    rows = [(x, 1.0, z + 0.15 * i) for x, z in [(1.0, 1.0), (1.3, 1.0 + span - 0.45)]
+            for i in range(4)]
+    (ws.root / "chains.top").write_text(CHAINS_TOP.format(funct=1))
+    (ws.root / "chains.gro").write_text(_gro(rows, box=4.0))
+    atoms = "\n".join(" ".join(str(v * BOHR_PER_NM) for v in row) for row in rows)
+    box = " ".join([str(4 * BOHR_PER_NM)] * 3)
+    overlaps = "\n".join(f"2 {i} 1 {i}" for i in range(1, 9))
+    deck = (f"&MIMIC\nOVERLAPS\n8\n{overlaps}\nPATHS\n1\n/run\nBOX\n{box}\n&END\n"
+            "&CPMD\nMIMIC\n&END\n&SYSTEM\nCELL ABSOLUTE\n21 16 57\nCHARGE\n0\n&END\n"
+            f"&ATOMS\n*C_MT_BLYP KLEINMAN-BYLANDER\nLMAX=P\n8\n{atoms}\n&END\n")
+    engine.answer("mimicpy", "prepqm", writes={"cpmd.inp": deck,
+                                             "-ndx": "[ QMatoms ]\n1 2 3 4 5 6 7 8\n"})
+    compiles(engine, ws.root / "chains.top")
+    spec = write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [_qmmm("a", qm_region={"components": ["ligand"], "charge": 0})],
+        "hamiltonian": QM_HAMILTONIAN, "system": {"files": [
+            {"path": "chains.top", "kind": "topology"},
+            {"path": "chains.gro", "kind": "structure"}]}}))
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
+    assert prepared.ok, prepared.summary
+    image = prepared.partition["periodic"]
+    assert image["qm_extent_nm"][2] == span and image["unwrapped"] is False
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"}).ok
+    assert len(engine.argv("mimicpy", "prepqm")) == 1
+    partition = stage_partition(ws, spec, spec.stage("a"))
+    assert not any(a.role == "whole_structure" for a in partition.outputs)
+    ws.resolve(next(a.path for a in partition.outputs if a.role == "provenance")).unlink()
+    _, stops = compile_structure(ws_ctx, spec, spec.stage("a"), "chains.gro")
+    assert [stop.id for stop in stops] == without_record
 
 
 def test_a_region_that_stays_split_is_refused_with_its_atoms_and_distances(

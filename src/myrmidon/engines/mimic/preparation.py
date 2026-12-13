@@ -158,10 +158,10 @@ def compile_structure(ctx: ToolContext, spec, stage, structure: str | None
 
 
 def _split_input(ws, partition) -> str:
-    """How the CPMD input a partition wrote holds its QM atoms split across the MM box:
-    their extent over half the box along an axis; "" where it does not, or cannot be read."""
+    """An extent over half the MM box suggests a split only without verified bond checks."""
     from myrmidon.engines.mimic.cpmd_deck import value_line
     from myrmidon.engines.mimic.cpmd_input import qm_geometry
+    from myrmidon.engines.mimic.partition_prepare import verified_partition
 
     written = next((a for a in partition.outputs if a.role == "cpmd_input"), None)
     path = ws.resolve(written.path) if written is not None else None
@@ -176,8 +176,10 @@ def _split_input(ws, partition) -> str:
     if not extent or len(box) != 3 or min(box) <= 0:  # no box stated: nothing to split over
         return ""
     axes = [axis for k, axis in enumerate("xyz") if extent[k] > box[k] / 2]
+    if not axes or verified_partition(ws, partition) is not None:
+        return ""
     return (f"{written.path} holds its QM atoms over {extent} bohr along x, y, z in an MM box "
-            f"of {box} bohr, over half the box along {', '.join(axes)}") if axes else ""
+            f"of {box} bohr, over half the box along {', '.join(axes)}")
 
 
 def _sidecar_charge(ws, partition) -> tuple[int | None, list[Finding]]:

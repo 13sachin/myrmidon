@@ -177,11 +177,7 @@ def split_axes(positions: np.ndarray, box: np.ndarray, qm: Collection[int]) -> l
     """The axes along which the QM atoms extend over half the box: a region no bond holds
     together that is still split, where the bonds cannot be read."""
     extent = qm_extent_nm(positions, qm)
-    return _extent_split_axes(extent, box.diagonal())
-
-
-def _extent_split_axes(extent, box) -> list[str]:
-    return [axis for k, axis in enumerate("xyz") if extent[k] > box[k] / 2]
+    return [axis for k, axis in enumerate("xyz") if extent[k] > box[k, k] / 2]
 
 
 def checked_geometry(periodic: object, geometry: dict | None) -> bool:
@@ -198,13 +194,14 @@ def checked_geometry(periodic: object, geometry: dict | None) -> bool:
     if not (_dimensions(box) and min(box) > 0 and _dimensions(extent)
             and _dimensions(cell) and min(cell) > 0):
         return False
-    # Bond checks use the full box vectors during preparation. This extent screen
-    # uses the same conservative half-box check as the unread-graph fallback.
+    # A bond-checked region can span over half the MM box. Its atoms must still
+    # fit inside the QM cell that prepqm sized from them.
+    if any(size > edge for size, edge in zip(geometry["extent_bohr"], cell, strict=True)):
+        return False
     # The frame extent is recorded to 0.001 nm and the deck extent to 0.001 bohr.
     tolerance = 0.0005 * (BOHR_PER_NM + 1)
-    return (not _extent_split_axes(extent, box)
-            and all(isclose(nm * BOHR_PER_NM, bohr, rel_tol=0, abs_tol=tolerance)
-                    for nm, bohr in zip(extent, geometry["extent_bohr"], strict=True)))
+    return all(isclose(nm * BOHR_PER_NM, bohr, rel_tol=0, abs_tol=tolerance)
+               for nm, bohr in zip(extent, geometry["extent_bohr"], strict=True))
 
 
 def _dimensions(values: object) -> bool:

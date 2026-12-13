@@ -1,12 +1,14 @@
 """Plan and reuse a generated partition from resolved selections and recorded inputs."""
 
 from collections.abc import Sequence
+from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import QMRegion, SimulationSpec, Stage
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
+from myrmidon.core.workspace import Workspace
 from myrmidon.engines.mimic.partition_record import PARTITION_TOOL, _read_chemistry
 from myrmidon.engines.mimic.periodic import checked_geometry
 from myrmidon.engines.qm import (
@@ -101,6 +103,7 @@ def prepare_partition(ctx: ToolContext,
     if manual_commands is not None:
         call["components"] = []
         call["selections"] = manual_commands
+    if refresh:
         call["atomtypes_map"] = latest.params.get("atomtypes_map", {})
     artifacts = []
     if table:
@@ -140,41 +143,51 @@ def _same_chemistry(ctx: ToolContext, event: ProvenanceEvent, region: QMRegion,
 
 
 def _dependencies_current(ctx: ToolContext, event: ProvenanceEvent) -> bool:
-    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
     from myrmidon.engines.mimic.pp_runtime import dependencies_match, prepared_potentials
 
-    ws = ctx.workspace
-    outputs = {ref.role: ref for ref in event.outputs}
-    source, side = outputs.get("cpmd_input"), outputs.get("provenance")
+    verified = verified_partition(ctx.workspace, event)
+    if verified is None:
+        return False
+    path, sections, record = verified
+    current = prepared_potentials(ctx, sections, path.parent)
+    return dependencies_match(record.get("pseudopotentials"),
+                              record.get("pseudopotential_library"), current)
+
+
+def verified_partition(ws: Workspace, event: ProvenanceEvent) -> tuple[Path, dict, dict] | None:
+    """The recorded deck, its sections and sidecar when they verify the same whole region."""
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
+
+    source = next((r for r in event.outputs if r.role == "cpmd_input"), None)
+    side = next((r for r in event.outputs if r.role == "provenance"), None)
     coords = next((r for r in event.inputs if r.role == "coords"), None)
     if source is None or side is None or coords is None:
-        return False
+        return None
     path = ws.resolve(source.path)
     sidecar = path.with_name(path.name + ".myrmidon.json")
     if sidecar != ws.resolve(side.path):
-        return False
+        return None
     try:
         if sha256_file(path) != source.sha256 or sha256_file(sidecar) != side.sha256:
-            return False
+            return None
         sections = parse_cpmd(path.read_text())
         recorded = _read_chemistry(sidecar)
         periodic = recorded.value.get("periodic")
         if (recorded.unread or not checked_geometry(periodic, qm_geometry(sections).value)
                 or periodic.get("source") != ws.relpath(ws.resolve(coords.path))):
-            return False
-        whole = outputs.get(WHOLE_STRUCTURE)
+            return None
+        whole = next((r for r in event.outputs if r.role == WHOLE_STRUCTURE), None)
         if periodic.get("unwrapped") is True:
             if whole is None or periodic.get("structure") != whole.path:
-                return False
+                return None
             if sha256_file(ws.resolve(whole.path)) != whole.sha256:
-                return False
+                return None
         elif whole is not None or "structure" in periodic:
-            return False
+            return None
     except (OSError, UnicodeError):
-        return False
-    current = prepared_potentials(ctx, sections, path.parent)
-    return dependencies_match(recorded.value.get("pseudopotentials"),
-                              recorded.value.get("pseudopotential_library"), current)
+        # No data lost: unreadable artifacts cannot authorize reuse or waive the split check.
+        return None
+    return path, sections, recorded.value
 
 
 def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,

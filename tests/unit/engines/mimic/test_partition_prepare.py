@@ -65,7 +65,7 @@ def recorded_partition(ws_ctx, request):
         outputs=[ArtifactRef.from_path(selection, "qm_selection", root=ws.root),
                  ArtifactRef.from_path(inp, "cpmd_input", root=ws.root),
                  ArtifactRef.from_path(side, "provenance", root=ws.root)])
-    if commands == EXPERT and mutation == "missing":
+    if mutation == "missing":
         event.params["atomtypes_map"] = {"c3": "C", "hc": "H"}
     ws.ledger.append(event)
     if mutation == "missing":
@@ -118,8 +118,8 @@ def test_reuse_reads_verified_commands_for_historical_and_semantic_calls(
         assert prepared.request.components == ([] if expert else ["solute"])
         assert (prepared.request.coords, prepared.request.topology) == (
             event.inputs[0].path if expert else request.structure, request.topology)
+        assert prepared.request.atomtypes_map == event.params.get("atomtypes_map", {})
         if expert:
-            assert prepared.request.atomtypes_map == event.params.get("atomtypes_map", {})
             assert [sha256_file(ws.resolve(path)) for path in
                     (prepared.request.coords, prepared.request.topology)] == [
                 ref.sha256 for ref in event.inputs]
