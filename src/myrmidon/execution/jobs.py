@@ -78,6 +78,7 @@ from myrmidon.execution.backend import (
 )
 from myrmidon.execution.gate import booking_limit, request_identity, submission_gate
 from myrmidon.execution.jobstore import (
+    CANCEL_RESEND_AFTER,
     JOBSTORE_FILENAME,
     CancelIntent,
     CancelRequest,
@@ -967,7 +968,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     begins = spec.starts_from(stage)
     # a stage that starts from itself extends a run that left something to extend; until one
     # has, its run is a first run
-    continuing = not revision and (params.continue_run or (
+    continuing = not revision and (params.continue_run or "checkpoint" in params.inputs or (
         begins is not None and begins.name == stage.name
         and left_a_restart(ctx, stage.name)))
     prepared = revision["files"] if revision else stage_files(ctx.workspace, stage.name)
@@ -1003,7 +1004,8 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
         "frames": params.frames if frames is None else frames,
         "inputs": inputs, "cores": cores, "walltime_min": minutes,
         "continue_run": continuing, "snapshot": snapshot,
-        "layout": {"ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
+        "layout": {"named_inputs": sorted(params.inputs),
+                   "ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
                    "partner_ntasks": found.partner_ntasks, "why": found.why,
                    "walltime_why": why,
                    "findings": [f.model_dump(mode="json")
@@ -1122,11 +1124,8 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
             suggestion=f"job_status on its job, or stage_run stage={stage.name} from the start")]
     restart = []
     if "checkpoint" in files:
-        if not params.continue_run:
-            return [Precondition(id="STAGE_CHECKPOINT_WITHOUT_CONTINUE",
-                                 message="a checkpoint input requires continue_run=true",
-                                 needs=["continue_run"])]
-        source = _checkpoint_source(ctx, stage.name, files["checkpoint"])
+        named = "checkpoint" in params.layout.get("named_inputs", ())
+        source = _checkpoint_source(ctx, stage.name, files["checkpoint"], named)
         if source.severity == "block":
             return [source]
         restart.append(source)
@@ -1135,8 +1134,22 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
         rules=rules)]
 
 
-def _checkpoint_source(ctx: ToolContext, stage: str, checkpoint: Path) -> Finding:
-    """Hold a continuation to the recorded checkpoint of the latest attempt."""
+def _checkpoint_source(ctx: ToolContext, stage: str, checkpoint: Path, named: bool) -> Finding:
+    """Where a continuation's checkpoint comes from. One the harness filled in is held to the
+    checkpoint the latest attempt's collection recorded, since an older one would repeat or
+    skip that attempt's steps; one the caller named runs, and its origin is recorded."""
+    held = _recorded_checkpoint(ctx, stage, checkpoint)
+    if not named or held.id == "STAGE_CHECKPOINT_SOURCE":
+        return held
+    return Finding(id="STAGE_CHECKPOINT_SOURCE",
+                   message=f"the checkpoint {ctx.workspace.relpath(checkpoint)} was named for "
+                   f"this run and is not the one the latest collection recorded: {held.message}",
+                   details={"path": ctx.workspace.relpath(checkpoint), "named": True,
+                            "latest_collection": held.id, **held.details})
+
+
+def _recorded_checkpoint(ctx: ToolContext, stage: str, checkpoint: Path) -> Finding:
+    """The latest attempt's recorded checkpoint as a fact, or why ``checkpoint`` is not it."""
     ws = ctx.workspace
     store = existing_jobstore(ws)
     jobs = [job for job in store.list() if job.label == f"stage:{stage}"
@@ -1758,7 +1771,7 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,
     program_exit = evidence.get("program_exit_code")
     if scheduler_exit is not None and program_exit is not None:
         evidence["program_exit_mismatch"] = scheduler_exit != program_exit
-    for key in ("accounting", "booking_shape_mismatch", "terminal_conflicts"):
+    for key in ("accounting", "booking_shape_mismatch", "terminal_conflicts", "ended_unknown"):
         if key in record.meta:
             evidence[key] = record.meta[key]
     if evidence:
@@ -1968,7 +1981,10 @@ def _cancel_observation(record: JobRecord, request: CancelRequest | None = None,
     result = request.result if request else None
     if fresh and result and result.disposition == "accepted":
         return Observation(ok=True,
-                           summary=f"{job_id}: cancellation requested, confirmation pending.",
+                           summary=f"{job_id}: cancellation requested, confirmation pending. "
+                           "job_status shows when the scheduler confirms it; cancel_job sends "
+                           "the request again if the job is still live after "
+                           f"{CANCEL_RESEND_AFTER.seconds // 60} minutes.",
                            cancellation_status="pending", **data)
     if fresh and result and result.disposition == "refused":
         return failed("JOB_CANCEL_REFUSED", f"{job_id}: {result.message}",

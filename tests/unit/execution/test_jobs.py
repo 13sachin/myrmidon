@@ -202,6 +202,7 @@ def test_refresh_timeout_keeps_last_observation_and_records_failed_attempt(ws_ct
 def test_explicit_unknown_is_an_observation_not_a_transport_failure(ws_ctx, monkeypatch):
     from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobs import refresh
+    from myrmidon.execution.jobstore import UNKNOWN_POLL_LIMIT
 
     store = open_jobstore(ws_ctx.workspace)
     job = store.add(ws_ctx.backend.name, '42',
@@ -211,6 +212,12 @@ def test_explicit_unknown_is_an_observation_not_a_transport_failure(ws_ctx, monk
     assert state == JobState.UNKNOWN and changed
     assert store.get(job).meta['refresh_status'] == 'observed'
     assert store.get(job).meta['observed_at']
+    # A job the scheduler keeps not knowing is ended as unknown, with the facts.
+    states = [refresh(ws_ctx, job)[1] for _ in range(UNKNOWN_POLL_LIMIT - 1)]
+    assert states == [JobState.UNKNOWN] * (UNKNOWN_POLL_LIMIT - 2) + [JobState.FAILED]
+    assert store.get(job).meta['ended_unknown'] == {
+        'unknown_polls': UNKNOWN_POLL_LIMIT, 'cancel_accepted': False,
+        'last_known_state': 'QUEUED', 'backend_detail': None}
 
 
 def test_terminal_refresh_does_not_invent_an_observation_time(ws_ctx, monkeypatch):
@@ -426,11 +433,14 @@ def test_concurrent_cancellation_callers_share_the_claim(ws_ctx, monkeypatch, ca
 def test_interrupted_cancellation_can_be_retried_after_a_live_poll(
     ws_ctx, monkeypatch, cancellation_job,
 ):
+    from datetime import timedelta
+
     from myrmidon.core.workspace import Workspace
+    from myrmidon.execution import jobstore
     from myrmidon.execution.jobs import JobRequest, cancel_job, refresh
 
     store, spec, job, _ = cancellation_job
-    backend = SimulatedBackend(cancel_delay_polls=3)
+    backend = SimulatedBackend(cancel_delay_polls=5)
     ws_ctx.backend = backend
     handle = backend.submit(spec)
     store.attach(job, handle)
@@ -464,9 +474,16 @@ def test_interrupted_cancellation_can_be_retried_after_a_live_poll(
     assert reopened.cancellation(job).request_key != abandoned.request_key
     assert not cancel_job(ws_ctx, request).cancellation_dispatched
     assert calls == [handle, handle]
+    # An accepted stop still unconfirmed after its wait can be sent again by hand.
+    monkeypatch.setattr(jobstore, "CANCEL_RESEND_AFTER", timedelta(0))
+    assert cancel_job(ws_ctx, request).cancellation_dispatched
+    assert calls == [handle, handle, handle]
 
 
-def test_pending_cancellation_blocks_a_different_stage_booking(supplied_study, monkeypatch):
+@pytest.mark.parametrize("purged", [False, True], ids=["confirmed", "record-purged"])
+def test_pending_cancellation_blocks_a_different_stage_booking(supplied_study, monkeypatch,
+                                                               purged):
+    from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobs import (
         JobRequest,
         StageRunRequest,
@@ -496,8 +513,14 @@ def test_pending_cancellation_blocks_a_different_stage_booking(supplied_study, m
     assert bookings == [first.job_id]
     assert [job.job_id for job in open_jobstore(ctx.workspace).list()] == bookings
 
-    assert [refresh(ctx, first.job_id)[1] for _ in range(3)] == [
-        JobState.RUNNING, JobState.RUNNING, JobState.CANCELLED]
+    if purged:  # the scheduler has purged the record of the job a stop was accepted for
+        monkeypatch.setattr(ctx.backend, "poll", lambda *a, **k: JobStatus(state=JobState.UNKNOWN))
+        assert refresh(ctx, first.job_id)[1] == JobState.FAILED
+        assert open_jobstore(ctx.workspace).get(first.job_id).meta["ended_unknown"][
+            "cancel_accepted"]
+    else:
+        assert [refresh(ctx, first.job_id)[1] for _ in range(3)] == [
+            JobState.RUNNING, JobState.RUNNING, JobState.CANCELLED]
     replacement = submit_stage(ctx, changed)
     assert replacement.ok, replacement.summary
     assert bookings == [first.job_id, replacement.job_id]
@@ -2176,15 +2199,18 @@ def test_reconciled_stage_recovers_its_original_submission_before_collection(
     assert len(open_jobstore(ws_ctx.workspace).list()) == len(handles) == 1
 
 
-@pytest.mark.parametrize("candidate,code", [
-    ("recorded", None),
-    ("modified", "STAGE_CHECKPOINT_CHANGED"),
-    ("different", "STAGE_CHECKPOINT_UNRECORDED"),
-    ("unreadable", "CPT_UNREADABLE"),
+@pytest.mark.parametrize("candidate,continue_run,code", [
+    ("recorded", True, None),
+    ("modified", True, "STAGE_CHECKPOINT_CHANGED"),
+    ("different", True, None),
+    ("different", False, None),
+    ("unreadable", True, "CPT_UNREADABLE"),
 ])
-def test_a_continuation_requires_the_latest_recorded_checkpoint(
-    ws_ctx, nvt_ran_once, monkeypatch, candidate, code,
+def test_an_automatic_continuation_requires_the_latest_recorded_checkpoint(
+    ws_ctx, nvt_ran_once, monkeypatch, candidate, continue_run, code,
 ):
+    """The harness continues only from the checkpoint the latest collection recorded; a
+    checkpoint the caller names runs, with its origin on the record."""
     from myrmidon.core.stage_run import StageRun
     from myrmidon.engines.gromacs import run
     from myrmidon.execution.jobs import StageRunRequest, submit_stage
@@ -2200,21 +2226,27 @@ def test_a_continuation_requires_the_latest_recorded_checkpoint(
         different = path.with_name("another.cpt")
         different.write_bytes(path.read_bytes())
         inputs["checkpoint"] = ws.relpath(different)
+        side = path.with_name(path.name + ".myrmidon.json")
+        side.with_name("another.cpt.myrmidon.json").write_bytes(side.read_bytes())
     elif candidate == "unreadable":
         monkeypatch.setattr(run, "checkpoint_output_names", lambda *_: [])
     ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "extended run input"})
 
-    result = submit_stage(ws_ctx, StageRunRequest(stage="nvt", continue_run=True, inputs=inputs))
+    result = submit_stage(ws_ctx, StageRunRequest(stage="nvt", continue_run=continue_run,
+                                                  inputs=inputs))
     assert (result.ok, result.error.code if result.error else None) == (code is None, code)
     assert len(open_jobstore(ws).list()) == (2 if code is None else 1)
     if result.ok:
         event = ws.ledger.get(result.provenance_id)
         source = next(f for f in event.findings if f.id == "STAGE_CHECKPOINT_SOURCE")
-        assert source.details == {
+        assert source.details == ({"path": inputs["checkpoint"], "named": True,
+                                   "latest_collection": "STAGE_CHECKPOINT_UNRECORDED"}
+                                  if inputs else {
             "path": checkpoint.path, "sha256": checkpoint.sha256,
             "submission": recorded.segments[-1].submission,
             "collection": recorded.segments[-1].collection,
-        }
+        })
+        assert event.params["continue_run"] is True
 
 
 @pytest.mark.parametrize("effective, share, reason", [

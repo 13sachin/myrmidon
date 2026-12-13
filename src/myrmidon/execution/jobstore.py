@@ -12,7 +12,7 @@ import sqlite3
 import uuid
 from collections.abc import Callable
 from contextlib import closing, contextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from pydantic import BaseModel, Field
@@ -95,6 +95,10 @@ class CancelRequest(CancelIntent):
 
 
 JOBSTORE_FILENAME = "jobs.sqlite"
+#: consecutive polls a scheduler answers without knowing a job before it is ended as unknown
+UNKNOWN_POLL_LIMIT = 10
+#: how long an accepted stop may stay unconfirmed before a manual request sends it again
+CANCEL_RESEND_AFTER = timedelta(minutes=5)
 
 
 _COLUMNS = ("job_id", "backend", "handle", "spec", "state", "submitted_at", "finished_at",
@@ -294,8 +298,10 @@ class JobStore:
         submission, mandate = parent.meta.get("event_id"), parent.meta.get("mandate")
         key = f"recovery:{mandate}:{submission}"
         claimed = conn.execute("SELECT job_id FROM jobs WHERE attempt_key=?", (key,)).fetchone()
-        latest = conn.execute("SELECT job_id FROM jobs WHERE label=? ORDER BY rowid DESC LIMIT 1",
-                              (label,)).fetchone()
+        # a replacement the scheduler rejected never ran and leaves the parent the latest
+        latest = next(((job_id,) for job_id, raw in conn.execute(
+            "SELECT job_id, meta FROM jobs WHERE label=? ORDER BY rowid DESC", (label,))
+            if not json.loads(raw or "{}").get("rejected")), None)
         if claimed:
             raise Refused([Precondition(
                 id="RECOVERY_ASSIGNMENT",
@@ -363,12 +369,33 @@ class JobStore:
             ):
                 return record, False
             state = state or record.state
+            if state == JobState.UNKNOWN and fields.get("refresh_status") == "observed":
+                state, terminal = self._unknown(conn, record, fields)
             if exit_code is None:
                 exit_code = record.exit_code
             finished = datetime.now(UTC).isoformat(timespec="seconds") if terminal else None
             updated = self._save(conn, record, state=state, exit_code=exit_code,
                                  finished_at=finished, fields=fields)
             return updated, state != record.state
+
+    def _unknown(self, conn, record: JobRecord, fields: dict) -> tuple[JobState, bool]:
+        """A poll the scheduler answered without knowing the job (its record purged, say).
+        Once a stop was accepted, or after ``UNKNOWN_POLL_LIMIT`` such polls in a row, the
+        attempt is ended as unknown with those facts, and its stage is free."""
+        if record.state == JobState.UNKNOWN:
+            polls, known = record.meta.get("unknown_polls", 0) + 1, record.meta.get("known_state")
+        else:
+            polls, known = 1, record.state.value
+        fields.update(unknown_polls=polls, known_state=known)
+        cancel = self._last_cancel(conn, record.job_id)
+        stopped = bool(cancel and cancel.result and cancel.result.disposition == "accepted")
+        if not stopped and polls < UNKNOWN_POLL_LIMIT:
+            return JobState.UNKNOWN, False
+        fields["ended_unknown"] = {
+            "unknown_polls": polls, "cancel_accepted": stopped,
+            "last_known_state": known,
+            "backend_detail": fields.get("backend_detail")}
+        return JobState.FAILED, True
 
     def _merge_terminal(self, conn, current, state, exit_code, fields) -> JobRecord:
         """Fill gaps in a confirmed exit or retain a contradictory observation separately."""
@@ -568,8 +595,13 @@ class JobStore:
         """Reserve one send for a live attempt. Release the transaction before dispatch."""
         with self._write() as conn:
             prior = self._last_cancel(conn, record.job_id)
+            # An accepted stop the scheduler has not confirmed can be sent again by hand once
+            # it has had time to land; never by the watch, and never on every poll.
+            unconfirmed = (prior is not None and intent.actor != "watch"
+                           and intent.requested_at - prior.requested_at >= CANCEL_RESEND_AFTER)
             if prior and (prior.request_key != retry_of
-                          or prior.result and prior.result.disposition == "accepted"):
+                          or prior.result and prior.result.disposition == "accepted"
+                          and not unconfirmed):
                 return prior, False
             try:
                 current = self._current(conn, record.job_id)
