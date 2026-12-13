@@ -147,6 +147,42 @@ def test_recovery_uses_the_recorded_cause_progress_and_limits(
     assert saved.fixes == 0
 
 
+def test_a_continuation_whose_attempt_left_no_restart_goes_on_from_the_latest_one(
+        ws_ctx, monkeypatch):
+    from myrmidon.engines.gromacs import simulated
+
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE, THEN],
+                   reruns=1, model_fixes=1)
+    ws_ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "continued run input"})
+    pending = iter([TimedOut(0.5), TimedOut(0.5), Completed()])
+    ws_ctx.backend.outcomes = lambda spec: next(pending, Completed())
+    write, written = simulated._checkpoint, []
+
+    def second_writes_none(path, *args):
+        written.append(path)
+        if len(written) != 2:  # the second attempt is stopped before it writes its restart
+            write(path, *args)
+
+    monkeypatch.setattr(simulated, "_checkpoint", second_writes_none)
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+    first = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    assert wait_for(ws_ctx, first.job_id).state == JobState.TIMEOUT
+    for _ in range(6):
+        result = pipeline.advance(ws_ctx, wait_seconds=0)
+        if result.status != "running" or len(written) >= 3:
+            break
+    runs = [ev for ev in ws_ctx.workspace.ledger.events()
+            if ev.tool == "stage_run" and ev.kind == "call" and ev.params["stage"] == "nvt"]
+    assert len(runs) == 3
+    store = open_jobstore(ws_ctx.workspace)
+    third = next(j for j in store.list() if j.meta.get("event_id") == runs[2].event_id)
+    restart = third.meta["recovery"]["restart_segment"]
+    assert runs[2].params["inputs"]["checkpoint"] == restart["path"]
+    assert "STAGE_CHECKPOINT_SOURCE" in {f.id for f in runs[2].findings}
+
+
 def test_a_walk_prepares_runs_collects_and_measures_each_stage_in_order(two_stages):
     walked = _walk(two_stages, "nvt", "longer")
     assert (walked.ok, _calls(two_stages, "stage_prepare", "stage_run",
@@ -246,9 +282,13 @@ def test_a_scientific_successor_waits_for_verified_collection(two_stages, monkey
     assert len(collections) == 1 and collections[0].ok
 
 
-@pytest.mark.parametrize("empty", [False, True], ids=["absent", "empty"])
+@pytest.mark.parametrize("empty, expired", [(False, False), (True, False), (False, True)],
+                         ids=["absent", "empty", "wait-ended"])
 def test_a_terminal_replacement_holds_the_walk_until_receipt_collection(
-        two_stages, monkeypatch, empty):
+        two_stages, monkeypatch, empty, expired):
+    from datetime import timedelta
+
+    from myrmidon.execution import jobs
     from myrmidon.server.agent.workflow import wait_on
 
     ctx = two_stages
@@ -282,6 +322,14 @@ def test_a_terminal_replacement_holds_the_walk_until_receipt_collection(
     assert pipeline.advance(ctx).blocker == held.blocker
     waiting = wait_on(ctx, [job_id])
     assert (waiting.reason, waiting.blocker) == ("collection_pending", held.blocker)
+    if expired:  # the receipt never comes: the job is collected as it stands and handed on
+        monkeypatch.setattr(jobs, "COLLECTION_WAIT", timedelta(0))
+        ended = job_status_of(ctx, JobStatusRequest(job_id=job_id))
+        assert (ended.ok, ended.kind, ended.collection_pending) == (False, "call", False)
+        assert "COLLECTION_WAIT_ENDED" in {f.id for f in ended.findings}
+        assert pipeline.advance(ctx).status in {"needs_operator", "needs_researcher"}
+        assert _calls(ctx, "stage_run") == [("stage_run", "nvt")]
+        return
     saved.replace(node)
     collected = job_status_of(ctx, JobStatusRequest(job_id=job_id))
     assert collected.ok and collected.kind == "call"

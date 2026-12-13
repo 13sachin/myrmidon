@@ -104,9 +104,10 @@ def attempt_started(record: JobRecord | None) -> int | None:
 
 
 def output_issue(path: Path, cwd: Path, began: int | None) -> str | None:
-    """A missing or empty output, or one without a write in this attempt's directory and time."""
-    if path.is_symlink() or path.resolve().parent != cwd.resolve():
-        return "outside the attempt directory or a symbolic link"
+    """A missing or empty output, or one without a write in this attempt's time. The output
+    is named in the attempt directory or below it; a symbolic link is followed to its file."""
+    if not Path(os.path.abspath(path)).is_relative_to(os.path.abspath(cwd)):
+        return "outside the attempt directory"
     if not path.is_file():
         return "missing"
     stat = path.stat()

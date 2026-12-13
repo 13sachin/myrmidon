@@ -14,7 +14,7 @@ import time
 import uuid
 from collections.abc import Callable, Sequence
 from contextvars import ContextVar
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from inspect import signature
 from math import isfinite
 from pathlib import Path
@@ -1670,6 +1670,7 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
 
     obs = collect_job(ctx, record, state, exit_code)
     _held_to_receipt(ctx, obs, store, record)
+    _end_collection_wait(obs, record)
     for key, value in (
         ("job_id", job_id), ("state", state.value), ("exit_code", exit_code),
         ("backend", record.backend),
@@ -1734,6 +1735,33 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
         if record.meta.get("event_id"):
             obs.refs = [*obs.refs, f"{COLLECTS}{record.meta['event_id']}"]
     return obs
+
+
+#: how long after a job ends its collection waits for missing evidence (a shared
+#: filesystem's lag, a receipt still being written) before it is collected as it stands
+COLLECTION_WAIT = timedelta(minutes=30)
+
+
+def _end_collection_wait(obs: Observation, record: JobRecord) -> None:
+    """Collect an ended job as it stands once its evidence has been missing for
+    ``COLLECTION_WAIT``: the files are kept, what is missing is recorded, and the stage is
+    handed on for a decision instead of waiting for files that may never come."""
+    ended = record.finished_at or record.meta.get("observed_at")
+    if not getattr(obs, "collection_pending", False) or not ended:
+        return
+    at = datetime.fromisoformat(ended)
+    waited = datetime.now(UTC) - (at if at.tzinfo else at.replace(tzinfo=UTC))
+    if waited < COLLECTION_WAIT:
+        return
+    obs.collection_pending = False
+    obs.findings = [*obs.findings, Finding(
+        id="COLLECTION_WAIT_ENDED",
+        message=f"the evidence below was still missing {int(waited.total_seconds() // 60)} "
+        f"minutes after {record.job_id} ended; the job is collected as it stands",
+        suggestion="stage_inspect the run's files; a missing file that appears later is read "
+        "by a new run of the stage, not by this collection",
+        details={"ended_at": ended, "waited_s": int(waited.total_seconds()),
+                 "error": obs.error.code if obs.error else None})]
 
 
 def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,

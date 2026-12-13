@@ -61,7 +61,8 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
 
 
 class StagePrepareParams(StagePrepareRequest):
-    model_config = ConfigDict(extra="forbid")
+    # a key this tool does not take is set aside and named in the reply, not refused
+    model_config = ConfigDict(extra="allow")
 
 
 @tool(
@@ -73,7 +74,15 @@ class StagePrepareParams(StagePrepareRequest):
     tags={"mandate", "run"},
 )
 def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:
-    return prepare_stage(ctx, params, rules=researcher_locks(ctx.workspace))
+    ignored = sorted(params.model_extra or {})
+    if ignored:
+        params = StagePrepareParams.model_validate(
+            params.model_dump(exclude=set(ignored), exclude_unset=True))
+    obs = prepare_stage(ctx, params, rules=researcher_locks(ctx.workspace))
+    if ignored:
+        obs.ignored_parameters = ignored
+        obs.summary += f" (not parameters of stage_prepare, so not used: {', '.join(ignored)})"
+    return obs
 
 
 class StageRunParams(StageRunRequest):

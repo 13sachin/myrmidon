@@ -302,12 +302,16 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
         (0, None, 10, 4, "good", 0, 10, None, "GMX_MDRUN_CONFLICT"),
         (0, None, 3, 11, "unfinished", 0, 3, None, "GMX_MDRUN_UNVERIFIED"),
         (0, None, 10, 11, "stale-log", 0, None, None, "GMX_MDRUN_UNVERIFIED"),
+        (0, None, 10, 11, "subdirectory", 0, 10, 0, None),
+        (0, None, 10, 11, "symlink", 0, 10, 0, None),
+        (0, None, 10, 11, "noappend", 0, 10, 0, None),
     ],
     ids=["three-of-ten", "sparse-short", "missing-output", "declared-trajectory", "energy",
          "frame-start", "frame-short", "truncated-energy", "stale-output",
          "both-defects", "unreadable",
          "complete", "sparse-counted", "sparse-unverified", "resumed", "resumed-unverified",
-         "program-failed", "conflicting-work", "missing-footer", "stale-log"],
+         "program-failed", "conflicting-work", "missing-footer", "stale-log",
+         "output-in-subdirectory", "symlinked-output", "noappend-parts"],
 )
 def test_bounded_dynamics_checks_work_and_current_outputs_independently(
     ws_ctx, start, resumed, last, count, output, program_exit, step, remaining, code,
@@ -371,6 +375,18 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
         os.utime(stale, ns=(began - 1, began - 1))
         assert stale.stat().st_mtime_ns // 1_000_000_000 == began // 1_000_000_000
     (receipt / "execution.json").write_text(json.dumps({"exit_code": program_exit}))
+    log_path = stage / "md.log"
+    if output in {"subdirectory", "symlink"}:
+        (stage / "out").mkdir()
+        gro.rename(stage / "out" / "md.gro")
+        if output == "symlink":
+            gro.symlink_to(stage / "out" / "md.gro")
+        else:
+            argv += ["-c", "out/md.gro"]
+    elif output == "noappend":
+        gro.rename(stage / "md.part0002.gro")
+        log_path = (stage / "md.log").rename(stage / "md.part0002.log")
+        argv += ["-noappend"]
     record = JobRecord(job_id="job", backend="simulated", handle="job",
                        state=JobState.COMPLETED, submitted_at=submitted.isoformat(),
                        spec=JobSpec(argv=argv, cwd=stage, receipt=str(receipt)),
@@ -387,5 +403,5 @@ def test_bounded_dynamics_checks_work_and_current_outputs_independently(
                         "frame-start": {"md.edr"}, "frame-short": {"md.edr"},
                         "stale-log": {"md.log"}}
     assert {Path(path).name for path in obs.missing_outputs} == expected_missing.get(output, set())
-    assert obs.step_source == (None if step is None else ws_ctx.workspace.relpath(stage / "md.log"))
+    assert obs.step_source == (None if step is None else ws_ctx.workspace.relpath(log_path))
     assert all(Path(artifact.path).name != "md_backup.gro" for artifact in obs.artifacts)

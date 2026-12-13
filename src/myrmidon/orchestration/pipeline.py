@@ -412,14 +412,21 @@ def _recover_stage(ctx, stage, run, state, held):
         return diagnose(reason)
     if _dependency_cancelled(job, {}, None):
         return Advance("needs_researcher", stage.name, reason)
+    resume: dict = {}
     if continuing:
         tracks = StageRun.all(ws, stage.name, include_failed=True)
-        if not tracks or tracks[-1].segments[-1].collection != run.source_event:
-            return diagnose("this attempt has no recorded restart segment")
+        restarts = [(segment, found) for segment in (tracks[-1].segments if tracks else ())
+                    if (found := segment.file("checkpoint") or segment.file("restart"))]
+        if not restarts:
+            return diagnose("walltime reached and no run of this stage recorded a restart")
         track = tracks[-1]
-        checkpoint = track.file("checkpoint") or track.file("restart")
-        if not checkpoint:
-            return diagnose("walltime reached without a restart")
+        segment, checkpoint = restarts[-1]
+        if segment.collection != run.source_event:
+            # This attempt recorded no restart of its own: continue from the latest recorded
+            # one, and say so on the continuation.
+            resume = {"inputs": {checkpoint.role: checkpoint.path}, "restart_segment": {
+                "collection": segment.collection, "path": checkpoint.path,
+                "attempt_collection": run.source_event}}
         try:
             track.verified(checkpoint)
         except StageRunError as exc:
@@ -453,9 +460,11 @@ def _recover_stage(ctx, stage, run, state, held):
     if prior is None:
         return Advance("needs_researcher", stage.name, "submission is missing from the ledger")
     params = StageRunRequest.model_validate(prior.params) if retry else StageRunRequest(
-        stage=stage.name, continue_run=True, walltime_min=job.spec.resources.walltime_min)
+        stage=stage.name, continue_run=True, walltime_min=job.spec.resources.walltime_min,
+        inputs=resume.get("inputs", {}))
     again = submit_stage(ctx, params, rules=held.locks, recovery={
-        "root": root, "collection": run.source_event, "kind": "rerun" if retry else "continuation"})
+        "root": root, "collection": run.source_event, "kind": "rerun" if retry else "continuation",
+        **({"restart_segment": resume["restart_segment"]} if resume else {})})
     if not again.ok:
         if again.error and again.error.code == "MANDATE_CEILING" and live_jobs(ws):
             return Advance("running")

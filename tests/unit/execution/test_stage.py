@@ -1232,7 +1232,9 @@ def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
     (True, {"stage": "nvt"}, "", "RECOVERY_PREPARATION_DENIED"),
     (True, {"stage": "nvt", "recovery": True, "overrides": {}}, "",
      "RECOVERY_PREPARATION_DENIED"),
-    (True, {"stage": "nvt", "recovery": True, "submission": "attempt-b"}, "", "INVALID_PARAMS"),
+    # a key stage_prepare does not take is set aside: the assignment names the submission
+    (True, {"stage": "nvt", "recovery": True, "submission": "attempt-b"}, "",
+     "RECOVERY_SOURCE_UNVERIFIED"),
     (True, {"stage": "nvt", "recovery": True}, "the recorded tpr changed",
      "RECOVERY_PREPARATION_DENIED"),
 ])
@@ -1247,6 +1249,8 @@ def test_recovery_preparation_requires_current_server_authority(
     ctx = replace(ws_ctx, recovery=assignment if assigned else None)
     result = REGISTRY.call("stage_prepare", ctx, args)
     assert not result.ok and result.error.code == code
+    assert (getattr(result, "ignored_parameters", None) or []) == sorted(
+        set(args) - {"stage", "recovery", "overrides"})
     assert not list(ctx.workspace.root.glob(f"{RECOVERY_CANDIDATE_PREFIX}*"))
     assert not ctx.process.argv("gromacs", "grompp")
 

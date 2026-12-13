@@ -286,7 +286,15 @@ def _mdrun_argv(request: PartnerCollectionRequest) -> tuple[str, ...]:
 
 
 def _output_path(request: PartnerCollectionRequest, flag: str, suffix: str) -> Path:
-    return request.cwd / _argument(_mdrun_argv(request), flag, f"{partner_prefix(request)}{suffix}")
+    """The file mdrun wrote for ``flag``; under -noappend, the latest of its numbered parts
+    (``md.part0002.log``), which holds this attempt's segment."""
+    argv = _mdrun_argv(request)
+    path = request.cwd / _argument(argv, flag, f"{partner_prefix(request)}{suffix}")
+    if "-noappend" in argv and not path.exists():
+        parts = sorted(path.parent.glob(f"{path.stem}.part[0-9][0-9][0-9][0-9]{path.suffix}"))
+        if parts:
+            return parts[-1]
+    return path
 
 
 def _run_parameters(request: PartnerCollectionRequest, log: str) -> tuple[dict[str, str], Path]:
