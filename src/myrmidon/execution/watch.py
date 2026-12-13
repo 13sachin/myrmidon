@@ -88,7 +88,9 @@ def _temperature(
     evidence = dict(prior)
     count = evidence.get("consecutive_samples", 0) if covered and not truncated else 0
     reason = evidence.get("unavailable_reason")
-    if resume or truncated or progress.sample_gap and not covered:
+    # The reader already discarded samples before a gap. Only a monitoring outage
+    # leaves the start of an otherwise complete batch outside our coverage.
+    if resume and not truncated:
         samples = samples[-1:]
     for sample in samples:
         if last_step is not None and sample.step <= last_step:
@@ -175,7 +177,7 @@ def evaluate_watch(
     )
     same_scope = scope == prior.get("scope")
     covered = (
-        continuous and same_scope and progress.sample_gap == prior.get("sample_gap")
+        continuous and same_scope
         and _covered(progress.observed_at, prior.get("progress_at"), max_age_s)
         and _covered(status.observed_at, prior.get("scheduler_at"), max_age_s)
     )
@@ -220,7 +222,7 @@ def evaluate_watch(
         elif completed == 0 and not history["has_progress"]:
             if progress.sample_gap or any(key.startswith("unread_") for key in progress.facts):
                 unavailable[name] = "incomplete_zero_step_evidence"
-            elif name == "cancel_no_step_share" and uncertainty:
+            elif uncertainty:
                 unavailable[name] = uncertainty
             elif share >= threshold:
                 matched.append(name)
@@ -251,7 +253,8 @@ def evaluate_watch(
             execution = status.execution_s
             booking = [status.source, status.effective_limit_s]
             baseline = execution
-            if (covered and booking == prior.get("booking")
+            if (covered and progress.sample_gap == prior.get("sample_gap")
+                    and booking == prior.get("booking")
                     and completed == prior.get("completed")
                     and progress.step == prior.get("step")
                     and prior["execution_s"] <= execution):
@@ -269,13 +272,16 @@ def evaluate_watch(
     name = "wake_qm_temperature"
     if name in enabled:
         same_temperature_scope = scope == prior.get("temperature_scope")
-        resume = bool(prior) and not covered and (same_temperature_scope or "scope" not in prior)
+        new_gap = bool(progress.sample_gap) and progress.sample_gap != prior.get("sample_gap")
+        resume = (bool(prior) and not covered and not new_gap
+                  and (same_temperature_scope or "scope" not in prior))
         if not same_temperature_scope:
             history.pop("temperature", None)
             history.pop("temperature_scope", None)
         reading, reason, match = _temperature(
             terms.wake_qm_temperature, progress,
-            prior.get("temperature", {}) if same_temperature_scope else {}, covered, resume,
+            prior.get("temperature", {}) if same_temperature_scope else {},
+            covered and not new_gap, resume,
         )
         if reading:
             history["temperature"] = reading

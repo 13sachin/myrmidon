@@ -1471,7 +1471,6 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
 
     from tests.conftest import sign, structure_mandate
 
-    from myrmidon.core.observation import RunProgress
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution import collect, jobs
     from myrmidon.execution.backend import CancelResult, JobStatus
@@ -1485,7 +1484,7 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     sign(ws_ctx)
     store = open_jobstore(ws_ctx.workspace)
     spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root)
-    kind = {"partial_row": "mimic", "sparse_log": "gromacs"}.get(scenario, "watch-test")
+    kind = {"readerless": "watch-test", "sparse_log": "gromacs"}.get(scenario, "mimic")
     log = spec.cwd / (spec.stdout if kind == "mimic" else "md.log")
     job, reserved = store.reserve(
         ws_ctx.backend.name, spec, "stage:run",
@@ -1495,7 +1494,7 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     assert reserved
     if kind != "watch-test":
         store.set_meta(job, progress_origin=collect.progress_origin(store.get(job)))
-    if scenario == "partial_row":
+    if kind == "mimic":
         log.write_text(" PROGRAM CPMD STARTED\n BORN-OPPENHEIMER MOLECULAR DYNAMICS\n"
                        "        INFR         GEMAX            ETOT         DETOT     TCPU\n"
                        "           1     5.153E-05      -36.530293     0.000E+00    31.66\n")
@@ -1507,7 +1506,6 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     clock = NS(seconds=9.95, sleeps=[])
     start = datetime(2000, 1, 1, tzinfo=UTC)
     sends, polls = [], []
-    completed = 0
     terminal = False
 
     class Clock(datetime):
@@ -1520,26 +1518,20 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         clock.seconds += seconds
 
     def poll(handle, spec, *, timeout=60):
-        nonlocal completed
         polls.append(timeout)
         if clock.seconds == 25 and polls.count(5.0) == 2:
-            if scenario == "further_progress":
-                completed = 1
-            elif scenario == "partial_row":
+            if scenario in ("further_progress", "partial_row"):
                 with log.open("a") as out:
                     out.write("        SUBSYSTEM TEMPERATURES:\n        T(QM) = 300.0\n"
                               "         1     0.4     -44.61965     -44.61750   0.577E-04   70.")
+                    if scenario == "further_progress":
+                        out.write("59\n")
             elif scenario == "approval_changed":
                 pinned.write_text("changed system\n")
         if terminal:
             return JobStatus(state=JobState.CANCELLED)
         return JobStatus(state=JobState.RUNNING, execution_s=clock.seconds, requested_limit_s=100,
                          effective_limit_s=100, observed_at=Clock.now(UTC).isoformat())
-
-    def progress(record):
-        return RunProgress(attempt_id=record.job_id, source="run.log", segment="segment",
-                           observed_at=Clock.now(UTC).isoformat(), availability="measured",
-                           initial_step=0, step=completed, steps_completed=completed), ""
 
     def cancel(handle, spec):
         sends.append(handle)
@@ -1559,10 +1551,8 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     monkeypatch.setattr(jobs, "time", NS(monotonic=lambda: clock.seconds, sleep=sleep))
     monkeypatch.setattr(ws_ctx.backend, "poll", poll)
     monkeypatch.setattr(ws_ctx.backend, "cancel", cancel)
-    monkeypatch.setitem(collect._COLLECTORS, "watch-test", lambda *_: jobs.Observation(
+    monkeypatch.setitem(collect._COLLECTORS, kind, lambda *_: jobs.Observation(
         ok=False, summary="Job cancelled."))
-    if kind == "watch-test" and scenario != "readerless":
-        monkeypatch.setitem(collect._PROGRESS, "watch-test", progress)
 
     active = job_status_of(ws_ctx, request.model_copy(update={"wait_seconds": 30}))
     if scenario == "readerless":
@@ -1573,23 +1563,29 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         assert active.watch["pending"] is None and not sends
         return
 
+    if scenario == "sparse_log":
+        reason = active.progress.facts["current_step"].unavailable_reason
+        assert reason and reason in active.summary
+        assert active.progress.initial_step == active.progress.step == 0
+        assert active.progress.steps_completed == 0
+        assert active.watch["unavailable"] == {
+            "wake_no_step_share": reason, "cancel_no_step_share": reason,
+        }
+        assert clock.seconds == pytest.approx(39.95)
+        assert not sends and store.cancellation(job) is None
+        assert active.watch["pending"] is None and store.pending_watch(job) is None
+        assert not jobs.watch_records(ws_ctx.workspace, job_id=job)
+        return
+
     wake = active.watch["pending"]
     assert clock.seconds == pytest.approx(10.05)
     assert len(clock.sleeps) == 1
     assert (wake["action"], wake["terms"]) == ("wake", ["wake_no_step_share"])
-    if scenario == "partial_row":
-        assert active.progress.steps_completed == 0 and active.progress.inner.iteration == 1
-        assert "cancel_no_step_share" not in active.watch["unavailable"]
-    elif scenario == "sparse_log":
-        reason = active.progress.facts["current_step"].unavailable_reason
-        assert reason and reason in active.summary
-        notification, = jobs.watch_records(ws_ctx.workspace, job_id=job)
-        report = notification["evidence"]["progress"]
-        assert report == wake["evidence"]["progress"]
-        assert report["current_step_unavailable_reason"] == reason
-        assert report["initial_step"] == report["step"] == 0
-        assert report["steps_completed_at_last_report"] == 0
-        assert report["steps_completed"] is None
+    assert active.progress.steps_completed == 0 and active.progress.inner.iteration == 1
+    assert "cancel_no_step_share" not in active.watch["unavailable"]
+    notification, = jobs.watch_records(ws_ctx.workspace, job_id=job)
+    assert notification["evidence"]["progress"] == wake["evidence"]["progress"]
+    assert wake["evidence"]["progress"]["steps_completed"] == 0
     ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
     assert open_jobstore(ws_ctx.workspace).pending_watch(job) == wake
     assert job_status_of(ws_ctx, request, active=True).watch["pending"] == wake
@@ -1637,10 +1633,6 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         assert earlier["state"] == "superseded"
         assert stop["state"] == ("superseded" if scenario == "accepted" else "delivered")
         assert stop["cancellation"]["confirmed"]
-    elif scenario == "sparse_log":
-        observed = job_status_of(ws_ctx, request, active=True)
-        assert observed.watch["unavailable"] == {"cancel_no_step_share": reason}
-        assert not sends and store.cancellation(job) is None and store.pending_watch(job) is None
     elif scenario == "interrupted_dispatch":
         with pytest.raises(Interrupted):
             job_status_of(ws_ctx, request, active=True)
@@ -1675,7 +1667,10 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
             assert observed.watch is None
 
 
-def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(ws_ctx, monkeypatch):
+@pytest.mark.parametrize("second_batch", [[2], [3, 4]], ids=["continuous", "missing-step-2"])
+def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
+    ws_ctx, monkeypatch, second_batch,
+):
     from datetime import UTC, datetime
 
     from tests.conftest import sign, structure_mandate
@@ -1714,16 +1709,21 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(ws_ct
 
     monkeypatch.setattr(collect, "run_progress", read_with_passive_poll)
 
-    for step in (1, 2):
+    for first_step, samples in ((1, [1]), (2, second_batch)):
         with log.open("a") as out:
-            out.write("        T(QM) = 350.0\n"
-                      f"         {step}     0.4     -44.61965     -44.61750   0.577E-04   70.59\n")
+            for step in range(first_step, samples[-1] + 1):
+                if step in samples:
+                    out.write("        T(QM) = 350.0\n")
+                out.write(f"{step:10}     0.4     -44.61965     -44.61750   0.577E-04   70.59\n")
         passive = job_status_of(ws_ctx, request)
-        assert [sample.step for sample in passive.progress.temperature_samples] == [step]
+        assert [sample.step for sample in passive.progress.temperature_samples] == samples
         assert passive.watch is None
-        active = job_status_of(ws_ctx, request, active=True, continuous=step > 1)
-        assert [sample.step for sample in active.progress.temperature_samples] == [step]
+        active = job_status_of(ws_ctx, request, active=True, continuous=first_step > 1)
+        assert [sample.step for sample in active.progress.temperature_samples] == samples
+        assert bool(active.progress.sample_gap) == (first_step not in samples)
+        assert bool(active.watch["pending"]) == (first_step == 2)
 
     wake = active.watch["pending"]
     assert wake["terms"] == ["wake_qm_temperature"]
     assert wake["evidence"]["temperature"]["consecutive_samples"] == 2
+    assert wake["evidence"]["temperature"]["step"] == second_batch[-1]

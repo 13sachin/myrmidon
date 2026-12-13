@@ -43,11 +43,10 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
         tick(26, claimed=(WAKE, CANCEL)),
     ], id="elapsed-boundaries-and-claimed-terms"),
     pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
-        tick(25, progress=SPARSE, action="wake", matched=(WAKE,),
-             unavailable={CANCEL: "between reports"}),
-        tick(26, progress=SPARSE, claimed=(WAKE,), unavailable={CANCEL: "between reports"}),
-        tick(27, progress=SPARSE, steps=10, claimed=(WAKE,)),
-    ], id="last-reported-zero-can-wake-but-cannot-authorize-a-stop"),
+        tick(10, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
+        tick(25, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
+        tick(26, progress=SPARSE, steps=10),
+    ], id="last-reported-zero-cannot-authorize-either-action"),
     pytest.param({WAKE: 0.1, CANCEL: 0.1, INNER: True}, [
         tick(11, action="cancel", matched=(WAKE, CANCEL, INNER), progress={"inner": INNER_LIMIT}),
     ], id="cancel-takes-priority-over-simultaneous-wakes"),
@@ -151,6 +150,18 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
              action="wake", matched=(TEMP,)),
         tick(8, steps=1, job_id="job-b", progress={"temperature_samples": [sample(1)]}, streak=1),
     ], id="distinct-new-batches-and-inclusive-temperature-band"),
+    pytest.param({TEMP: FIXED}, [
+        tick(1, steps=1, progress={"temperature_samples": [sample(1)]}, streak=1),
+        tick(2, steps=4, action="wake", matched=(TEMP,), streak=2, progress={
+            "sample_gap": "missing sample at step 2", "temperature_samples": [sample(3), sample(4)],
+        }),
+        tick(3, steps=6, streak=1, progress={
+            "sample_gap": "missing sample at step 5", "temperature_samples": [sample(6)],
+        }),
+        tick(4, steps=7, action="wake", matched=(TEMP,), streak=2, progress={
+            "sample_gap": "missing sample at step 5", "temperature_samples": [sample(7)],
+        }),
+    ], id="reader-gap-resets-prior-streak-and-retains-all-new-samples"),
     pytest.param({TEMP: TARGET}, [
         tick(1, steps=1, progress={"temperature_samples": [sample(1, 330, 300)]}, streak=1),
         tick(2, steps=2, progress={"temperature_samples": [sample(2)]}, streak=0,
@@ -195,6 +206,12 @@ def test_watch_decisions_require_current_evidence_and_respect_approved_actions(a
         assert decision.terms == row["matched"]
         assert decision.unavailable == (row["unavailable"] or {})
         assert decision.next_check_s == pytest.approx(row["delay"])
+        if progress and "current_step" in progress.facts:
+            report = decision.evidence["progress"]
+            assert report["current_step_unavailable_reason"] == "between reports"
+            assert report["initial_step"] == 500 and report["step"] == 500 + steps
+            assert report["steps_completed_at_last_report"] == steps
+            assert report["steps_completed"] is None
         if row["stall"] is not None:
             assert decision.evidence["stall"]["execution_s"] == pytest.approx(row["stall"])
         if row["streak"] is not None:
