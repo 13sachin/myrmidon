@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import math
 import re
+import struct
 from itertools import zip_longest
 from pathlib import Path
 
@@ -25,12 +26,69 @@ ROLE_BY_SUFFIX = {
 TIME_LIMIT = r"DUE TO TIME LIMIT|CANCELLED AT .*DUE TO TIME"
 
 
+_STEP_TIME = re.compile(r"^\s*Step[ \t]+Time[^\S\n]*\n[ \t]*(-?\d+)[ \t]+([\d.eE+-]+)",
+                        re.MULTILINE)
+_SEGMENT = re.compile(r"^(?: *Reading checkpoint file| *Restarting from checkpoint|"
+                      r" *Input Parameters:)", re.MULTILINE)
+_RUN_KEYS = re.compile(r"^\s*(integrator|nsteps|init-step|nstenergy|nstxout-compressed|"
+                       r"nstxout|nstvout|nstfout)\s*=\s*(\S+)", re.MULTILINE)
+
+
+def dynamics_parameters(text: str) -> dict[str, str]:
+    """The input parameters in GROMACS's own text dump."""
+    return dict(_RUN_KEYS.findall(text))
+
+
+def dynamics_end(text: str, stderr: str) -> tuple[bool, int | None, int | None, int | None]:
+    """Read the latest mdrun segment of an appended log and its restart announcement.
+
+    The last step table is a lower bound when the output interval is sparse. The text
+    formats are GROMACS diagnostics, which trajectory and energy readers do not read.
+    """
+    starts = list(_SEGMENT.finditer(text))
+    segment = text[starts[-1].start():] if starts else text
+    steps = _STEP_TIME.findall(segment)
+    resumed = re.findall(r"continuing from step\s+(-?\d+)\b", segment + "\n" + stderr,
+                         re.IGNORECASE)
+    normal = bool(re.search(r"^Finished mdrun on rank", segment, re.MULTILINE))
+    stats = re.findall(r"^\s*Statistics over (\d+) steps using \d+ frames", segment,
+                       re.MULTILINE)
+    return (normal, int(steps[-1][0]) if steps else None,
+            int(resumed[-1]) if resumed else None, int(stats[-1]) if stats else None)
+
+
+def has_energy_header(path: Path) -> bool:
+    """Check the GROMACS XDR energy name table without launching gmx or reading the series."""
+    with path.open("rb") as stream:
+        def integer() -> int:
+            data = stream.read(4)
+            if len(data) != 4:
+                raise EOFError("truncated energy name table")
+            return struct.unpack(">i", data)[0]
+
+        if integer() != -55555:
+            return False
+        version, terms = integer(), integer()
+        size = path.stat().st_size
+        if version < 2 or terms <= 0 or terms > size // 8:
+            return False
+        for index in range(2 * terms):  # each term has a name and a unit
+            length = integer()
+            if length < 0 or (index % 2 == 0 and length == 0):
+                return False
+            padded = (length + 3) & ~3
+            if stream.tell() + padded > size:
+                return False
+            stream.seek(padded, 1)
+        return len(stream.read(4)) == 4  # the file must also hold energy data
+
+
 def parse_progress(log_path: Path) -> RunProgress | None:
     if not log_path.exists():
         return None
     text = log_path.read_text(errors="replace")
     progress = RunProgress()
-    steps = re.findall(r"^\s+Step\s+Time\s*\n\s*(\d+)\s+([\d.eE+-]+)", text, re.MULTILINE)
+    steps = _STEP_TIME.findall(text)
     if steps:
         progress.step = int(steps[-1][0])
         progress.time_ps = float(steps[-1][1])
@@ -203,7 +261,7 @@ def run_facts(text: str) -> Reading[dict]:
     reading = Reading(facts)
     integrator = re.search(r"^\s*integrator\s*=\s*(\S+)", text, re.MULTILINE)
     minimiser = integrator is not None and integrator.group(1).lower() in _MINIMISERS
-    steps = re.findall(r"^\s+Step\s+Time\s*\n\s*(\d+)\s+([\d.eE+-]+)", text, re.MULTILINE)
+    steps = _STEP_TIME.findall(text)
     if minimiser:
         # a minimiser's "Time" column counts steps: there is no simulated time, and the
         # averages block averages nothing dynamical. Its verdict is its own closing lines.

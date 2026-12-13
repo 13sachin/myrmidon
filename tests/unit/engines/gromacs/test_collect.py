@@ -204,3 +204,93 @@ def test_a_frame_batch_is_read_as_the_frames_it_minimised(ws_ctx, results, ok, c
                             None, 1 - ok)
     assert (obs.ok, getattr(obs.error, "code", None), getattr(obs, "n_minimised", None),
             getattr(obs, "n_converged", None)) == (ok, code, minimised, converged)
+
+
+@pytest.mark.parametrize(
+    "start,resumed,last,count,output,program_exit,step,remaining,code",
+    [
+        (0, None, 3, 4, "good", 0, 3, 7, "GMX_MDRUN_SHORT"),
+        (0, None, 10, 11, "missing", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 10, 11, "trajectory", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 10, 11, "energy", 0, 10, 0, None),
+        (0, None, 10, 11, "truncated-energy", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 10, 11, "stale", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 3, 4, "missing", 0, 3, 7, "GMX_MDRUN_SHORT"),
+        (0, None, 10, 11, "invalid", 0, 10, 0, "GMX_MDRUN_OUTPUTS_MISSING"),
+        (0, None, 10, 11, "good", 0, 10, 0, None),
+        (0, None, 3, 11, "good", 0, 10, 0, None),
+        (0, None, 3, None, "good", 0, 3, None, "GMX_MDRUN_UNVERIFIED"),
+        (100, 103, 110, None, "good", 0, 110, 0, None),
+        (100, 103, 105, None, "good", 0, 105, None, "GMX_MDRUN_UNVERIFIED"),
+        (0, None, 10, 11, "good", 1, 10, 0, "GMX_MDRUN_FAILED"),
+    ],
+    ids=["three-of-ten", "missing-output", "declared-trajectory", "energy", "truncated-energy",
+         "stale-output",
+         "both-defects", "unreadable",
+         "complete", "sparse-counted", "sparse-unverified", "resumed", "resumed-unverified",
+         "program-failed"],
+)
+def test_bounded_dynamics_checks_work_and_current_outputs_independently(
+    ws_ctx, start, resumed, last, count, output, program_exit, step, remaining, code,
+):
+    import json
+    import os
+    from datetime import UTC, datetime, timedelta
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.engines.gromacs.run import write_sidecar
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import JobRecord
+
+    stage = ws_ctx.workspace.stage("md")
+    tpr = stage / "md.tpr"
+    tpr.write_bytes(b"compiled input")
+
+    digest = sha256_file(tpr)
+    energy_files = {"energy", "truncated-energy"}
+    write_sidecar(tpr, run_input={"sha256": digest, "integrator": "md", "nsteps": "10",
+                                  "init-step": str(start),
+                                  "nstenergy": "5" if output in energy_files else "0",
+                                  "nstxout-compressed": "5" if output == "trajectory" else "0"})
+    log = "Input Parameters:\n  integrator = md\n  nsteps = 3\n" + STEP.format(last, last / 500)
+    argv = ["gmx", "mdrun", "-s", tpr.name]
+    if resumed is not None:
+        log = "Input Parameters:\n" + STEP.format(100, 0.2) + "Finished mdrun on rank 0\n" \
+            + "Restarting from checkpoint\n" + log + f"continuing from step {resumed}\n"
+        argv += ["-cpi", "md.cpt"]
+    if count is not None:
+        log += f"Statistics over {count} steps using 2 frames\n"
+    (stage / "md.log").write_text(log + "Finished mdrun on rank 0\n")
+    gro = stage / "md.gro"
+    (stage / "md_backup.gro").write_text("a file with the same prefix")
+    if output != "missing":
+        gro.write_text("invalid" if output == "invalid" else
+                       "final structure\n    1\n    1MOL      X    1   0.000   0.000   0.000\n"
+                       "   3.00000   3.00000   3.00000\n")
+    if output in energy_files:
+        edr = GMX.parent / "mimic_stage" / "coupled_excerpt" / "qm_production.edr"
+        with edr.open("rb") as source:
+            (stage / "md.edr").write_bytes(source.read(8 if output == "truncated-energy" else -1))
+    submitted = datetime.now(UTC) - timedelta(seconds=2)
+    if output == "stale":
+        stale = (submitted - timedelta(seconds=2)).timestamp()
+        os.utime(gro, (stale, stale))
+    receipt = stage / ".receipt"
+    receipt.mkdir()
+    (receipt / "execution.json").write_text(json.dumps({"exit_code": program_exit}))
+    record = JobRecord(job_id="job", backend="simulated", handle="job",
+                       state=JobState.COMPLETED, submitted_at=submitted.isoformat(),
+                       spec=JobSpec(argv=argv, cwd=stage, receipt=str(receipt)),
+                       meta={"input_hashes": {str(tpr): digest}})
+    obs = collect_run(ws_ctx, record, record.state, 0)
+    assert (obs.ok, obs.error.code if obs.error else None) == (code is None, code)
+    assert (obs.requested_steps, obs.start_step, obs.target_step,
+            obs.observed_step, obs.remaining_steps) == (
+                10, resumed if resumed is not None else start, start + 10, step, remaining)
+    expected_missing = {"stale": {"md.gro"}, "missing": {"md.gro"}, "invalid": {"md.gro"},
+                        "trajectory": {"md.xtc"}, "truncated-energy": {"md.edr"}}
+    assert {Path(path).name for path in obs.missing_outputs} == expected_missing.get(output, set())
+    assert Path(obs.step_source).name == "md.log"
+    assert all(Path(artifact.path).name != "md_backup.gro" for artifact in obs.artifacts)

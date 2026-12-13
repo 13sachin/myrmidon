@@ -4,6 +4,7 @@ what it returns once it has ended."""
 from __future__ import annotations
 
 import re
+from datetime import datetime
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
@@ -13,6 +14,9 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.parse import (
     ROLE_BY_SUFFIX,
     TIME_LIMIT,
+    dynamics_end,
+    dynamics_parameters,
+    has_energy_header,
     parse_nsteps,
     parse_progress,
     run_facts,
@@ -22,6 +26,7 @@ from myrmidon.engines.gromacs.parse import (
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.execution.backend import JobState
 from myrmidon.execution.jobstore import JobRecord
+from myrmidon.execution.receipt import BEFORE, changed
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
 
 # the lines GROMACS heads its error block with, before its own words
@@ -152,35 +157,233 @@ def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
 def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,
                 exit_code: int | None) -> Observation:
     """Collect a scheduler record through the same portable partner request."""
-    return collect_partner(ctx, collection_request(record, state, exit_code))
+    return collect_partner(ctx, collection_request(record, state, exit_code), record=record)
 
 
-def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest) -> Observation:
+def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
+                    record: JobRecord | None = None) -> Observation:
     """A GROMACS run that has ended: its output files by role, or, when it failed, the
     tail of its log and stderr for the reader to diagnose, and the scheduler's word when
     it was a walltime kill."""
     state = request.state
     cwd = request.cwd
     deffnm = partner_prefix(request)
-    outputs = sorted(cwd.glob(f"{deffnm}*"))
+    log_path = _output_path(request, "-g", ".log")
+    engine_log = log_path.read_text(errors="replace") if log_path.is_file() else ""
+    stderr_path = cwd / _partner_stderr(request)
+    stderr = stderr_path.read_text(errors="replace") if stderr_path.is_file() else ""
+
+    standalone = not request.companions and "mdrun" in request.argv
+    spec_receipt = record.spec.receipt if record else None
+    execution = {}
+    if state is JobState.COMPLETED and standalone and spec_receipt:
+        _, execution = changed(spec_receipt, record.meta.get("input_hashes", {}))
+    program_exit = execution.get("exit_code") if isinstance(execution, dict) else None
+    if state is JobState.COMPLETED and standalone and "-rerun" not in request.argv:
+        params, source = _run_parameters(request, record, engine_log)
+        integrator = params.get("integrator", "").lower()
+        if (integrator in _DYNAMICS and params.get("nsteps") != "0"
+                or not integrator and "-s" in request.argv):
+            return _complete_dynamics(ctx, request, record, params, source, engine_log, stderr,
+                                      program_exit)
+
     artifacts = [
         ArtifactRef.from_path(p, ROLE_BY_SUFFIX[p.suffix], root=ctx.workspace.root)
-        for p in outputs
-        if p.suffix in ROLE_BY_SUFFIX
+        for p in sorted(cwd.glob(f"{deffnm}*"))
+        if p.suffix in ROLE_BY_SUFFIX and p.is_file()
     ]
-    log_text = ""
-    log_path = cwd / f"{deffnm}.log"
-    if log_path.exists():
-        log_text += log_path.read_text(errors="replace")
-    engine_log = log_text
-    stderr_path = cwd / _partner_stderr(request)
-    stderr = stderr_path.read_text(errors="replace") if stderr_path.exists() else ""
-    if stderr:
-        log_text += "\n" + stderr
-
-    if state is JobState.COMPLETED:
+    if (state is JobState.COMPLETED and request.exit_code in (0, None)
+            and program_exit in (0, None)):
         return _completed(ctx, request, artifacts, log_path, engine_log)
-    return _failed(ctx, request, artifacts, log_path, engine_log, stderr_path, stderr, log_text)
+    if state is JobState.COMPLETED:
+        return failed("GMX_MDRUN_FAILED",
+                      f"scheduler exit {request.exit_code}, program exit {program_exit}",
+                      job_id=request.job_id, state=state.value, exit_code=request.exit_code,
+                      program_exit_code=program_exit,
+                      artifacts=artifacts, log_tail=tail(engine_log + "\n" + stderr,
+                                                        ERROR_TAIL_LINES))
+    return _failed(ctx, request, artifacts, log_path, engine_log, stderr_path, stderr,
+                   engine_log + "\n" + stderr)
+
+
+_DYNAMICS = frozenset({"md", "md-vv", "md-vv-avek", "sd", "sd1", "bd"})
+
+
+def _argument(argv: tuple[str, ...], flag: str, default: str) -> str:
+    return argv[argv.index(flag) + 1] if flag in argv else default
+
+
+def _output_path(request: PartnerCollectionRequest, flag: str, suffix: str) -> Path:
+    return request.cwd / _argument(request.argv, flag, f"{partner_prefix(request)}{suffix}")
+
+
+def _run_parameters(request: PartnerCollectionRequest, record: JobRecord | None,
+                    log: str) -> tuple[dict[str, str], Path]:
+    """Prefer the submitted run input's parameters over mdrun's log copy."""
+    from myrmidon.engines.gromacs.run import run_input_held
+
+    log_path = _output_path(request, "-g", ".log")
+    parameters = dynamics_parameters(log)
+    tpr = request.cwd / _argument(request.argv, "-s", f"{partner_prefix(request)}.tpr")
+    if tpr.is_file():
+        held = run_input_held(tpr).value
+        hashes = record.meta.get("input_hashes", {}) if record else {}
+        expected = hashes.get(str(tpr.resolve()))
+        if held and (expected is None or held.get("sha256") == expected):
+            parameters.update(held)
+            log_path = tpr
+    override = _argument(request.argv, "-nsteps", "-2")
+    if override != "-2":
+        parameters["nsteps"] = override
+    return parameters, log_path
+
+
+def _expected_outputs(request: PartnerCollectionRequest, parameters: dict) -> list[Path]:
+    """The mdrun outputs enabled by its command and compiled output intervals."""
+    outputs = [("-g", ".log")]
+    if "-noconfout" not in request.argv:
+        outputs.append(("-c", ".gro"))
+    if int(parameters.get("nstenergy", 1000)) > 0:
+        outputs.append(("-e", ".edr"))
+    if int(parameters.get("nstxout-compressed", 0)) > 0:
+        outputs.append(("-x", ".xtc"))
+    if any(int(parameters.get(k, 0)) > 0 for k in ("nstxout", "nstvout", "nstfout")):
+        outputs.append(("-o", ".trr"))
+    return [_output_path(request, flag, suffix) for flag, suffix in outputs]
+
+
+def _output_issue(path: Path, cwd: Path, began: float | None) -> str | None:
+    """Reject paths without evidence of a write in this run's directory and time window."""
+    if path.is_symlink() or path.resolve().parent != cwd.resolve():
+        return "outside the attempt directory or a symbolic link"
+    if not path.is_file():
+        return "missing"
+    stat = path.stat()
+    if began is None or int(stat.st_mtime) < int(began):
+        return "no write after the attempt started"
+    if not stat.st_size:
+        return "empty"
+    return None
+
+
+def _read_output(path: Path) -> None:
+    """Check declared output files with bounded reads, without invoking the engine."""
+    from myrmidon.engines.gromacs.common import read_gro_info
+    from myrmidon.engines.synthetic import written
+
+    if path.suffix == ".gro":
+        atoms, box = read_gro_info(path)
+        if atoms <= 0 or box is None:
+            raise ValueError("the final structure has no atoms or box")
+    elif path.suffix in (".xtc", ".trr"):
+        from MDAnalysis.lib.formats.libmdaxdr import TRRFile, XTCFile
+
+        with (XTCFile if path.suffix == ".xtc" else TRRFile)(str(path)) as frames:
+            frames.read()
+    elif path.suffix == ".edr":
+        synthetic = written(path)
+        if not (synthetic.get("terms") and synthetic.get("time_ps") if synthetic is not None
+                else has_energy_header(path)):
+            raise ValueError("the energy file has no readable term table")
+
+
+def _complete_dynamics(ctx: ToolContext, request: PartnerCollectionRequest,
+                       record: JobRecord | None, parameters: dict, input_source: Path,
+                       log: str, stderr: str, program_exit: int | None) -> Observation:
+    """Verify standalone dynamics in absolute steps, using current-attempt outputs."""
+    spec_receipt = record.spec.receipt if record else None
+    submitted = getattr(record, "submitted_at", None)
+    began = datetime.fromisoformat(submitted).timestamp() if submitted else None
+    before = Path(spec_receipt) / BEFORE if spec_receipt else None
+    if before and before.is_file():
+        began = before.stat().st_mtime
+    log_path = _output_path(request, "-g", ".log")
+    normal, logged, resumed, statistics = dynamics_end(log, stderr)
+    init = int(parameters.get("init-step", 0))
+    requested = int(parameters["nsteps"]) if "nsteps" in parameters else None
+    target = init + requested if requested is not None and requested >= 0 else None
+    start = resumed if "-cpi" in request.argv else init
+    missing: dict[str, str] = {}
+    artifacts = []
+    expected = _expected_outputs(request, parameters)
+    checkpoint = _output_path(request, "-cpo", ".cpt")
+    # Preserve the restart artifact for the restart preflight, which reads its output names.
+    optional = {checkpoint, _output_path(request, "-o", ".trr"),
+                _output_path(request, "-x", ".xtc"), _output_path(request, "-e", ".edr")}
+    restart_candidate = None
+    candidates = dict.fromkeys([*expected, *sorted(optional)])
+    for path in candidates:
+        name = ctx.workspace.relpath(path)
+        required = path in expected
+        try:
+            issue = _output_issue(path, request.cwd, began)
+            if issue:
+                if required:
+                    missing[name] = issue
+                continue
+            _read_output(path)
+            role = ROLE_BY_SUFFIX.get(path.suffix)
+            if role:
+                artifacts.append(ArtifactRef.from_path(path, role, root=ctx.workspace.root))
+            if path == checkpoint:
+                restart_candidate = name
+        except (OSError, ValueError, EOFError, StopIteration) as exc:
+            if required:
+                missing[name] = str(exc) or "unreadable"
+    current_log = ctx.workspace.relpath(log_path) not in missing
+    observed = logged if current_log else None
+    counted = (init + statistics - 1 if statistics and "-cpi" not in request.argv
+               and normal and current_log else None)
+    counted_end = counted is not None and (
+        counted == logged or (counted == target and (logged is None or logged < counted)))
+    if counted_end:
+        # GROMACS's closing energy statistics count the initial and final steps.
+        observed = counted
+    verified = observed is not None and (observed == target or counted_end)
+    remaining = max(0, target - observed) if target is not None and verified else None
+    facts = dict(
+        program_exit_code=program_exit, requested_steps=requested,
+        input_source=ctx.workspace.relpath(input_source), start_step=start, target_step=target,
+        observed_step=observed, remaining_steps=remaining,
+        step_source=ctx.workspace.relpath(log_path) if observed is not None else None,
+        step_evidence=("closing_statistics" if counted_end else
+                       "last_logged_step" if observed is not None else None),
+        completed_steps=observed - start if verified and start is not None else None,
+        missing_outputs=missing, restart_candidate=restart_candidate,
+    )
+    evidence = Finding(id="GMX_DYNAMICS_COMPLETION",
+                       message=f"mdrun recorded step {observed}; submitted target step {target}",
+                       details=facts)
+    reason = None
+    code = "GMX_MDRUN_UNVERIFIED"
+    if request.exit_code not in (0, None) or program_exit not in (0, None):
+        code = "GMX_MDRUN_FAILED"
+        reason = f"scheduler exit {request.exit_code}, program exit {program_exit}"
+    elif spec_receipt and type(program_exit) is not int:
+        reason = "missing the program exit in the execution receipt"
+    elif not current_log or not normal or requested is None or not parameters.get("integrator"):
+        reason = "missing current mdrun completion, integrator or run length"
+    elif start is not None and (start < init or (target is not None and start > target)):
+        reason = f"start step {start} is outside the submitted segment"
+    elif target is not None and observed != target:
+        if observed is not None and observed < target and counted_end:
+            code = "GMX_MDRUN_SHORT"
+            reason = f"mdrun counted work through step {observed} of {target}"
+        else:
+            reason = f"target step {target} cannot be verified from observed step {observed}"
+    elif missing:
+        code = "GMX_MDRUN_OUTPUTS_MISSING"
+        reason = "missing or unreadable outputs: " + ", ".join(missing)
+    if reason:
+        return failed(code, reason, f"job_status job_id={request.job_id} to re-collect the run",
+                      log_tail=tail(log, ERROR_TAIL_LINES), job_id=request.job_id,
+                      state=request.state.value, exit_code=request.exit_code, artifacts=artifacts,
+                      findings=[evidence], **facts)
+    outcome = _completed(ctx, request, artifacts, log_path, log)
+    outcome.findings.append(evidence)
+    for key, value in facts.items():
+        setattr(outcome, key, value)
+    return outcome
 
 
 def _completed(ctx: ToolContext, request: PartnerCollectionRequest,
