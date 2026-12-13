@@ -46,18 +46,20 @@ def test_a_region_split_across_z_is_made_whole_in_one_image(tmp_path):
         make_whole,
         qm_extent_nm,
         read_gro,
-        split_bonds,
+        region_bonds,
         write_gro,
     )
 
     (tmp_path / "split.gro").write_text(SPLIT)
     frame = read_gro(tmp_path / "split.gro")
-    assert [(r["atoms"], r["kind"]) for r in split_bonds(frame.positions, EDGES, QM)] == [
+    split, _ = region_bonds(frame.positions, EDGES, QM)
+    assert [(r["atoms"], r["kind"]) for r in split] == [
         ([2, 3], "QM-QM")]
     made = make_whole(frame.positions, frame.box, EDGES, QM)
     write_gro(frame, made.positions, tmp_path / "whole.gro")
     whole = read_gro(tmp_path / "whole.gro")
-    assert split_bonds(whole.positions, EDGES, QM) == []
+    split, longest = region_bonds(whole.positions, EDGES, QM)
+    assert not split and longest == pytest.approx((0.15, 2, 3))
     assert qm_extent_nm(whole.positions, QM)[2] == pytest.approx(0.55)
     # only periodic images change: each atom moved by whole box lengths, atoms 1 and 2 kept
     shift = (whole.positions - frame.positions) / 3.0
@@ -85,12 +87,20 @@ def _partition(ws_ctx, engine, topology: str, frame: str = SPLIT):
         selections=["add id is 2 or id is 3 or id is 6"]))
 
 
-def test_prepqm_reads_the_whole_frame_and_the_record_states_it(ws_ctx, engine):
+@pytest.mark.parametrize(("bond_type", "moved", "longest"), [
+    pytest.param(1, 6, {"distance_nm": 0.15,
+                        "atoms": [{"serial": 2, "name": "C2"}, {"serial": 3, "name": "C3"}]},
+                 id="internal-bond"),
+    pytest.param(6, 4, {"unavailable_reason": "no_internal_bond"}, id="restraint-only"),
+])
+def test_prepqm_reads_the_whole_frame_and_the_record_states_it(
+        ws_ctx, engine, bond_type, moved, longest):
     import json
 
     from myrmidon.engines.mimic.periodic import BOHR_PER_NM, qm_extent_nm, read_gro
 
-    obs = _partition(ws_ctx, engine, CHAINS_TOP.format(funct=1))
+    topology = CHAINS_TOP.format(funct=1).replace("2 3 1", f"2 3 {bond_type}")
+    obs = _partition(ws_ctx, engine, topology)
     root = ws_ctx.workspace.root
     calls = engine.argv("mimicpy", "prepqm")
     read = [Path(argv[argv.index("-coords") + 1]) for argv in calls]
@@ -107,8 +117,9 @@ def test_prepqm_reads_the_whole_frame_and_the_record_states_it(ws_ctx, engine):
     held = sidecar["periodic"]
     assert (held["unwrapped"], held["structure"], held["moved_atoms"],
             held["qm_extent_given_nm"][2], held["qm_extent_nm"][2]) == (
-        True, whole, 6, 2.85, 0.55)
+        True, whole, moved, 2.85, 0.55)
     assert held["qm_cell_bohr"] and held["qm_extent_bohr"] and obs.periodic == held
+    assert held["longest_internal_bond"] == longest
 
 
 @pytest.mark.parametrize(("span", "without_record"), [
@@ -174,6 +185,8 @@ def test_a_split_region_whose_bonds_are_unread_is_refused_by_its_extent(ws_ctx, 
     obs = _partition(ws_ctx, engine, CHAINS_TOP.format(funct=99))
     assert not obs.ok and obs.error.code == "QM_REGION_SPLIT_ACROSS_BOX"
     assert "over half the box along z" in obs.error.message
+    assert obs.periodic["longest_internal_bond"] == {"unavailable_reason":
+                                                     "connectivity_unavailable"}
     assert len(engine.argv("mimicpy", "prepqm")) == 1
 
 
@@ -282,6 +295,9 @@ def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
         ws_ctx, monkeypatch, tmp_path, study, lost_role, new_calls):
     """The run input and the QM input of a fresh coupled start are written from the same
     frame, with the QM region whole, whichever stage the partition was tagged for."""
+    import json
+    from math import dist
+
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.tool import REGISTRY
@@ -331,7 +347,16 @@ def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
     assert split_axes(given.positions, given.box, acetone) == ["z"]
     assert split_axes(frame.positions, frame.box, acetone) == []
     assert max(qm_extent_nm(frame.positions, acetone)) < box / 2
-    assert prepared.partition is None or prepared.partition["periodic"]["unwrapped"]
+    sidecar = ws.resolve(next(a.path for a in partition.outputs if a.role == "provenance"))
+    periodic = json.loads(sidecar.read_text())["periodic"]
+    assert periodic["unwrapped"]
+    bond = periodic["longest_internal_bond"]
+    a, b = [atom["serial"] for atom in bond["atoms"]]
+    assert a in acetone and b in acetone
+    assert bond["distance_nm"] == pytest.approx(dist(frame.positions[a - 1],
+                                                     frame.positions[b - 1]), abs=5e-7)
+    if new_calls:
+        assert prepared.partition["periodic"] == periodic
 
 
 def test_a_regenerated_partition_with_mismatched_geometry_stops_the_stage(

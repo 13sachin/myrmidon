@@ -12,7 +12,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Is this input right — and my run stopped: what went wrong, and what do I change?"
-  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status stage_inspect stage_run decision_record protocol_write mandate_write mandate_show"
+  myrmidon-tools: "study_open study_create file_check file_read knowledge_search catalog_lookup job_status job_cancel stage_inspect observable_measure stage_run decision_record protocol_write mandate_write mandate_show"
 ---
 
 ## Scope
@@ -72,6 +72,7 @@ Stop when:
 
 | When | Read |
 |---|---|
+| checking a live coupled job against its prepared QM region | `skill_lookup(topic="qmmm-region-preparation")` |
 | a CPMD input's pseudopotentials, LMAX or cutoff | `skill_lookup(topic="pseudopotentials-and-cutoff")` |
 | a structure pdb2gmx or the build refused | `skill_lookup(topic="structure-curation")` |
 

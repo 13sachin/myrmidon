@@ -40,8 +40,8 @@ from myrmidon.engines.mimic.periodic import (
     make_whole,
     qm_extent_nm,
     read_gro,
+    region_bonds,
     split_axes,
-    split_bonds,
     write_gro,
 )
 from myrmidon.engines.mimic.pp_library import SpeciesCounts
@@ -199,7 +199,8 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
     then reads."""
     ws = ctx.workspace
     facts: dict = {"source": ws.relpath(coords), "unwrapped": False,
-                   "bond_tolerance_nm": BOND_TOLERANCE_NM}
+                   "bond_tolerance_nm": BOND_TOLERANCE_NM,
+                   "longest_internal_bond": {"unavailable_reason": "frame_or_selection_unread"}}
     try:
         qm = dict(ndx_groups((stage / "index.ndx").read_text())).get(params.qm_group) or []
         frame = read_gro(coords)
@@ -218,6 +219,7 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
         why = ("; ".join(f"{u.section}: {u.reason}" for u in graph.unread[:3])
                if graph is not None and graph.unread else "no covalent graph matches the frame")
         facts["unread"] = f"the topology's covalent graph is unread ({why}): nothing moved"
+        facts["longest_internal_bond"] = {"unavailable_reason": "connectivity_unavailable"}
         facts["qm_extent_nm"] = facts["qm_extent_given_nm"]
         axes = split_axes(frame.positions, frame.box, qm)
         refusal = [] if not axes else [Precondition(
@@ -241,10 +243,18 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
         facts.update(unwrapped=True, structure=ws.relpath(whole),
                      moved_atoms=len(unwrapped.moved), qm_molecules=unwrapped.molecules)
     facts["qm_extent_nm"] = qm_extent_nm(positions, qm)
-    split = split_bonds(positions, edges, qm)
+    names = graph.value.names
+    split, longest = region_bonds(positions, edges, qm)
+    if longest is None:
+        facts["longest_internal_bond"] = {"unavailable_reason": "no_internal_bond"}
+    else:
+        distance, a, b = longest
+        facts["longest_internal_bond"] = {
+            "distance_nm": round(distance, 6),
+            "atoms": [{"serial": i, "name": names[i - 1]} for i in (a, b)],
+        }
     if not split:
         return RegionImage(facts, whole, qm_atoms=sorted(qm))
-    names = graph.value.names
     said = "; ".join(f"{names[a - 1]} {a} - {names[b - 1]} {b} {row['distance_nm']} nm "
                      f"({row['kind']})" for row in split[:5] for a, b in [row["atoms"]])
     return RegionImage(facts, whole, [Precondition(
