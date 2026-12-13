@@ -12,7 +12,9 @@ from collections.abc import Iterable
 from pathlib import Path
 
 from myrmidon.core.observable import Series, Window
+from myrmidon.core.observation import InnerProgress, ProgressFact, RunProgress
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import ProgressLog
 
 #: what an unthermostatted run's log says of where it settles or still climbs: the conserved
 #: energy's drift and its fluctuation about the fit over the second half, and the ionic
@@ -375,6 +377,129 @@ def parse_cpmd_series(text: str) -> list[dict]:
             scf = 0
             t_qm = t_mm = None
     return steps
+
+
+
+_LIVE_START = re.compile(r"\s*PROGRAM CPMD STARTED\b")
+_INFR_HEADER = re.compile(r"\s*INFR\s+GEMAX\s+ETOT\s+DETOT\b")
+_SUBSYSTEM_TEMPERATURE = re.compile(r"\s*T\((QM|MM)\)\s*=\s*([-\d.]+)\s*")
+_LIVE_MD_ROW = re.compile(
+    r"\s*(\d+)\s+([-+\d.]+)\s+([-+\d.]+)\s+([-+\d.]+)"
+    r"\s+([-+\d.]+[EeDd][-+]?\d+)\s+([-+\d.]+)\s*"
+)
+_LIVE_SCF_ROW = re.compile(
+    r"\s*(\d+)\s+([-+\d.]+[EeDd][-+]?\d+)\s+([-+\d.]+)"
+    r"\s+([-+\d.eEdD]+)\s+([-+\d.]+)\s*"
+)
+
+
+def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
+    """Read CPMD's MD rows and unfinished BO electronic blocks from stdout.
+
+    Energy and trajectory readers do not read CPMD's interleaved stdout diagnostics.
+    """
+    for offset, line in lines:
+        if _LIVE_START.match(line):
+            log.begin(offset)
+            log.fields["started"] = True
+        if log.needs_boundary:
+            continue
+        value, fields = log.value, log.fields
+        if match := _WFOPT_MAXSTEP_RE.search(line):
+            fields["scf_limit"] = int(match[1])
+        if match := re.search(r"MAXIMUM NUMBER OF STEPS:\s*(\d+)", line):
+            fields["requested"] = int(match[1])
+        if _MD_TABLE_RE.match(line) or "BORN-OPPENHEIMER MOLECULAR DYNAMICS" in line:
+            fields["dynamics"] = True
+        pending = log.pending
+        if _INFR_HEADER.match(line):
+            pending.clear()
+            value.inner = InnerProgress(
+                label="SCF", block=offset,
+                limit=log.inputs.get("scf_limit", fields.get("scf_limit")),
+            )
+        elif value.inner and (scf := _live_row(_LIVE_SCF_ROW, line)):
+            iteration = int(scf[0])
+            if value.inner.iteration is None or iteration > value.inner.iteration:
+                value.inner.iteration = iteration
+                pending["gemax"] = scf[1]
+                if value.step is None and log.contiguous and fields.get("dynamics"):
+                    _live_md_step(log, 0)
+        elif line.strip() == "SUBSYSTEM TEMPERATURES:":
+            _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
+        elif temp := _SUBSYSTEM_TEMPERATURE.fullmatch(line):
+            # These temperatures belong to the following complete NFI row.
+            try:
+                kelvin = float(temp[2])
+            except ValueError:
+                continue
+            if math.isfinite(kelvin):
+                pending.setdefault("temperatures", {})[temp[1]] = kelvin
+        elif row := _live_row(_LIVE_MD_ROW, line):
+            step = int(row[0])
+            if value.step is not None and step < value.step:
+                log.reset()
+                log.value.sample_gap = "step counter went backwards without a segment header"
+                continue
+            _live_md_step(log, step)
+            _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
+            _finish_live_step(value, pending, row[1])
+
+
+def _live_row(pattern: re.Pattern, line: str) -> tuple | None:
+    row = pattern.fullmatch(line)
+    if row:
+        try:
+            values = tuple(float(part.upper().replace("D", "E")) for part in row.groups()[1:])
+        except ValueError:
+            return None
+        if all(map(math.isfinite, values)):
+            return int(row[1]), *values
+    return None
+
+
+def _live_md_step(log: ProgressLog, step: int) -> None:
+    value, fields = log.value, log.fields
+    value.step = step
+    value.work_unit = "MD steps"
+    value.availability, value.unavailable_reason = "measured", None
+    if fields.get("started") or step == 0:
+        value.initial_step = 0  # CPMD numbers each dynamics invocation from zero.
+    value.steps_requested = log.inputs.get("requested", fields.get("requested"))
+    if value.initial_step is not None:
+        value.steps_completed = step - value.initial_step
+        if value.steps_requested is not None:
+            value.steps_remaining = max(0, value.steps_requested - value.steps_completed)
+
+
+def _finish_live_scf(value: RunProgress, fields: dict, criterion: float | None) -> None:
+    if value.inner is None:
+        return
+    value.last_inner, value.inner = value.inner, None
+    fields["scf_awaiting_step"] = True
+    gemax = fields.pop("gemax", None)
+    value.facts["last_SCF_GEMAX"] = ProgressFact(
+        value=gemax, unit="a.u.",
+        unavailable_reason="no complete electronic residual" if gemax is None else None,
+    )
+    value.facts["last_SCF_converged"] = ProgressFact(
+        value=gemax <= criterion if gemax is not None and criterion is not None else None,
+        unavailable_reason=(
+            "no explicit electronic convergence criterion or complete residual"
+            if gemax is None or criterion is None else None),
+    )
+
+
+def _finish_live_step(value: RunProgress, fields: dict, ionic_k: float) -> None:
+    facts, step = value.facts, value.step
+    facts["ionic_temperature"] = ProgressFact(value=ionic_k, unit="K", step=step)
+    temperatures = fields.pop("temperatures", {})
+    for label, kelvin in temperatures.items():
+        facts[f"T({label})"] = ProgressFact(value=kelvin, unit="K", step=step)
+    if fields.pop("scf_awaiting_step", False) and value.last_inner is not None:
+        value.last_inner.step = step
+        for key in ("last_SCF_GEMAX", "last_SCF_converged"):
+            facts[key].step = step
 
 
 def restart_steps(text: str) -> list[int]:

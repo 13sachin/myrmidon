@@ -1368,3 +1368,61 @@ def test_a_continuation_requires_the_latest_recorded_checkpoint(
             "submission": recorded.segments[-1].submission,
             "collection": recorded.segments[-1].collection,
         }
+
+
+def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, monkeypatch):
+    from datetime import UTC, datetime
+
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of, submit_job
+
+    spec = JobSpec(argv=["gmx", "mdrun"], cwd=ws_ctx.workspace.root)
+    log = spec.cwd / "md.log"
+    log.write_text("Input Parameters:\n   init-step = 0\n   nsteps = 500\n"
+                   "           Step           Time\n          500        1.00000\n")
+    offset = log.stat().st_size
+
+    def launched(spec):
+        with log.open("a") as out:
+            out.write("Input Parameters:\n   init-step = 0\n   nsteps = 50\n"
+                      "           Step           Time\n            0        0.00000\n")
+        return "handle"
+
+    poll = JobStatus(state=JobState.RUNNING, source="squeue", native_state="RUNNING",
+                     requested_limit_s=100, effective_limit_s=100)
+
+    def poll_backend(*args):
+        poll.observed_at = datetime.now(UTC).isoformat()
+        return poll
+
+    monkeypatch.setattr(ws_ctx.backend, "submit", launched)
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll_backend)
+    submitted = submit_job(ws_ctx, spec, kind="gromacs", label="stage:run")
+    request = JobStatusRequest(job_id=submitted.job_id)
+    first = job_status_of(ws_ctx, request)
+    assert (first.progress.step, first.progress.start_offset) == (0, offset)
+    assert "0 of 50 steps this attempt" in first.summary
+
+    poll.execution_s = 9
+    idle = job_status_of(ws_ctx, request)
+    assert idle.progress.step == 0 and idle.progress.seconds_per_step is None
+
+    with log.open("a") as out:
+        out.write("           Step           Time\n           10        0.02000\n")
+    poll.execution_s = 10
+    second = job_status_of(ws_ctx, request)
+    assert second.progress.seconds_per_step is second.progress.projected_additional_steps is None
+
+    with log.open("a") as out:
+        out.write("           Step           Time\n           20        0.04000\n")
+    poll.execution_s = 30
+    third = job_status_of(ws_ctx, request)
+    third.summary += " details" * 1000
+    payload = delivery_view(third, budget=DeliveryBudget(limit=4000, unit="characters"),
+                            unkept="This view omits some summary text.")
+    progress = payload["data"]["progress"]
+    assert progress["attempt_id"] == submitted.job_id
+    assert (progress["step"], progress["seconds_per_step"],
+            progress["projected_additional_steps"]) == (20, 2, 30)
+    assert "summary" in payload["omitted_fields"]
