@@ -151,20 +151,26 @@ def make_whole(positions: np.ndarray, box: np.ndarray, edges: Iterable[tuple[int
     return Unwrapped(new, [int(i) + 1 for i in moved], count)
 
 
-def split_bonds(positions: np.ndarray, edges: Iterable[tuple[int, int]], qm: Collection[int],
-                tolerance_nm: float = BOND_TOLERANCE_NM) -> list[dict]:
-    """Each bond with a QM atom at either end longer than ``tolerance_nm`` as the frame holds
-    it, unreduced by periodicity: {atoms, distance_nm, kind}."""
+def region_bonds(positions: np.ndarray, edges: Iterable[tuple[int, int]], qm: Collection[int]
+                 ) -> tuple[list[dict], tuple[float, int, int] | None]:
+    """Split bonds touching the region and its longest internal bond (nm, 1-based atoms).
+
+    Measure directly in the prepared frame, without applying a minimum-image convention.
+    """
     held = set(qm)
-    out = []
+    split = []
+    longest = None
     for a, b in sorted(edges):
         if a not in held and b not in held:
             continue
-        r = float(np.linalg.norm(positions[b - 1] - positions[a - 1]))
-        if r > tolerance_nm:
-            out.append({"atoms": [a, b], "distance_nm": round(r, 3),
-                        "kind": "QM-QM" if a in held and b in held else "QM-MM"})
-    return out
+        distance = float(np.linalg.norm(positions[b - 1] - positions[a - 1]))
+        internal = a in held and b in held
+        if internal and (longest is None or distance > longest[0]):
+            longest = (distance, a, b)
+        if distance > BOND_TOLERANCE_NM:
+            split.append({"atoms": [a, b], "distance_nm": round(distance, 3),
+                          "kind": "QM-QM" if internal else "QM-MM"})
+    return split, longest
 
 
 def qm_extent_nm(positions: np.ndarray, qm: Collection[int]) -> list[float]:

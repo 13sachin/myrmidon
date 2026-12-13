@@ -123,6 +123,7 @@ def test_the_opening_menu_offers_the_study_skills_and_no_topic():
 LOOKUPS = [
     ("qmmm-simulation", "", None, "qmmm-simulation/SKILL.md"),
     ("", "pseudopotentials-and-cutoff", None, "_topics/pseudopotentials-and-cutoff.md"),
+    ("", "qmmm-region-preparation", None, "_topics/qmmm-region-preparation.md"),
     ("classical-md", "structure-curation", None, "_topics/structure-curation.md"),
     ("", "absent", "SKILL_TOPIC_UNKNOWN", None),
     ("absent", "", "SKILL_UNKNOWN", None),

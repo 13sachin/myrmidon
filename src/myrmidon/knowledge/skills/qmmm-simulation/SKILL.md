@@ -13,7 +13,7 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-question: "Study this system with QM/MM — and is the input right before I spend the allocation?"
-  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect snapshot_select observable_measure study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region protocol_write mandate_write mandate_show stage_prepare stage_run job_status job_cancel stage_inspect snapshot_select observable_measure study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.mimic"
 ---
@@ -126,6 +126,7 @@ Stop when:
 
 | When | Read |
 |---|---|
+| checking the prepared QM geometry or investigating a live coupled job | `skill_lookup(topic="qmmm-region-preparation")` |
 | choosing the functional, files, LMAX, cutoff, padding | `skill_lookup(topic="pseudopotentials-and-cutoff")` |
 | the region cuts a covalent bond, or needs `add-bound` | `skill_lookup(topic="covalent-qmmm-boundary")` |
 | frames, restarts or a time from a coupled run | `skill_lookup(topic="snapshot-sampling")` |
