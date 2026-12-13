@@ -4,14 +4,15 @@ one job over its frames, and the preconditions that stop its submission."""
 from __future__ import annotations
 
 import json
+import shutil
 import sys
 from collections.abc import Sequence
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.tool import ToolContext, precheck
+from myrmidon.core.tool import CALL_INPUTS, Refused, ToolContext, precheck
 from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.file_origin import read_sidecar, rewrite_for_run
+from myrmidon.engines.file_origin import read_sidecar, rewrite_for_run, sidecar_path
 from myrmidon.engines.mimic.batch import (
     RUN_INPUT,
     RUN_TPR,
@@ -84,6 +85,26 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     if run_input.parent != run_dir:
         run_input = rewrite_for_run(run_input, run_dir / run_input.name, run_input.read_text())
     provenance = retain_dependencies(run_input, checked)
+    source_tpr = inputs["tpr"]
+    run_tpr = run_dir / source_tpr.name
+    with source_tpr.open("rb") as source, run_tpr.open("xb") as target:
+        shutil.copyfileobj(source, target)
+    tpr_artifact = ArtifactRef.from_path(run_tpr, "tpr", root=root)
+    if ctx.recovery is not None:
+        approved = next((a for a in CALL_INPUTS.get() or () if a.role == "inputs.tpr"), None)
+        if approved is None or approved.sha256 != tpr_artifact.sha256:
+            raise Refused([Precondition(
+                id="RECOVERY_INPUT_UNBOUND",
+                message=f"{source_tpr.name} does not match the recorded recovery input",
+                suggestion="verify the assigned stage's recorded TPR before submitting")])
+    artifacts = [ArtifactRef.from_path(run_input, "cpmd_input", root=root),
+                 ArtifactRef.from_path(provenance, "provenance", root=root), tpr_artifact]
+    source_sidecar = sidecar_path(source_tpr.parent, source_tpr.name)
+    if source_sidecar.is_file():
+        run_sidecar = sidecar_path(run_dir, run_tpr.name)
+        with source_sidecar.open("rb") as source, run_sidecar.open("xb") as target:
+            shutil.copyfileobj(source, target)
+        artifacts.append(ArtifactRef.from_path(run_sidecar, "provenance", root=root))
     threads = {"OMP_NUM_THREADS": str(layout.cpus_per_task)}
     spec = JobSpec(
         argv=[ctx.engines["cpmd"].path, str(run_input), str(checked.lookup.library)],
@@ -91,14 +112,13 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
         stderr="cpmd.err", mpi_ranks=layout.ntasks, env=threads,
         # what the node reads: the run input as aligned into the run directory, the tpr, and
         # the restart and geometry staged beside them
-        receipt_inputs=[str(run_input), str(inputs["tpr"]), *map(str, staged)],
+        receipt_inputs=[str(run_input), str(run_tpr), *map(str, staged)],
         resources=request.resources(),
-        coupled=[partner_command(ctx, inputs["tpr"], stage.name, layout.partner_ntasks)])
+        coupled=[partner_command(ctx, run_tpr, stage.name, layout.partner_ntasks)])
     return StageJob(
         spec=spec, kind="mimic", label=f"stage:{stage.name}",
         meta={"deffnm": stage.name, "pseudopotential_library": str(checked.lookup.library)},
-        artifacts=[ArtifactRef.from_path(run_input, "cpmd_input", root=root),
-                   ArtifactRef.from_path(provenance, "provenance", root=root)],
+        artifacts=artifacts,
         summary=f"CPMD x{layout.ntasks} + GROMACS x{layout.partner_ntasks} in "
         f"{ctx.workspace.relpath(run_dir)}" + (f". {aligned}" if aligned else ""))
 
@@ -110,8 +130,7 @@ def _supplied_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout,
     &MIMIC PATHS its one recorded execution edit; its companions follow (``stage_companions``)."""
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.supplied import supplied_identity
-    from myrmidon.core.tool import Refused
-    from myrmidon.engines.file_origin import copy_supplied, sidecar_path
+    from myrmidon.engines.file_origin import copy_supplied
 
     root = ctx.workspace.root
     run_dir = ctx.workspace.run_dir(ctx.workspace.stage(stage.name), stage.name)

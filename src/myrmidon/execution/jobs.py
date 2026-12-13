@@ -50,6 +50,7 @@ from myrmidon.core.stage_run import (
 from myrmidon.core.tool import (
     CALL_SUBMISSION,
     PREVIEW_HELP,
+    Refused,
     StandingBooking,
     ToolContext,
     precheck,
@@ -193,6 +194,13 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     est = spec_core_h(spec, ctx.config.compute)
     store = open_jobstore(ctx.workspace)
     hashes = _receipt(ctx, spec)
+    outputs = tuple(outputs)
+    for artifact in outputs:
+        path = str(ctx.workspace.root / artifact.path)
+        if path in hashes and hashes[path] != artifact.sha256:
+            raise Refused([Precondition(
+                id="RECEIPT_INPUT_CHANGED", message=f"{artifact.path} changed before submission",
+                suggestion="verify the stage inputs before submitting again")])
     if hashes:
         meta = {**(meta or {}), "input_hashes": hashes, **({"after": after} if after else {})}
     deps = []
@@ -213,7 +221,8 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
                    **(meta or {}), "kind": kind, "core_h_estimate": est,
                    "request_key": request_key}
-    if call := CALL_SUBMISSION.get():
+    call = CALL_SUBMISSION.get() or {}
+    if call:
         artifacts = {a.path: a for a in [*(CALL_INPUTS.get() or []), *inputs]}
         event = ProvenanceEvent(
             **call, event_id=CALL_EVENT.get(), mandate=CALL_MANDATE.get(), command=spec.argv,
@@ -223,6 +232,15 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             synthetic=ctx.workspace.ledger.synthetic(artifacts.values(), outputs))
         reservation["submission"] = event.model_dump(mode="json", exclude_none=True)
         reservation["submission"]["event_id"] = event.event_id
+    if ctx.recovery is not None:
+        tool, params = call.get("tool", ""), call.get("params", {})
+        if findings := gate.recovery_findings(ctx, tool, params):
+            raise Refused(findings)
+        if label != f"stage:{ctx.recovery.stage}" and not label.startswith(
+                f"stage:{ctx.recovery.stage}:"):
+            raise Refused([Precondition(
+                id="RECOVERY_ASSIGNMENT", message=f"booking {label} is outside the assigned stage",
+                suggestion="run only the assigned stage")])
     job_id, owner = store.reserve(ctx.backend.name, spec, label, reservation, key, ceiling, digests)
     record = store.get(job_id)
     if owner:
@@ -294,8 +312,7 @@ def _receipt(ctx: ToolContext, spec: JobSpec) -> dict[str, str]:
     absolute path and their hash now. Returns them."""
     root = Path(ctx.workspace.root)
     if spec.receipt_inputs:
-        hashes = {str(Path(p)): sha256_file(Path(p)) for p in spec.receipt_inputs
-                  if Path(p).is_file()}
+        hashes = {str(Path(p)): sha256_file(Path(p)) for p in spec.receipt_inputs}
     else:
         hashes = {}
         for art in CALL_INPUTS.get() or []:
@@ -514,11 +531,30 @@ def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
         inputs.append(known or ArtifactRef(path=relative, role="submitted_input",
                                            sha256=digest, size_bytes=0))
     linked = {path: a.sha256 for path, a in recorded.items()}
-    prepared = tuple(ev.event_id for ev in stage_preparations(ws, attempt.stage)
-                     if ev.timestamp <= event.timestamp and any(
-                         linked.get(a.path) == a.sha256 for a in ev.outputs))
+    prepared = [ev for ev in stage_preparations(ws, attempt.stage)
+                if ev.timestamp <= event.timestamp and any(
+                    linked.get(a.path) == a.sha256 for a in ev.outputs)]
+    preparation = [ev.event_id for ev in prepared]
+    if _staged_compile_record(event, inputs, prepared):
+        preparation.append(event.event_id)
     return replace(attempt, started_ns=attempt_started(record), inputs=tuple(inputs),
-                   preparation=prepared)
+                   preparation=tuple(preparation))
+
+
+def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> bool:
+    """The submitted TPR's staged sidecar agrees with its recorded compile provenance."""
+    outputs = {a.path: a for a in event.outputs}
+    staged = next((a for a in inputs if a.role == "tpr" and a.path in outputs), None)
+    if not staged or not (sidecar := outputs.get(staged.path + ".myrmidon.json")):
+        return False
+    originals = [a.path for a in event.inputs if a.role == "inputs.tpr"
+                 and a.sha256 == staged.sha256]
+    for preparation in prepared:
+        hashes = {a.path: a.sha256 for a in preparation.outputs}
+        if any(hashes.get(path) == staged.sha256
+               and hashes.get(path + ".myrmidon.json") == sidecar.sha256 for path in originals):
+            return True
+    return False
 
 
 register_attempt_lookup(_tracked_attempt)
@@ -629,6 +665,13 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     """A stage_run call with what it leaves to the harness filled: the files the ledger says
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
     its walltime within what the partition grants."""
+    if ctx.recovery is not None:
+        extra = params.model_fields_set - {"stage", "walltime_min", "continue_run"}
+        if extra:
+            finding = Precondition(id="RECOVERY_ASSIGNMENT", needs=sorted(extra),
+                message=f"the assigned recovery does not allow {', '.join(sorted(extra))}",
+                suggestion="name the assigned stage, walltime, and authorized continuation")
+            return params.model_copy(update={"layout": {"findings": [finding]}})
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
     engine = _engine_of(stage)

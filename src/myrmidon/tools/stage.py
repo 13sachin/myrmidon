@@ -18,7 +18,7 @@ states passed down as the rules a compile or an engine's check defers to.
 
 from __future__ import annotations
 
-from pydantic import Field
+from pydantic import ConfigDict, Field
 
 from myrmidon.core.mandate import researcher_locks
 from myrmidon.core.observation import Observation
@@ -61,16 +61,15 @@ def inputset_apply(ctx: ToolContext, params: InputSetApplyParams) -> Observation
 
 
 class StagePrepareParams(StagePrepareRequest):
-    pass
+    model_config = ConfigDict(extra="forbid")
 
 
 @tool(
     prepare_stage,
-    report_params=('stage', 'structure', 'topology', 'max_warn'),
-    description="Prepare a protocol stage's engine inputs and checks, with value provenance, "
-    "on its seed's decks where it has them; a compiled seed (a tpr, a complete CPMD input) "
-    "is copied as approved, overrides set as recorded edits. overrides set any engine key, "
-    "section or block.",
+    report_params=('stage', 'structure', 'topology', 'max_warn', 'recovery'),
+    description="Prepare a stage's engine inputs with checks and value provenance. Compiled "
+    "seeds are copied as approved, with overrides recorded as edits. With recovery=true, "
+    "give only the assigned stage to prepare private inputs for its stopped attempt.",
     tags={"mandate", "run"},
 )
 def stage_prepare(ctx: ToolContext, params: StagePrepareParams) -> Observation:

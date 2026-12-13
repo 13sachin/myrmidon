@@ -8,15 +8,23 @@ rendered, its restraints held, its run input compiled — the library behind
 from __future__ import annotations
 
 import json
+import shutil
+import tempfile
 from collections.abc import Sequence
 from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
-from myrmidon.core.artifacts import ArtifactRef, fresh_path
+from myrmidon.core.artifacts import ArtifactRef, consumed_inputs, fresh_path, sha256_file
 from myrmidon.core.contracts import Contract, Produces, includes_of
 from myrmidon.core.evidence import StagePreparation
-from myrmidon.core.lineage import latest_outputs, stage_parameters
+from myrmidon.core.lineage import (
+    RECOVERY_CANDIDATE,
+    RECOVERY_CANDIDATE_PREFIX,
+    latest_outputs,
+    stage_parameters,
+    stage_preparations,
+)
 from myrmidon.core.observation import (
     InputSetSource,
     Observation,
@@ -25,6 +33,7 @@ from myrmidon.core.observation import (
     inputset_ref,
     refused,
 )
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext, precheck, recorded
@@ -106,6 +115,8 @@ class StagePrepareRequest(BaseModel):
     """A protocol stage's engine inputs, compiled in one step."""
 
     stage: str = Field(description="a stage the study's protocol names")
+    recovery: bool = Field(default=False, description="prepare a private candidate for the "
+                           "assigned stopped attempt; give only stage with recovery=true")
     structure: str | None = Field(
         default=None, description="what the stage starts from; default: the structure the run "
         "it starts from left, or for a coupled stage and the first stage the system's")
@@ -597,6 +608,11 @@ def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence
     every value naming its origin, held to the researcher's lock ``rules`` (omitted, the
     locks are checked at submission); with no output, the values resolved and nothing
     written."""
+    return _render_inputset(ctx, params, rules)
+
+
+def _render_inputset(ctx: ToolContext, params: InputSetRequest, rules: Sequence,
+                     *, recovery: bool = False) -> Observation:
     precheck(ctx, inputset_apply_gate(ctx, params, rules)[0])
     from myrmidon.engines.registry import StageRender, adapter_rendering
 
@@ -674,6 +690,7 @@ def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence
     engine = adapter_rendering(kind)
     spec = read_protocol(ctx.workspace) if rendered_stage else None
     extra: dict = {}
+    render_inputs: list[ArtifactRef] = []
     render_findings: list[Finding] = []
     if spec is not None and engine.stage_text is not None:
         files = {k: ctx.workspace.resolve(path) for k in (engine.qm.kinds if engine.qm else ())
@@ -682,6 +699,9 @@ def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence
         deck = seed.deck(_rendered_kinds()[kind]) if seed is not None else None
         if deck is not None and deck.pin is not None:  # the deck the stage is compiled on
             files["seed"] = ctx.workspace.resolve(deck.pin.path)
+        if recovery:
+            render_inputs = [ArtifactRef.from_path(path, role, root=root)
+                             for role, path in files.items()]
         text = engine.stage_text(StageRender(
             spec.stage(params.stage), resolution.values, resolution.origin, header,
             files))
@@ -774,6 +794,7 @@ def apply_inputset(ctx: ToolContext, params: InputSetRequest, *, rules: Sequence
             ArtifactRef.from_path(target, _rendered_kinds()[kind], root=root),
             ArtifactRef.from_path(sidecar, "provenance", root=root),
         ],
+        inputs=render_inputs,
         # the rendered file's parent in the ledger: the input set's bytes it came from
         refs=[inputset_ref(inputset.id, inputset.version, inputset.sha256),
               *([f"stage:{params.stage}"] if rendered_stage else [])],
@@ -883,6 +904,92 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     the researcher's lock ``rules`` (omitted, the locks are checked at submission); a
     compiled seed copied as approved. The preparation records what the protocol simulates
     (core/simulation.py::protocol_digest), the identity it is made under."""
+    assignment = ctx.recovery
+    if params.recovery or assignment is not None:
+        if assignment is None or not params.recovery or assignment.stage != params.stage:
+            return failed("RECOVERY_PREPARATION_DENIED",
+                          f"stage {params.stage} has no matching recovery preparation call",
+                          "use the assigned stage with recovery=true under an active reservation")
+        extra = params.model_fields_set - {"stage", "recovery"}
+        if extra:
+            return failed("RECOVERY_PREPARATION_DENIED",
+                          f"recovery preparation cannot set {', '.join(sorted(extra))}",
+                          "give only the assigned stage and recovery=true")
+        if reason := assignment.check():
+            return failed("RECOVERY_PREPARATION_DENIED", reason,
+                          "resolve the recorded issue before preparing this attempt")
+        return _prepare_candidate(ctx, params, rules)
+    return _prepare_stage(ctx, params, rules)
+
+
+def _prepare_candidate(ctx: ToolContext, params: StagePrepareRequest,
+                       rules: Sequence) -> Observation:
+    ws = ctx.workspace
+    assignment = ctx.recovery
+    prior = ws.ledger.get(assignment.submission)
+    if (prior is None or not prior.ok or prior.tool != "stage_run"
+            or prior.params.get("stage") != params.stage
+            or prior.mandate != assignment.mandate_digest):
+        return failed("RECOVERY_SOURCE_UNVERIFIED",
+                      f"cannot verify submission {assignment.submission} for stage {params.stage}",
+                      "restore the stopped attempt's submission record")
+    submitted = {(ref.path, ref.sha256) for ref in prior.inputs}
+    source = next((ev for ev in reversed(stage_preparations(ws, params.stage))
+                   if ev.timestamp <= prior.timestamp and isinstance(ev.result, StagePreparation)
+                   and any((ref.path, ref.sha256) in submitted for ref in ev.outputs)), None)
+    if source is None:
+        return failed("RECOVERY_SOURCE_UNVERIFIED",
+                      f"submission {prior.event_id} has no linked stage preparation",
+                      "restore the stopped attempt's preparation evidence")
+    for ref in source.inputs:
+        path = ws.root / ref.path
+        if not path.is_file() or sha256_file(path) != ref.sha256:
+            return failed("RECOVERY_SOURCE_CHANGED", f"recorded input {ref.path} changed",
+                          "restore the recorded source or seek approval for a new preparation")
+    candidate = Path(tempfile.mkdtemp(prefix=RECOVERY_CANDIDATE_PREFIX, dir=ws.root))
+    keep = False
+    try:
+        obs = _prepare_stage(ctx, params, rules, candidate=candidate, source=source,
+                             submitted_inputs=prior.inputs)
+        if not obs.ok:
+            return _refused(obs.summary, obs.error.code, obs.findings, obs.error.hint,
+                            log_tail=obs.log_tail)
+        if any(f.id == "STAGE_RUN_INPUT_LATER" for f in obs.findings):
+            return failed("STAGE_RUN_INPUT_LATER", "recovery preparation requires every run input",
+                          "restore the recorded sources for the stage")
+        for ref in list(obs.artifacts):
+            path = ws.root / ref.path
+            sidecar = sidecar_path(path.parent, path.name)
+            if sidecar.is_file() and ws.relpath(sidecar) not in {a.path for a in obs.artifacts}:
+                obs.artifacts.append(ArtifactRef.from_path(sidecar, "provenance", root=ws.root))
+        outputs = {ref.path for ref in obs.artifacts}
+        if not obs.files or not set(obs.files.values()) <= outputs:
+            return failed("RECOVERY_CANDIDATE_INVALID", "the candidate has unrecorded run inputs",
+                          "inspect the preparation before retrying")
+        for ref in obs.artifacts:
+            path = ws.root / ref.path
+            if (not path.resolve().is_relative_to(candidate) or not path.is_file()
+                    or path.stat().st_size != ref.size_bytes or sha256_file(path) != ref.sha256):
+                return failed("RECOVERY_CANDIDATE_INVALID", f"could not verify {ref.path}",
+                              "inspect the preparation before retrying")
+        if reason := assignment.check():
+            return failed("RECOVERY_PREPARATION_DENIED", reason,
+                          "resolve the recorded issue before preparing this attempt")
+        obs.summary = f"Private inputs verified for recovery of stage {params.stage}"
+        obs.candidate = ws.relpath(candidate)
+        obs.refs += [RECOVERY_CANDIDATE, f"recovery-submission:{assignment.submission}",
+                     f"recovery-mandate:{assignment.mandate_digest}",
+                     f"recovery-source:{source.event_id}"]
+        keep = True
+        return obs
+    finally:
+        if not keep:
+            shutil.rmtree(candidate)
+
+
+def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequence,
+                   *, candidate: Path | None = None, source: ProvenanceEvent | None = None,
+                   submitted_inputs: Sequence[ArtifactRef] = ()) -> Observation:
     spec = read_protocol(ctx.workspace)
     stage = spec.stage(params.stage) if spec is not None else None
     if stage is None:
@@ -891,6 +998,10 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
     if stage.seed is not None and stage.seed.compiled:
+        if candidate is not None:
+            return failed("RECOVERY_COMPILE_UNAVAILABLE",
+                          f"stage {stage.name} uses a compiled seed",
+                          "use the unchanged approved seed or authorize recompilable inputs")
         if any((params.structure, params.topology, params.index, params.restraint_reference,
                 params.max_warn)):
             return _refused("a compiled seed carries its own system: structure, topology, "
@@ -903,6 +1014,26 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
             obs.result = StagePreparation(stage=stage.name,
                                           protocol_digest=spec.simulation_digest())
         return obs
+    if source is not None and source.result.protocol_digest != spec.simulation_digest():
+        return failed("RECOVERY_SOURCE_CHANGED", f"the protocol for stage {stage.name} changed",
+                      "seek approval for a new preparation")
+    if source is not None and (source.params.get("restraint_reference")
+                               or source.params.get("max_warn", 0)):
+        return failed("RECOVERY_SOURCE_UNVERIFIED",
+                      "the original preparation used a restraint reference or warning override",
+                      "use the recorded inputs or seek approval for a new preparation")
+    if candidate is not None and spec.system.manifest is None:
+        from myrmidon.engines.facts import system_manifest
+
+        files = {}
+        for ref in spec.system.files:
+            path = ctx.workspace.resolve(ref.path)
+            if path.is_file():
+                files.setdefault(ref.kind, path)
+        if system_manifest(ctx, files, cached_only=True) is None:
+            return failed("RECOVERY_MANIFEST_UNAVAILABLE",
+                          f"stage {stage.name} has no verified system manifest to reuse",
+                          "restore the recorded manifest before preparing recovery")
     templates = templates_for(stage.model_dump(mode="json"), TemplateStore.default())
     if not templates:
         return _refused(f"no template tells an engine stage {stage.name} ({stage.kind}, "
@@ -925,8 +1056,10 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         facts = system_facts({"structure": resolve_in_ws(ctx, structure)})
         precheck(ctx, [*facts.findings("system"),
                        *system_requirements(stage.regime, facts.value)])
-    partitioned, partition_artifacts = _partition(ctx, spec, stage, structure, topology,
-                                                  rules)
+    # Recovery reads the recorded partition. The partition step can write to the
+    # shared stage directory when its selection needs to change.
+    partitioned, partition_artifacts = (None, []) if candidate is not None else _partition(
+        ctx, spec, stage, structure, topology, rules)
     if partitioned is not None and not partitioned.ok:
         # the engine's own code, words, hint and kept log, as the partition stated them
         summary = f"stage {stage.name}'s QM region could not be partitioned: " + (
@@ -950,7 +1083,7 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     own = own if topology == stage.parameters_from else {}
     index = params.index or (own.get("index") if own
                              else system_file(ctx, spec, "index", stage.name))
-    stage_dir = ctx.workspace.stage(stage.name)
+    stage_dir = candidate if candidate is not None else ctx.workspace.stage(stage.name)
     derived_index = None
     index_sources = []
     index_engine = adapter_with("stage_index")
@@ -971,16 +1104,27 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
         index = ctx.workspace.relpath(derived_index)
     prepared: dict[str, str] = {}
     values: dict[str, dict] = {}
+    renders: list[Observation] = []
     findings: list = [*(partitioned.findings if partitioned is not None else [])]
     for template in templates:
         engine = adapter(template.engine)
         output = stage_dir / (template.file_name
                               or f"{stage.name}{rendered_files()[template.renders][1]}")
-        rendered = apply_inputset(ctx, InputSetRequest(
+        if candidate is not None and not output.resolve().is_relative_to(candidate):
+            return failed("RECOVERY_CANDIDATE_INVALID", f"{output.name} escapes the candidate",
+                          "inspect the stage template")
+        request = InputSetRequest(
             stage=stage.name, output=ctx.workspace.relpath(output),
             structure=structure, topology=topology, index=index,
-            overrides={k: v for k, v in params.overrides.items() if engine.reads_key(k)}),
-            rules=rules)
+            overrides={k: v for k, v in params.overrides.items() if engine.reads_key(k)})
+        if candidate is None:
+            rendered = apply_inputset(ctx, request, rules=rules)
+        else:
+            inputs = consumed_inputs(request.model_dump(exclude={"output"}, exclude_none=True),
+                                     ctx.workspace.root, ctx.workspace.origin)
+            rendered = _render_inputset(ctx, request, rules, recovery=True)
+            rendered.inputs += inputs
+            renders.append(rendered)
         findings += rendered.findings
         if not rendered.ok:
             return _refused(rendered.summary, rendered.error.code if rendered.error
@@ -988,6 +1132,14 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
                             rendered.error.hint if rendered.error else "", files=prepared,
                             artifacts=partition_artifacts)
         kind = rendered_files()[template.renders][0]
+        if source is not None:
+            deck = next(ref for ref in rendered.artifacts if ref.role == kind)
+            allowed = {ref.sha256 for ref in [*source.inputs, *submitted_inputs]
+                       if ref.role in (kind, f"inputs.{kind}")}
+            if allowed != {deck.sha256}:
+                return failed("RECOVERY_SOURCE_CHANGED",
+                              f"the regenerated {kind} differs from submission evidence",
+                              "use the recorded deck or seek approval for a new preparation")
         prepared[kind] = ctx.workspace.relpath(output)
         values[kind] = rendered.values
     held, compiled_on, refusal = _held_system(ctx, spec, stage, params, stage_dir, topology,
@@ -1007,9 +1159,9 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
                 *(ArtifactRef.from_path(p, "itp", root=root) for p in rows)]
         obs.artifacts += made
         # what the call made is its output; the topology it derived them from, its input
-        source = ArtifactRef.from_path(held["source"], "topology", root=root)
+        original_topology = ArtifactRef.from_path(held["source"], "topology", root=root)
         obs.inputs = [*(i for i in obs.inputs if i.path not in {m.path for m in made}
-                        and i.path != source.path), source]
+                        and i.path != original_topology.path), original_topology]
     if derived_index is not None:
         made = ArtifactRef.from_path(derived_index, "index", root=ctx.workspace.root)
         obs.artifacts += [made, ArtifactRef.from_path(
@@ -1020,6 +1172,16 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
         obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
+        if source is not None:
+            changed = _changed_compile_inputs(source, obs)
+            if changed:
+                return failed("RECOVERY_SOURCE_CHANGED",
+                              "the compiler's recorded inputs differ at " + ", ".join(changed),
+                              "use the recorded inputs or seek approval for a new preparation")
+        for rendered in renders:
+            obs.artifacts += rendered.artifacts
+            obs.inputs += rendered.inputs
+            obs.refs += [ref for ref in rendered.refs if ref not in obs.refs]
     obs.values = values
     obs.findings = [*obs.findings, *_handoff_findings(ctx, spec, stage, structure)]
     if partitioned is not None:  # what the selection the harness made holds, to review
@@ -1030,6 +1192,19 @@ def prepare_stage(ctx: ToolContext, params: StagePrepareRequest, *, rules: Seque
             "periodic")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
+
+
+def _changed_compile_inputs(source: ProvenanceEvent, candidate: Observation) -> list[str]:
+    # Rendered decks are checked separately. Derived inputs can have different paths;
+    # compare the external files that supply the derived inputs or feed the compiler directly.
+    deck_roles = {kind for kind, _ in rendered_files().values()}
+    original_outputs = {ref.path for ref in source.outputs}
+    candidate_outputs = {ref.path for ref in candidate.artifacts}
+    original = {(ref.path, ref.sha256) for ref in source.inputs
+                if ref.role not in deck_roles and ref.path not in original_outputs}
+    regenerated = {(ref.path, ref.sha256) for ref in candidate.inputs
+                   if ref.role not in deck_roles and ref.path not in candidate_outputs}
+    return sorted({path for path, _ in original ^ regenerated})
 
 
 def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:
@@ -1069,9 +1244,15 @@ def _held_system(ctx: ToolContext, spec, stage, params, stage_dir: Path,
 
     manifest = protocol_manifest(ctx, spec)
     if own:
-        built = system_manifest(ctx, {k: resolve_in_ws(ctx, v) for k, v in own.items()})
+        built = system_manifest(ctx, {k: resolve_in_ws(ctx, v) for k, v in own.items()},
+                                cached_only=params.recovery)
+        if params.recovery and (built is None or built.status != "resolved"):
+            return None, topology, failed("RECOVERY_MANIFEST_UNAVAILABLE",
+                                          f"stage {stage.name} has no verified system manifest",
+                                          "restore the recorded manifest before recovery")
         if built is not None and built.status == "resolved":
-            pin_manifest(ctx.workspace, built)
+            if not params.recovery:
+                pin_manifest(ctx.workspace, built)
             manifest = built
     stopping = [f for f in (manifest.findings if manifest is not None else [])
                 if isinstance(f, Finding) and f.severity == "block"]

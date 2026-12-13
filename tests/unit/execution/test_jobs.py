@@ -570,27 +570,148 @@ def test_a_preview_says_a_layout_fact_its_engine_could_not_read(ws_ctx, nvt_syst
             if f.id == "READER_DATA_UNREAD"] == ["atoms"]
 
 
-# (whether the run input is edited between the submission and the job's start on the node;
-# the refusal at collection): a run that read other bytes than were booked is not accepted
-@pytest.mark.parametrize("edited, code", [(False, None), (True, "RECEIPT_INPUT_CHANGED")])
-def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(ws_ctx, nvt_system,
-                                                                    edited, code):
+@pytest.mark.parametrize("regime, edit, code", [
+    ("classical", None, None),
+    ("classical", "launch", "RECEIPT_INPUT_CHANGED"),
+    ("qmmm", None, None),
+    ("qmmm", "prepared", None),
+    ("qmmm", "launch", "RECEIPT_INPUT_CHANGED"),
+    ("legacy_qmmm", None, None),
+    ("legacy_qmmm", "launch", "RECEIPT_INPUT_CHANGED"),
+])
+def test_a_run_is_accepted_only_on_the_inputs_its_submission_hashed(
+        request, ws_ctx, monkeypatch, regime, edit, code):
+    from tests.conftest import REGION, coupled_study
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.execution import jobs
     from myrmidon.execution.jobs import (
         JobStatusRequest,
         StageRunRequest,
+        existing_jobstore,
         job_status_of,
         submit_stage,
     )
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 
-    prepared = _prepared_nvt(ws_ctx, nvt_system["structure"])
-    tpr = ws_ctx.workspace.resolve(prepared.files["tpr"])
-    submitted = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
+    ws = ws_ctx.workspace
+    if regime == "classical":
+        stage = "nvt"
+        system = request.getfixturevalue("nvt_system")
+        prepared = _prepared_nvt(ws_ctx, system["structure"])
+    else:
+        stage = "md"
+        coupled_study(ws_ctx, [{"name": stage, "kind": "molecular_dynamics", "regime": "qmmm",
+                               "ensemble": "NVE", "steps": 5, "qm_region": REGION}])
+        prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage=stage))
+        assert prepared.ok, prepared.summary
+    prepared_tpr = ws.resolve(prepared.files["tpr"])
+    if regime == "legacy_qmmm":
+        submit = jobs.submit_job
+
+        def submit_legacy(ctx, spec, **kwargs):
+            # Older MiMiC bookings point -s and their receipt at the shared stage TPR.
+            argv = spec.coupled[0].argv
+            index = argv.index("-s") + 1
+            spec.receipt_inputs.remove(argv[index])
+            argv[index] = str(prepared_tpr)
+            spec.receipt_inputs.append(argv[index])
+            return submit(ctx, spec, **kwargs)
+
+        monkeypatch.setattr(jobs, "submit_job", submit_legacy)
+    submitted = submit_stage(ws_ctx, StageRunRequest(stage=stage))
     assert submitted.ok, submitted.summary
-    if edited:
-        tpr.chmod(0o644)
-        tpr.write_bytes(tpr.read_bytes() + b"\0")
+
+    job = existing_jobstore(ws).get(submitted.job_id)
+    argv = job.spec.coupled[0].argv if job.spec.coupled else job.spec.argv
+    launch_tpr = Path(job.spec.cwd) / argv[argv.index("-s") + 1]
+    digest = sha256_file(prepared_tpr)
+    assert job.meta["input_hashes"][str(launch_tpr)] == digest
+    if regime == "qmmm":
+        assert launch_tpr.parent == Path(job.spec.cwd) and launch_tpr != prepared_tpr
+        assert str(prepared_tpr) not in job.meta["input_hashes"]
+    else:
+        assert launch_tpr == prepared_tpr
+
+    if edit:
+        target = launch_tpr if edit == "launch" else prepared_tpr
+        target.chmod(0o644)
+        target.write_bytes(target.read_bytes() + b"\0")
     done = job_status_of(ws_ctx, JobStatusRequest(job_id=submitted.job_id, wait_seconds=15))
     assert (done.ok, done.error.code if done.error else None) == (code is None, code)
+    if edit == "prepared":
+        assert sha256_file(launch_tpr) == digest
+
+
+@pytest.mark.parametrize("case, code", [
+    ("unchanged", None),
+    ("continuation", None),
+    ("sibling", "RECOVERY_ASSIGNMENT"),
+    ("expired_at_booking", "RECOVERY_ASSIGNMENT"),
+    ("changed_source", "RECOVERY_INPUT_UNBOUND"),
+    ("changed_staged_copy", "RECEIPT_INPUT_CHANGED"),
+    ("extra_arguments", "RECOVERY_ASSIGNMENT"),
+    ("ordinary_candidate", "RECOVERY_CANDIDATE_UNBOUND"),
+])
+def test_a_recovery_booking_requires_its_assignment_and_unchanged_inputs(
+        ws_ctx, monkeypatch, case, code):
+    from dataclasses import replace
+    from shutil import copyfile
+
+    from tests.conftest import REGION, coupled_study, prepare_and_run, wait_for
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX
+    from myrmidon.core.tool import RecoveryAssignment
+    from myrmidon.execution import jobs
+    from myrmidon.execution.jobs import StageRunRequest, existing_jobstore, submit_stage
+
+    stage = {"kind": "molecular_dynamics", "regime": "qmmm", "ensemble": "NVE",
+             "steps": 5, "qm_region": REGION}
+    held = coupled_study(ws_ctx, [{"name": "md", **stage}, {"name": "sibling", **stage}])
+    ws = ws_ctx.workspace
+    ws_ctx.backend.outcomes = lambda spec: TimedOut()
+    prepared, first = prepare_and_run(ws_ctx, "md")
+    assert not wait_for(ws_ctx, first.job_id).ok
+    job = existing_jobstore(ws).get(first.job_id)
+    tpr = ws.resolve(prepared.files["tpr"])
+    checks = iter(["", "the recovery reservation expired"] if case == "expired_at_booking"
+                  else ["", ""])
+    assignment = RecoveryAssignment("md", first.provenance_id, held.digest, checks.__next__)
+    ctx = replace(ws_ctx, recovery=assignment)
+    params = {"stage": "md"}
+    if case == "continuation":
+        params["continue_run"] = True
+    elif case == "sibling":
+        params["stage"] = "sibling"
+    elif case == "changed_source":
+        tpr.chmod(0o644)
+        tpr.write_bytes(tpr.read_bytes() + b"\0")
+    elif case == "changed_staged_copy":
+        submit = jobs.submit_job
+
+        def submit_changed_copy(ctx, spec, **kwargs):
+            argv = spec.coupled[0].argv
+            copy = Path(argv[argv.index("-s") + 1])
+            copy.write_bytes(copy.read_bytes() + b"\0")
+            return submit(ctx, spec, **kwargs)
+
+        monkeypatch.setattr(jobs, "submit_job", submit_changed_copy)
+    elif case == "extra_arguments":
+        params["cores"] = 16
+    elif case == "ordinary_candidate":
+        private = ws.root / f"{RECOVERY_CANDIDATE_PREFIX}private"
+        private.mkdir()
+        candidate = copyfile(tpr, private / tpr.name)
+        params["inputs"] = {"tpr": ws.relpath(candidate)}
+        ctx = ws_ctx
+    submitted = submit_stage(ctx, StageRunRequest(**params))
+    assert submitted.ok is (code is None), submitted.summary
+    if code is not None:
+        assert code in {f.id for f in submitted.findings}
+    assert len(existing_jobstore(ws).list()) == (2 if code is None else 1)
+    assert {path: sha256_file(Path(path)) for path in job.meta["input_hashes"]} == (
+        job.meta["input_hashes"])
 
 
 def test_reboxing_without_a_recorded_topology_requires_one_explicitly(ws_ctx):

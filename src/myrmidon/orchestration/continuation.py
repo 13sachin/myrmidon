@@ -231,7 +231,7 @@ class State:
     STUDY = {"handled": [], "pending": [], "collected": [], "chain": {}, "shown": []}
     MANDATE = {"digest": "", "reruns": {}, "fixes": 0, "granted": 0,
                "progress": {}, "parked": [], "read": [], "stopped": False, "woke": False,
-               "notified": False}
+               "notified": False, "operator_reservations": {}}
     FIELDS = {**STUDY, **MANDATE}
 
     def __init__(self, path: Path, digest: str):
@@ -397,8 +397,16 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
 
 
 def changed_receipts(record) -> list[str]:
-    return [name for name, sha in record.meta.get("input_hashes", {}).items()
-            if not Path(name).is_file() or sha256_file(Path(name)) != sha]
+    changed = []
+    for name, sha in record.meta.get("input_hashes", {}).items():
+        path = Path(name)
+        try:
+            if path.is_file() and sha256_file(path) == sha:
+                continue
+        except OSError:
+            pass
+        changed.append(name)
+    return changed
 
 
 def transient_failure(record) -> bool:

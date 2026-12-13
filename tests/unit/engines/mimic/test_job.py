@@ -58,6 +58,13 @@ def test_a_coupled_run_input_outside_the_study_builds_a_job_run_in_the_study(
                     Layout(ntasks=1, partner_ntasks=1),
                     NS(resources=Resources, continue_run=False, snapshot=None))
     assert Path(job.spec.cwd).resolve().is_relative_to(ws_ctx.workspace.root.resolve())
+    argv = job.spec.coupled[0].argv
+    tpr = Path(argv[argv.index("-s") + 1])
+    assert tpr.parent == Path(job.spec.cwd)
+    assert str(tpr) in job.spec.receipt_inputs
+    assert str(where / "mimic.tpr") not in job.spec.receipt_inputs
+    (where / "mimic.tpr").write_bytes(b"replacement")
+    assert tpr.read_bytes() == b"run input\n"
     assert job.spec.argv[2] == str(pp_potentials.resolve())
     assert job.meta["pseudopotential_library"] == str(pp_potentials.resolve())
     import json

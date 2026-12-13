@@ -10,7 +10,7 @@ import pytest
 
 import myrmidon
 from myrmidon.config import MyrmidonConfig
-from myrmidon.tools.profiles import profiles, shown
+from myrmidon.tools.profiles import exposed, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
 
@@ -91,6 +91,17 @@ def test_the_guidance_and_skills_name_no_tool_the_model_is_not_shown(hidden):
 CHANGES_A_STUDY = {"protocol_write", "mandate_write", "stage_prepare", "stage_run",
                    "job_cancel", "file_write", "script_run", "study_report",
                    "decision_record", "system_build", "ligand_parametrize", "qm_region"}
+
+
+def test_only_the_operator_dispatch_exposes_the_operator_stage_actions(registry):
+    stage_actions = {"stage_prepare", "stage_run"}
+
+    def names(profile, **kwargs):
+        return {s.name for s in exposed(registry, {}, profile, **kwargs)}
+
+    assert stage_actions <= names("operator", operator_dispatch=True)
+    assert stage_actions.isdisjoint(names("operator"))
+    assert stage_actions <= names("study")
 
 
 def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):

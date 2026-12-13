@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 from collections.abc import Collection
 from contextvars import ContextVar
 from pathlib import Path
 
 from myrmidon.core import mandate as mandates
-from myrmidon.core.artifacts import consumed_inputs
-from myrmidon.core.lineage import submission_findings
+from myrmidon.core.artifacts import consumed_inputs, sha256_cached
+from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX, submission_findings
 from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
 from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, restraint_key
+from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.engines.reading import Reading
@@ -47,6 +49,69 @@ def booking_limit(ctx: ToolContext) -> tuple[float, set[str]]:
     return held.ceiling_core_h, mandates.approved_digests(ctx.workspace)
 
 
+def recovery_findings(ctx: ToolContext, tool: str, params: dict) -> list[Finding]:
+    """Hold a scoped launch to its assignment and the stopped attempt's recorded inputs."""
+    ws = ctx.workspace
+    stage = params.get("stage")
+    files = (params.get("inputs") or {}) if tool == "stage_run" else {}
+    for kind, name in files.items():
+        path = ws.resolve(name).resolve()
+        if any(part.startswith(RECOVERY_CANDIDATE_PREFIX) for part in path.parts):
+            return [Precondition(
+                id="RECOVERY_CANDIDATE_UNBOUND",
+                message=f"{kind}: {name} has no submission binding",
+                suggestion="use the stage's recorded inputs or publish a bound recovery revision")]
+    assignment = ctx.recovery
+    if assignment is None:
+        return []
+    suggestion = "use the assigned stage's recorded inputs under the current approval"
+    if (tool != "stage_run" or stage != assignment.stage or not assignment.submission
+            or not assignment.mandate_digest or CALL_MANDATE.get() != assignment.mandate_digest):
+        return [Precondition(
+            id="RECOVERY_ASSIGNMENT", message=f"{tool} for {stage!r} is outside the assigned "
+            f"submission {assignment.submission} for stage {assignment.stage!r} and its mandate",
+            suggestion=suggestion)]
+    prior = ws.ledger.get(assignment.submission)
+    if (not prior or prior.tool != "stage_run" or prior.params.get("stage") != stage
+            or prior.mandate != assignment.mandate_digest):
+        return [Precondition(id="RECOVERY_ASSIGNMENT", suggestion=suggestion,
+            message=f"the approved submission {assignment.submission} for {stage} is missing")]
+    if params.get("frames", []) != prior.params.get("frames", []):
+        return [Precondition(id="RECOVERY_INPUT_UNBOUND", suggestion=suggestion,
+            message=f"the frames for {stage} differ from submission {assignment.submission}")]
+
+    expected = {ws.root / a.path: a.sha256 for a in prior.inputs}
+    previous = prior.params.get("inputs", {})
+    resume = {}
+    if params.get("continue_run"):
+        try:
+            segment = StageRun.select_segment(ws, stage, segment=assignment.submission)
+        except StageRunError as exc:
+            return [Precondition(id="RECOVERY_ASSIGNMENT", message=str(exc), suggestion=suggestion)]
+        resume = {a.role: a for a in segment.segments[-1].outputs
+                  if a.role in {"checkpoint", "restart", "geometry"}}
+        if "checkpoint" in resume:
+            resume.update({a.role: a for a in prior.outputs if a.role == "tpr"})
+    for kind in sorted(files.keys() | previous.keys()):
+        name = files.get(kind)
+        path = Path(os.path.abspath(ws.resolve(name))) if name else None
+        left = resume.get(kind)
+        digest = None
+        if left is not None and path == ws.root / left.path:
+            digest = left.sha256
+        elif (path is not None and name == previous.get(kind)
+              and (not params.get("continue_run") or kind not in {"checkpoint", "restart"})):
+            digest = expected.get(path) or expected.get(path.resolve())
+        if not (digest and path.is_file() and sha256_cached(path) == digest):
+            return [Precondition(
+                id="RECOVERY_INPUT_UNBOUND", suggestion=suggestion,
+                message=f"{kind}: {name or previous.get(kind)} has no matching input hash "
+                f"for recovery of submission {assignment.submission}")]
+    if reason := assignment.check():
+        return [Precondition(id="RECOVERY_ASSIGNMENT", message=reason, suggestion=suggestion)]
+    return []
+
+
 def submission_gate(ctx: ToolContext, params, tool: str
                     ) -> tuple[list[Finding], list[str]]:
     """A call whose params allow the session (``SESSION_OK``) and fit its envelope runs
@@ -56,6 +121,9 @@ def submission_gate(ctx: ToolContext, params, tool: str
     from it, by the ledger) and the researcher's locks, on the protocol as it stands and on
     the files written for it (core/lineage.py); without a scheduler, also to the cores the
     machine has."""
+    if (tool == "stage_run" or ctx.recovery is not None) and (
+            findings := recovery_findings(ctx, tool, params.model_dump(mode="json"))):
+        return findings, ["recovery"]
     resources = params.resources()
     checked = []
     if getattr(type(params), "SESSION_OK", False):
@@ -97,8 +165,6 @@ def submission_gate(ctx: ToolContext, params, tool: str
         identity = [tool, held.digest, ctx.backend.name if ctx.backend else ctx.config.backend,
                     params_json, [(a.path, a.sha256) for a in inputs]]
         if stage := params_json.get("stage"):
-            from myrmidon.core.stage_run import StageRun
-
             runs = StageRun.all(ws, stage, include_failed=True)
             if runs and runs[-1].segments:
                 identity.append(runs[-1].segments[-1].collection)
@@ -125,7 +191,6 @@ def submission_gate(ctx: ToolContext, params, tool: str
 def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
     """A job booked for real on what a simulated run invented runs on placeholders: refused
     before it books (a booking that is itself simulated is not)."""
-    from myrmidon.core.artifacts import consumed_inputs
     from myrmidon.execution.simulated import SimulatedBackend
 
     ws = ctx.workspace

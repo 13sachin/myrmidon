@@ -28,17 +28,16 @@ from myrmidon.core.observation import (
     failed,
     model_view,
 )
-from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
+from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
-from myrmidon.orchestration.position import position
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.server.delivery import prepare_delivery
-from myrmidon.tools.profiles import exposed
+from myrmidon.tools.profiles import OPERATOR_STAGE_FIELDS, exposed
 
 #: what one tool result may take of the model's context, measured on the text it is sent
 #: as (``delivered_text``). A skill or topic part (``knowledge/docs.py`` ``PART_CHARS``)
@@ -197,7 +196,7 @@ class Episode(BaseModel):
 def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[dict]:
     """OpenAI-style tool definitions from the same specs the MCP server shows: the
     profile's tools whose engines are present on this machine."""
-    specs = exposed(registry, engines, profile)
+    specs = exposed(registry, engines, profile, operator_dispatch=True)
     schemas = [
         {
             "type": "function",
@@ -212,12 +211,17 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
     if profile == "operator":
         for schema in schemas:
             fn = schema["function"]
-            if fn["name"] == "stage_run":
-                params = fn["parameters"]
-                fields = params["properties"]
-                params["properties"] = {k: fields[k] for k in (
-                    "stage", "walltime_min", "continue_run")}
-                params["additionalProperties"] = False
+            if (allowed := OPERATOR_STAGE_FIELDS.get(fn["name"])) is None:
+                continue
+            params = fn["parameters"]
+            fields = params["properties"]
+            params["properties"] = {name: fields[name] for name in allowed}
+            params["additionalProperties"] = False
+            if fn["name"] == "stage_prepare":
+                params["properties"]["recovery"] = {"type": "boolean", "const": True}
+                params["required"] = [*allowed]
+                fn["description"] = "Prepare private inputs for the assigned watch-stopped stage."
+            else:
                 fn["description"] = "Run the assigned stopped stage once under its mandate."
     return schemas
 
@@ -276,11 +280,11 @@ class AgentLoop:
         self.tool_profile = tool_profile or ctx.config.tool_profile
         if self.tool_profile in ("critic", "operator"):
             config = ctx.config.model_copy(update={"tool_profile": self.tool_profile})
-            ctx = replace(ctx, config=config, person=None, unattended=True)
+            ctx = replace(ctx, config=config, person=None, unattended=True, recovery=None)
             unattended = True
         if self.tool_profile == "operator":
             opening = None
-            max_turns = min(max_turns, 10)
+            max_turns = min(max_turns, 20)
             token_budget = min(token_budget, 250_000)
             wall_clock_s = min(wall_clock_s, 900)
         self.ctx = ctx
@@ -288,12 +292,6 @@ class AgentLoop:
         self.allow_continuation = allow_continuation
         self.assigned_submission = assigned_submission
         self.mandate_digest = mandate_digest
-        if self.tool_profile == "operator" and ctx.workspace is not None:
-            from myrmidon.core.mandate import holding
-            if assigned_submission is None:
-                self.assigned_submission = self._stopped_submission()
-            if mandate_digest is None and (approved := holding(ctx.workspace)):
-                self.mandate_digest = approved.digest
         self._acted = False
         # whether a look at a job still running ends the episode (``StopReason.WAITING``):
         # set by a caller that waits on jobs itself, so the model spends no turn polling
@@ -739,25 +737,26 @@ class AgentLoop:
                                         result_text=result_text, error="unknown-tool", turn=turn)
                         continue
                     lock = None
-                    if self.tool_profile == "operator":
-                        if name == "stage_run" and self.ctx.workspace:
-                            lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
-                        reason = self._operator_refusal(name, args, lock, episode, started)
-                        if reason:
-                            if lock:
-                                lock.close()
-                            result_text = json.dumps({"ok": False, "summary": reason})
-                            messages.append({"role": "tool", "tool_call_id": tc.id,
-                                             "content": result_text})
-                            transcript.emit("tool_call", tool=name, args=args, tool_call_id=tc.id,
-                                            result_text=result_text, error="role-scope", turn=turn)
-                            continue
+                    assignment = None
                     try:
-                        if lock:
-                            self._acted = True
-                            transcript.emit("operator_action", stage=self.assigned_stage,
-                                            submission=self.assigned_submission)
-                        result_text = self._execute(name, args, turn, started, episode, tc.id)
+                        if self.tool_profile == "operator":
+                            if name in OPERATOR_STAGE_FIELDS and self.ctx.workspace:
+                                lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
+                                assignment = self._recovery_assignment(name, lock)
+                            reason = self._operator_refusal(
+                                name, args, assignment, episode, started)
+                            if reason:
+                                result_text = json.dumps({"ok": False, "summary": reason})
+                                messages.append({"role": "tool", "tool_call_id": tc.id,
+                                                 "content": result_text})
+                                transcript.emit("tool_call", tool=name, args=args,
+                                                tool_call_id=tc.id, result_text=result_text,
+                                                error="role-scope", turn=turn)
+                                continue
+                        dispatch = (replace(self.ctx, recovery=assignment)
+                                    if assignment else self.ctx)
+                        result_text = self._execute(name, args, turn, started, episode, tc.id,
+                                                    dispatch)
                     finally:
                         if lock:
                             lock.close()
@@ -785,14 +784,20 @@ class AgentLoop:
             episode.stop_reason = StopReason.MAX_TURNS if closing else StopReason.COMPLETED
             break
 
-    def _stopped_submission(self):
-        if not self.ctx.workspace or not self.assigned_stage:
-            return ""
-        at = next((s for s in position(self.ctx.workspace).stages
-                   if s.name == self.assigned_stage), None)
-        if at and at.present and not at.prior_mandate and at.present.state == "collected, failed":
-            return at.present.submission
-        return ""
+    def _recovery_assignment(self, name, lock) -> RecoveryAssignment | None:
+        if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):
+            return None
+        stage, submission, mandate_digest = (
+            self.assigned_stage, self.assigned_submission, self.mandate_digest)
+        ctx = self.ctx
+
+        def check() -> str:
+            if lock.closed:
+                return "recovery requires the assigned lock to be held"
+            return pipeline.operator_blocker(
+                ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare")
+
+        return RecoveryAssignment(stage, submission, mandate_digest, check)
 
     def _watch_wait(self, answer: str) -> dict:
         if self._watch_event is None or self._watch_decided:
@@ -811,7 +816,7 @@ class AgentLoop:
         decision["reason"] = decision["reason"].strip()
         return {"watch_event_id": self._watch_event["event_id"], "watch_decision": decision}
 
-    def _operator_refusal(self, name, args, lock, episode, started):
+    def _operator_refusal(self, name, args, assignment, episode, started):
         if self._acted:
             return "the assigned recovery action has already been attempted"
         if (time.monotonic() - started >= self.wall_clock_s
@@ -823,20 +828,20 @@ class AgentLoop:
             return "read the assigned study with an empty path"
         if name == "decision_record" and args.get("by", "model") != "model":
             return "record only the operator's own decision"
-        if name == "stage_run" and (
-                not lock or not self.assigned_submission
-                or args.get("stage") != self.assigned_stage
-                or args.keys() - {"stage", "walltime_min", "continue_run"}
-                or args.get("continue_run", False) is not self.allow_continuation):
-            return "only one authorized recovery of the assigned stopped stage is permitted"
-        if name == "stage_run":
-            from myrmidon.orchestration.pipeline import operator_blocker
-            return operator_blocker(self.ctx, self.mandate_digest, self.assigned_stage,
-                                    self.assigned_submission)
+        if name in OPERATOR_STAGE_FIELDS:
+            if (assignment is None or args.get("stage") != assignment.stage
+                    or args.keys() - set(OPERATOR_STAGE_FIELDS[name])):
+                return "use only the authorized arguments for the assigned stopped stage"
+            if name == "stage_prepare" and args.get("recovery") is not True:
+                return "the assigned preparation requires recovery=true"
+            if (name == "stage_run"
+                    and args.get("continue_run", False) is not self.allow_continuation):
+                return "use the authorized continuation setting for the assigned stopped stage"
+            return assignment.check()
         return ""
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
-                 episode: Episode, call_id: str) -> str:
+                 episode: Episode, call_id: str, ctx: ToolContext) -> str:
         """One registry call, recorded in the transcript; what the model is shown."""
         transcript = self.transcript
         watch = self._watch_event
@@ -864,13 +869,17 @@ class AgentLoop:
                              job_id=job_id, state=state.value, cancellation_status="refused")
             else:
                 self._watch_decided |= binding is not None
-                obs = self.registry.call(name, self.ctx, args)
+                obs = self.registry.call(name, ctx, args)
         except Exception as exc:  # the registry's own failure is the model's to hear about,
             # not the end of the researcher's chat
             obs = failed("RAISED", f"{type(exc).__name__}: {exc}", failure="raised",
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
         finally:
             WATCH_CANCEL_EVENT.reset(token)
+        if ctx.recovery and name == "stage_run" and obs.ok and obs.job_id:
+            self._acted = True
+            transcript.emit("operator_action", stage=ctx.recovery.stage,
+                            submission=ctx.recovery.submission)
         intent = watch_fields.pop("watch_intent", None)
         if (intent and getattr(obs, "cancellation_dispatched", None) is not False
                 and (getattr(obs, "cancellation_status", None)

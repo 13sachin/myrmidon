@@ -780,13 +780,21 @@ class WorkflowRunner:
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
                 loop.start(transcript=diagnostic)
                 phase("operator", stage=work.stage, episode_id=diagnostic.episode_id)
+                action = ("Use recovery preparation for the assigned stage if the incident "
+                          "supports regenerating its authorized inputs. Report the result."
+                          if incident["trigger"]["cause"] == "watch_cancelled" else
+                          "State any preparation that requires research authorization.")
                 episode = loop.ask(f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
-                                   "Use the incident evidence below. State any preparation "
-                                   "that requires research authorization.\n"
+                                   f"Use the incident evidence below. {action}\n"
                                    + json.dumps(incident))
                 result.operator_episodes.append(episode)
-                if not any(e["kind"] == "operator_action" for e in diagnostic.events()):
-                    blocked(work.blocker)
+                events = diagnostic.events()
+                if not any(e["kind"] == "operator_action" for e in events):
+                    prepared = any(e["kind"] == "tool_result" and e["tool"] == "stage_prepare"
+                                   and e["ok"] for e in events)
+                    binding = (f"Recovery inputs for {work.stage} need a verified revision "
+                               f"bound to submission {incident['submission']}.")
+                    blocked(binding if prepared else work.blocker)
                     return False
 
         fresh = {"due": resume or self.spec is not None}

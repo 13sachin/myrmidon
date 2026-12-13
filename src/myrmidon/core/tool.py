@@ -141,6 +141,16 @@ def params_schema_hash(model: type[BaseModel]) -> str:
     return _SCHEMA_HASHES[model]
 
 
+@dataclass(frozen=True)
+class RecoveryAssignment:
+    """Server authority for one stopped attempt, valid only under its recovery lock."""
+
+    stage: str
+    submission: str
+    mandate_digest: str
+    check: Callable[[], str]
+
+
 @dataclass
 class ToolContext:
     """Injected capabilities — never model-visible."""
@@ -165,6 +175,7 @@ class ToolContext:
     # the paths the session may touch (core/access.SessionPolicy); None builds it from
     # the study, its project and the config, as a scratch study's caller sets its own
     policy: object = None
+    recovery: RecoveryAssignment | None = None
 
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}

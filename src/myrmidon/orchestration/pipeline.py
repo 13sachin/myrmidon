@@ -34,7 +34,9 @@ from myrmidon.execution.jobs import (
     job_status_of,
     left_a_restart,
     run_findings,
+    spent_under_mandates,
     submit_stage,
+    watch_records,
 )
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.orchestration import continuation
@@ -367,6 +369,13 @@ def _recover_stage(ctx, stage, run, state, held):
     reason = run.error.message if run.error else f"{stage.name} ended {job.state.value}"
     if collection and any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
         return Advance("needs_researcher", stage.name, reason)
+    if job.state is JobState.CANCELLED:
+        if (_dependency_cancelled(job, {}, store.cancellation(job.job_id))
+                or not _watch_stop(ws, held, job, run.submission)):
+            return Advance("needs_researcher", stage.name, reason)
+        return Advance(diagnosis, stage.name, reason)
+    if _dependency_cancelled(job, {}, None):
+        return Advance("needs_researcher", stage.name, reason)
     if continuing:
         tracks = StageRun.all(ws, stage.name, include_failed=True)
         if not tracks or tracks[-1].segments[-1].collection != run.source_event:
@@ -530,12 +539,43 @@ def _followup(ctx, spec, state, baseline):
     return ""
 
 
-def operator_blocker(ctx, mandate_digest, stage, submission):
+def _watch_stop(ws, held, job, submission):
+    """The confirmed cancellation issued under this attempt's approved watch term."""
+    if (job.state is not JobState.CANCELLED or job.meta.get("mandate") != held.digest
+            or held.recovery.watch is None):
+        return None
+    for event in watch_records(ws, job_id=job.job_id):
+        cancellation = event.get("cancellation") or {}
+        if (not cancellation.get("confirmed") or event["digest"] != held.digest
+                or event["action"] != "cancel"
+                or event["incident"].get("submission") != submission):
+            continue
+        request = cancellation["attempts"][-1]
+        term = request.get("approved_term")
+        if (request["actor"] == "watch" and term == "cancel_no_step_share"
+                and held.recovery.watch.cancel_no_step_share is not None
+                and term in event["terms"]):
+            return event["event_id"]
+    return None
+
+
+def _watch_recovery_blocker(ctx, held, state, submission):
+    root = state.chain.get(submission, submission)
+    if state.reruns.get(root, 0) >= held.recovery.reruns:
+        return "the assigned mandate has no retry allowance for this attempt"
+    ws = ctx.workspace
+    spent = spent_under_mandates(ws, mandates.approved_digests(ws), None, ctx.config.compute)
+    if spent.used + spent.in_flight >= held.ceiling_core_h:
+        return "the assigned mandate has no remaining compute allowance"
+    return ""
+
+
+def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False):
     """Recheck a reserved diagnostic under the tick lock immediately before its action."""
     ws = ctx.workspace
     held = mandates.holding(ws)
     if not held or held.digest != mandate_digest or continuation._past_deadline(ws, held):
-        return "the assigned mandate or its deadline has changed"
+        return "the assigned mandate, pinned inputs or deadline changed"
     inbox = continuation.Inbox(ws.root)
     state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     continuation._read_answers(inbox, state)
@@ -545,11 +585,34 @@ def operator_blocker(ctx, mandate_digest, stage, submission):
     if (not at or not at.present or at.present.state != "collected, failed"
             or at.prior_mandate or at.present.submission != submission):
         return "the assigned stopped submission changed"
-    job = existing_jobstore(ws).get(at.present.job_id)
-    if job.state is JobState.CANCELLED:
-        return "the cancelled attempt needs separately authorized preparation"
-    if continuation.changed_receipts(job):
-        return "submitted input bytes changed"
+    reserved = state.operator_reservations.get(submission)
+    if (not reserved or reserved.get("collection") != at.present.source_event
+            or at.present.source_event not in state.handled
+            or not 0 < state.fixes <= held.recovery.model_fixes + state.granted):
+        return "the assigned operator wake has no active reservation"
+    store = existing_jobstore(ws)
+    job = store.get(at.present.job_id)
+    receipts = reserved.get("receipts")
+    if receipts != job.meta.get("input_hashes", {}):
+        return "the assigned submission's input receipt changed"
+    if changed := continuation.changed_receipts(job):
+        return "submitted input bytes changed: " + ", ".join(changed)
+    collection = ws.ledger.get(at.present.source_event)
+    if not collection or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings):
+        return "the assigned collection has no verified input receipt"
+    if _dependency_cancelled(job, {}, store.cancellation(job.job_id)):
+        return "the stopped dependency needs researcher authorization"
+    if not preparing and job.state is not JobState.CANCELLED:
+        return ""
+    if not (event := _watch_stop(ws, held, job, submission)) or reserved.get("watch") != event:
+        return "watch recovery requires a confirmed stop under the assigned watch grant"
+    if not receipts:
+        return "the assigned submission has no recorded input hashes"
+    state.reconcile_bookings(ws)
+    if blocker := _watch_recovery_blocker(ctx, held, state, submission):
+        return blocker
+    if not preparing:
+        return "a stopped watch attempt needs a verified replacement bound to its submission"
     return ""
 
 
@@ -628,7 +691,6 @@ def _incident_terminal(ws, job, collection, watch, requests, jobs):
     from myrmidon.analysis.live import LogWindow, SourceUnavailable
     from myrmidon.engines.facts import engine_log
     from myrmidon.engines.registry import adapter_of_file, live_history
-    from myrmidon.execution.local import DEP_FAILED_EXIT
 
     log = engine_log(job)
     path = ws.relpath(log)
@@ -668,25 +730,17 @@ def _incident_terminal(ws, job, collection, watch, requests, jobs):
             except OSError:
                 evidence["status"] = "unreadable"
 
-    detail = job.meta.get("backend_detail")
-    dependency_ids = job.meta.get("after", [])
-    failed_dependencies = [
-        dep for dep in dependency_ids if dep in jobs
-        and jobs[dep].state.terminal and jobs[dep].state is not JobState.COMPLETED
-    ]
     request = requests[-1] if requests else None
     trigger = {"cause": "run_failure", "reason": collection.error.message
                if collection.error else job.state.value}
     if job.state is JobState.TIMEOUT:
         trigger["cause"] = "walltime_limit"
-    elif dependency_ids and (
-        job.backend == "local" and job.exit_code == DEP_FAILED_EXIT
-        or "DependencyNeverSatisfied" in (detail or "")
-        or (job.backend == "simulated" and job.state is JobState.CANCELLED
-            and failed_dependencies and not request)
-    ):
-        trigger = {"cause": "dependency_cancelled", "dependencies": dependency_ids,
-                   "failed_dependencies": failed_dependencies}
+    elif _dependency_cancelled(job, jobs, request):
+        dependencies = job.meta["after"]
+        trigger = {"cause": "dependency_cancelled", "dependencies": dependencies,
+                   "failed_dependencies": [dep for dep in dependencies if dep in jobs
+                                           and jobs[dep].state.terminal
+                                           and jobs[dep].state is not JobState.COMPLETED]}
     elif job.state is JobState.CANCELLED:
         trigger["cause"] = "scheduler_cancelled"
         matching = next((r for r in reversed(watch)
@@ -701,7 +755,7 @@ def _incident_terminal(ws, job, collection, watch, requests, jobs):
     estimated = job.meta.get("core_h_estimate")
     return trigger, {
         "state": job.state.value, "exit_code": job.exit_code, "finished_at": job.finished_at,
-        "backend": job.backend, "backend_detail": detail,
+        "backend": job.backend, "backend_detail": job.meta.get("backend_detail"),
         "exit_signal": job.meta.get("exit_signal"),
         "error": collection.error.model_dump(mode="json") if collection.error else None,
         "log": evidence, "facts": facts,
@@ -710,12 +764,24 @@ def _incident_terminal(ws, job, collection, watch, requests, jobs):
     }
 
 
+def _dependency_cancelled(job, jobs, request):
+    from myrmidon.execution.local import DEP_FAILED_EXIT
+
+    return bool(job.meta.get("after")) and (
+        (job.backend == "local" and job.exit_code == DEP_FAILED_EXIT)
+        or "DependencyNeverSatisfied" in (job.meta.get("backend_detail") or "")
+        or (job.backend == "simulated" and job.state is JobState.CANCELLED and not request
+            and any(dep in jobs and jobs[dep].state.terminal
+                    and jobs[dep].state is not JobState.COMPLETED for dep in job.meta["after"]))
+    )
+
+
 def reserve_operator(ctx, outcome, mandate_digest):
     """Reserve one operator wake and return the collected attempt's incident."""
-    from myrmidon.execution.jobs import spent_under_mandates, watch_records
-
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
+    if lock is None:
+        return None
     try:
         held = mandates.holding(ws)
         if held is None or held.digest != mandate_digest or continuation._past_deadline(ws, held):
@@ -737,8 +803,14 @@ def reserve_operator(ctx, outcome, mandate_digest):
         jobs = {job.job_id: job for job in store.list()} if store else {}
         job = jobs.get(run.job_id)
         collection = view.by_id.get(run.source_event)
-        if job is None or not job.state.terminal or collection is None:
-            return False
+        if (job is None or not job.state.terminal or collection is None
+                or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings)
+                or _dependency_cancelled(job, jobs, store.cancellation(job.job_id))
+                or continuation.changed_receipts(job)):
+            return None
+        watch_stop = _watch_stop(ws, held, job, run.submission)
+        if job.state is JobState.CANCELLED and not watch_stop:
+            return None
         submission = view.by_id[run.submission]
         receipt_inputs = {ws.relpath(Path(path)): digest
                           for path, digest in job.meta.get("input_hashes", {}).items()}
@@ -760,6 +832,10 @@ def reserve_operator(ctx, outcome, mandate_digest):
         root = state.chain.get(run.submission, run.submission)
         state.fixes += 1
         state.handled.append(run.source_event)
+        state.operator_reservations[run.submission] = {
+            "collection": run.source_event, "watch": watch_stop,
+            "receipts": job.meta.get("input_hashes", {}),
+        }
         state.save()
         return {
             "stage": outcome.stage, "submission": run.submission, "collection": run.source_event,

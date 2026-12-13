@@ -1034,6 +1034,104 @@ def test_a_stages_compile_is_recorded_as_that_stages(ws_ctx, complex_system):
     assert "stage:production" in event.knowledge_refs
 
 
+@pytest.mark.parametrize("legacy", [False, True], ids=["attempt-copy", "shared-tpr"])
+def test_a_recovery_revision_preserves_the_original_tpr_even_on_compile_failure(
+        ws_ctx, nvt_system, legacy):
+    from dataclasses import replace
+
+    from tests.conftest import GROMACS_FIXTURES
+
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.lineage import (
+        RECOVERY_CANDIDATE,
+        RECOVERY_CANDIDATE_PREFIX,
+        lineage,
+        stage_files,
+    )
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import REGISTRY, RecoveryAssignment
+
+    original = _prepare(ws_ctx, "nvt")
+    assert original.ok, original.summary
+    ws = ws_ctx.workspace
+    canonical = stage_files(ws, "nvt")
+    tpr = ws.resolve(original.files["tpr"])
+    submitted = tpr
+    if not legacy:
+        submitted = ws.run_dir(tpr.parent, "nvt") / tpr.name
+        submitted.write_bytes(tpr.read_bytes())
+    old_inputs = {ws.resolve(path) for path in [*original.files.values(), *nvt_system.values()]}
+    receipts = {path: sha256_file(path) for path in old_inputs | {submitted} if path.is_file()}
+
+    def check():
+        return str(submitted) if sha256_file(submitted) != receipts[submitted] else ""
+
+    mandate = read_mandate(ws)
+    submission = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": "nvt"}, ok=True, mandate=mandate.digest,
+        inputs=[ArtifactRef.from_path(tpr, "inputs.tpr", root=ws.root)],
+        outputs=[] if legacy else [ArtifactRef.from_path(submitted, "tpr", root=ws.root)]))
+    ctx = replace(ws_ctx, recovery=RecoveryAssignment("nvt", submission, mandate.digest, check))
+    args = {"stage": "nvt", "recovery": True}
+    ctx.process.answer("gromacs", "grompp", returncode=1, writes={"-o": "partial"})
+    stopped = REGISTRY.call("stage_prepare", ctx, args)
+    assert stopped.error.code == "GROMPP_FAILED"
+    assert not stopped.artifacts and stopped.files is None
+    assert not list(ws.root.glob(f"{RECOVERY_CANDIDATE_PREFIX}*"))
+    assert all(sha256_file(path) == digest for path, digest in receipts.items())
+    assert stage_files(ws, "nvt") == canonical
+
+    ctx.process.answer("gromacs", "grompp", writes={
+        "-o": "regenerated input", "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
+        "-pp": GROMACS_FIXTURES / "grompp_pp_complex_none.top"})
+    candidate = REGISTRY.call("stage_prepare", ctx, args)
+    assert candidate.ok, candidate.summary
+    private = ws.resolve(candidate.candidate)
+    assert private.parent == tpr.parent.parent
+    assert private.name.startswith(RECOVERY_CANDIDATE_PREFIX)
+    assert ws.resolve(candidate.files["tpr"]).read_text() == "regenerated input"
+    event = ws.ledger.get(candidate.provenance_id)
+    assert {RECOVERY_CANDIDATE, f"recovery-submission:{submission}",
+            f"recovery-mandate:{mandate.digest}",
+            f"recovery-source:{original.provenance_id}"} <= set(event.knowledge_refs)
+    assert {"mdp", "tpr", "provenance"} <= {a.role for a in event.outputs}
+    assert all(sha256_file(ws.resolve(a.path)) == a.sha256 for a in event.outputs)
+    assert lineage(ws).rendered_from(canonical["mdp"], sha256_file(ws.resolve(canonical["mdp"])))
+    assert stage_files(ws, "nvt") == canonical
+    assert all(sha256_file(path) == digest for path, digest in receipts.items())
+
+    ws.resolve(canonical["mdp"]).write_text("changed source deck")
+    denied = REGISTRY.call("stage_prepare", ctx, args)
+    assert denied.error.code == "RECOVERY_SOURCE_CHANGED"
+    assert list(ws.root.glob(f"{RECOVERY_CANDIDATE_PREFIX}*")) == [private]
+
+
+@pytest.mark.parametrize(("assigned", "args", "reason", "code"), [
+    (False, {"stage": "nvt", "recovery": True}, "", "RECOVERY_PREPARATION_DENIED"),
+    (True, {"stage": "sibling", "recovery": True}, "", "RECOVERY_PREPARATION_DENIED"),
+    (True, {"stage": "nvt"}, "", "RECOVERY_PREPARATION_DENIED"),
+    (True, {"stage": "nvt", "recovery": True, "overrides": {}}, "",
+     "RECOVERY_PREPARATION_DENIED"),
+    (True, {"stage": "nvt", "recovery": True, "submission": "attempt-b"}, "", "INVALID_PARAMS"),
+    (True, {"stage": "nvt", "recovery": True}, "the recorded tpr changed",
+     "RECOVERY_PREPARATION_DENIED"),
+])
+def test_recovery_preparation_requires_current_server_authority(
+        ws_ctx, assigned, args, reason, code):
+    from dataclasses import replace
+
+    from myrmidon.core.lineage import RECOVERY_CANDIDATE_PREFIX
+    from myrmidon.core.tool import REGISTRY, RecoveryAssignment
+
+    assignment = RecoveryAssignment("nvt", "attempt-a", "digest", lambda: reason)
+    ctx = replace(ws_ctx, recovery=assignment if assigned else None)
+    result = REGISTRY.call("stage_prepare", ctx, args)
+    assert not result.ok and result.error.code == code
+    assert not list(ctx.workspace.root.glob(f"{RECOVERY_CANDIDATE_PREFIX}*"))
+    assert not ctx.process.argv("gromacs", "grompp")
+
+
 @pytest.mark.parametrize("restraints,switches,define,held,generated", RESTRAINED)
 def test_a_stage_holds_exactly_the_atoms_its_restraints_ask(ws_ctx, complex_system, restraints,
                                                             switches, define, held, generated):
@@ -1111,6 +1209,40 @@ def test_a_staged_run_input_is_rendered_from_its_stages_template(ws_ctx):
                                       root=ws.root)
     assert lineage(ws).rendered_from(run_input.path, run_input.sha256).startswith(
         "cpmd.single_point_calculation@v")
+
+
+def test_recovery_preparation_reuses_the_recorded_qm_partition(ws_ctx):
+    from dataclasses import replace
+
+    from tests.conftest import coupled_study
+
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.lineage import stage_files
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.tool import RecoveryAssignment
+
+    stage = "anneal"
+    coupled_study(ws_ctx, [COUPLED[0]])
+    original = _prepare(ws_ctx, stage)
+    assert original.ok, original.summary
+    ws = ws_ctx.workspace
+    prepared = stage_files(ws, stage)
+    mandate = read_mandate(ws)
+    submission = ws.ledger.append(ProvenanceEvent(
+        tool="stage_run", params={"stage": stage}, ok=True, mandate=mandate.digest,
+        inputs=[ArtifactRef.from_path(ws.resolve(original.files[role]), f"inputs.{role}",
+                                      root=ws.root)
+                for role in ("tpr", "cpmd_input")]))
+    partitions = [e.event_id for e in ws.ledger.events() if e.tool == "qm_region"]
+    assigned = replace(ws_ctx, recovery=RecoveryAssignment(
+        stage, submission, mandate.digest, lambda: ""))
+    candidate = _prepare(assigned, stage, recovery=True)
+    assert candidate.ok, candidate.summary
+    assert {"index", "mdp", "cpmd_input", "tpr", "provenance"} <= {
+        a.role for a in candidate.artifacts}
+    assert stage_files(ws, stage) == prepared
+    assert [e.event_id for e in ws.ledger.events() if e.tool == "qm_region"] == partitions
 
 
 def test_a_region_no_selection_made_is_partitioned_once_at_its_first_preparation(ws_ctx):

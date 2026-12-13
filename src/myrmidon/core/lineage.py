@@ -24,6 +24,9 @@ STAGE = "stage:"
 JOINS = "joins:"
 #: a collection whose node read other inputs than were submitted: its files are no one's
 RECEIPT_CHANGED = "RECEIPT_INPUT_CHANGED"
+#: private preparation evidence has no standing as stage inputs
+RECOVERY_CANDIDATE = "recovery-candidate"
+RECOVERY_CANDIDATE_PREFIX = ".recovery-candidate-"
 #: the call that changes what the researcher approved, as a stop at the gate names it
 REVISION = "a revised mandate (mandate_write revise=true)"
 
@@ -57,7 +60,8 @@ class Lineage:
         self.identity, self.parameters = identity, parameters
         # a failed or timed-out run's files are still its submission's — the checkpoint a
         # continuation reads — unless the node read other inputs than were submitted
-        calls = [ev for ev in ws.ledger.events() if ev.kind == "call"]
+        calls = [ev for ev in ws.ledger.events()
+                 if ev.kind == "call" and RECOVERY_CANDIDATE not in ev.knowledge_refs]
         by_id = {ev.event_id: ev for ev in calls if ev.ok}
         events = [ev for ev in calls if ev.ok or (
             any(ref.startswith(COLLECTS) for ref in ev.knowledge_refs)
@@ -489,6 +493,7 @@ def stage_preparations(ws, stage: str, *, events=None) -> list:
     """Successful preparations from a captured ledger or the workspace's current ledger."""
     return [ev for ev in (ws.ledger.events() if events is None else events)
             if ev.ok and ev.kind == "call" and f"{STAGE}{stage}" in ev.knowledge_refs
+            and RECOVERY_CANDIDATE not in ev.knowledge_refs
             and not any(ref.startswith((COLLECTS, JOINS)) for ref in ev.knowledge_refs)
             and not _runs(ev)]
 
@@ -521,6 +526,7 @@ def latest_outputs(ws, tool: str, stage: str | None = None,
     empty when it has not run."""
     found = [ev for ev in ws.ledger.events()
              if ev.tool == tool and ev.ok and ev.kind == "call" and ev.outputs
+             and RECOVERY_CANDIDATE not in ev.knowledge_refs
              and (ev.params.get("stage") == stage or ev.params.get("stage") not in others)]
     own = [ev for ev in found if stage and ev.params.get("stage") == stage]
     return {a.role: a.path for a in (own or found)[-1].outputs} if found else {}

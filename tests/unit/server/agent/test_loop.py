@@ -92,19 +92,47 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
 
 @pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",
                                       "uncollected", "deadline-during-inference",
-                                      "changed-input-after-collection"])
+                                      "changed-input-after-collection", "watch-stopped",
+                                      "watch-input-race", "watch-without-retry",
+                                      "watch-without-model-fix", "reservation-revoked",
+                                      "manual-stop", "dependency-stop"])
 def test_operator_dispatch_is_limited_to_its_assigned_recovery(
-        ws_ctx, nvt_system, tmp_path, monkeypatch, incident):
-    from tests.conftest import GROMACS_FIXTURES, prepare_and_run, wait_for
+        ws_ctx, tmp_path, monkeypatch, incident):
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+        prepare_and_run,
+        wait_for,
+    )
 
+    from myrmidon.core.mandate import holding
     from myrmidon.core.observation import JobState
+    from myrmidon.core.tool import REGISTRY
     from myrmidon.core.workspace import PROTOCOL_FILE
-    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.execution.jobs import (
+        JobRequest,
+        StageRunRequest,
+        cancel_job,
+        request_cancel,
+        submit_stage,
+    )
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.execution.simulated import Failed
+    from myrmidon.orchestration import continuation, pipeline
     from myrmidon.server.agent.session import build_loop
 
     ws = ws_ctx.workspace
+    watch_stop = incident.startswith("watch-")
+    files = planted_complex(ws_ctx)
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE],
+                   watch={"cancel_no_step_share": 0.25} if watch_stop else None,
+                   reruns=int(incident != "watch-without-retry"),
+                   model_fixes=int(incident != "watch-without-model-fix"))
+    held = holding(ws)
     ws_ctx.backend.outcomes = lambda spec: Failed(GROMACS_FIXTURES / "mdrun_settle_crash.log")
     dispatches = []
     submit = ws_ctx.backend.submit
@@ -115,12 +143,38 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 
     monkeypatch.setattr(ws_ctx.backend, "submit", count_dispatch)
     _, original = prepare_and_run(ws_ctx, "nvt")
-    if incident != "uncollected":
+    store = open_jobstore(ws)
+    if watch_stop:
+        term = "cancel_no_step_share"
+        event = {"event_id": "watch-stop", "digest": held.digest, "action": "cancel",
+                 "terms": [term], "summary": "No step completed at the approved share.",
+                 "evidence": {}, "incident": {"submission": original.provenance_id}}
+        request_cancel(ws_ctx, original.job_id, request_key="watch-stop", actor="watch",
+                       reason=event["summary"], approved_term=term,
+                       watch_recheck=lambda record: {
+                           "digest": held.digest,
+                           "events": [{"event": event, "delivered_at": None}],
+                       })
+        assert wait_for(ws_ctx, original.job_id).state == JobState.CANCELLED
+    elif incident == "manual-stop":
+        cancel_job(ws_ctx, JobRequest(job_id=original.job_id))
+        assert wait_for(ws_ctx, original.job_id).state == JobState.CANCELLED
+    elif incident != "uncollected":
+        if incident == "dependency-stop":
+            store.observe(original.job_id, None, None, after=["upstream"])
+            poll = ws_ctx.backend.poll
+
+            def dependency_poll(*args, **kwargs):
+                status = poll(*args, **kwargs)
+                return status.model_copy(update={"detail": "DependencyNeverSatisfied"})
+
+            monkeypatch.setattr(ws_ctx.backend, "poll", dependency_poll)
         assert wait_for(ws_ctx, original.job_id).state == JobState.FAILED
+    if incident in {"manual-stop", "dependency-stop"}:
+        assert pipeline.advance(ws_ctx, wait_seconds=0).status == "needs_researcher"
 
     protocol = ws.root / PROTOCOL_FILE
     approved_protocol = protocol.read_bytes()
-    store = open_jobstore(ws)
 
     def state():
         return list(ws.ledger.events()), store.list(), len(dispatches)
@@ -136,6 +190,16 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                           transcript_dir=tmp_path / "lead")
         lead.run("Review the study.")
         return offered
+
+    reservation = pipeline.reserve_operator(
+        ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)
+    assert bool(reservation) is (incident not in {
+        "uncollected", "manual-stop", "dependency-stop", "watch-without-model-fix",
+    })
+    assert not pipeline.reserve_operator(
+        ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)
+    direct = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "recovery": True})
+    assert not direct.ok and direct.error.code == "RECOVERY_PREPARATION_DENIED"
 
     lead_before = lead_tools()
     lead_names = {schema["function"]["name"] for schema in lead_before}
@@ -153,15 +217,39 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         ("stage_run", {"stage": "nvt", "extend_ps": 1.0}),
         ("stage_run", {"stage": "nvt", "steps": 5000}),
         ("stage_run", {"stage": "nvt", "cores": 2}),
+        ("stage_prepare", {"stage": "another", "recovery": True}),
+        ("stage_prepare", {"stage": "nvt"}),
+        ("stage_prepare", {"stage": "nvt", "recovery": False}),
+        ("stage_prepare", {"stage": "nvt", "recovery": True, "overrides": {"dt": 0.02}}),
+        ("stage_prepare", {"stage": "nvt", "recovery": True, "structure": "replacement.gro"}),
     ]
     denied_ids = [f"forged-{i}" for i in range(len(forbidden))]
+    receipt = store.get(original.job_id).meta["input_hashes"]
+    original_bytes = {path: ws.resolve(path).read_bytes() for path in receipt}
     turns = 0
     before_recovery = None
+    assignments = []
+    call = REGISTRY.call
+
+    def capture(name, ctx, args):
+        if name == "stage_prepare" and ctx.recovery:
+            assignments.append(ctx.recovery)
+            assert not ctx.recovery.check()
+            if incident == "watch-input-race":
+                ws.resolve(next(iter(receipt))).write_bytes(b"changed before preparation")
+        return call(name, ctx, args)
+
+    monkeypatch.setattr(REGISTRY, "call", capture)
 
     def operator_model(model, messages, tools, **kwargs):
         nonlocal before_recovery, turns
         offered = {schema["function"]["name"]: schema["function"] for schema in tools}
-        assert {"stage_run", "decision_record", "stage_inspect", "file_read"} <= offered.keys()
+        assert {"stage_run", "stage_prepare", "decision_record",
+                "stage_inspect", "file_read"} <= offered.keys()
+        prepare = offered["stage_prepare"]["parameters"]
+        assert set(prepare["properties"]) == set(prepare["required"]) == {"stage", "recovery"}
+        assert prepare["properties"]["recovery"]["const"] is True
+        assert prepare["additionalProperties"] is False
         assert {"protocol_write", "file_write", "job_cancel"}.isdisjoint(offered)
         args = offered["stage_run"]["parameters"]["properties"]
         assert {"stage", "walltime_min"} <= args.keys()
@@ -180,17 +268,22 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
                 if incident == "replaced-stopped":
                     assert wait_for(ws_ctx, newer.job_id).state == JobState.FAILED
             if incident == "deadline-during-inference":
-                from myrmidon.orchestration import continuation
                 monkeypatch.setattr(continuation, "_past_deadline", lambda ws, held: True)
+            if incident == "reservation-revoked":
+                saved = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
+                saved.operator_reservations.clear()
+                saved.save()
             if incident == "changed-input-after-collection":
                 receipt = store.get(original.job_id).meta["input_hashes"]
                 ws.resolve(next(iter(receipt))).write_bytes(b"changed after collection")
             before_recovery = state()
             return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("stage_prepare", {"stage": "nvt", "recovery": True}, "prepare"),
                 FakeToolCall("stage_run", {"stage": "nvt", "walltime_min": 7}, "recovery")]))
         return FakeResponse(FakeMessage(content="Recovery request processed."))
 
     operator = build_loop(ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
+                          assigned_submission=original.provenance_id, mandate_digest=held.digest,
                           allow_continuation=False, opening=None, completion_fn=operator_model,
                           transcript_dir=tmp_path / "operator")
     operator.start(messages=[{"role": "system", "content": "Recovery resumed."}])
@@ -201,7 +294,22 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
     assert all(results[call_id]["ok"] is False for call_id in denied_ids)
     assert protocol.read_bytes() == approved_protocol
     assert not (ws.root / "forged.txt").exists()
-    if incident == "stopped":
+    assert results["prepare"]["ok"] is (incident == "watch-stopped")
+    assert operator.ctx.recovery is ws_ctx.recovery is None
+    assert operator.max_turns == 20
+    if incident in {"watch-stopped", "watch-input-race"}:
+        (assignment,) = assignments
+        assert (assignment.stage, assignment.submission, assignment.mandate_digest) == (
+            "nvt", original.provenance_id, held.digest)
+        assert assignment.check()
+        assert not any(e["kind"] == "operator_action" for e in operator.transcript.events())
+        if incident == "watch-input-race":
+            assert results["prepare"]["error"]["code"] == "RECOVERY_PREPARATION_DENIED"
+        else:
+            assert {path: ws.resolve(path).read_bytes() for path in receipt} == original_bytes
+        assert not results["recovery"]["ok"]
+        assert len(store.list()) == len(dispatches) == 1
+    elif incident == "stopped":
         assert turns == 2
         assert results["recovery"]["ok"] is True
         job_id = results["recovery"]["data"]["job_id"]
