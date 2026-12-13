@@ -80,6 +80,10 @@ class TopologyGraph:
     charges: tuple[float, ...]
     edges: frozenset[tuple[int, int]]
     source_sha256: str
+    #: the edges that are chemical bonds, as GROMACS builds molecules from them: every edge
+    #: but those only a ``bonds`` row of type 6 (harmonic potential) or 10 (restraint
+    #: potential) or a ``constraints`` row of type 2 (no connection) joins; None, all of them
+    chemical: frozenset[tuple[int, int]] | None = None
 
 
 @dataclass(frozen=True)

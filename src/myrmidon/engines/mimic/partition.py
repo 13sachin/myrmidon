@@ -43,6 +43,7 @@ from myrmidon.engines.mimic.periodic import (
     write_gro,
 )
 from myrmidon.engines.mimic.pp_library import SpeciesCounts
+from myrmidon.engines.mimic.preparation import compile_structure as compile_structure
 from myrmidon.engines.mimic.qm_region import mimicpy_bin, parse_pp_info, prepqm_argv
 from myrmidon.engines.mimic.system import qm_pseudopotentials
 from myrmidon.engines.mimic.view import MimicView, system_view
@@ -104,6 +105,7 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
         argv, proc, rejection = _prepqm(ctx, params, view, image.whole, stage, data_dir)
         if rejection is not None:
             return rejection
+        image.refusal.extend(_selection_changed(stage, params.qm_group, image))
     if image.refusal:
         return refused(image.refusal, command=argv, selections=params.selections,
                        periodic=image.facts)
@@ -126,6 +128,24 @@ def _prepqm(ctx: ToolContext, params: PartitionRequest, view: MimicView, coords:
                                       stage / "index.ndx")
 
 
+def _selection_changed(stage: Path, group: str, image: "RegionImage") -> list[Precondition]:
+    """Where prepqm, run again on the frame made whole, selected other atoms than on the
+    frame given (a selection by distance, say): the region is not the one asked for."""
+    try:
+        now = sorted(dict(ndx_groups((stage / "index.ndx").read_text())).get(group) or [])
+    except (OSError, ValueError):  # No data lost: an unreadable group is a changed one
+        now = []
+    if now == image.qm_atoms:
+        return []
+    return [Precondition(
+        id="QM_REGION_CHANGED_ON_WHOLE_FRAME",
+        message=f"prepqm selected {len(now)} QM atoms on {image.facts['structure']}, the frame "
+        f"made whole, and {len(image.qm_atoms)} on {image.facts['source']}: the same commands "
+        "select another region once only periodic images change",
+        suggestion="selection commands that name atoms by identity, not by distance",
+        details={"given": image.qm_atoms, "whole": now})]
+
+
 #: the call a still-split region is accepted on
 _WHOLE_FRAME = ("qm_region on a frame whose QM molecules are whole and in one image, such as "
                 "gmx trjconv -pbc mol with the QM atoms as the centring group")
@@ -139,6 +159,8 @@ class RegionImage:
     facts: dict
     whole: Path | None = None
     refusal: list[Precondition] = field(default_factory=list)
+    #: the QM atoms prepqm selected on the frame as given
+    qm_atoms: list[int] = field(default_factory=list)
 
 
 def _covalent_graph(ctx: ToolContext, params: PartitionRequest, view: MimicView,
@@ -196,7 +218,8 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
             suggestion=_WHOLE_FRAME,
             details={"axes": axes, **facts})]
         return RegionImage(facts, refusal=refusal)
-    edges = graph.value.edges
+    # chemical bonds only: a restraint between two atoms joins no molecule
+    edges = graph.value.chemical if graph.value.chemical is not None else graph.value.edges
     unwrapped = make_whole(frame.positions, frame.box, edges, qm)
     positions, whole = frame.positions, None
     if unwrapped.moved:
@@ -208,7 +231,7 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
     facts["qm_extent_nm"] = qm_extent_nm(positions, qm)
     split = split_bonds(positions, edges, qm)
     if not split:
-        return RegionImage(facts, whole)
+        return RegionImage(facts, whole, qm_atoms=sorted(qm))
     names = graph.value.names
     said = "; ".join(f"{names[a - 1]} {a} - {names[b - 1]} {b} {row['distance_nm']} nm "
                      f"({row['kind']})" for row in split[:5] for a, b in [row["atoms"]])
@@ -219,7 +242,7 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
         f"{facts.get('structure', facts['source'])}: {said}",
         means="CPMD would place bonded atoms a box apart in a QM cell as long as the box",
         suggestion=_WHOLE_FRAME,
-        details={"bonds": split, **facts})])
+        details={"bonds": split, **facts})], sorted(qm))
 
 
 def _boundary_request(ctx: ToolContext, params: PartitionRequest, view: MimicView,

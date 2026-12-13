@@ -123,6 +123,9 @@ class QMPartitioner(Protocol):
 
     def atom_selections(self, spans: list[tuple[int, int]]) -> list[str]: ...
 
+    def compile_structure(self, ctx: ToolContext, spec: SimulationSpec, stage: Stage,
+                          structure: str | None) -> tuple[str | None, list[Finding]]: ...
+
     def region_settings(self, ctx: ToolContext, spec: SimulationSpec, stage: Stage,
                         selection: QMSelection | None = None) -> RegionSettings: ...
 

@@ -18,10 +18,19 @@ from myrmidon.engines.reading import Reading
 
 # Functions whose atom connectivity the existing reader can account for completely.
 _FUNCTIONS = {"bonds": set(range(1, 11)), "constraints": {1, 2}, "settles": {1}}
+# Functions that join two atoms with no chemical bond: GROMACS neither excludes their pairs
+# nor builds molecules over them (reference manual, topology file table of interactions:
+# bond types 6 and 10, constraint type 2). Type 5, a connection without an interaction, is a
+# chemical bond in that sense and stays.
+_NOT_CHEMICAL = {"bonds": {6, 10}, "constraints": {2}}
 
 
-def _edges(text: str, sizes: dict[str, int]) -> Reading[dict[str, set[tuple[int, int]]]]:
+def _edges(text: str, sizes: dict[str, int],
+           chemical: dict[str, set[tuple[int, int]]] | None = None
+           ) -> Reading[dict[str, set[tuple[int, int]]]]:
+    """Each molecule's joined pairs; those a chemical bond joins also into ``chemical``."""
     result: Reading[dict[str, set[tuple[int, int]]]] = Reading({})
+    chemical = {} if chemical is None else chemical
     for mol, section, fields, guarded in _rows_with_conditions(text):
         if guarded:
             result.skip("connectivity", " ".join(fields), "conditional source needs preprocessing")
@@ -43,6 +52,8 @@ def _edges(text: str, sizes: dict[str, int]) -> Reading[dict[str, set[tuple[int,
             if unread or not pairs or any(a < 1 or b > sizes[mol] for a, b in pairs):
                 raise ValueError("incomplete or out-of-bounds connectivity")
             result.value.setdefault(mol, set()).update(pairs)
+            if int(fields[n]) not in _NOT_CHEMICAL.get(section, ()):
+                chemical.setdefault(mol, set()).update(pairs)
         except (ValueError, IndexError) as exc:
             result.skip(section, " ".join(fields), str(exc))
     return result
@@ -61,11 +72,13 @@ def read_topology_graph(text: str) -> Reading[TopologyGraph | None]:
             result.skip("atoms", mol, "atom IDs must be unique and sequential")
         if any(not math.isfinite(row["charge"]) for row in rows):
             result.skip("atoms", mol, "nonfinite atom charges")
-    edges = _edges(text, {mol: len(rows) for mol, rows in atoms.value.items()})
+    chemical: dict[str, set[tuple[int, int]]] = {}
+    edges = _edges(text, {mol: len(rows) for mol, rows in atoms.value.items()}, chemical)
     result.unread.extend(edges.unread)
     names: list[str] = []
     charges: list[float] = []
     global_edges: set[tuple[int, int]] = set()
+    chemical_edges: set[tuple[int, int]] = set()
     layout = molecule_layout(text)
     if not layout:
         result.skip("molecules", text[:80], "no explicit molecule layout")
@@ -78,9 +91,11 @@ def read_topology_graph(text: str) -> Reading[TopologyGraph | None]:
             names.extend(row["name"] for row in atoms.value[mol])
             charges.extend(row["charge"] for row in atoms.value[mol])
             global_edges.update((a + offset, b + offset) for a, b in edges.value.get(mol, set()))
+            chemical_edges.update((a + offset, b + offset) for a, b in chemical.get(mol, set()))
     if not result.unread:
         result.value = TopologyGraph(tuple(names), tuple(charges), frozenset(global_edges),
-                                     sha256(text.encode()).hexdigest())
+                                     sha256(text.encode()).hexdigest(),
+                                     frozenset(chemical_edges))
     return result
 
 

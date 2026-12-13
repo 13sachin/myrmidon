@@ -3,7 +3,8 @@ where it is still split. prepqm copies each selected atom's coordinates as the f
 them and sizes the QM cell from their extent (mimicpy/core/prepare.py, ``qm_cell``), so a
 region torn across a box face gives a cell as long as the box and bonded atoms a box apart::
 
-    the frame (.gro), the topology's covalent graph, the QM atoms prepqm selected
+    the frame (.gro), the topology's chemical bonds (no restraint: bond types 6 and 10 and
+    constraint type 2 join no molecule), the QM atoms prepqm selected
       ──► each molecule holding a QM atom made whole: its atoms walked along its bonds from
           its first QM atom, each placed at the image nearest the atom it was reached from
       ──► each further such molecule moved by whole box vectors to the image whose QM atoms
@@ -11,6 +12,7 @@ region torn across a box face gives a cell as long as the box and bonded atoms a
       ──► no atom moved ──► the frame is used as given
       ──► atoms moved   ──► a whole frame written beside the region (same atoms, same order,
                             only periodic images changed), prepqm run again on it
+                              ──► other QM atoms selected ──► refused
       ──► each bond with a QM atom at either end, QM–QM or QM–MM, longer than
           BOND_TOLERANCE_NM in the frame prepqm read
             ├─ none ──► the region is whole
@@ -18,6 +20,8 @@ region torn across a box face gives a cell as long as the box and bonded atoms a
     no readable graph ──► nothing moved; a QM extent over half the box along an axis refuses
     no readable frame ──► nothing moved and nothing checked, said in the record
 
+A coupled stage's run input is compiled on the same frame
+(preparation.py::compile_structure), so GROMACS and CPMD hold the QM atoms in one image.
 Nothing is translated or rotated and no atom outside those molecules moves, so position
 restraints and every MM interaction, which GROMACS evaluates under periodic boundaries, are
 unchanged."""

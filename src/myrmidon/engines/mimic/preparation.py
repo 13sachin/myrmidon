@@ -14,6 +14,7 @@ from myrmidon.engines.mimic.supplied import (
     seed_findings,
     supplied_files,
 )
+from myrmidon.engines.qm import WHOLE_STRUCTURE
 
 
 def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
@@ -24,8 +25,7 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
     rest from the structure, a selection made on other coordinates. A stage that restarts takes
     both from what it restarts."""
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.lineage import system_file
-    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL, open_chemistry
+    from myrmidon.engines.mimic.partition_record import open_chemistry
 
     if stage.qm_region is None:
         return seed_findings(ctx, stage)
@@ -42,11 +42,8 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
                      suggestion="the researcher's answer: a multiplicity in the stage's "
                      "qm_region, a charge in a decision locking qm_region.charge")
         for question in chemistry.questions] + list(chemistry.findings)
-    merged = system_file(ws, spec, "cpmd_input", stage.name)
     events = list(ws.ledger.events())
-    selected = next((ev for ev in reversed(events)
-                     if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
-                     and any(a.path == merged for a in ev.outputs)), None)
+    selected = stage_partition(ws, spec, stage, events)
     if selected is None:
         return found
     declared, charge_findings = _sidecar_charge(ws, selected)
@@ -75,21 +72,112 @@ def prepare_findings(ctx: ToolContext, spec, stage, structure: str | None,
             f"mandate holds ({', '.join(approved)}): which atoms are quantum is the researcher's",
             suggestion="the approved selection, or a revised mandate whose system_files hold "
             "this one"))
-    from myrmidon.engines.mimic.batch import is_scan
-
-    begins = spec.starts_from(stage)
-    coupled_before = begins is not None and begins.regime != "mm" and begins.name != stage.name
     coords = next((i for i in selected.inputs if i.role == "coords"), None)
-    # a scan's frames are each partitioned on their own coordinates, in its job
-    if (stage.regime != "mm" and not coupled_before and not is_scan(stage) and coords is not None
+    whole = next((a for a in selected.outputs if a.role == WHOLE_STRUCTURE), None)
+    # the frame the partition was given, or the one it made whole from it: the same
+    # configuration, the QM atoms in the image the QM input was written in
+    read = {ref.sha256 for ref in (coords, whole) if ref is not None}
+    if (_fresh_start(spec, stage) and coords is not None
             and structure is not None and ws.resolve(structure).is_file()
-            and sha256_file(ws.resolve(structure)) != coords.sha256):
+            and sha256_file(ws.resolve(structure)) not in read):
         found.append(Precondition(
             id="QM_REGION_ON_OTHER_COORDINATES",
             message=f"the QM region was selected on {coords.path}, and stage {stage.name} starts "
             f"from {structure}: the QM and MM halves would hold different configurations",
             suggestion="qm_region again on the structure the stage starts from"))
     return found
+
+
+def stage_partition(ws, spec, stage, events: list | None = None):
+    """The partition call that wrote the CPMD input the stage reads, whichever stage it was
+    made for (a recorded selection reused carries the stage it was made for); None where
+    none did."""
+    from myrmidon.core.lineage import system_file
+    from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
+
+    merged = system_file(ws, spec, "cpmd_input", stage.name)
+    events = list(ws.ledger.events()) if events is None else events
+    return next((ev for ev in reversed(events)
+                 if ev.tool == PARTITION_TOOL and ev.ok and ev.kind == "call"
+                 and any(a.path == merged for a in ev.outputs)), None)
+
+
+def _fresh_start(spec, stage) -> bool:
+    """Whether a coupled stage takes its coordinates from its structure and the QM input,
+    not from a coupled run it restarts; a scan's frames are each partitioned on their own
+    coordinates, in its job."""
+    from myrmidon.engines.mimic.batch import is_scan
+
+    begins = spec.starts_from(stage)
+    coupled_before = begins is not None and begins.regime != "mm" and begins.name != stage.name
+    return stage.regime != "mm" and not coupled_before and not is_scan(stage)
+
+
+def compile_structure(ctx: ToolContext, spec, stage, structure: str | None
+                      ) -> tuple[str | None, list[Finding]]:
+    """(the frame a coupled stage's run input is compiled on, what stops it): on a fresh
+    start, the frame the partition that wrote the stage's CPMD input made whole across the
+    periodic box from ``structure``, so GROMACS holds the QM atoms in the image their QM input
+    was written in; else ``structure``. A whole frame recorded but missing or changed, or a
+    region whose CPMD input is split across the box with no whole frame, stops the stage
+    rather than compile it on split coordinates. Coordinates other than the partition's are
+    ``prepare_findings``' to refuse."""
+    from myrmidon.core.artifacts import sha256_file
+
+    ws = ctx.workspace
+    if stage.qm_region is None or structure is None or not _fresh_start(spec, stage):
+        return structure, []
+    selected = stage_partition(ws, spec, stage)
+    given = ws.resolve(structure)
+    if selected is None or not given.is_file():
+        return structure, []
+    coords = next((i for i in selected.inputs if i.role == "coords"), None)
+    whole = next((a for a in selected.outputs if a.role == WHOLE_STRUCTURE), None)
+    sha = sha256_file(given)
+    if whole is not None and sha in {whole.sha256, coords.sha256 if coords else None}:
+        path = ws.resolve(whole.path)
+        if path.is_file() and sha256_file(path) == whole.sha256:
+            return whole.path, []
+        return structure, [Precondition(
+            id="QM_REGION_WHOLE_FRAME_MISSING",
+            message=f"the QM region was prepared from {whole.path}, the frame made whole "
+            f"across the periodic box from {structure}, which is missing or changed: the run "
+            "input would hold the region split across the box",
+            suggestion="qm_region again on the structure the stage starts from")]
+    if coords is None or sha != coords.sha256:
+        return structure, []  # other coordinates: prepare_findings refuses them
+    split = _split_input(ws, selected)
+    if split:
+        return structure, [Precondition(
+            id="QM_REGION_SPLIT_ACROSS_BOX",
+            message=f"the QM region is split across the periodic box: {split}, and no frame "
+            "made whole is recorded for it",
+            suggestion="qm_region again on the structure the stage starts from, which makes "
+            "the region whole")]
+    return structure, []
+
+
+def _split_input(ws, partition) -> str:
+    """How the CPMD input a partition wrote holds its QM atoms split across the MM box:
+    their extent over half the box along an axis; "" where it does not, or cannot be read."""
+    from myrmidon.engines.mimic.cpmd_deck import value_line
+    from myrmidon.engines.mimic.cpmd_input import qm_geometry
+
+    written = next((a for a in partition.outputs if a.role == "cpmd_input"), None)
+    path = ws.resolve(written.path) if written is not None else None
+    if path is None or not path.is_file():
+        return ""
+    sections = parse_cpmd(path.read_text())
+    extent = (qm_geometry(sections).value or {}).get("extent_bohr")
+    try:
+        box = [float(v) for v in (value_line(sections, "MIMIC", "BOX") or "").split()]
+    except ValueError:  # No data lost: an unread box decides nothing here
+        return ""
+    if not extent or len(box) != 3 or min(box) <= 0:  # no box stated: nothing to split over
+        return ""
+    axes = [axis for k, axis in enumerate("xyz") if extent[k] > box[k] / 2]
+    return (f"{written.path} holds its QM atoms over {extent} bohr along x, y, z in an MM box "
+            f"of {box} bohr, over half the box along {', '.join(axes)}") if axes else ""
 
 
 def _sidecar_charge(ws, partition) -> tuple[int | None, list[Finding]]:

@@ -141,28 +141,142 @@ def test_a_split_region_whose_bonds_are_unread_is_refused_by_its_extent(ws_ctx, 
     assert len(engine.argv("mimicpy", "prepqm")) == 1
 
 
-def test_the_stage_compiles_on_the_frame_its_region_was_prepared_from(ws_ctx, engine):
-    """A coupled stage's run input holds the QM atoms in the image its QM input was written
-    in: the whole frame its latest partition made of the structure it starts from."""
+
+def test_a_triclinic_box_is_unwrapped_along_its_own_vectors(tmp_path):
+    import numpy as np
+
+    from myrmidon.engines.mimic.periodic import make_whole, nearest_image, read_gro
+
+    box = (3.0, 2.8, 2.6, 0.0, 0.0, 0.9, 0.0, 0.7, 0.5)  # gro order: diagonal, then off
+    bonded = [(1.0, 1.0, 2.40), (1.05, 1.0, 2.52), (1.1, 1.05, 2.64), (1.1, 1.1, 2.76)]
+    c = (0.7, 0.5, 2.6)
+    # atoms 3 and 4 wrapped back across the c face: moved by -c
+    rows = bonded[:2] + [tuple(p - q for p, q in zip(r, c, strict=True)) for r in bonded[2:]]
+    atoms = "".join(f"{1:5d}CHN  {'C' + str(i + 1):>5}{i + 1:5d}{x:8.3f}{y:8.3f}{z:8.3f}\n"
+                    for i, (x, y, z) in enumerate(rows))
+    (tmp_path / "tri.gro").write_text(
+        f"triclinic\n{len(rows):5d}\n{atoms}" + "".join(f"{v:10.5f}" for v in box) + "\n")
+    frame = read_gro(tmp_path / "tri.gro")
+    assert frame.box[2] == pytest.approx(c) and frame.box[1] == pytest.approx((0.9, 2.8, 0.0))
+    made = make_whole(frame.positions, frame.box, {(1, 2), (2, 3), (3, 4)}, [2, 3])
+    assert made.positions.ravel() == pytest.approx(np.ravel(bonded), abs=1e-6)
+    assert made.moved == [3, 4]
+    assert nearest_image([0.7, 0.5, 2.5], frame.box) == pytest.approx([0.0, 0.0, -0.1])
+
+
+def test_a_restraint_between_two_atoms_is_no_bond_the_molecule_is_built_from():
+    from myrmidon.engines.gromacs.topology_graph import read_topology_graph
+
+    text = CHAINS_TOP.format(funct=1).replace("3 4 1\n", "3 4 1\n1 4 6\n2 4 10\n1 3 5\n")
+    graph = read_topology_graph(text).value
+    assert {(1, 4), (2, 4), (1, 3)} <= graph.edges
+    assert (1, 4) not in graph.chemical and (2, 4) not in graph.chemical
+    assert {(1, 2), (2, 3), (3, 4), (1, 3)} <= graph.chemical
+
+
+def test_a_selection_that_changes_on_the_whole_frame_is_refused(ws_ctx, engine):
     from tests.conftest import MIMICPY_FIXTURES
 
-    from myrmidon.core.tool import REGISTRY
-    from myrmidon.execution.prepare import _region_structure
-
+    out = (MIMICPY_FIXTURES / "prepqm_sel_act.out").read_text()
+    inp = MIMICPY_FIXTURES / "prepqm_sel_act.inp"
     root = ws_ctx.workspace.root
     (root / "chains.top").write_text(CHAINS_TOP.format(funct=1))
     (root / "chains.gro").write_text(SPLIT)
-    (root / "other.gro").write_text(SPLIT.replace("two chains", "another frame", 1))
-    engine.answer("mimicpy", "prepqm",
-                  stdout=(MIMICPY_FIXTURES / "prepqm_sel_act.out").read_text(),
-                  writes={"cpmd.inp": MIMICPY_FIXTURES / "prepqm_sel_act.inp",
-                          "-ndx": "[ QMatoms ]\n2 3 6\n"})
-    ctx = replace(ws_ctx, process=engine)
-    obs = REGISTRY.call("qm_region", ctx, {
-        "topology": "chains.top", "coords": "chains.gro", "padding_nm": 0.4,
-        "selections": ["add id is 2 or id is 3 or id is 6"], "stage": "qmmm"})
-    whole = next(a.path for a in obs.artifacts if a.role == "whole_structure")
-    assert (_region_structure(ctx, "qmmm", "chains.gro"),
-            _region_structure(ctx, "qmmm", "other.gro"),
-            _region_structure(ctx, "another", "chains.gro")) == (
-        whole, "other.gro", "chains.gro")
+    engine.answer("mimicpy", "prepqm", stdout=out,
+                  writes={"cpmd.inp": inp, "-ndx": "[ QMatoms ]\n2 3 6\n"})
+    engine.then("mimicpy", "prepqm", stdout=out,
+                writes={"cpmd.inp": inp, "-ndx": "[ QMatoms ]\n2 3 6 7\n"})
+    from myrmidon.engines.mimic.partition import partition_qm
+    from myrmidon.engines.qm import PartitionRequest
+
+    obs = partition_qm(replace(ws_ctx, process=engine), PartitionRequest(
+        topology="chains.top", coords="chains.gro", padding_nm=0.4,
+        selections=["add resname is CHN and z > 2"]))
+    assert not obs.ok and obs.error.code == "QM_REGION_CHANGED_ON_WHOLE_FRAME"
+    assert obs.findings[0].details == {"given": [2, 3, 6], "whole": [2, 3, 6, 7]}
+
+
+def _acetone_split(tmp_path, monkeypatch):
+    """The acetone fixtures with the molecule's first atom, a QM atom, one box length below
+    the rest of it along z: the region split across the box face."""
+    import shutil
+
+    import tests.conftest as conftest
+
+    shutil.copytree(conftest.ACETONE, tmp_path / "acetone")
+    gro = tmp_path / "acetone" / "acetone_equilibrated.gro"
+    lines = gro.read_text().splitlines()
+    box = float(lines[-1].split()[2])
+    lines[2] = lines[2][:36] + f"{float(lines[2][36:44]) - box:8.3f}" + lines[2][44:]
+    gro.write_text("\n".join(lines) + "\n")
+    monkeypatch.setattr(conftest, "ACETONE", tmp_path / "acetone")
+    return box
+
+
+def _fresh(ws_ctx):
+    """A stage whose own preparation partitions its region on the split frame."""
+    from tests.conftest import _qmmm, _study_before_selecting, prepqm_answers, write_study
+
+    call, mandates = _study_before_selecting(ws_ctx, [_qmmm("a")])
+    assert write_study(ws_ctx, call).ok
+    mandates.record_approval(ws_ctx.workspace, mandates.read_mandate(ws_ctx.workspace),
+                             approver="researcher", via="terminal")
+    prepqm_answers(ws_ctx.process, "ids_table")
+
+
+def _reused(ws_ctx):
+    """A stage that reuses an expert selection recorded for another stage tag."""
+    from tests.conftest import _qmmm, coupled_study
+
+    coupled_study(ws_ctx, [_qmmm("a")])
+
+
+@pytest.mark.parametrize("study", [_fresh, _reused])
+def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
+        ws_ctx, monkeypatch, tmp_path, study):
+    """The run input and the QM input of a fresh coupled start are written from the same
+    frame, with the QM region whole, whichever stage the partition was tagged for."""
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.mimic.periodic import qm_extent_nm, read_gro, split_axes
+    from myrmidon.engines.mimic.preparation import stage_partition
+    from myrmidon.engines.qm import WHOLE_STRUCTURE
+
+    box = _acetone_split(tmp_path, monkeypatch)
+    study(ws_ctx)
+    ws, process = ws_ctx.workspace, ws_ctx.process
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
+    assert prepared.ok, prepared.summary
+    from myrmidon.core.simulation import read_protocol
+
+    spec = read_protocol(ws)
+    partition = stage_partition(ws, spec, spec.stage("a"))
+    whole = next(a.path for a in partition.outputs if a.role == WHOLE_STRUCTURE)
+    compiled = [a[a.index("-c") + 1] for a in process.argv("gromacs", "grompp")
+                if "-o" in a and a[a.index("-o") + 1].endswith(".tpr")]
+    read = [a[a.index("-coords") + 1] for a in process.argv("mimicpy", "prepqm")]
+    assert compiled[-1] == read[-1] == str(ws.resolve(whole))
+    frame, given = read_gro(ws.resolve(whole)), read_gro(ws.resolve(
+        "01_input/acetone_equilibrated.gro"))
+    acetone = range(1, 11)
+    assert split_axes(given.positions, given.box, acetone) == ["z"]
+    assert split_axes(frame.positions, frame.box, acetone) == []
+    assert max(qm_extent_nm(frame.positions, acetone)) < box / 2
+    assert prepared.partition is None or prepared.partition["periodic"]["unwrapped"]
+
+
+def test_a_whole_frame_lost_after_the_partition_stops_the_stage(ws_ctx, monkeypatch, tmp_path):
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.mimic.preparation import stage_partition
+    from myrmidon.engines.qm import WHOLE_STRUCTURE
+
+    _acetone_split(tmp_path, monkeypatch)
+    _reused(ws_ctx)
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"}).ok
+    ws = ws_ctx.workspace
+    spec = read_protocol(ws)
+    partition = stage_partition(ws, spec, spec.stage("a"))
+    whole = next(a.path for a in partition.outputs if a.role == WHOLE_STRUCTURE)
+    ws.resolve(whole).write_text("lost\n")
+    again = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
+    assert (again.ok, again.error.code) == (False, "QM_REGION_WHOLE_FRAME_MISSING")
