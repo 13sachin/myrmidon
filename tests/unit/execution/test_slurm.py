@@ -9,10 +9,10 @@ import pytest
 
 from myrmidon.config import SlurmDefaults
 from myrmidon.core.observation import JobState
+from myrmidon.errors import MyrmidonError
 from myrmidon.execution.backend import CoupledCmd, JobSpec, Resources
 from myrmidon.execution.slurm import (
     SlurmBackend,
-    sacct_elapsed_s,
     sacct_status,
     submitted_job_id,
 )
@@ -59,7 +59,6 @@ def test_poll_does_not_start_accounting_after_deadline(tmp_path, monkeypatch):
 def test_failed_scheduler_commands_are_not_an_unknown_job_observation(tmp_path, monkeypatch):
     from types import SimpleNamespace
 
-    from myrmidon.errors import MyrmidonError
     from myrmidon.execution import slurm
 
     monkeypatch.setattr(slurm.subprocess, 'run', lambda *args, **kwargs:
@@ -77,7 +76,9 @@ def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch
 
     attempt_id = "job-0123456789abcdef0123456789abcdef"
     submitted_before_midnight = datetime(2026, 12, 6, 23, 58, 12)
-    reserved_at = submitted_before_midnight.astimezone(UTC).isoformat()
+    reserved_at = submitted_before_midnight.replace(microsecond=500000).astimezone(UTC).isoformat()
+    submitted = submitted_before_midnight.isoformat()
+    older = (submitted_before_midnight - timedelta(seconds=1)).isoformat()
     accounting_rows = []
     commands = []
 
@@ -88,13 +89,18 @@ def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch
             job_name = next(line.partition("=")[2] for line in script.splitlines()
                             if line.startswith("#SBATCH --job-name="))
             assert job_name == attempt_id
-            accounting_rows.append(f"42|{job_name}")
+            accounting_rows.append(f"42|42|{job_name}|{submitted}")
             return CompletedProcess(argv, 0, stdout="Submitted batch job 42\n", stderr="")
 
         assert argv[0] == "sacct"
         # A query after midnight without -S would default to the new day and miss job 42.
-        assert argv[argv.index("-S") + 1] == submitted_before_midnight.isoformat()
-        rows = [f"43|{attempt_id}-other", *accounting_rows]
+        assert argv[argv.index("-S") + 1] == submitted
+        assert "--duplicates" in argv
+        rows = [f"43|43|{attempt_id}-other|{submitted}",
+                f"42|42|previous-attempt|{submitted}",
+                f"51|51|{attempt_id}|{older}",
+                f"42.batch|42.batch|{attempt_id}|{submitted}",
+                f"56|55_2|{attempt_id}|{submitted}", *accounting_rows]
         return CompletedProcess(argv, 0, stdout="\n".join(rows), stderr="")
 
     monkeypatch.setattr(slurm.subprocess, "run", command)
@@ -103,11 +109,15 @@ def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch
 
     restarted_backend = SlurmBackend()
     assert restarted_backend.reconcile(attempt_id, reserved_at) == "42"
-    accounting_rows.append(f"44|{attempt_id}")
+    accounting_rows.append(accounting_rows[0])
+    assert restarted_backend.reconcile(attempt_id, reserved_at) is None
+    accounting_rows[-1] = f"44|44|{attempt_id}|{submitted}"
+    assert restarted_backend.reconcile(attempt_id, reserved_at) is None
+    accounting_rows[-1] = f"44|44|{attempt_id}|Unknown"
     assert restarted_backend.reconcile(attempt_id, reserved_at) is None
     accounting_rows.clear()
     assert restarted_backend.reconcile(attempt_id, reserved_at) is None
-    assert commands == ["sbatch", "sacct", "sacct", "sacct"]
+    assert commands == ["sbatch", *["sacct"] * 5]
 
 
 @pytest.mark.parametrize(
@@ -141,13 +151,15 @@ def test_a_queued_or_running_jobs_state_is_read_from_squeue(
     from myrmidon.execution import slurm
 
     def command(argv, **kwargs):
-        assert argv == ["squeue", "-j", "42", "-h", "-o", "%i|%T|%M|%l|%C"]
-        rows = (f"43|PENDING|0:00|1:00:00|1\n42.batch|RUNNING|0:01|1:00:00|1\n"
-                f"42|{native}|{elapsed}|{limit}|1\n")
+        assert argv == ["squeue", "-j", "42", "-h", "-o", "%i|%j|%T|%M|%l|%C"]
+        rows = (f"43|attempt|PENDING|0:00|1:00:00|1\n"
+                f"42.batch|attempt|RUNNING|0:01|1:00:00|1\n"
+                f"42|attempt|{native}|{elapsed}|{limit}|1\n")
         return CompletedProcess(argv, 0, stdout=rows, stderr="")
 
     monkeypatch.setattr(slurm.subprocess, "run", command)
-    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(walltime_min=minutes))
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id="attempt",
+                   resources=Resources(walltime_min=minutes))
     status = SlurmBackend().poll("42", spec)
     assert (status.state, status.native_state, status.source) == (state, native, "squeue")
     assert (status.execution_s, status.effective_limit_s, status.requested_limit_s) == (
@@ -156,30 +168,40 @@ def test_a_queued_or_running_jobs_state_is_read_from_squeue(
     assert status.elapsed_share(now=now, max_age_s=30) == (share, reason)
 
 
-@pytest.mark.parametrize("queue,code,error,accounting,state", [
-    ("43|RUNNING|5:00|1:00:00|1", 0, "", "42|COMPLETED|0:0", JobState.COMPLETED),
-    ("", 1, "Invalid job id specified", "42|COMPLETED|0:0", JobState.COMPLETED),
-    ("", 0, "", "", JobState.UNKNOWN),
+@pytest.mark.parametrize("queue,code,error,accounting,state,reason", [
+    ("43|attempt|RUNNING|5:00|1:00:00|1", 0, "", "42|42|attempt|COMPLETED|0:0|3|1",
+     JobState.COMPLETED, "no_live_accounting_clock"),
+    ("42|other|RUNNING|5:00|1:00:00|1", 0, "", "42|42|attempt|COMPLETED|0:0|3|1",
+     JobState.COMPLETED, "no_live_accounting_clock"),
+    ("42|other|RUNNING|5:00|1:00:00|1", 0, "", "42|42|attempt|RUNNING|0:0|3|1",
+     JobState.UNKNOWN, "allocation_identity_mismatch"),
+    ("42||RUNNING|5:00|1:00:00|1", 0, "", "", JobState.UNKNOWN, "allocation_identity_mismatch"),
+    ("", 1, "Invalid job id specified", "42|42|attempt|COMPLETED|0:0|3|1",
+     JobState.COMPLETED, "no_live_accounting_clock"),
+    ("", 0, "", "", JobState.UNKNOWN, "missing_allocation"),
 ])
 def test_a_job_squeue_no_longer_holds_has_no_queue_state(
-    tmp_path, monkeypatch, queue, code, error, accounting, state,
+    tmp_path, monkeypatch, queue, code, error, accounting, state, reason,
 ):
     from myrmidon.execution import slurm
 
     def command(argv, **kwargs):
         if argv[0] == "squeue":
             return CompletedProcess(argv, code, stdout=queue, stderr=error)
-        assert argv == ["sacct", "-j", "42", "-n", "-X", "-P", "-o", "JobIDRaw,State,ExitCode"]
-        rows = f"43|COMPLETED|0:0\n42.batch|FAILED|1:0\n{accounting}"
+        assert argv == [
+            "sacct", "-j", "42", "-n", "-X", "-P", "--duplicates", "-o",
+            "JobIDRaw,JobID%64,JobName%64,State%64,ExitCode,ElapsedRaw,AllocCPUS",
+        ]
+        rows = (f"43|43|attempt|COMPLETED|0:0|81|2\n"
+                f"42|42|other|FAILED|1:0|99|2\n"
+                f"42.batch|42.batch|attempt|FAILED|1:0|89|1\n{accounting}")
         return CompletedProcess(argv, 0, stdout=rows, stderr="")
 
     monkeypatch.setattr(slurm.subprocess, "run", command)
-    status = SlurmBackend().poll("42", JobSpec(argv=["engine"], cwd=tmp_path))
-    assert status.state is state
-    assert (status.exit_code, status.native_state, status.source, status.unavailable_reason) == (
-        (0, "COMPLETED", "sacct", "no_live_accounting_clock") if accounting
-        else (None, None, None, "missing_allocation")
-    )
+    status = SlurmBackend().poll("42", JobSpec(argv=["engine"], cwd=tmp_path, attempt_id="attempt"))
+    assert (status.state, status.unavailable_reason) == (state, reason)
+    assert (status.exit_code, status.native_state) == (
+        (0, "COMPLETED") if state.terminal else (None, None))
 
 
 def test_slurm_clock_counts_execution_across_refreshes(tmp_path, monkeypatch):
@@ -192,8 +214,8 @@ def test_slurm_clock_counts_execution_across_refreshes(tmp_path, monkeypatch):
         def now(cls, tz):
             return tick
 
-    rows = iter(["42|PENDING|0:00|1:00:00|1", "42|RUNNING|5:00|1:00:00|2",
-                 "42|RUNNING|5:00|2:00:00|2"])
+    rows = iter(["42|legacy|PENDING|0:00|1:00:00|1", "42|legacy|RUNNING|5:00|1:00:00|2",
+                 "42|legacy|RUNNING|5:00|2:00:00|2"])
     monkeypatch.setattr(slurm, "datetime", Clock)
     monkeypatch.setattr(slurm.subprocess, "run", lambda argv, **_: CompletedProcess(
         argv, 0, stdout=next(rows), stderr=""))
@@ -222,23 +244,91 @@ ENDED += [((SLURM / "sacct_failed.txt").read_text().replace("1:0", value),
                                       ("1:invalid", None, None)]]
 
 
-@pytest.mark.parametrize("answer,state,code,signal", ENDED)
-def test_an_ended_jobs_state_and_exit_code_are_read_from_sacct(answer, state, code, signal):
-    status = sacct_status(answer)
+@pytest.mark.parametrize("answer,state,code,signal", [
+    *ENDED, ("RUNNING|0:0", JobState.RUNNING, None, None),
+])
+def test_an_ended_jobs_state_and_exit_code_are_read_from_sacct(
+    tmp_path, answer, state, code, signal,
+):
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id="attempt")
+    status = sacct_status(f"42|42|attempt|{answer}", "42", spec)
     assert (status.state, status.exit_code, status.exit_signal, status.detail) == (
         state, code, signal, f"sacct: {answer.strip()}")
+    assert (status.scheduler_exit_code, status.scheduler_exit_source) == (
+        code, "sacct.ExitCode" if code is not None else None)
+    assert (status.program_exit_code, status.program_exit_source) == (None, None)
 
 
-def test_a_job_accounting_holds_no_line_for_yet_has_no_ended_state():
-    assert sacct_status("") is None
+def test_a_job_accounting_holds_no_line_for_yet_has_no_ended_state(tmp_path):
+    assert sacct_status("", "42", JobSpec(argv=["engine"], cwd=tmp_path)) is None
 
 
-def test_a_jobs_elapsed_seconds_are_read_from_its_accounting():
-    assert sacct_elapsed_s((SLURM / "sacct_usage.txt").read_text()) == 14.0
+@pytest.mark.parametrize("elapsed,attempt_id,other_allocation", [
+    ("14", "attempt", "42|42|other|COMPLETED|0:0|99|256\n"),
+    ("0", "attempt", ""),
+    ("", "attempt", ""),
+    ("14", None, ""),
+])
+def test_a_jobs_elapsed_seconds_are_read_from_its_accounting(
+    tmp_path, monkeypatch, elapsed, attempt_id, other_allocation,
+):
+    from myrmidon.execution import slurm
+
+    rows = (f"43|43|attempt|COMPLETED|0:0|80|256\n"
+            f"42.batch|42.batch|attempt|FAILED|1:0|90|256\n"
+            f"{other_allocation}42|42|attempt|COMPLETED|0:0|{elapsed}|256")
+    monkeypatch.setattr(slurm.subprocess, "run", lambda argv, **_: CompletedProcess(
+        argv, 0, stdout=rows, stderr=""))
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id=attempt_id,
+                   resources=Resources(ntasks=3))
+    backend = SlurmBackend()
+    status = backend.accounting("42", spec)
+    expected = float(elapsed) if elapsed else None
+    assert (status.execution_s, status.allocated_cpus, status.requested_cpus) == (expected, 256, 3)
+    assert (status.source, status.native_state) == ("sacct", "COMPLETED")
+    assert backend.elapsed_s("42", spec) == expected
 
 
-def test_a_job_accounting_holds_no_line_for_yet_has_no_elapsed_time():
-    assert sacct_elapsed_s("") is None
+@pytest.mark.parametrize("rows,code,attempt_id", [
+    ("", 0, "attempt"),
+    ("42|42|other|COMPLETED|0:0|14|256", 0, "attempt"),
+    ("42|42||COMPLETED|0:0|14|256", 0, "attempt"),
+    ("42|42_1|attempt|COMPLETED|0:0|14|256", 0, "attempt"),
+    ("42.batch|42.batch|attempt|COMPLETED|0:0|14|256", 0, "attempt"),
+    ("42|42|attempt|COMPLETED|0:0|14|256", 1, "attempt"),
+    ("42|42|attempt|RUNNING|0:0|14|256", 0, "attempt"),
+    ("42|42|attempt|COMPLETED|0:0|14|256\n42|42|attempt|FAILED|1:0|11|256", 0, "attempt"),
+    ("42|42|attempt|COMPLETED|0:0|14|256\n42|42|other|FAILED|1:0|11|256", 0, None),
+])
+def test_a_job_without_unique_terminal_accounting_has_no_elapsed_time(
+    tmp_path, monkeypatch, rows, code, attempt_id,
+):
+    from myrmidon.execution import slurm
+
+    monkeypatch.setattr(slurm.subprocess, "run", lambda argv, **_: CompletedProcess(
+        argv, code, stdout=rows, stderr=""))
+    backend = SlurmBackend()
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id=attempt_id)
+    assert backend.accounting("42", spec) is None
+    assert backend.elapsed_s("42", spec) is None
+
+
+@pytest.mark.parametrize("source,row", [
+    ("squeue", "42|attempt|RUNNING|5:00|1:00:00|1"),
+    ("sacct", "42|42|attempt|COMPLETED|0:0|14|1"),
+])
+def test_duplicate_allocation_rows_cannot_supply_a_poll(tmp_path, monkeypatch, source, row):
+    from myrmidon.execution import slurm
+
+    def command(argv, **kwargs):
+        assert source != "squeue" or argv[0] == "squeue"
+        rows = f"{row}\n{row}" if argv[0] == source else ""
+        return CompletedProcess(argv, 0, stdout=rows, stderr="")
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id="attempt")
+    with pytest.raises(MyrmidonError, match="multiple rows for allocation 42"):
+        SlurmBackend().poll("42", spec)
 
 
 # (the job, whether its program is threaded): every srun step gets the job's cores per task

@@ -564,14 +564,30 @@ def test_frontier_waits_for_all_required_siblings(ws_ctx, monkeypatch, design):
     assert not finished.job_ids
 
 
-@pytest.mark.parametrize("billed_seconds", [0.0, 300.0], ids=["released", "spent"])
+@pytest.mark.parametrize("billed_seconds", [
+    pytest.param(0.0, id="released"),
+    pytest.param(300.0, id="spent"),
+    pytest.param(None, id="late"),
+])
 def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, billed_seconds):
     compute = ws_ctx.config.compute
     compute.default_partition = "batch"
     compute.partitions["batch"] = PartitionCompute(
         cores_per_node=1, billed_per_node_h=12.0, max_walltime_min=5)
-    mandate = _frontier_study(ws_ctx, following=False, ceiling=1.0)
+    ceiling = 1.1 if billed_seconds is None else 1.0
+    mandate = _frontier_study(ws_ctx, following=False, ceiling=ceiling)
     events, elapsed = _hold_scheduler(ws_ctx, monkeypatch)
+    elapsed_s = ws_ctx.backend.elapsed_s
+    late_seconds = None
+
+    def accounting(handle, spec):
+        if "-deffnm" in spec.argv and billed_seconds is None:
+            stage = spec.argv[spec.argv.index("-deffnm") + 1]
+            if stage == "left":
+                return late_seconds
+        return elapsed_s(handle, spec)
+
+    monkeypatch.setattr(ws_ctx.backend, "elapsed_s", accounting)
 
     def balance():
         return spent_under_mandates(ws_ctx.workspace, {mandate.digest}, ws_ctx.backend, compute)
@@ -594,20 +610,29 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
     assert still_held.job_ids == held.job_ids
     assert events == expected
 
-    elapsed["left"] = billed_seconds
+    elapsed["left"] = 7.0 if billed_seconds is None else billed_seconds
     next_step = pipeline.advance(ws_ctx)
     expected.append(("finish", "left"))
-    if billed_seconds:
+    if billed_seconds != 0.0:
         assert next_step.status == "needs_researcher"
         assert next_step.stage == "right"
         assert not next_step.job_ids
         assert events == expected
         assert balance() == Spend(used=1.0)
-    else:
+    if billed_seconds is None:
+        ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+        left_id, = held.job_ids
+        left = open_jobstore(ws_ctx.workspace).get(left_id)
+        assert left.state is JobState.COMPLETED
+        assert "core_h_billed" not in left.meta
+        late_seconds = elapsed["left"]
+        next_step = pipeline.advance(ws_ctx)
+        assert open_jobstore(ws_ctx.workspace).get(left_id).meta["core_h_billed"] == 0.023
+    if not billed_seconds:
         assert next_step.status == "running"
         assert set(next_step.job_ids) == _job_ids(ws_ctx, "right")
         assert events == [*expected, ("submit", "right")]
-        assert balance() == Spend(in_flight=1.0)
+        assert balance() == Spend(used=0.023 if billed_seconds is None else 0.0, in_flight=1.0)
 
 
 @pytest.mark.parametrize(("backend", "poll_seconds", "watch", "waits"), [

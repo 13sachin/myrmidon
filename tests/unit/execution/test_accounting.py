@@ -5,11 +5,14 @@ the thing that bites. With no scheduler nothing queues: the ranks start together
 cores that exist and contend. The gate says so before the run, and a person decides.
 """
 
+from subprocess import CompletedProcess
+
 import pytest
 
-from myrmidon.config import ComputeDefaults
-from myrmidon.execution.accounting import budget_warnings, estimate_core_h
-from myrmidon.execution.backend import Resources
+from myrmidon.config import ComputeDefaults, PartitionCompute
+from myrmidon.execution import slurm
+from myrmidon.execution.accounting import budget_warnings, estimate_core_h, spec_core_h
+from myrmidon.execution.backend import JobSpec, Resources
 
 WORKSTATION = ComputeDefaults(cores_per_node=8, node_exclusive=False)
 CLUSTER = ComputeDefaults(cores_per_node=48, node_exclusive=True, block_core_h=1000.0)
@@ -123,10 +126,6 @@ def test_a_classical_run_gets_the_ranks_its_atoms_can_use(cores, atoms, integrat
 
 
 def test_a_walltime_the_partition_cannot_grant_is_refused(tmp_path):
-    from myrmidon.config import ComputeDefaults, PartitionCompute
-    from myrmidon.execution.accounting import budget_warnings
-    from myrmidon.execution.backend import Resources
-
     compute = ComputeDefaults(partitions={"devel": PartitionCompute(
         cores_per_node=128, billed_per_node_h=128.0, max_walltime_min=120)})
     within = budget_warnings(Resources(walltime_min=120, partition="devel"), compute)[1]
@@ -134,3 +133,21 @@ def test_a_walltime_the_partition_cannot_grant_is_refused(tmp_path):
     assert "WALLTIME_EXCEEDS_PARTITION_LIMIT" not in {f.id for f in within}
     refused = next(f for f in beyond if f.id == "WALLTIME_EXCEEDS_PARTITION_LIMIT")
     assert refused.severity == "block"
+
+
+@pytest.mark.parametrize("seconds,expected", [(7, 0.249), (11, 0.391)])
+def test_whole_node_charges_use_the_booked_shape_and_exact_elapsed(
+    tmp_path, monkeypatch, seconds, expected,
+):
+    compute = ComputeDefaults(partitions={"batch": PartitionCompute(
+        cores_per_node=128, billed_per_node_h=128.0, node_exclusive=True)})
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, attempt_id="attempt", resources=Resources(
+        ntasks=3, walltime_min=1, partition="batch"))
+    rows = (f"42|42|other|COMPLETED|0:0|100|128\n"
+            f"42|42|attempt|COMPLETED|0:0|{seconds}|256")
+    monkeypatch.setattr(slurm.subprocess, "run", lambda argv, **_: CompletedProcess(
+        argv, 0, stdout=rows, stderr=""))
+    status = slurm.SlurmBackend().accounting("42", spec)
+    assert (status.requested_cpus, status.allocated_cpus) == (3, 256)
+    assert spec_core_h(spec, compute) == 2.133
+    assert spec_core_h(spec, compute, minutes=status.execution_s / 60) == expected

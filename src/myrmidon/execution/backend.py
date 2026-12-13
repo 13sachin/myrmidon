@@ -116,6 +116,10 @@ class JobStatus(BaseModel):
     exit_code: int | None = None
     exit_signal: int | None = None
     detail: str | None = None
+    scheduler_exit_code: int | None = None
+    scheduler_exit_source: str | None = None
+    program_exit_code: int | None = None
+    program_exit_source: str | None = None
 
     execution_s: float | None = None
     requested_limit_s: float | None = None

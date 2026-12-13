@@ -55,10 +55,18 @@ def test_a_job_in_flight_holds_its_booking(tmp_path):
 
 
 def test_an_ended_job_whose_billing_is_not_known_holds_its_booking(tmp_path):
-    job, store, backend = _booked(tmp_path, Completed(elapsed_s=18), polls=0)
-    store.update(job, JobState.COMPLETED, 0)  # ended, and nothing accounts its time yet
+    job, store, backend = _booked(tmp_path, Completed(elapsed_s=0), polls=0)
+    store.update(job, JobState.COMPLETED, 0)
     spent = spent_under_mandates(NS(root=tmp_path), {DIGEST}, backend, COMPUTE)
-    assert spent == Spend(used=10.667, in_flight=0.0)
+    assert spent == Spend(used=10.667)
+    assert "core_h_billed" not in store.get(job).meta
+
+    record = store.get(job)
+    backend.poll(record.handle, record.spec)
+    backend.poll(record.handle, record.spec)
+    assert spent_under_mandates(NS(root=tmp_path), {DIGEST}, backend, COMPUTE) == Spend()
+    reopened = open_jobstore(NS(state_dir=store.path.parent))
+    assert reopened.get(job).meta["core_h_billed"] == 0.0
 
 
 def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path):
@@ -422,6 +430,97 @@ def test_a_stale_poll_cannot_reopen_a_terminal_job(ws_ctx, monkeypatch, cancella
     assert record.finished_at
     assert (state, exit_code, changed) == (JobState.COMPLETED, 0, False)
     assert store.get(job).state is JobState.COMPLETED
+
+
+def test_a_late_poll_cannot_reopen_a_finished_attempt_or_erase_its_receipts(tmp_path):
+    from myrmidon.execution.jobstore import JobStore
+
+    path = tmp_path / "jobs.sqlite"
+    first, second = JobStore(path), JobStore(path)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path)
+    receipt = {"input_hashes": {str(tmp_path / "input.txt"): "a" * 64}}
+    job_id = first.add("fake", "42", spec, meta=receipt)
+    live, changed = first.observe(job_id, JobState.RUNNING, None, execution_s=2)
+    assert changed
+
+    second.set_meta(job_id, collected=True)
+    metadata = second.get(job_id)
+    assert metadata.revision > live.revision
+    for state, fields in [(None, {"refresh_status": "failed"}),
+                          (JobState.RUNNING, {"execution_s": 3})]:
+        stale, changed = first.observe(job_id, state, None, expected_revision=live.revision,
+                                       **fields)
+        assert not changed and stale == metadata
+
+    terminal, changed = second.observe(
+        job_id, JobState.COMPLETED, 0, expected_revision=metadata.revision, execution_s=7)
+    assert changed and terminal.revision > metadata.revision
+    stale, changed = first.observe(
+        job_id, JobState.RUNNING, None, expected_revision=live.revision, execution_s=3)
+    assert not changed and stale == terminal
+    conflict, changed = first.observe(
+        job_id, JobState.FAILED, 1, expected_revision=live.revision, native_state="FAILED")
+    assert not changed
+    evidence, = conflict.meta["terminal_conflicts"]
+    assert (evidence["state"], evidence["exit_code"], evidence["native_state"]) == (
+        "FAILED", 1, "FAILED")
+
+    stale_bill = second.settle(terminal, 0.391)
+    assert stale_bill == conflict and "core_h_billed" not in stale_bill.meta
+    settled = second.settle(stale_bill, 0.249, billing_source="sacct")
+    assert settled.revision > conflict.revision
+    assert first.settle(settled, 0.391, billing_source="other") == settled
+
+    reopened, = JobStore(path).list()
+    assert reopened == settled
+    assert (reopened.state, reopened.exit_code) == (JobState.COMPLETED, 0)
+    assert reopened.finished_at == terminal.finished_at
+    assert reopened.meta["input_hashes"] == receipt["input_hashes"]
+    assert reopened.meta["collected"] is True
+    assert reopened.meta["execution_s"] == 7
+    assert reopened.meta["core_h_billed"] == 0.249
+    assert reopened.meta["billing_source"] == "sacct"
+
+
+def test_a_legacy_job_can_be_read_before_and_after_store_upgrade(tmp_path):
+    import json
+    import sqlite3
+    from contextlib import closing
+    from datetime import UTC, datetime
+
+    from myrmidon.execution.jobstore import JobStore
+
+    path = tmp_path / "jobs.sqlite"
+    spec = JobSpec(argv=["engine"], cwd=tmp_path)
+    retained = {"input_hashes": {str(tmp_path / "input.txt"): "a" * 64}}
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute("""
+            CREATE TABLE jobs (
+                job_id TEXT PRIMARY KEY, backend TEXT NOT NULL, handle TEXT NOT NULL,
+                spec TEXT NOT NULL, state TEXT NOT NULL, submitted_at TEXT NOT NULL,
+                finished_at TEXT, exit_code INTEGER, label TEXT, meta TEXT, attempt_key TEXT
+            )
+        """)
+        conn.execute(
+            "INSERT INTO jobs VALUES (?, ?, ?, ?, ?, ?, NULL, NULL, ?, ?, ?)",
+            ("legacy", "fake", "42", spec.model_dump_json(), JobState.RUNNING.value,
+             datetime.fromtimestamp(0, UTC).isoformat(), "stage:nvt", json.dumps(retained),
+             "legacy-key"),
+        )
+
+    original = path.read_bytes()
+    legacy, = JobStore(path, read_only=True).list()
+    assert path.read_bytes() == original
+    assert legacy.revision == 0 and legacy.meta == retained
+
+    upgraded = JobStore(path)
+    assert upgraded.get(legacy.job_id) == legacy
+    finished, changed = upgraded.observe(
+        legacy.job_id, JobState.COMPLETED, 0, expected_revision=legacy.revision)
+    assert changed and finished.revision > 0
+    assert JobStore(path).get(legacy.job_id) == finished
+    assert JobStore(path, read_only=True).get(legacy.job_id) == finished
+    assert finished.meta == retained
 
 
 def test_automatic_cancellation_rechecks_approval_and_needs_an_explicit_retry(
@@ -950,14 +1049,14 @@ def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx):
                                                                    written.digest)
 
 
-def _submit_recorded(ctx, spec, digest, event_id):
+def _submit_recorded(ctx, spec, digest, event_id, *, label="analysis"):
     from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
     from myrmidon.execution.jobs import submit_job
 
     mandate_token = CALL_MANDATE.set(digest)
     event_token = CALL_EVENT.set(event_id)
     try:
-        return submit_job(ctx, spec, kind="script", label="analysis")
+        return submit_job(ctx, spec, kind="script", label=label)
     finally:
         CALL_EVENT.reset(event_token)
         CALL_MANDATE.reset(mandate_token)
@@ -1040,76 +1139,236 @@ def test_concurrent_admission_respects_the_remaining_ceiling(ws_ctx, duplicate):
     assert balance() == Spend(used=1.0, in_flight=2.0)
 
 
-def test_interrupted_submission_reconciles_its_reservation(ws_ctx):
+@pytest.mark.parametrize("attached,key_version", [
+    pytest.param(False, "current", id="before-attach"),
+    pytest.param(True, "current", id="after-attach"),
+    pytest.param(False, "legacy", id="legacy-before-attach"),
+    pytest.param(True, "legacy", id="legacy-after-attach"),
+    pytest.param(False, "ambiguous", id="ambiguous-legacy"),
+])
+def test_interrupted_submission_reconciles_its_reservation(
+    ws_ctx, monkeypatch, attached, key_version,
+):
+    import hashlib
+    import json
     from dataclasses import replace
     from datetime import UTC, datetime
 
     from tests.conftest import sign, structure_mandate
 
+    from myrmidon.config import PartitionCompute
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.tool import Refused, StandingBooking
     from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import refresh
+    from myrmidon.execution.jobstore import JobStore
 
     class Interrupted(BaseException):
         pass
 
-    mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=1.0)
+    mandate, _ = structure_mandate(ws_ctx, ceiling_core_h=2.4)
     sign(ws_ctx)
     ws = ws_ctx.workspace
-    spec = JobSpec(argv=["engine"], cwd=ws.root)
+    compute = ws_ctx.config.compute
+    compute.partitions["batch"] = PartitionCompute(cores_per_node=128, billed_per_node_h=128)
+    input_file = ws.root / "input.txt"
+    input_file.write_text("first inputs")
+    original_hash = sha256_file(input_file)
+    resources = Resources(ntasks=3, cpus_per_task=1, walltime_min=1, partition="batch")
+
+    def book(ctx, event):
+        spec = JobSpec(argv=["engine"], cwd=ws.root, resources=resources,
+                       receipt_inputs=[str(input_file)])
+        return _submit_recorded(ctx, spec, mandate.digest, event, label="stage:nvt")
+
     accepted = []
+    observed_seconds = {}
+    lookups = []
+    accounting_calls = []
+    visible = {}
     started = datetime.now(UTC)
 
-    def submit(job):
-        accepted.append((getattr(job, "attempt_id", ""), "42"))
-        raise Interrupted
-
-    ctx = replace(ws_ctx, backend=NS(name="fake", submit=submit))
-    with pytest.raises(Interrupted):
-        _submit_recorded(ctx, spec, mandate.digest, "interrupted-call")
-    (attempt_id, handle), = accepted
-
-    visible = {}
-    lookups = []
+    def submit(spec):
+        handle = str(42 + len(accepted))
+        accepted.append((spec.attempt_id, handle))
+        if handle == "42" and not attached:
+            raise Interrupted
+        return handle
 
     def reconcile(identity, reserved_at):
         lookups.append((identity, reserved_at))
+        if key_version == "legacy" and identity in visible:
+            with pytest.raises(StandingBooking) as overlapping:
+                book(ctx, "overlapping-replay")
+            assert overlapping.value.observation.job_id == identity
         return visible.get(identity)
 
-    def duplicate(job):
-        pytest.fail(f"replay dispatched attempt {job.attempt_id} a second time")
+    def poll(handle, spec):
+        assert (spec.attempt_id, handle) in accepted
+        return JobStatus(state=JobState.FAILED, exit_code=1)
 
-    backend = NS(name="fake", submit=duplicate, reconcile=reconcile,
-                 elapsed_s=lambda handle, spec: 900)
-    reopened = Workspace.open(ws.root)
-    ctx = replace(ws_ctx, workspace=reopened, backend=backend)
+    def accounting(handle, spec):
+        assert (spec.attempt_id, handle) in accepted
+        accounting_calls.append(handle)
+        return JobStatus(state=JobState.FAILED, execution_s=observed_seconds.get(handle),
+                         allocated_cpus=256, requested_cpus=3, source="sacct",
+                         native_state="FAILED")
+
+    backend = NS(name="slurm", submit=submit, reconcile=reconcile, poll=poll,
+                 accounting=accounting, elapsed_s=lambda handle, spec: None)
+    ctx = replace(ws_ctx, backend=backend)
+    attach = JobStore.attach
+    reserve = JobStore.reserve
+
+    def legacy_key(backend_name, spec, label, hashes):
+        identity = [mandate.digest, backend_name, "script", label, None,
+                    spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}),
+                    hashes, {"input_hashes": hashes}]
+        return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+
+    def reserve_legacy(store, backend_name, spec, label, meta, key, ceiling, digests, **kwargs):
+        meta = {name: value for name, value in meta.items() if name != "booking"}
+        key = legacy_key(backend_name, spec, label, meta["input_hashes"])
+        return reserve(store, backend_name, spec, label, meta, key, ceiling, digests)
+
+    def interrupt_after_attach(store, *args, **kwargs):
+        attach(store, *args, **kwargs)
+        raise Interrupted
+
+    with monkeypatch.context() as interrupted:
+        if key_version != "current":
+            interrupted.setattr(JobStore, "reserve", reserve_legacy)
+        if attached:
+            interrupted.setattr(JobStore, "attach", interrupt_after_attach)
+        with pytest.raises(Interrupted):
+            book(ctx, "interrupted-call")
+    (attempt_id, handle), = accepted
+
+    ctx = replace(ctx, workspace=Workspace.open(ws.root))
+
+    def reopen():
+        return open_jobstore(ctx.workspace)
 
     def balance():
-        return spent_under_mandates(reopened, {mandate.digest}, backend, ctx.config.compute)
+        return spent_under_mandates(ctx.workspace, {mandate.digest}, backend, compute)
 
-    assert balance() == Spend(in_flight=1.0)
-    assert attempt_id
-    from myrmidon.core.tool import StandingBooking
-    with pytest.raises(StandingBooking) as pending:
-        _submit_recorded(ctx, spec, mandate.digest, "unresolved-call")
-    assert pending.value.observation.state == "UNKNOWN"
-    assert balance() == Spend(in_flight=1.0)
+    reservation, = reopen().list()
+    assert reservation.job_id == reservation.spec.attempt_id == attempt_id
+    assert reservation.handle == (handle if attached else "")
+    assert reservation.backend == "slurm"
+    assert reservation.meta["input_hashes"] == {str(input_file): original_hash}
+    assert reservation.meta["event_id"] == "interrupted-call"
+    assert reservation.meta["mandate"] == mandate.digest
+    assert reservation.spec.resources == resources
+    assert reservation.meta["core_h_estimate"] == 2.133
+    assert balance() == Spend(in_flight=2.133)
 
-    visible[attempt_id] = handle
-    recovered = _submit_recorded(ctx, spec, mandate.digest, "recovery-call")
-    assert recovered.job_id == pending.value.observation.job_id
-    assert len(lookups) == 2
-    assert lookups[0] == lookups[1]
-    assert lookups[0][0] == attempt_id
-    reserved_at = datetime.fromisoformat(lookups[0][1])
-    assert started.replace(microsecond=0) <= reserved_at <= datetime.now(UTC)
-    store = open_jobstore(reopened)
-    record, = store.list()
-    assert (record.job_id, record.handle) == (recovered.job_id, handle)
+    def unexpected(*args, **kwargs):
+        pytest.fail("the active backend was asked about another backend's attempt")
+
+    switched = replace(ctx, backend=NS(name="other", submit=unexpected, poll=unexpected,
+                                      reconcile=unexpected,
+                                      accounting=unexpected, elapsed_s=unexpected))
+    wrong_backend, state, _, changed = refresh(switched, attempt_id)
+    assert (wrong_backend.backend, state, changed) == ("slurm", JobState.QUEUED, False)
+    assert not lookups and len(accepted) == 1
+
+    if key_version == "ambiguous":
+        key = legacy_key("another", reservation.spec, reservation.label,
+                         reservation.meta["input_hashes"])
+        other, owner = reopen().reserve(
+            "another", reservation.spec, reservation.label, reservation.meta,
+            key, float("inf"), {mandate.digest},
+        )
+        assert owner
+        with pytest.raises(Refused) as ambiguous:
+            book(ctx, "ambiguous-replay")
+        assert [finding.id for finding in ambiguous.value.findings] == [
+            "JOB_RESERVATION_AMBIGUOUS"]
+        assert {rec.job_id for rec in reopen().list()} == {attempt_id, other}
+        assert not lookups and len(accepted) == 1
+        return
+
+    if not attached:
+        with pytest.raises(StandingBooking) as on_other_backend:
+            book(switched, "switched-call")
+        assert on_other_backend.value.observation.job_id == attempt_id
+        with pytest.raises(StandingBooking) as pending:
+            book(ctx, "unresolved-call")
+        assert pending.value.observation.job_id == attempt_id
+        assert pending.value.observation.state == "UNKNOWN"
+        assert balance() == Spend(in_flight=2.133)
+        visible[attempt_id] = handle
+    else:
+        assert book(switched, "switched-call").job_id == attempt_id
+
+    recovered = book(ctx, "recovery-call")
+    assert recovered.job_id == attempt_id
+    assert reopen().get(attempt_id).handle == handle
     assert len(accepted) == 1
-    assert balance() == Spend(in_flight=1.0)
+    reserved_at = datetime.fromisoformat(reservation.submitted_at)
+    assert started.replace(microsecond=0) <= reserved_at <= datetime.now(UTC)
+    assert lookups == ([] if attached else [(attempt_id, reservation.submitted_at)] * 2)
 
-    store.update(recovered.job_id, JobState.COMPLETED, 0)
-    assert balance() == Spend(used=0.25)
-    assert store.get(recovered.job_id).meta["core_h_billed"] == 0.25
+    assert refresh(ctx, attempt_id)[1] is JobState.FAILED
+    assert reopen().get(attempt_id).state is JobState.FAILED
+    assert balance() == Spend(used=2.133)
+    assert "core_h_billed" not in reopen().get(attempt_id).meta
+    if key_version == "legacy":
+        reopen().set_meta(attempt_id, collected=True)
+    else:
+        input_file.write_text("replacement inputs")
+
+    with pytest.raises(Refused) as refused:
+        book(ctx, "blocked-retry")
+    assert [finding.id for finding in refused.value.findings] == ["MANDATE_CEILING"]
+    assert len(accepted) == len(reopen().list()) == 1
+
+    observed_seconds[handle] = 7
+    calls = accounting_calls.copy()
+    assert spent_under_mandates(ctx.workspace, {mandate.digest}, switched.backend,
+                               compute) == Spend(used=2.133)
+    assert accounting_calls == calls
+    assert balance() == Spend(used=0.249)
+    settled = reopen().get(attempt_id)
+    assert settled.meta["core_h_billed"] == 0.249
+    if key_version == "current":
+        assert settled.meta["booking_shape_mismatch"] == {
+            "booking": {"requested_cpus": 3, "billed_cores": 128},
+            "allocation": {"requested_cpus": 3, "allocated_cpus": 256},
+        }
+
+    retry = book(ctx, "retry-call")
+    assert retry.job_id != attempt_id
+    assert book(switched, "retry-replay").job_id == retry.job_id
+    first = reopen().get(attempt_id)
+    second = reopen().get(retry.job_id)
+    assert first.label == second.label == "stage:nvt"
+    assert first.spec.receipt == reservation.spec.receipt
+    assert first.meta["input_hashes"] == reservation.meta["input_hashes"]
+    assert second.spec.receipt and second.spec.receipt != first.spec.receipt
+    assert second.meta["input_hashes"] == {str(input_file): sha256_file(input_file)}
+    assert second.meta["event_id"] == "retry-call"
+    assert accepted == [(attempt_id, "42"), (retry.job_id, "43")]
+    assert "core_h_billed" not in second.meta
+    assert balance() == Spend(used=0.249, in_flight=2.133)
+
+    assert refresh(ctx, retry.job_id)[1] is JobState.FAILED
+    assert balance() == Spend(used=2.382)
+    observed_seconds[second.handle] = 11
+    assert balance() == Spend(used=0.640)
+    assert reopen().get(retry.job_id).meta["core_h_billed"] == 0.391
+
+    calls = accounting_calls.copy()
+    del observed_seconds[handle], observed_seconds[second.handle]
+    assert balance() == Spend(used=0.640)
+    assert accounting_calls == calls
+    input_file.write_text("another retry")
+    with pytest.raises(Refused) as refused:
+        book(ctx, "over-budget-retry")
+    assert [finding.id for finding in refused.value.findings] == ["MANDATE_CEILING"]
+    assert len(accepted) == len(reopen().list()) == 2
 
 
 def test_confirmed_rejection_releases_the_reservation_for_retry(ws_ctx):

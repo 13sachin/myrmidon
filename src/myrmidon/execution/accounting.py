@@ -2,7 +2,7 @@
 
 Estimates are walltime upper bounds — what the scheduler *may* charge — so a
 gate can put the number to the researcher before the job exists. An ended job is billed the
-same way for the time it ran (``ExecutionBackend.elapsed_s``), in
+same way for the time its backend accounts for, in
 ``execution/jobs.py::billed_core_h``.
 """
 
@@ -51,13 +51,29 @@ def describe_booking(resources: Resources, compute: ComputeDefaults) -> str:
 def spec_core_h(spec: JobSpec, compute: ComputeDefaults, minutes: float | None = None) -> float:
     """What a whole JobSpec is billed, its coupled programs' ranks included: for its
     walltime, or for the ``minutes`` it ran."""
-    res = spec.resources
-    ranks = spec.mpi_ranks or 0
-    for cc in spec.coupled or []:
-        ranks += cc.mpi_ranks or 0
-    if ranks > res.ntasks:
-        res = res.model_copy(update={"ntasks": ranks})
-    return estimate_core_h(res, compute, minutes)
+    resources = _spec_resources(spec)
+    return estimate_core_h(resources, compute, minutes)
+
+
+def spec_booking(spec: JobSpec, compute: ComputeDefaults) -> dict:
+    """Snapshot the allocation request and hourly rate for this reservation."""
+    resources = _spec_resources(spec)
+    partition, node = compute.billing(resources.partition)
+    billed_cores = cores_booked(resources, compute)
+    return {
+        "partition": resources.partition or partition or None,
+        "account": resources.account,
+        "requested_cpus": spec.resources.ntasks * spec.resources.cpus_per_task,
+        "billed_cores": billed_cores,
+        "core_h_per_hour": billed_cores * (node.billed_per_node_h / node.cores_per_node),
+    }
+
+
+def _spec_resources(spec: JobSpec) -> Resources:
+    resources = spec.resources
+    ranks = (spec.mpi_ranks or 0) + sum(cmd.mpi_ranks or 0 for cmd in spec.coupled or [])
+    return (resources.model_copy(update={"ntasks": ranks})
+            if ranks > resources.ntasks else resources)
 
 
 def fit_warning(

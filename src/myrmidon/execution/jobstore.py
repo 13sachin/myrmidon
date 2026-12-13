@@ -10,6 +10,7 @@ import fcntl
 import json
 import sqlite3
 import uuid
+from collections.abc import Callable
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,7 +35,8 @@ CREATE TABLE IF NOT EXISTS jobs (
     exit_code INTEGER,
     label TEXT,
     meta TEXT,
-    attempt_key TEXT
+    attempt_key TEXT,
+    revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE TABLE IF NOT EXISTS job_cancellations (
     job_id TEXT NOT NULL REFERENCES jobs(job_id),
@@ -57,6 +59,7 @@ class JobRecord(BaseModel):
     exit_code: int | None = None
     label: str | None = None
     meta: dict = Field(default_factory=dict)
+    revision: int = 0
 
     def watch_state(self, entry: dict, latest: CancelRequest | None) -> str:
         """Delivery state of a saved trigger, independent of the job's final outcome."""
@@ -94,9 +97,8 @@ class CancelRequest(CancelIntent):
 JOBSTORE_FILENAME = "jobs.sqlite"
 
 
-#: what a record is read from, in order; a column an older store lacks reads as NULL
 _COLUMNS = ("job_id", "backend", "handle", "spec", "state", "submitted_at", "finished_at",
-            "exit_code", "label", "meta")
+            "exit_code", "label", "meta", "revision")
 
 
 def open_jobstore(workspace) -> JobStore:
@@ -113,15 +115,15 @@ class JobStore:
         self.read_only = read_only
         if read_only:
             return
-        with self._conn() as conn:
-            conn.executescript(_SCHEMA)
-            conn.execute("BEGIN IMMEDIATE")
+        with closing(self._conn()) as conn, conn:
+            conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
             if "meta" not in columns:  # stores created before the column existed
                 conn.execute("ALTER TABLE jobs ADD COLUMN meta TEXT")
-
             if "attempt_key" not in columns:
                 conn.execute("ALTER TABLE jobs ADD COLUMN attempt_key TEXT")
+            if "revision" not in columns:
+                conn.execute("ALTER TABLE jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS job_attempt ON jobs(attempt_key)")
 
     def _conn(self) -> sqlite3.Connection:
@@ -129,9 +131,16 @@ class JobStore:
             return sqlite3.connect(f"{Path(self.path).resolve().as_uri()}?mode=ro", uri=True)
         return sqlite3.connect(self.path)
 
+    @contextmanager
+    def _write(self):
+        """Read guards and update the attempt under one SQLite writer lock."""
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            yield conn
+
     def _rows(self, where: str = "", args: tuple = ()) -> list[tuple]:
         """The records' columns in ``_COLUMNS`` order, submission order."""
-        with self._conn() as conn:
+        with closing(self._conn()) as conn:
             have = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
             columns = ", ".join(c if c in have else "NULL" for c in _COLUMNS)
             return conn.execute(f"SELECT {columns} FROM jobs {where} "
@@ -143,7 +152,30 @@ class JobStore:
                          spec=JobSpec.model_validate(json.loads(row[3])),
                          state=JobState(row[4]), submitted_at=row[5], finished_at=row[6],
                          exit_code=row[7], label=row[8],
-                         meta=json.loads(row[9]) if row[9] else {})
+                         meta=json.loads(row[9]) if row[9] else {}, revision=row[10] or 0)
+
+    def _current(self, conn, job_id: str) -> JobRecord:
+        columns = ", ".join(_COLUMNS)
+        row = conn.execute(f"SELECT {columns} FROM jobs WHERE job_id = ?",  # noqa: S608
+                           (job_id,)).fetchone()
+        if row is None:
+            raise JobNotFoundError(f"unknown job '{job_id}'")
+        return self._record(row)
+
+    @staticmethod
+    def _save(conn, current: JobRecord, *, fields: dict | None = None,
+              clear_attempt: bool = False, **changes) -> JobRecord:
+        """Apply changes to the current row read under the writer lock."""
+        record = current.model_copy(update={
+            **changes, "meta": {**current.meta, **(fields or {})}, "revision": current.revision + 1,
+        })
+        conn.execute(
+            "UPDATE jobs SET handle=?, state=?, finished_at=?, exit_code=?, meta=?, revision=?,"
+            " attempt_key=CASE WHEN ? THEN NULL ELSE attempt_key END WHERE job_id=?",
+            (record.handle, record.state.value, record.finished_at, record.exit_code,
+             json.dumps(record.meta), record.revision, clear_attempt, record.job_id),
+        )
+        return record
 
     def add(
         self,
@@ -153,7 +185,7 @@ class JobStore:
         label: str | None = None,
         meta: dict | None = None,
     ) -> str:
-        with self._conn() as conn:
+        with self._write() as conn:
             return self._insert(conn, backend, handle, spec, label, meta)
 
     def _insert(self, conn, backend, handle, spec, label, meta, key=None):
@@ -172,18 +204,42 @@ class JobStore:
              datetime.now(UTC).isoformat(timespec="seconds"), label, json.dumps(meta), key))
         return job_id
 
-    def reserve(self, backend, spec, label, meta, key, ceiling, digests) -> tuple[str, bool]:
-        """Claim a logical attempt and charge it before a backend can see it."""
-        with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            while found := conn.execute(
-                "SELECT job_id, state, meta FROM jobs WHERE attempt_key=?", (key,)
-            ).fetchone():
-                previous, state, raw = found
-                if state != JobState.FAILED.value or not json.loads(raw).get("collected"):
-                    return previous, False
-                # A collected failure is the predecessor of one identical retry.
-                key = previous
+    def reserve(self, backend, spec, label, meta, key, ceiling, digests, *,
+                legacy_key: Callable[[str], str] | None = None) -> tuple[str, bool]:
+        """Resolve existing reservations and charge a new attempt in one transaction."""
+        with self._write() as conn:
+            keys = [key]
+            if legacy_key is not None:
+                backends = conn.execute("SELECT DISTINCT backend FROM jobs "
+                                        "WHERE attempt_key IS NOT NULL")
+                keys.extend(legacy_key(name) for (name,) in backends)
+            standing, predecessors = [], []
+            for root in dict.fromkeys(keys):
+                candidate = root
+                while found := conn.execute(
+                    "SELECT job_id, state, meta FROM jobs WHERE attempt_key=?", (candidate,)
+                ).fetchone():
+                    previous, state, raw = found
+                    collected = json.loads(raw or "{}").get("collected")
+                    if state != JobState.FAILED.value or not collected:
+                        standing.append(previous)
+                        break
+                    candidate = previous
+                else:
+                    if candidate != root:
+                        predecessors.append(candidate)
+
+            matches = standing or predecessors
+            if len(matches) > 1:
+                attempts = ", ".join(sorted(matches))
+                raise Refused([Precondition(
+                    id="JOB_RESERVATION_AMBIGUOUS",
+                    message=f"Multiple reservations match this submission: {attempts}.",
+                    suggestion="Use job_status with each job ID to check the attempts.")])
+            if standing:
+                return standing[0], False
+            if predecessors:
+                key = predecessors[0]
 
             # A change in resources or inputs gives the request a new key. Keep
             # the stage reserved until the attempt being stopped actually ends.
@@ -202,9 +258,10 @@ class JobStore:
                             suggestion=f"Use job_status job_id={job_id} to confirm its outcome.")])
 
             rows = conn.execute("SELECT meta FROM jobs")
-            spent = sum(m.get("core_h_billed", m.get("core_h_estimate", 0.0))
-                        for (raw,) in rows if (m := json.loads(raw or "{}")).get("mandate")
-                        in digests)
+            spent = sum(billed if (billed := m.get("core_h_billed")) is not None
+                        else m.get("core_h_estimate", 0.0)
+                        for (raw,) in rows
+                        if (m := json.loads(raw or "{}")).get("mandate") in digests)
             left = round(ceiling - spent, 3)
             estimate = meta["core_h_estimate"]
             if estimate > left:
@@ -213,17 +270,27 @@ class JobStore:
                     suggestion="wait for collection or ask the researcher to revise the ceiling")])
             return self._insert(conn, backend, "", spec, label, meta, key), True
 
-    def attach(self, job_id: str, handle: str) -> None:
-        with self._conn() as conn:
-            conn.execute("UPDATE jobs SET handle=? WHERE job_id=? AND handle=''",
-                         (handle, job_id))
+    def attach(self, job_id: str, handle: str, *, expected_revision: int | None = None) -> None:
+        with self._write() as conn:
+            try:
+                current = self._current(conn, job_id)
+            except JobNotFoundError:
+                return
+            if (handle and not current.handle and not current.state.terminal
+                    and expected_revision in (None, current.revision)):
+                self._save(conn, current, handle=handle)
 
-    def reject(self, job_id: str, reason: str) -> None:
-        with self._conn() as conn:
-            conn.execute("UPDATE jobs SET state=?, finished_at=?, attempt_key=NULL,"
-                         " meta=json_set(meta, '$.core_h_billed', 0, '$.rejected', ?) "
-                         "WHERE job_id=? AND handle=''",
-                         (JobState.FAILED.value, datetime.now(UTC).isoformat(), reason, job_id))
+    def reject(self, job_id: str, reason: str, *, expected_revision: int | None = None) -> None:
+        with self._write() as conn:
+            try:
+                current = self._current(conn, job_id)
+            except JobNotFoundError:
+                return
+            if (not current.handle and not current.state.terminal
+                    and expected_revision in (None, current.revision)):
+                self._save(conn, current, state=JobState.FAILED, clear_attempt=True,
+                           finished_at=datetime.now(UTC).isoformat(),
+                           fields={"core_h_billed": 0.0, "rejected": reason})
 
     def get(self, job_id: str) -> JobRecord:
         rows = self._rows("WHERE job_id = ?", (job_id,))
@@ -235,44 +302,73 @@ class JobStore:
         self.observe(job_id, state, exit_code)
 
     def observe(self, job_id: str, state: JobState | None, exit_code: int | None,
-                **fields) -> tuple[JobRecord, bool]:
-        """Apply one poll without reopening a terminal attempt or replacing a newer poll."""
-        columns = ", ".join(_COLUMNS)
-        with closing(self._conn()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(f"SELECT {columns} FROM jobs WHERE job_id = ?",  # noqa: S608
-                               (job_id,)).fetchone()
-            if row is None:
-                raise JobNotFoundError(f"unknown job '{job_id}'")
-            record = self._record(row)
+                *, expected_revision: int | None = None, **fields) -> tuple[JobRecord, bool]:
+        """Apply a current poll or preserve terminal evidence that arrives out of order."""
+        with self._write() as conn:
+            record = self._current(conn, job_id)
+            if record.state.terminal:
+                if state is not None and state.terminal:
+                    record = self._note_terminal_conflict(conn, record, state, exit_code, fields)
+                return record, False
             attempted = fields.get("last_refresh_attempt_at")
-            if record.state.terminal or (
-                attempted and attempted < (record.meta.get("last_refresh_attempt_at") or "")
-                and (state is None or not state.terminal)
+            terminal = state is not None and state.terminal
+            if not terminal and (
+                expected_revision not in (None, record.revision)
+                or attempted and attempted < (record.meta.get("last_refresh_attempt_at") or "")
             ):
                 return record, False
             state = state or record.state
-            changed = state != record.state
             if exit_code is None:
                 exit_code = record.exit_code
-            finished = datetime.now(UTC).isoformat(timespec="seconds") if state.terminal else None
-            meta = {**record.meta, **fields}
-            conn.execute("UPDATE jobs SET state=?, exit_code=?, finished_at=?, meta=?"
-                         " WHERE job_id=?",
-                         (state.value, exit_code, finished, json.dumps(meta), job_id))
-            return record.model_copy(update={"state": state, "exit_code": exit_code,
-                                             "finished_at": finished, "meta": meta}), changed
+            finished = datetime.now(UTC).isoformat(timespec="seconds") if terminal else None
+            updated = self._save(conn, record, state=state, exit_code=exit_code,
+                                 finished_at=finished, fields=fields)
+            return updated, state != record.state
 
-    @staticmethod
-    def _last_cancel(conn, job_id: str) -> CancelRequest | None:
-        row = conn.execute(
-            "SELECT intent, result FROM job_cancellations WHERE job_id=? "
-            "ORDER BY rowid DESC LIMIT 1", (job_id,)
-        ).fetchone()
-        if row is None:
-            return None
-        intent, result = row
-        return CancelRequest(**json.loads(intent), result=json.loads(result) if result else None)
+    def _note_terminal_conflict(self, conn, current, state, exit_code, fields) -> JobRecord:
+        exit_fields = ("exit_signal", "scheduler_exit_code", "program_exit_code")
+        conflicting_exit = (
+            exit_code is not None and current.exit_code not in (None, exit_code)
+        ) or any(fields.get(key) is not None and current.meta.get(key) not in (None, fields[key])
+                 for key in exit_fields)
+        saved_clock = current.meta.get("progress_clock") or {}
+        observed_clock = fields.get("progress_clock") or fields.get("accounting") or {}
+        saved_native = current.meta.get("native_state") or saved_clock.get("native_state")
+        observed_native = fields.get("native_state") or observed_clock.get("native_state")
+        if (state == current.state and not conflicting_exit
+                and (not observed_native or saved_native in (None, observed_native))):
+            return current
+        conflicts = current.meta.get("terminal_conflicts", [])
+        evidence = {**fields, "state": state.value, "exit_code": exit_code}
+        if evidence in conflicts:
+            return current
+        return self._save(conn, current, fields={"terminal_conflicts": [*conflicts, evidence]})
+
+    def settle(self, record: JobRecord, billed: float, **fields) -> JobRecord:
+        """Settle a terminal attempt once, using accounting read at the given revision."""
+        with self._write() as conn:
+            current = self._current(conn, record.job_id)
+            if (current.revision != record.revision or not current.state.terminal
+                    or current.meta.get("core_h_billed") is not None):
+                return current
+            return self._save(conn, current, fields={**fields, "core_h_billed": billed})
+
+    def _cancel_requests(self, conn, job_id: str, *, latest: bool = False) -> list[CancelRequest]:
+        if self.read_only and not conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE type='table' AND name='job_cancellations'"
+        ).fetchone():
+            return []
+        order = "ORDER BY rowid DESC LIMIT 1" if latest else "ORDER BY rowid"
+        rows = conn.execute(
+            f"SELECT intent, result FROM job_cancellations WHERE job_id=? {order}",  # noqa: S608
+            (job_id,),
+        )
+        return [CancelRequest(**json.loads(intent), result=json.loads(result) if result else None)
+                for intent, result in rows]
+
+    def _last_cancel(self, conn, job_id: str) -> CancelRequest | None:
+        requests = self._cancel_requests(conn, job_id, latest=True)
+        return requests[0] if requests else None
 
     def cancellation(self, job_id: str) -> CancelRequest | None:
         with closing(self._conn()) as conn:
@@ -281,12 +377,7 @@ class JobStore:
     def cancellations(self, job_id: str) -> list[CancelRequest]:
         """Return the attempt's cancellation requests in dispatch order."""
         with closing(self._conn()) as conn:
-            rows = conn.execute(
-                "SELECT intent, result FROM job_cancellations WHERE job_id=? ORDER BY rowid",
-                (job_id,),
-            ).fetchall()
-        return [CancelRequest(**json.loads(intent), result=json.loads(result) if result else None)
-                for intent, result in rows]
+            return self._cancel_requests(conn, job_id)
 
     def pending_watch(self, job_id: str) -> dict | None:
         """Return a live wake or an automatic stop that needs a decision about retry."""
@@ -335,61 +426,62 @@ class JobStore:
         self._update_watch_entry(job_id, event_id, note)
 
     def _update_watch_entry(self, job_id, event_id, update) -> bool:
-        with closing(self._conn()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT meta, state FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            if row is None:
+        with self._write() as conn:
+            try:
+                current = self._current(conn, job_id)
+            except JobNotFoundError:
                 return False
-            raw, state = row
-            meta = json.loads(raw or "{}")
-            watch = meta.get("watch")
+            watch = current.meta.get("watch")
             for entry in (watch or {}).get("events", []):
-                if entry["event"]["event_id"] == event_id and update(entry, JobState(state), meta):
-                    conn.execute("UPDATE jobs SET meta=json_set(meta, '$.watch', json(?)) "
-                                 "WHERE job_id=?", (json.dumps(watch), job_id))
+                if (entry["event"]["event_id"] == event_id
+                        and update(entry, current.state, current.meta)):
+                    self._save(conn, current, fields={"watch": watch})
                     return True
             return False
 
     @staticmethod
-    def _save_watch(conn, record: JobRecord, watch: dict, *, dispatching: bool = False) -> bool:
-        row = conn.execute("SELECT json_extract(meta, '$.watch') FROM jobs WHERE job_id=?",
-                           (record.job_id,)).fetchone()
-        current = json.loads(row[0]) if row and row[0] else {}
+    def _merge_watch(current: JobRecord, record: JobRecord, watch: dict) -> dict | None:
+        # A later passive poll in the same state leaves the active sample usable.
+        if (current.state.terminal or current.state != record.state
+                or current.handle != record.handle or current.meta.get("mandate") != watch["digest"]
+                or current.meta.get("refresh_status") != record.meta.get("refresh_status")):
+            return None
+        saved = current.meta.get("watch") or {}
         previous = record.meta.get("watch") or {}
-        persisted = {entry["event"]["event_id"]: entry for entry in current.get("events", [])}
+        persisted = {entry["event"]["event_id"]: entry for entry in saved.get("events", [])}
         sampled_events = {entry["event"]["event_id"] for entry in previous.get("events", [])}
-        if (current.get("sampled_at") != previous.get("sampled_at")
+        if ({key: value for key, value in saved.items() if key != "events"}
+                != {key: value for key, value in previous.items() if key != "events"}
                 or persisted.keys() != sampled_events):
-            return False
+            return None
         # A lead can acknowledge a wake while the scheduler or engine reader is busy.
-        watch = {**watch, "events": [
+        return {**watch, "events": [
             persisted.get(entry["event"]["event_id"], entry)
             for entry in watch["events"]
         ]}
-        # A later passive poll in the same state leaves the active sample usable.
-        # Dispatch also requires that its own revalidation remains the latest poll.
-        return conn.execute(
-            "UPDATE jobs SET meta=json_set(meta, '$.watch', json(?)) "
-            "WHERE job_id=? AND handle=? AND state=? "
-            "AND json_extract(meta, '$.mandate')=? "
-            "AND json_extract(meta, '$.refresh_status') IS ? "
-            "AND (? OR json_extract(meta, '$.last_refresh_attempt_at') IS ?)",
-            (json.dumps(watch), record.job_id, record.handle, record.state.value, watch["digest"],
-             record.meta.get("refresh_status"), not dispatching,
-             record.meta.get("last_refresh_attempt_at")),
-        ).rowcount == 1
 
     def save_watch(self, record: JobRecord, watch: dict, *, waking: bool) -> bool:
         """Store a bounded watch sample and claim its wake against the sampled job row."""
-        with closing(self._conn()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
-            if record.state.terminal or (waking and self._last_cancel(conn, record.job_id)):
+        with self._write() as conn:
+            try:
+                current = self._current(conn, record.job_id)
+            except JobNotFoundError:
                 return False
-            return self._save_watch(conn, record, watch)
+            if waking and self._last_cancel(conn, record.job_id):
+                return False
+            merged = self._merge_watch(current, record, watch)
+            if merged is None:
+                return False
+            self._save(conn, current, fields={"watch": merged})
+            return True
 
     def watch_tick(self, record: JobRecord):
         """Own one active sample across clients without holding a database transaction."""
         return self._attempt_lock(record, "watch")
+
+    def reconcile_submission(self, record: JobRecord):
+        """Own one scheduler lookup for an unattached reservation across clients."""
+        return self._attempt_lock(record, "submission")
 
     def cancel_dispatch(self, record: JobRecord):
         """Own one attempt through reconciliation, dispatch and saving the reply."""
@@ -411,60 +503,58 @@ class JobStore:
                      watch: dict | None = None,
                      watch_event_id: str | None = None) -> tuple[CancelRequest | None, bool]:
         """Reserve one send for a live attempt. Release the transaction before dispatch."""
-        with closing(self._conn()) as conn, conn:
-            conn.execute("BEGIN IMMEDIATE")
+        with self._write() as conn:
             prior = self._last_cancel(conn, record.job_id)
             if prior and (prior.request_key != retry_of
                           or prior.result and prior.result.disposition == "accepted"):
                 return prior, False
+            try:
+                current = self._current(conn, record.job_id)
+            except JobNotFoundError:
+                return prior, False
+            # Metadata such as a wake acknowledgement can advance the revision during
+            # revalidation. Dispatch still requires the same confirmed scheduler poll.
+            if (not current.handle or current.handle != record.handle
+                    or current.state not in (JobState.QUEUED, JobState.RUNNING)
+                    or current.state != record.state
+                    or current.meta.get("refresh_status") != "observed"
+                    or any(current.meta.get(key) != record.meta.get(key) for key in (
+                        "mandate", "last_refresh_attempt_at", "observed_at",
+                    ))):
+                return prior, False
             if watch_event_id is not None:
-                row = conn.execute("SELECT meta FROM jobs WHERE job_id=?",
-                                   (record.job_id,)).fetchone()
-                meta = json.loads(row[0] or "{}") if row else {}
-                events = (meta.get("watch") or {}).get("events", [])
-                sampled_at = record.meta.get("last_refresh_attempt_at")
-                current = record.model_copy(update={"meta": meta})
-                if (meta.get("last_refresh_attempt_at") != sampled_at
-                        or not any(
-                            entry["event"]["event_id"] == watch_event_id
-                            and current.watch_state(entry, prior) == "pending"
-                            for entry in events
-                        )):
+                events = (current.meta.get("watch") or {}).get("events", [])
+                if not any(entry["event"]["event_id"] == watch_event_id
+                           and current.watch_state(entry, prior) == "pending" for entry in events):
                     return prior, False
+            fields = {}
+            if watch is not None:
+                merged = self._merge_watch(current, record, watch)
+                if merged is None:
+                    return prior, False
+                fields["watch"] = merged
             cur = conn.execute(
-                "INSERT INTO job_cancellations (job_id, request_key, intent)"
-                " SELECT job_id, ?, ? FROM jobs WHERE job_id=? AND handle=? AND handle<>''"
-                " AND state IN (?, ?) AND json_extract(meta, '$.refresh_status')='observed'"
+                "INSERT INTO job_cancellations (job_id, request_key, intent) VALUES (?, ?, ?)"
                 " ON CONFLICT (job_id, request_key) DO NOTHING",
-                (intent.request_key, intent.model_dump_json(), record.job_id, record.handle,
-                 JobState.QUEUED.value, JobState.RUNNING.value),
+                (record.job_id, intent.request_key, intent.model_dump_json()),
             )
             if cur.rowcount == 0:
                 return prior, False
-            if watch is not None and not self._save_watch(conn, record, watch, dispatching=True):
-                conn.rollback()
-                return prior, False
+            self._save(conn, current, fields=fields)
             return CancelRequest(**intent.model_dump()), True
 
     def finish_cancel(self, job_id: str, request_key: str, result: CancelResult) -> None:
         """Attach the backend's reply even if a poll has since observed job termination."""
-        with closing(self._conn()) as conn, conn:
-            conn.execute(
+        with self._write() as conn:
+            if conn.execute(
                 "UPDATE job_cancellations SET result=? WHERE job_id=? AND request_key=? "
                 "AND result IS NULL", (result.model_dump_json(), job_id, request_key)
-            )
+            ).rowcount:
+                self._save(conn, self._current(conn, job_id))
 
     def set_meta(self, job_id: str, **fields) -> None:
-        with self._conn() as conn:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT meta FROM jobs WHERE job_id=?", (job_id,)).fetchone()
-            if row is None:
-                raise JobNotFoundError(job_id)
-            meta = {**json.loads(row[0] or "{}"), **fields}
-            conn.execute(
-                "UPDATE jobs SET meta = ? WHERE job_id = ?",
-                (json.dumps(meta), job_id),
-            )
+        with self._write() as conn:
+            self._save(conn, self._current(conn, job_id), fields=fields)
 
     def list(self, pending_only: bool = False) -> list[JobRecord]:
         records = [self._record(row) for row in self._rows()]

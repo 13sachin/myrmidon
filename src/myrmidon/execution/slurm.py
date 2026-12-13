@@ -12,6 +12,7 @@ import re
 import subprocess
 import time
 import uuid
+from collections.abc import Iterable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -44,6 +45,8 @@ _SQUEUE_STATE = {
     "NODE_FAIL": JobState.FAILED,
     "CANCELLED": JobState.CANCELLED,
 }
+_ACCOUNTING_ID = "JobIDRaw,JobID%64,JobName%64"
+_ACCOUNTING_FIELDS = f"{_ACCOUNTING_ID},State%64,ExitCode,ElapsedRaw,AllocCPUS"
 
 
 def _walltime(minutes: int) -> str:
@@ -257,19 +260,32 @@ class SlurmBackend(ExecutionBackend):
         return job_id
 
     def reconcile(self, attempt_id: str, reserved_at: str) -> str | None:
-        start = datetime.fromisoformat(reserved_at).astimezone().strftime("%Y-%m-%dT%H:%M:%S")
+        start = (datetime.fromisoformat(reserved_at).astimezone()
+                 .replace(tzinfo=None, microsecond=0))
         try:
             proc = subprocess.run(  # noqa: S603
-                [self.sacct, "-S", start, "-X", "-n", "-P", "--name", attempt_id,
-                 "-o", "JobIDRaw,JobName%64"], capture_output=True, text=True, timeout=60)
+                [self.sacct, "-S", start.isoformat(), "-X", "-n", "-P", "--duplicates",
+                 "--name", attempt_id, "-o", f"{_ACCOUNTING_ID},Submit"],
+                capture_output=True, text=True, timeout=60)
         except (OSError, subprocess.SubprocessError):
             return None
-        matches = {fields[0] for line in proc.stdout.splitlines()
-                   if len(fields := line.strip().split("|")) >= 2
-                   and fields[0].isdigit() and fields[1] == attempt_id}
-        return matches.pop() if proc.returncode == 0 and len(matches) == 1 else None
+        if proc.returncode:
+            return None
+        matches = []
+        for job_id, name, *fields in _accounting_rows(proc.stdout):
+            if name != attempt_id:
+                continue
+            try:
+                submitted = datetime.strptime(fields[0] if fields else "", "%Y-%m-%dT%H:%M:%S")
+            except ValueError:
+                return None
+            if submitted >= start:
+                matches.append(job_id)
+        return matches[0] if len(matches) == 1 else None
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
+        if not handle.isascii() or not handle.isdecimal():
+            return JobStatus(state=JobState.UNKNOWN, unavailable_reason="invalid_allocation_handle")
         deadline = time.monotonic() + timeout
         observed_at = datetime.now(UTC).isoformat()
 
@@ -280,7 +296,7 @@ class SlurmBackend(ExecutionBackend):
             return seconds
 
         squeue = subprocess.run(  # noqa: S603
-            [self.squeue, "-j", handle, "-h", "-o", "%i|%T|%M|%l|%C"],
+            [self.squeue, "-j", handle, "-h", "-o", "%i|%j|%T|%M|%l|%C"],
             capture_output=True,
             text=True,
             timeout=remaining(),
@@ -291,23 +307,21 @@ class SlurmBackend(ExecutionBackend):
                 f"scheduler refresh failed: squeue exit {squeue.returncode}: "
                 f"{squeue.stderr.strip() or squeue.stdout.strip()}")
         queued = None if squeue.returncode else squeue_status(squeue.stdout, handle, spec)
-        if queued is not None:
+        if queued is not None and queued.unavailable_reason != "allocation_identity_mismatch":
             return queued.model_copy(update={"observed_at": observed_at})
 
-        sacct = subprocess.run(  # noqa: S603
-            [self.sacct, "-j", handle, "-n", "-X", "-P", "-o", "JobIDRaw,State,ExitCode"],
-            capture_output=True,
-            text=True,
-            timeout=remaining(),
-        )
+        sacct = self._query_accounting(handle, timeout=remaining())
         if sacct.returncode != 0:
             raise MyrmidonError(
                 f'scheduler refresh failed: sacct exit {sacct.returncode}: '
                 f'{sacct.stderr.strip() or sacct.stdout.strip()}; '
                 f'squeue exit {squeue.returncode}: {squeue.stderr.strip()}')
-        ended = sacct_status(sacct.stdout, handle)
-        if ended is not None:
-            return ended.model_copy(update={"observed_at": observed_at})
+        accounted = sacct_status(sacct.stdout, handle, spec)
+        # A reused handle can still have an older live state in accounting.
+        if accounted is not None and (queued is None or accounted.state.terminal):
+            return accounted.model_copy(update={"observed_at": observed_at})
+        if queued is not None:
+            return queued
         return JobStatus(
             state=JobState.UNKNOWN,
             detail="job unknown to both squeue and sacct (accounting lag?)",
@@ -344,19 +358,30 @@ class SlurmBackend(ExecutionBackend):
                                 message="Slurm could not confirm the request.", **native)
         return CancelResult(disposition="refused", message="Slurm refused the request.", **native)
 
-    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
-        """The job's ElapsedRaw from sacct; None while accounting holds no line for it."""
-        try:
-            sacct = subprocess.run(  # noqa: S603
-                [self.sacct, "-j", handle, "-n", "-X", "-P",
-                 "-o", "AllocNodes,AllocCPUS,ElapsedRaw"],
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
-        except (OSError, subprocess.TimeoutExpired):
+    def _query_accounting(self, handle: str, *, timeout: float) -> subprocess.CompletedProcess[str]:
+        return subprocess.run(  # noqa: S603
+            [self.sacct, "-j", handle, "-n", "-X", "-P", "--duplicates", "-o", _ACCOUNTING_FIELDS],
+            capture_output=True, text=True, timeout=timeout,
+        )
+
+    def accounting(self, handle: str, spec: JobSpec) -> JobStatus | None:
+        """Return the exact terminal allocation's accounting, when available."""
+        if not handle.isascii() or not handle.isdecimal():
             return None
-        return sacct_elapsed_s(sacct.stdout)
+        observed_at = datetime.now(UTC).isoformat()
+        try:
+            proc = self._query_accounting(handle, timeout=60)
+            status = None if proc.returncode else sacct_status(proc.stdout, handle, spec)
+        except (MyrmidonError, OSError, subprocess.SubprocessError):
+            return None
+        if status is None or not status.state.terminal:
+            return None
+        return status.model_copy(update={"observed_at": observed_at})
+
+    def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
+        """The exact terminal allocation's ElapsedRaw, when available."""
+        status = self.accounting(handle, spec)
+        return status.execution_s if status is not None else None
 
 
 def submitted_job_id(stdout: str) -> str | None:
@@ -365,12 +390,28 @@ def submitted_job_id(stdout: str) -> str | None:
     return m.group(1) if m else None
 
 
-def _allocation_fields(stdout: str, handle: str) -> list[str] | None:
-    rows = [fields[1:] for line in stdout.splitlines()
-            if (fields := line.strip().split("|"))[0].strip() == handle]
-    if len(rows) > 1:
+def _scheduler_rows(stdout: str) -> Iterator[list[str]]:
+    for line in stdout.splitlines():
+        yield [field.strip() for field in line.split("|")]
+
+
+def _accounting_rows(stdout: str) -> Iterator[list[str]]:
+    for raw_id, *fields in _scheduler_rows(stdout):
+        # JobID can expose an array task or heterogeneous component hidden by JobIDRaw.
+        if fields and raw_id == fields[0] and raw_id.isascii() and raw_id.isdecimal():
+            yield [raw_id, *fields[1:]]
+
+
+def _allocation_fields(
+    rows: Iterable[list[str]], handle: str, attempt_id: str | None,
+) -> list[str] | None:
+    matches = [fields for job_id, *fields in rows if job_id == handle
+               and (attempt_id is None or not fields or fields[0] in ("", attempt_id))]
+    if len(matches) > 1:
         raise MyrmidonError(f"scheduler refresh returned multiple rows for allocation {handle}")
-    return rows[0] if rows else None
+    if not matches or not matches[0] or (attempt_id and matches[0][0] != attempt_id):
+        return None
+    return matches[0][1:]
 
 
 def _duration_s(value: str) -> int | None:
@@ -388,15 +429,21 @@ def _duration_s(value: str) -> int | None:
 
 def squeue_status(stdout: str, handle: str, spec: JobSpec) -> JobStatus | None:
     """Read the exact allocation's state and native durations from squeue."""
-    fields = _allocation_fields(stdout, handle)
+    rows = list(_scheduler_rows(stdout))
+    fields = _allocation_fields(rows, handle, spec.attempt_id)
     if fields is None:
+        if any(job_id == handle for job_id, *_ in rows):
+            return JobStatus(state=JobState.UNKNOWN, source="squeue",
+                             unavailable_reason="allocation_identity_mismatch")
         return None
     raw, elapsed, limit, cpus = (fields + [""] * 4)[:4]
     state = _SQUEUE_STATE.get(raw, JobState.UNKNOWN)
     effective = _duration_s(limit)
     execution = _duration_s(elapsed)
     requested = spec.resources.walltime_min * 60
-    if raw != "RUNNING":
+    if state is JobState.UNKNOWN:
+        reason = "unknown_scheduler_state"
+    elif raw != "RUNNING":
         reason = "not_running"
     elif execution is None:
         reason = "invalid_execution_time"
@@ -415,30 +462,24 @@ def squeue_status(stdout: str, handle: str, spec: JobSpec) -> JobStatus | None:
                      unavailable_reason=reason)
 
 
-def sacct_status(stdout: str, handle: str | None = None) -> JobStatus | None:
-    """Read an allocation's accounting state and exit code."""
-    rows = [_allocation_fields(stdout, handle)] if handle is not None else [
-        line.strip().split("|") for line in stdout.splitlines()]
-    for fields in rows:
-        if fields is None or len(fields) < 2 or not fields[0].strip():
-            continue
-        raw = fields[0].split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
-        m = re.fullmatch(r"(\d+):(\d+)", fields[1])
-        return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN),
-                         exit_code=int(m.group(1)) if m else None,
-                         exit_signal=int(m.group(2)) if m else None,
-                         detail=f"sacct: {'|'.join(fields)}",
-                         source="sacct", native_state=fields[0].strip(),
-                         unavailable_reason="no_live_accounting_clock")
-    return None
-
-
-def sacct_elapsed_s(stdout: str) -> float | None:
-    """The seconds a job ran, from ``sacct -o AllocNodes,AllocCPUS,ElapsedRaw -P``; None
-    when accounting holds no line for it yet."""
-    for line in stdout.strip().splitlines():
-        fields = line.strip().split("|")
-        if len(fields) < 3 or not all(f.isdigit() for f in fields[:3]):
-            continue
-        return float(fields[2])
-    return None
+def sacct_status(stdout: str, handle: str, spec: JobSpec) -> JobStatus | None:
+    """Read state, exit and usage from the exact allocation's accounting row."""
+    fields = _allocation_fields(_accounting_rows(stdout), handle, spec.attempt_id)
+    if not fields or not fields[0]:
+        return None
+    native, exit_pair, elapsed, cpus = (fields + [""] * 4)[:4]
+    raw = native.split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
+    state = _SQUEUE_STATE.get(raw, JobState.UNKNOWN)
+    match = re.fullmatch(r"([0-9]+):([0-9]+)", exit_pair) if state.terminal else None
+    code = int(match.group(1)) if match else None
+    signal = int(match.group(2)) if match else None
+    return JobStatus(
+        state=state, exit_code=code, exit_signal=signal,
+        scheduler_exit_code=code, scheduler_exit_source="sacct.ExitCode" if match else None,
+        execution_s=int(elapsed) if elapsed.isascii() and elapsed.isdecimal() else None,
+        allocated_cpus=int(cpus) if cpus.isascii() and cpus.isdecimal() else None,
+        requested_cpus=spec.resources.ntasks * spec.resources.cpus_per_task,
+        detail=f"sacct: {'|'.join(fields)}", source="sacct", native_state=native,
+        unavailable_reason=("unknown_scheduler_state" if state is JobState.UNKNOWN
+                            else "no_live_accounting_clock"),
+    )

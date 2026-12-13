@@ -64,7 +64,7 @@ from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import gate, receipt
-from myrmidon.execution.accounting import spec_core_h
+from myrmidon.execution.accounting import spec_booking, spec_core_h
 from myrmidon.execution.backend import (
     CancelResult,
     JobSpec,
@@ -191,7 +191,6 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     """Submit ``spec`` and record it in the study's job store with its kind (the collector
     that reads it when it ends), its core-hour estimate, and what that collector needs.
     ``after`` names tracked jobs that must complete OK first."""
-    est = spec_core_h(spec, ctx.config.compute)
     store = open_jobstore(ctx.workspace)
     hashes = _receipt(ctx, spec)
     outputs = tuple(outputs)
@@ -203,11 +202,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 suggestion="verify the stage inputs before submitting again")])
     if hashes:
         meta = {**(meta or {}), "input_hashes": hashes, **({"after": after} if after else {})}
-    deps = []
-    for rec in map(store.get, after or []):
-        if not rec.handle:
-            raise MyrmidonError(f"dependency {rec.job_id} is awaiting submission reconciliation")
-        deps.append(ctx.backend.dep_for(rec.spec, rec.handle))
+    dependencies = [store.get(job_id) for job_id in after or []]
     ceiling, digests = booking_limit(ctx)
     request_key = request_identity()
     if request_key:
@@ -215,12 +210,25 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         identity = [request_key, identity_data if identity_data is not None else receipts,
                     sorted((a.role, a.sha256) for a in inputs), after]
     else:
-        identity = [CALL_MANDATE.get(), ctx.backend.name, kind, label, after,
+        identity = [CALL_MANDATE.get(), kind, label, after,
                     spec.model_dump(mode="json", exclude={"attempt_id", "receipt"}), hashes, meta]
-    key = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
+    def legacy_key(backend: str) -> str:
+        return _booking_key([identity[0], backend, *identity[1:]])
+
+    key = _booking_key(identity)
+    if ctx.backend.name == "slurm":
+        defaults = getattr(ctx.backend, "defaults", ctx.config.slurm)
+        resources = spec.resources
+        spec = spec.model_copy(update={"resources": resources.model_copy(update={
+            "partition": resources.partition or defaults.partition or
+            ctx.config.compute.default_partition,
+            "account": resources.account or defaults.account,
+        })})
+    est = spec_core_h(spec, ctx.config.compute)
     reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
-                   **(meta or {}), "kind": kind, "core_h_estimate": est,
-                   "request_key": request_key}
+                   **(meta or {}), **({"after": after} if after else {}),
+                   "kind": kind, "core_h_estimate": est,
+                   "request_key": request_key, "booking": spec_booking(spec, ctx.config.compute)}
     call = CALL_SUBMISSION.get() or {}
     if call:
         artifacts = {a.path: a for a in [*(CALL_INPUTS.get() or []), *inputs]}
@@ -241,30 +249,53 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             raise Refused([Precondition(
                 id="RECOVERY_ASSIGNMENT", message=f"booking {label} is outside the assigned stage",
                 suggestion="run only the assigned stage")])
-    job_id, owner = store.reserve(ctx.backend.name, spec, label, reservation, key, ceiling, digests)
+    job_id, owner = store.reserve(
+        ctx.backend.name, spec, label, reservation, key, ceiling, digests,
+        legacy_key=None if request_key else legacy_key,
+    )
     record = store.get(job_id)
     if owner:
         from myrmidon.execution.collect import live_frame_origins, progress_origin
 
         try:
+            deps = []
+            for dependency in dependencies:
+                if not dependency.handle:
+                    raise SubmissionRejected(
+                        f"dependency {dependency.job_id} is awaiting submission reconciliation")
+                if dependency.backend != record.backend:
+                    raise SubmissionRejected(
+                        f"dependency {dependency.job_id} belongs to {dependency.backend}")
+                deps.append(ctx.backend.dep_for(dependency.spec, dependency.handle))
             origin = progress_origin(record)
             declared = registry.live_sources(record) if label.startswith("stage:") else {}
             frame_sources = declared.get("trajectories", ())
             if origin is not None or frame_sources:
                 store.set_meta(job_id, progress_origin=origin,
                                live_frame_origins=live_frame_origins(record, frame_sources))
+            record = store.get(job_id)
             if deps:
                 handle = ctx.backend.submit_with_deps(record.spec, deps, mode="ok")
             else:
                 handle = ctx.backend.submit(record.spec)
         except SubmissionRejected as exc:
-            store.reject(job_id, str(exc))
+            while not record.handle and not record.state.terminal:
+                store.reject(job_id, str(exc), expected_revision=record.revision)
+                record = store.get(job_id)
+            if record.handle:
+                raise _unresolved_booking(job_id, str(exc)) from exc
             raise
         except Exception as exc:
             raise _unresolved_booking(job_id, str(exc)) from exc
-        store.attach(job_id, handle)
+        if (not isinstance(handle, str) or not handle
+                or _attach(store, record, handle).handle != handle):
+            raise _unresolved_booking(job_id)
     else:
-        record = record if record.handle else _adopt(store, record, ctx.backend)
+        if not record.handle:
+            try:
+                record = _adopt(store, record, ctx.backend)
+            except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
+                raise _unresolved_booking(job_id, str(exc)) from exc
         if not record.handle:
             raise _unresolved_booking(job_id)
         if event := recover_submission(ctx, record):
@@ -273,7 +304,11 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 core_h_estimate=record.meta["core_h_estimate"], provenance_id=event.event_id,
                 command=event.command, artifacts=event.outputs, inputs=event.inputs,
                 result=event.result, summary=f"existing booking {job_id}: {record.state.value}"))
-    return SubmittedJob(job_id, est)
+    return SubmittedJob(job_id, record.meta["core_h_estimate"])
+
+
+def _booking_key(identity: list) -> str:
+    return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
 def _unresolved_booking(job_id, detail=""):
@@ -297,13 +332,24 @@ def recover_submission(ctx, record):
     return event
 
 
+def _attach(store, record, handle):
+    while not record.handle and not record.state.terminal:
+        store.attach(record.job_id, handle, expected_revision=record.revision)
+        record = store.get(record.job_id)
+    return record
+
+
 def _adopt(store, record, backend):
-    lookup = getattr(backend, "reconcile", None)
-    if backend.name == record.backend and lookup:
-        handle = lookup(record.job_id, record.submitted_at)
-        if handle:
-            store.attach(record.job_id, handle)
-    return store.get(record.job_id)
+    lookup = getattr(booked_on(backend, record), "reconcile", None)
+    if not lookup or record.state.terminal:
+        return store.get(record.job_id)
+    with store.reconcile_submission(record) as owner:
+        record = store.get(record.job_id)
+        if owner and not record.handle and not record.state.terminal:
+            handle = lookup(record.job_id, record.submitted_at)
+            if isinstance(handle, str) and handle:
+                return _attach(store, record, handle)
+        return record
 
 
 def _receipt(ctx: ToolContext, spec: JobSpec) -> dict[str, str]:
@@ -561,14 +607,28 @@ register_attempt_lookup(_tracked_attempt)
 
 
 def booked_on(backend, record: JobRecord):
-    """The backend that holds ``record``'s job: the session's, or for a job simulated in
-    another session (which no scheduler holds) a simulated one, whatever this session runs
-    on."""
+    """Use the attempt's backend if available in this session."""
     from myrmidon.execution.simulated import SimulatedBackend
 
-    if record.backend == SimulatedBackend.name and backend.name != SimulatedBackend.name:
+    if backend is None or backend.name == record.backend:
+        return backend
+    if record.backend == SimulatedBackend.name:
         return SimulatedBackend()
-    return backend
+    return None
+
+
+_EXIT_FIELDS = ("scheduler_exit_code", "scheduler_exit_source",
+                "program_exit_code", "program_exit_source")
+
+
+def _exit_fields(status: JobStatus, backend: str) -> dict:
+    fields = {key: value for key in _EXIT_FIELDS
+              if (value := getattr(status, key, None)) is not None}
+    if "scheduler_exit_code" not in fields and status.exit_code is not None:
+        fields["scheduler_exit_code"] = status.exit_code
+    if "scheduler_exit_code" in fields:
+        fields.setdefault("scheduler_exit_source", getattr(status, "source", None) or backend)
+    return fields
 
 
 def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
@@ -583,10 +643,13 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
     attempted = datetime.now(UTC).isoformat()
     try:
         backend = booked_on(ctx.backend, record)
-        if backend.name != record.backend:
+        if backend is None:
             raise MyrmidonError(f"reconcile {job_id} on its {record.backend} backend")
         if not record.handle:
             record = _adopt(store, record, backend)
+            if record.state.terminal:
+                recover_submission(ctx, record)
+                return record, record.state, record.exit_code, False
             if not record.handle:
                 raise MyrmidonError(f"ask the researcher to reconcile attempt {job_id} "
                                     "with the scheduler before another submission")
@@ -594,37 +657,111 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
         status = backend.poll(record.handle, record.spec, **(
             {'timeout': timeout} if timeout is not None else {}))
     except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
-        record, changed = store.observe(
-            job_id, None, None, last_refresh_attempt_at=attempted,
-            refresh_status="failed", refresh_error=f"{type(exc).__name__}: {exc}")
+        error = f"{type(exc).__name__}: {exc}"
     else:
+        reason = getattr(status, "unavailable_reason", None)
+        error = None
+        if status.state == JobState.UNKNOWN and reason:
+            error = getattr(status, "detail", None) or reason
+
+    if error is not None:
         record, changed = store.observe(
-            job_id, status.state, status.exit_code, observed_at=datetime.now(UTC).isoformat(),
+            job_id, None, None, expected_revision=record.revision,
+            last_refresh_attempt_at=attempted, refresh_status="failed", refresh_error=error)
+    else:
+        observed = getattr(status, "observed_at", None) or datetime.now(UTC).isoformat()
+        fields = _exit_fields(status, record.backend)
+        code = status.exit_code if status.exit_code is not None else fields.get(
+            "scheduler_exit_code")
+        clock = {key: getattr(status, key, None) for key in (
+            "execution_s", "requested_limit_s", "effective_limit_s", "requested_cpus",
+            "allocated_cpus", "source", "native_state", "unavailable_reason",
+        )}
+        record, changed = store.observe(
+            job_id, status.state, code, expected_revision=record.revision, observed_at=observed,
             last_refresh_attempt_at=attempted, refresh_status="observed", refresh_error=None,
             backend_detail=status.detail, exit_signal=status.exit_signal,
-            progress_clock={key: getattr(status, key, None) for key in (
-                "execution_s", "requested_limit_s", "effective_limit_s", "observed_at", "source",
-                "native_state", "unavailable_reason",
-            )})
+            progress_clock={**clock, "observed_at": observed}, **fields)
     return record, record.state, record.exit_code, changed
 
 
 def billed_core_h(store: JobStore, record: JobRecord, backend,
                   compute: ComputeDefaults) -> float | None:
-    """What an ended job was billed: the seconds it ran, as its backend accounts them,
-    priced as its booking was (the cores its partition bills, whole nodes where it allocates
-    them, at the partition's rate). Recorded on the job once known, so the backend is asked
-    once. None while the job is in flight, or its backend (None: not asked) does not know."""
+    """Settle an ended attempt at its reservation rate once its backend reports elapsed time."""
     if record.meta.get("core_h_billed") is not None:
         return float(record.meta["core_h_billed"])
-    if not record.state.terminal or backend is None:
+    if not record.state.terminal or not record.handle or backend is None:
         return None
-    elapsed = booked_on(backend, record).elapsed_s(record.handle, record.spec)
-    if elapsed is None:
+    backend = booked_on(backend, record)
+    if backend is None:
         return None
-    billed = spec_core_h(record.spec, compute, minutes=elapsed / 60.0)
-    JobStore(store.path).set_meta(record.job_id, core_h_billed=billed)
-    return billed
+    if store.read_only:
+        store = JobStore(store.path)
+    record = store.get(record.job_id)
+    if record.meta.get("core_h_billed") is not None:
+        return float(record.meta["core_h_billed"])
+    if not record.state.terminal or not record.handle:
+        return None
+
+    status = None
+    try:
+        if accounting := getattr(backend, "accounting", None):
+            status = accounting(record.handle, record.spec)
+            if status is None or not status.state.terminal:
+                return None
+            elapsed = status.execution_s
+        elif elapsed_s := getattr(backend, "elapsed_s", None):
+            elapsed = elapsed_s(record.handle, record.spec)
+        else:
+            return None
+    except (OSError, subprocess.SubprocessError, MyrmidonError):
+        return None
+    if elapsed is None or not isfinite(elapsed) or elapsed < 0:
+        return None
+
+    booking = record.meta.get("booking")
+    estimate = record.meta.get("core_h_estimate")
+    walltime = record.spec.resources.walltime_min
+    if booking is not None:
+        billed = round(booking["core_h_per_hour"] * elapsed / 3600, 3)
+    elif estimate is not None and walltime > 0:
+        billed = round(estimate * elapsed / (walltime * 60), 3)
+    else:
+        billed = spec_core_h(record.spec, compute, minutes=elapsed / 60)
+    fields = {"accounting": {"execution_s": elapsed, "source": backend.name}}
+    if status is not None:
+        allocation = status.model_dump(mode="json", exclude_none=True)
+        fields["accounting"] = allocation
+        record, _ = store.observe(
+            record.job_id, status.state, status.exit_code, expected_revision=record.revision,
+            accounting=allocation, exit_signal=status.exit_signal,
+            **_exit_fields(status, record.backend))
+        if booking is not None and (
+            (status.requested_cpus is not None
+             and status.requested_cpus != booking["requested_cpus"])
+            or (status.allocated_cpus is not None
+                and status.allocated_cpus != booking["billed_cores"])
+        ):
+            fields["booking_shape_mismatch"] = {
+                "booking": {key: booking[key] for key in ("requested_cpus", "billed_cores")},
+                "allocation": {"requested_cpus": status.requested_cpus,
+                               "allocated_cpus": status.allocated_cpus},
+            }
+
+    while record.meta.get("core_h_billed") is None:
+        exits = {}
+        if status is not None and status.state == record.state:
+            observed_exits = _exit_fields(status, record.backend)
+            for actor in ("scheduler", "program"):
+                code_key, source_key = f"{actor}_exit_code", f"{actor}_exit_source"
+                code = observed_exits.get(code_key)
+                if code is not None and record.meta.get(code_key) in (None, code):
+                    exits.update({key: observed_exits[key] for key in (code_key, source_key)
+                                  if key in observed_exits and record.meta.get(key) is None})
+            if status.exit_signal is not None and record.meta.get("exit_signal") is None:
+                exits["exit_signal"] = status.exit_signal
+        record = store.settle(record, billed, **fields, **exits)
+    return float(record.meta["core_h_billed"])
 
 
 class Spend(NamedTuple):
@@ -975,7 +1112,8 @@ def _scheduler_sample(record: JobRecord) -> JobStatus:
     """The latest successful poll's booking clock, withheld on refresh failure."""
     if record.meta.get("refresh_status") != "observed":
         return JobStatus(state=JobState.UNKNOWN, unavailable_reason="scheduler_refresh_unavailable")
-    return JobStatus(state=record.state, **(record.meta.get("progress_clock") or {}))
+    return JobStatus(state=record.state, **(record.meta.get("progress_clock") or {}),
+                     **{key: record.meta[key] for key in _EXIT_FIELDS if key in record.meta})
 
 
 def _watch_sample(ctx, record, digest, terms, progress, *, continuous, pending_stop):
@@ -1316,13 +1454,30 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     from myrmidon.execution.collect import collect_job
 
     obs = collect_job(ctx, record, state, exit_code)
-    _held_to_receipt(ctx, obs, record)
+    _held_to_receipt(ctx, obs, store, record)
     for key, value in (
         ("job_id", job_id), ("state", state.value), ("exit_code", exit_code),
         ("core_h_estimate", record.meta.get("core_h_estimate")),
+        ("core_h_actual", record.meta.get("core_h_billed")),
     ):
         if getattr(obs, key, None) in (None, ""):
             setattr(obs, key, value)
+    # The status, node receipt and freshness already report a matching completion.
+    # Keep the full poll on the observation and surface any additional evidence.
+    if obs.scheduler and obs.scheduler.get("observed_at") == obs.scheduler_observed_at:
+        obs.quiet.add("scheduler_observed_at")
+    if (obs.ok and record.state is JobState.COMPLETED and obs.exit_code == 0
+            and obs.execution and obs.execution.get("exit_code") == 0 and obs.scheduler):
+        repeated = {
+            "source": record.backend, "native_state": record.state.value,
+            "observed_at": obs.scheduler_observed_at, "unavailable_reason": "not_running",
+            "scheduler_exit_code": 0, "scheduler_exit_source": record.backend,
+            "program_exit_code": 0, "program_exit_source": "execution_receipt",
+            "program_exit_mismatch": False, "exit_signal": 0,
+        }
+        if all(key in repeated and value == repeated[key] for key, value in obs.scheduler.items()):
+            obs.quiet.add("scheduler")
+            obs.backend = record.backend
     if not obs.summary.startswith(job_id):
         obs.summary = f"{job_id} {state.value.lower()}: {obs.summary}"
     if already:
@@ -1335,7 +1490,9 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
                                summary=f"{job_id} collected with a failure: {reason}",
                                artifacts=prior.outputs, findings=prior.findings,
                                log_tail=prior.log_tail, job_id=job_id, state=state.value,
-                               exit_code=exit_code,
+                               exit_code=exit_code, execution=obs.execution,
+                               scheduler=obs.scheduler, core_h_actual=obs.core_h_actual,
+                               scheduler_observed_at=obs.scheduler_observed_at,
                                core_h_estimate=record.meta.get("core_h_estimate"))
         if prior is not None and prior.findings == obs.findings:
             # Keep the complete result and point to the evidence already in the ledger.
@@ -1360,17 +1517,48 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     return obs
 
 
-def _held_to_receipt(ctx: ToolContext, obs: Observation, record) -> None:
+def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,
+                     record: JobRecord) -> None:
     """The job's node receipt against the inputs its submission hashed: a file that changed
     before the engine read it — other than into what a job this one waited on wrote, by its
     collection in the ledger — ran an experiment nobody approved, so the result is refused."""
     moved, execution = receipt.changed(record.spec.receipt, record.meta.get("input_hashes", {}))
+    if (isinstance(execution, dict) and record.handle
+            and str(execution.get("job", "")) == record.handle):
+        if execution != record.meta.get("receipt_execution"):
+            store.set_meta(record.job_id, receipt_execution=execution)
+    else:
+        execution = record.meta.get("receipt_execution") or {}
     if execution:
         obs.execution = execution
-    program_exit = execution.get("exit_code") if isinstance(execution, dict) else None
+
+    evidence = {key: value for key, value in (record.meta.get("progress_clock") or {}).items()
+                if value is not None and (not isinstance(value, float) or isfinite(value))}
+    evidence.update({key: record.meta[key] for key in (*_EXIT_FIELDS, "exit_signal")
+                     if record.meta.get(key) is not None})
+    if evidence.get("scheduler_exit_code") is None and record.exit_code is not None:
+        evidence.update(scheduler_exit_code=record.exit_code, scheduler_exit_source=record.backend)
+    receipt_exit = execution.get("exit_code")
+    if type(receipt_exit) is int:
+        if evidence.get("program_exit_code") not in (None, receipt_exit):
+            evidence["backend_program_exit"] = {
+                "code": evidence["program_exit_code"],
+                "source": evidence.get("program_exit_source"),
+            }
+        evidence.update(program_exit_code=receipt_exit, program_exit_source="execution_receipt")
+    scheduler_exit = evidence.get("scheduler_exit_code")
+    program_exit = evidence.get("program_exit_code")
+    if scheduler_exit is not None and program_exit is not None:
+        evidence["program_exit_mismatch"] = scheduler_exit != program_exit
+    for key in ("accounting", "booking_shape_mismatch", "terminal_conflicts"):
+        if key in record.meta:
+            evidence[key] = record.meta[key]
+    if evidence:
+        obs.scheduler = {**(obs.scheduler or {}), **evidence}
+    obs.scheduler_observed_at = record.meta.get("observed_at")
     if (record.state is JobState.COMPLETED and type(program_exit) is int and program_exit != 0
             and (obs.ok or obs.collection_pending)):
-        reason = f"scheduler exit {record.exit_code}, program exit {program_exit}"
+        reason = f"scheduler exit {scheduler_exit}, program exit {program_exit}"
         obs.ok, obs.collection_pending = False, False
         obs.error = ToolError(code="PROGRAM_EXIT_MISMATCH", message=reason)
         obs.summary = f"{record.job_id} not accepted: {reason}"
@@ -1507,7 +1695,10 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
                                               watch_event_id=watch_event_id)
         if claimed:
             try:
-                result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
+                backend = booked_on(ctx.backend, record)
+                if backend is None:
+                    raise MyrmidonError(f"reconcile {job_id} on its {record.backend} backend")
+                result = backend.cancel(record.handle, record.spec)
             except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
                 result = CancelResult(disposition="unknown",
                                       message="The cancellation reply was lost.",
