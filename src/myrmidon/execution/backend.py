@@ -116,6 +116,15 @@ class JobStatus(BaseModel):
     detail: str | None = None
 
 
+class CancelResult(BaseModel):
+    """What the backend knows about sending the request. Poll for the job outcome."""
+
+    disposition: Literal["accepted", "refused", "unknown"]
+    message: str
+    native_code: int | None = None
+    native_error: str | None = None
+
+
 class ChainDep(BaseModel):
     """A dependency edge for chained submission: the predecessor's handle plus
     whatever the backend needs to observe its completion (SLURM: the handle is
@@ -141,8 +150,8 @@ class ExecutionBackend(ABC):
         """Cheap state check; external processes must finish within timeout seconds."""
 
     @abstractmethod
-    def cancel(self, handle: str, spec: JobSpec) -> None:
-        """Best-effort cancellation."""
+    def cancel(self, handle: str, spec: JobSpec) -> CancelResult:
+        """Request cancellation of a live job and report the request disposition."""
 
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
         """The seconds an ended job ran, as the backend accounts it (SLURM's accounting; local:

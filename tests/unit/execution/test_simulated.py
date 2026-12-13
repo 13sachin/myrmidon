@@ -39,11 +39,13 @@ def test_a_later_session_polls_the_job_where_the_last_one_left_it(tmp_path):
 
 
 def test_a_cancelled_job_never_lands(tmp_path):
-    backend = SimulatedBackend(writers=[_wrote])
+    backend = SimulatedBackend(writers=[_wrote], cancel_delay_polls=2)
     spec = _job(tmp_path)
     handle = backend.submit(spec)
-    backend.cancel(handle, spec)
-    assert _states(backend, handle, spec, 2) == [JobState.CANCELLED, JobState.CANCELLED]
+    assert backend.cancel(handle, spec).disposition == "accepted"
+    assert _states(backend, handle, spec, 4) == [
+        JobState.RUNNING, JobState.RUNNING, JobState.CANCELLED, JobState.CANCELLED]
+    assert backend.elapsed_s(handle, spec) is None
 
 
 # (the outcome stated, the seconds the job ran): none unless told, its walltime when the

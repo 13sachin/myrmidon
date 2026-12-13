@@ -3,7 +3,7 @@
 
 from datetime import UTC, datetime
 from pathlib import Path
-from subprocess import CompletedProcess
+from subprocess import CompletedProcess, TimeoutExpired
 
 import pytest
 
@@ -220,3 +220,30 @@ REFUSALS = [
 @pytest.mark.parametrize("said,attempt,wait", REFUSALS)
 def test_a_refused_submission_is_retried_only_on_the_sites_submit_limit(said, attempt, wait):
     assert SlurmBackend().retry_wait_for(said, attempt) == wait
+
+
+@pytest.mark.parametrize("reply,disposition,code,detail", [
+    (CompletedProcess([], 0, "", ""), "accepted", 0, None),
+    (CompletedProcess([], 1, "", "Permission denied"), "refused", 1, "Permission denied"),
+    (CompletedProcess([], 1, "", "Invalid job id specified"), "unknown", 1,
+     "Invalid job id specified"),
+    (FileNotFoundError(2, "No such file"), "refused", 2, "No such file"),
+    (TimeoutExpired(["scancel", "42"], 60, stderr=b"response lost"), "unknown", None,
+     "response lost"),
+])
+def test_cancel_commands_distinguish_denial_from_uncertainty(
+    tmp_path, monkeypatch, reply, disposition, code, detail,
+):
+    from myrmidon.execution import slurm
+
+    def command(argv, *, capture_output, text, timeout):
+        assert argv == ["scancel", "42"]
+        assert capture_output and text and timeout == 60
+        if isinstance(reply, Exception):
+            raise reply
+        return reply
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    result = SlurmBackend().cancel("42", JobSpec(argv=["engine"], cwd=tmp_path))
+    assert (result.disposition, result.native_code, result.native_error) == (
+        disposition, code, detail)

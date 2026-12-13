@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 import uuid
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -18,7 +19,7 @@ from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Theirs
 from myrmidon.errors import JobNotFoundError
-from myrmidon.execution.backend import JobSpec, JobState
+from myrmidon.execution.backend import CancelResult, JobSpec, JobState
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS jobs (
@@ -34,6 +35,13 @@ CREATE TABLE IF NOT EXISTS jobs (
     meta TEXT,
     attempt_key TEXT
 );
+CREATE TABLE IF NOT EXISTS job_cancellations (
+    job_id TEXT NOT NULL REFERENCES jobs(job_id),
+    request_key TEXT NOT NULL,
+    intent TEXT NOT NULL,
+    result TEXT,
+    PRIMARY KEY (job_id, request_key)
+);
 """
 
 
@@ -48,6 +56,19 @@ class JobRecord(BaseModel):
     exit_code: int | None = None
     label: str | None = None
     meta: dict = Field(default_factory=dict)
+
+
+class CancelIntent(BaseModel):
+    request_key: str
+    actor: str
+    reason: str
+    observation_ref: str
+    approved_term: str | None = None
+    requested_at: datetime
+
+
+class CancelRequest(CancelIntent):
+    result: CancelResult | None = None
 
 
 JOBSTORE_FILENAME = "jobs.sqlite"
@@ -175,17 +196,80 @@ class JobStore:
         return self._record(rows[0])
 
     def update(self, job_id: str, state: JobState, exit_code: int | None = None) -> None:
-        finished = (
-            datetime.now(UTC).isoformat(timespec="seconds") if state.terminal else None
-        )
-        with self._conn() as conn:
+        self.observe(job_id, state, exit_code)
+
+    def observe(self, job_id: str, state: JobState | None, exit_code: int | None,
+                **fields) -> tuple[JobRecord, bool]:
+        """Apply one poll without reopening a terminal attempt or replacing a newer poll."""
+        columns = ", ".join(_COLUMNS)
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute(f"SELECT {columns} FROM jobs WHERE job_id = ?",  # noqa: S608
+                               (job_id,)).fetchone()
+            if row is None:
+                raise JobNotFoundError(f"unknown job '{job_id}'")
+            record = self._record(row)
+            attempted = fields.get("last_refresh_attempt_at")
+            if record.state.terminal or (
+                attempted and attempted < (record.meta.get("last_refresh_attempt_at") or "")
+                and (state is None or not state.terminal)
+            ):
+                return record, False
+            state = state or record.state
+            changed = state != record.state
+            if exit_code is None:
+                exit_code = record.exit_code
+            finished = datetime.now(UTC).isoformat(timespec="seconds") if state.terminal else None
+            meta = {**record.meta, **fields}
+            conn.execute("UPDATE jobs SET state=?, exit_code=?, finished_at=?, meta=?"
+                         " WHERE job_id=?",
+                         (state.value, exit_code, finished, json.dumps(meta), job_id))
+            return record.model_copy(update={"state": state, "exit_code": exit_code,
+                                             "finished_at": finished, "meta": meta}), changed
+
+    @staticmethod
+    def _last_cancel(conn, job_id: str) -> CancelRequest | None:
+        row = conn.execute(
+            "SELECT intent, result FROM job_cancellations WHERE job_id=? "
+            "ORDER BY rowid DESC LIMIT 1", (job_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        intent, result = row
+        return CancelRequest(**json.loads(intent), result=json.loads(result) if result else None)
+
+    def cancellation(self, job_id: str) -> CancelRequest | None:
+        with closing(self._conn()) as conn:
+            return self._last_cancel(conn, job_id)
+
+    def claim_cancel(self, record: JobRecord, intent: CancelIntent, *,
+                     retry_of: str | None = None) -> tuple[CancelRequest | None, bool]:
+        """Reserve one send for a live attempt. Release the transaction before dispatch."""
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            prior = self._last_cancel(conn, record.job_id)
+            if prior and (prior.request_key != retry_of or prior.result is None
+                          or prior.result.disposition == "accepted"):
+                return prior, False
             cur = conn.execute(
-                "UPDATE jobs SET state = ?, exit_code = COALESCE(?, exit_code),"
-                " finished_at = COALESCE(?, finished_at) WHERE job_id = ?",
-                (state.value, exit_code, finished, job_id),
+                "INSERT INTO job_cancellations (job_id, request_key, intent)"
+                " SELECT job_id, ?, ? FROM jobs WHERE job_id=? AND handle=? AND handle<>''"
+                " AND state IN (?, ?) AND json_extract(meta, '$.refresh_status')='observed'"
+                " ON CONFLICT (job_id, request_key) DO NOTHING",
+                (intent.request_key, intent.model_dump_json(), record.job_id, record.handle,
+                 JobState.QUEUED.value, JobState.RUNNING.value),
             )
             if cur.rowcount == 0:
-                raise JobNotFoundError(f"unknown job '{job_id}'")
+                return prior, False
+            return CancelRequest(**intent.model_dump()), True
+
+    def finish_cancel(self, job_id: str, request_key: str, result: CancelResult) -> None:
+        """Attach the backend's reply even if a poll has since observed job termination."""
+        with closing(self._conn()) as conn, conn:
+            conn.execute(
+                "UPDATE job_cancellations SET result=? WHERE job_id=? AND request_key=? "
+                "AND result IS NULL", (result.model_dump_json(), job_id, request_key)
+            )
 
     def set_meta(self, job_id: str, **fields) -> None:
         with self._conn() as conn:

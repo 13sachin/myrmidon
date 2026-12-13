@@ -13,7 +13,7 @@ from myrmidon.execution.backend import JobSpec, Resources
 from myrmidon.execution.jobs import Spend, billed_core_h, booked_on, spent_under_mandates
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.execution.local import LocalBackend
-from myrmidon.execution.simulated import Completed, Failed, SimulatedBackend
+from myrmidon.execution.simulated import Completed, Failed, SimulatedBackend, TimedOut
 
 
 def test_a_simulated_job_is_held_by_a_simulated_backend_in_any_session():
@@ -167,6 +167,221 @@ def test_resume_shares_one_refresh_budget_and_marks_unvisited_jobs(ws_ctx, monke
     assert store.get(jobs[1]).meta['refresh_status'] == 'not_refreshed'
     assert 'last_refresh_attempt_at' not in store.get(jobs[1]).meta
     assert any(jobs[1] in line and 'budget' in line for line in lines)
+
+
+@pytest.fixture
+def cancellation_job(ws_ctx, monkeypatch):
+    from myrmidon.core.observation import Observation
+    from myrmidon.execution import collect
+
+    kind = "cancellation-test"
+
+    def read(ctx, record, state, exit_code):
+        return Observation(ok=state is JobState.COMPLETED, summary=state.value)
+
+    monkeypatch.setitem(collect._COLLECTORS, kind, read)
+    store = open_jobstore(ws_ctx.workspace)
+    spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root)
+    meta = {"kind": kind, "core_h_estimate": 1.0, "mandate": DIGEST}
+    job, reserved = store.reserve("simulated", spec, "stage:test", meta, "stage", 2, {DIGEST})
+    assert reserved
+    return store, store.get(job).spec, job, meta
+
+
+@pytest.mark.parametrize(
+    "reply,outcome,delay,status,ended,sends",
+    [
+        ("accepted", Completed(), 2, "pending", JobState.CANCELLED, 1),
+        ("refused", Completed(), None, "refused", JobState.COMPLETED, 1),
+        ("timeout", Completed(), None, "unknown", JobState.COMPLETED, 1),
+        ("legacy", Completed(), None, "unknown", JobState.COMPLETED, 1),
+        ("finished", Completed(), None, None, JobState.COMPLETED, 1),
+        ("accepted", TimedOut(), None, "pending", JobState.TIMEOUT, 1),
+        ("already-finished", Completed(), None, None, JobState.COMPLETED, 0),
+    ],
+    ids=["delayed", "denied", "lost-reply", "legacy", "completion-race", "walltime",
+         "already-ended"],
+)
+def test_a_cancel_request_leaves_the_job_live_until_the_scheduler_confirms_it(
+    ws_ctx, monkeypatch, cancellation_job, reply, outcome, delay, status, ended, sends,
+):
+    from subprocess import TimeoutExpired
+
+    from myrmidon.execution.jobs import (
+        JobRequest,
+        JobStatusRequest,
+        cancel_job,
+        job_status_of,
+    )
+
+    store, spec, job, meta = cancellation_job
+    backend = SimulatedBackend(
+        lambda spec: outcome, writers=[lambda *_: 0], cancel_delay_polls=delay,
+        refuse_cancel=reply == "refused",
+    )
+    ws_ctx.backend = backend
+    handle = backend.submit(spec)
+    store.attach(job, handle)
+    backend_cancel = backend.cancel
+    calls = []
+
+    def cancel(handle, spec):
+        calls.append(handle)
+        if reply == "timeout":
+            raise TimeoutExpired(["cancel"], 1)
+        if reply == "legacy":
+            return None
+        if reply == "finished":
+            backend.poll(handle, spec)
+        return backend_cancel(handle, spec)
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    if reply in {"legacy", "timeout"}:
+        poll = backend.poll
+        samples = iter([
+            poll(handle, spec),
+            NS(state=JobState.RUNNING, exit_code=None, detail=None, exit_signal=None),
+        ])
+        monkeypatch.setattr(backend, "poll", lambda *args, **kw: next(samples, None)
+                            or poll(*args, **kw))
+    if reply == "already-finished":
+        backend.poll(handle, spec)
+
+    request = cancel_job(ws_ctx, JobRequest(job_id=job))
+    assert request.cancellation_status == status
+    assert request.ok == (status not in {"refused", "unknown"})
+    if not request.ok:
+        assert request.error.code == f"JOB_CANCEL_{status.upper()}"
+        assert request.error.hint
+    assert calls == [handle] * sends
+    saved = store.cancellation(job)
+    if sends:
+        assert saved.actor == ws_ctx.person
+        assert saved.observation_ref
+        assert saved.result.disposition == {"timeout": "unknown", "legacy": "unknown",
+                                            "finished": "unknown"}.get(reply, reply)
+    else:
+        assert saved is None
+
+    if status:
+        assert request.state == JobState.RUNNING
+        assert store.reserve("simulated", spec, "stage:test", meta, "stage", 2, {DIGEST}) == (
+            job, False)
+        assert not store.get(job).meta.get("collected")
+
+    if delay:
+        # A new session reads the outstanding request and polls the same attempt.
+        ws_ctx.backend = SimulatedBackend(writers=[lambda *_: 0])
+        repeated = cancel_job(ws_ctx, JobRequest(job_id=job))
+        assert repeated.cancellation_status == "pending"
+        assert not repeated.cancellation_dispatched
+        live = job_status_of(ws_ctx, JobStatusRequest(job_id=job))
+        assert (live.state, live.cancellation_status) == (JobState.RUNNING, "pending")
+
+    final = job_status_of(ws_ctx, JobStatusRequest(job_id=job))
+    assert final.state == store.get(job).state == ended
+    assert final.cancellation_status == ("confirmed" if ended is JobState.CANCELLED else None)
+    job_status_of(ws_ctx, JobStatusRequest(job_id=job))
+    collections = [e for e in ws_ctx.workspace.ledger.events()
+                   if e.kind == "call" and e.tool == "job_status"]
+    assert len(collections) == 1
+    assert calls == [handle] * sends
+
+
+def test_concurrent_cancellation_callers_share_the_claim(ws_ctx, monkeypatch, cancellation_job):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from myrmidon.execution.jobs import JobRequest, cancel_job
+
+    store, spec, job, _ = cancellation_job
+    backend = SimulatedBackend(writers=[lambda *_: 0], cancel_delay_polls=2)
+    ws_ctx.backend = backend
+    store.attach(job, backend.submit(spec))
+    sent, release = Event(), Event()
+    backend_cancel = backend.cancel
+    calls = []
+
+    def cancel(handle, spec):
+        calls.append(handle)
+        result = backend_cancel(handle, spec)
+        sent.set()
+        assert release.wait(5)
+        return result
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    request = JobRequest(job_id=job)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        first = pool.submit(cancel_job, ws_ctx, request)
+        try:
+            assert sent.wait(5)
+            second = cancel_job(ws_ctx, request)
+            assert second.cancellation_status == "unknown"
+            assert not second.cancellation_dispatched
+            assert store.cancellation(job).result is None
+        finally:
+            release.set()
+        assert first.result().cancellation_status == "pending"
+    assert len(calls) == 1
+
+
+def test_a_stale_poll_cannot_reopen_a_terminal_job(ws_ctx, monkeypatch, cancellation_job):
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import refresh
+
+    store, spec, job, _ = cancellation_job
+    ws_ctx.backend = SimulatedBackend()
+    store.attach(job, ws_ctx.backend.submit(spec))
+
+    def poll(*args):
+        store.update(job, JobState.COMPLETED, 0)
+        return JobStatus(state=JobState.RUNNING)
+
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll)
+    record, state, exit_code, changed = refresh(ws_ctx, job)
+    assert record.finished_at
+    assert (state, exit_code, changed) == (JobState.COMPLETED, 0, False)
+    assert store.get(job).state is JobState.COMPLETED
+
+
+def test_automatic_cancellation_rechecks_approval_and_needs_an_explicit_retry(
+    ws_ctx, monkeypatch, cancellation_job,
+):
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import JobRequest, cancel_job, request_cancel
+
+    store, spec, job, _ = cancellation_job
+    backend = SimulatedBackend(refuse_cancel=True)
+    ws_ctx.backend = backend
+    handle = backend.submit(spec)
+    store.attach(job, handle)
+    monkeypatch.setattr(backend, "poll", lambda *args: JobStatus(state=JobState.RUNNING))
+    backend_cancel = backend.cancel
+    calls = []
+
+    def cancel(handle, spec):
+        calls.append(handle)
+        return backend_cancel(handle, spec)
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    args = {"request_key": "watch:term", "actor": "watch", "reason": "No step completed",
+            "observation_ref": "observation", "approved_term": "term"}
+    stale = request_cancel(ws_ctx, job, **args, recheck_approval=lambda: False)
+    assert stale.cancellation_status == "refused"
+    assert not calls and store.cancellation(job) is None
+
+    for dispatched in (True, False):
+        result = request_cancel(ws_ctx, job, **args, recheck_approval=lambda: True)
+        assert (result.cancellation_status, result.cancellation_dispatched) == (
+            "refused", dispatched)
+    saved = store.cancellation(job)
+    assert (saved.approved_term, saved.observation_ref, saved.reason) == (
+        "term", "observation", "No step completed")
+
+    backend.refuse_cancel = False
+    manual = cancel_job(ws_ctx, JobRequest(job_id=job))
+    assert manual.cancellation_status == "pending"
+    assert calls == [handle, handle]
 
 
 @pytest.fixture

@@ -15,16 +15,18 @@ its directory), so a later session polls the same job as it would a scheduler's.
 
 from __future__ import annotations
 
+import fcntl
 import itertools
 import json
 import os
 from collections.abc import Callable
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from myrmidon.core.observation import JobState
 from myrmidon.execution import receipt
-from myrmidon.execution.backend import ChainDep, ExecutionBackend, JobSpec, JobStatus
+from myrmidon.execution.backend import CancelResult, ChainDep, ExecutionBackend, JobSpec, JobStatus
 
 
 def _now() -> str:
@@ -88,12 +90,27 @@ class SimulatedBackend(ExecutionBackend):
     _counter = itertools.count(1)
 
     def __init__(self, outcomes: Callable[[JobSpec], Outcome] = lambda spec: Completed(),
-                 writers: list[Writer] | None = None):
+                 writers: list[Writer] | None = None, *, cancel_delay_polls: int | None = 0,
+                 refuse_cancel: bool = False):
+        # None lets the scheduled outcome land after the request is accepted.
+        self.cancel_delay_polls = cancel_delay_polls
+        self.refuse_cancel = refuse_cancel
         self.outcomes = outcomes
         self._own_writers = writers
 
     def _state_file(self, handle: str, spec: JobSpec) -> Path:
         return Path(spec.cwd) / f".{handle}.simulated.json"
+
+    @contextmanager
+    def _locked(self, handle: str, spec: JobSpec):
+        try:
+            file = self._state_file(handle, spec).open()
+        except FileNotFoundError:
+            yield
+            return
+        with file:
+            fcntl.flock(file, fcntl.LOCK_EX)
+            yield
 
     def _read(self, handle: str, spec: JobSpec) -> dict:
         try:
@@ -130,7 +147,9 @@ class SimulatedBackend(ExecutionBackend):
         ended = []
         for path in state.get("after", []):
             try:
-                before = json.loads(Path(path).read_text())
+                with Path(path).open() as file:
+                    fcntl.flock(file, fcntl.LOCK_SH)
+                    before = json.load(file)
             except (OSError, ValueError):  # a dependency nothing holds never completes
                 ended.append(JobState.UNKNOWN)
                 continue
@@ -144,10 +163,23 @@ class SimulatedBackend(ExecutionBackend):
         return None
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
+        with self._locked(handle, spec):
+            return self._poll(handle, spec)
+
+    def _poll(self, handle: str, spec: JobSpec) -> JobStatus:
         state = self._read(handle, spec)
         if not state:  # a job this backend never booked: no scheduler here holds it
             return JobStatus(state=JobState.UNKNOWN, detail="no simulated job by this handle")
         current = JobState(state["state"])
+        if not current.terminal and (delay := state.get("cancel_polls")) is not None:
+            if delay <= 0:
+                current = JobState.CANCELLED
+                state = {**state, "state": current.value}
+            else:
+                current = JobState.RUNNING
+                state = {**state, "state": current.value, "cancel_polls": delay - 1}
+            self._write(handle, spec, state)
+            return JobStatus(state=current)
         if current is JobState.QUEUED:
             held = self._waiting(state)
             if held is not None:
@@ -178,11 +210,18 @@ class SimulatedBackend(ExecutionBackend):
                 return code
         raise ValueError(f"no engine here simulates the job {' '.join(spec.argv[:3])}")
 
-    def cancel(self, handle: str, spec: JobSpec) -> None:
-        state = self._read(handle, spec)
-        if state and JobState(state["state"]) in (JobState.QUEUED, JobState.RUNNING):
-            self._write(handle, spec, {**state, "state": JobState.CANCELLED.value})
+    def cancel(self, handle: str, spec: JobSpec) -> CancelResult:
+        with self._locked(handle, spec):
+            state = self._read(handle, spec)
+            if not state or JobState(state["state"]).terminal:
+                return CancelResult(disposition="unknown", message="No live simulated job found.")
+            if self.refuse_cancel:
+                return CancelResult(disposition="refused",
+                                    message="Simulated cancellation was refused.")
+            self._write(handle, spec, {**state, "cancel_polls": self.cancel_delay_polls})
+        return CancelResult(disposition="accepted", message="Simulated cancellation was requested.")
 
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
         """What the job's outcome states it ran, once it has landed."""
-        return self._read(handle, spec).get("elapsed_s")
+        with self._locked(handle, spec):
+            return self._read(handle, spec).get("elapsed_s")
