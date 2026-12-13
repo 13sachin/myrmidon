@@ -187,8 +187,10 @@ def split_axes(positions: np.ndarray, box: np.ndarray, qm: Collection[int]) -> l
 
 
 def checked_geometry(periodic: object, geometry: dict | None) -> bool:
-    """Whether a partition checked its bonds and the deck holds that whole region."""
-    if (not isinstance(periodic, dict) or not geometry or "unread" in periodic
+    """Whether a partition checked its region, by its bonds or, where they are unread, by
+    its extent within half the box, and the deck holds that region."""
+    if (not isinstance(periodic, dict) or not geometry
+            or ("unread" in periodic and periodic.get("checked_by") != "extent_within_half_box")
             or type(periodic.get("unwrapped")) is not bool
             or periodic.get("bond_tolerance_nm") != BOND_TOLERANCE_NM):
         return False

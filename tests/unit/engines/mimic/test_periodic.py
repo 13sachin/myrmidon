@@ -123,7 +123,7 @@ def test_prepqm_reads_the_whole_frame_and_the_record_states_it(
 
 
 @pytest.mark.parametrize(("span", "funct", "prepqm_calls", "without_record"), [
-    (0.6, 1, 1, []), (2.2, 1, 1, ["QM_REGION_SPLIT_ACROSS_BOX"]), (0.6, 99, 2, []),
+    (0.6, 1, 1, []), (2.2, 1, 1, ["QM_REGION_SPLIT_ACROSS_BOX"]), (0.6, 99, 1, []),
 ], ids=["compact", "over-half-box", "compact-bonds-unread"])
 def test_a_whole_region_is_prepared_from_the_frame_as_given(
         ws_ctx, engine, span, funct, prepqm_calls, without_record):
@@ -164,12 +164,12 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(
     assert prepared.ok, prepared.summary
     image = prepared.partition["periodic"]
     assert image["qm_extent_nm"][2] == span and image["unwrapped"] is False
-    # Unread bonds leave the partition unchecked: a second preparation partitions again and
-    # accepts the region on its extent, as the first one did.
+    # A partition checked by its bonds, or by its extent where they are unread, is reused by
+    # a second preparation of the same frame and inputs.
     again = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
     assert again.ok, again.summary
     assert len(engine.argv("mimicpy", "prepqm")) == prepqm_calls
-    assert ("checked_by" in ((again.partition or {}).get("periodic") or {})) == (funct == 99)
+    assert ("checked_by" in image) == (funct == 99)
     partition = stage_partition(ws, spec, spec.stage("a"))
     assert not any(a.role == "whole_structure" for a in partition.outputs)
     ws.resolve(next(a.path for a in partition.outputs if a.role == "provenance")).unlink()

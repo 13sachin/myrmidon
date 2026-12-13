@@ -114,11 +114,8 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
                        periodic=image.facts)
     record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary,
                               image.facts, image.whole)
-    # Where the bonds are unread, an extent inside half the box along every axis is the check
-    # a fresh partition passes; a regenerated one is held to the same check, not a stricter one.
+    # a regenerated region is held to the check a fresh partition passes
     periodic = record.periodic
-    if periodic.get("checked_by") == "extent_within_half_box":
-        periodic = {k: v for k, v in periodic.items() if k != "unread"}
     if isinstance(params, PartitionRefresh) and not checked_geometry(
             periodic, qm_geometry(record.sections).value):
         reason = periodic.get("unread") or (
