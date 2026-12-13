@@ -60,10 +60,16 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
         tick(60, claimed=(QUIET_0,), action="cancel", matched=(CANCEL,)),
     ], id="no-cancel-before-the-minimum-execution-time"),
     pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
-        tick(10, progress=SPARSE, action="wake", matched=(WAKE,),
-             unavailable={CANCEL: "between reports"}),
-        tick(25, progress=SPARSE, claimed=(QUIET_0,), unavailable={CANCEL: "between reports"}),
-    ], id="a-last-reported-zero-wakes-but-cannot-cancel"),
+        tick(10, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
+        tick(25, progress=SPARSE, unavailable={WAKE: "between reports", CANCEL: "between reports"}),
+        tick(30, steps=10, progress=SPARSE,
+             unavailable={WAKE: "between reports", CANCEL: "steps_completed"}),
+        tick(95, steps=10, progress=SPARSE,
+             unavailable={WAKE: "between reports", CANCEL: "steps_completed"}),
+    ], id="a-slow-run-reporting-steps-between-log-writes-never-wakes"),
+    pytest.param({WAKE: 0.1}, [
+        tick(10, action="wake", matched=(WAKE,)),
+    ], id="a-run-stuck-at-step-zero-without-a-report-interval-wakes"),
     pytest.param({CANCEL: 0.25}, [
         tick(5, steps=2, unavailable={CANCEL: "steps_completed"}),
         tick(30, progress={"segment": "replacement"},

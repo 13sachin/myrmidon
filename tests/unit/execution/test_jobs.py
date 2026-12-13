@@ -2418,9 +2418,10 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
         assert reason and reason in active.summary
         assert active.progress.initial_step == active.progress.step == 0
         assert active.progress.steps_completed == 0
-        # The last report's zero is a lower bound: enough to wake, never to cancel.
-        assert active.watch["unavailable"] == {"cancel_no_step_share": reason}
-        assert active.watch["pending"]["terms"] == ["wake_no_step_share"]
+        # The last report's count is a lower bound: it neither wakes nor cancels.
+        assert active.watch["unavailable"] == dict.fromkeys(
+            ("wake_no_step_share", "cancel_no_step_share"), reason)
+        assert active.watch["pending"] is None
         assert not sends and store.cancellation(job) is None
         return
 

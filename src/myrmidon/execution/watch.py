@@ -173,7 +173,11 @@ def evaluate_watch(
                                    "execution_s": quiet, "share": quiet / limit}
         threshold = enabled.get(WAKE)
         if threshold and claim(WAKE, completed) not in claimed:
-            if quiet / limit >= threshold:
+            if between_reports:
+                # The count changes only when the engine writes a report, so time without a
+                # new count does not show time without a new step.
+                unavailable[WAKE] = between_reports
+            elif quiet / limit >= threshold:
                 match(WAKE, claim(WAKE, completed))
             else:
                 delays.append(threshold * limit - quiet)
