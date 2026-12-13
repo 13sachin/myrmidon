@@ -3,11 +3,21 @@ outcome."""
 
 from __future__ import annotations
 
+import hashlib
 import re
+from collections import deque
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
-from myrmidon.core.observation import JobState, Observation, ProgressFact, RunProgress, ToolError
+from myrmidon.core.observation import (
+    MAX_TEMPERATURE_SAMPLES,
+    JobState,
+    Observation,
+    ProgressFact,
+    RunProgress,
+    TemperatureSample,
+    ToolError,
+)
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.mimic.cpmd_deck import keyword_value
@@ -27,10 +37,11 @@ from myrmidon.engines.mimic.diagnostics import (
     run_completed,
 )
 from myrmidon.engines.mimic.job import partner_engine
-from myrmidon.engines.mimic.reader import halves_agree, input_number
+from myrmidon.engines.mimic.reader import AU_TIME_PS, halves_agree, input_number
 from myrmidon.engines.mimic.system import temperature_target
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import ProgressLog
 from myrmidon.execution.collect import (
     attempt_started,
     collector,
@@ -95,11 +106,17 @@ def _submitted_progress_input(record: JobRecord) -> dict:
             return {}
         settings["input_source"] = deck.relative_to(work).as_posix()
         digest = record.meta.get("input_hashes", {}).get(str(deck))
-        if digest and digest != sha256_cached(deck):
+        data = deck.read_bytes()
+        if digest and digest != hashlib.sha256(data).hexdigest():
             reading.skip("CPMD input", deck.name, "the submitted input digest differs")
         else:
-            sections = parse_cpmd(deck.read_text())
+            sections = parse_cpmd(data.decode())
             settings["sections"] = sections
+            settings["verified"] = bool(digest)
+            if digest:
+                timestep = input_number(sections, "TIMESTEP", reading)
+                if timestep is not None:
+                    settings["step_ps"] = timestep * AU_TIME_PS
             for key, keyword in (("requested", "MAXSTEP"), ("scf_limit", "MAXITER"),
                                  ("scf_criterion", "CONVERGENCE ORBITALS")):
                 number = input_number(sections, keyword, reading, integer=key != "scf_criterion")
@@ -111,8 +128,11 @@ def _submitted_progress_input(record: JobRecord) -> dict:
     return settings
 
 
-def _mimic_progress_lines(log, lines) -> None:
-    read_progress_lines(log, lines)
+def _mimic_progress_lines(log: ProgressLog, lines: list[tuple[int, str]],
+                          samples: deque[TemperatureSample]) -> None:
+    if not log.contiguous:
+        samples.clear()
+    read_progress_lines(log, lines, samples)
     value = log.value
     for issue in log.inputs.get("unread", ()):
         value.facts[f"unread_{issue.section}"] = ProgressFact(
@@ -135,8 +155,31 @@ def _mimic_progress_lines(log, lines) -> None:
 @progress("mimic", sources=lambda record: (record.spec.stdout,))
 def _mimic_progress(record: JobRecord) -> tuple[RunProgress, str]:
     """Report completed MD work and the unfinished CPMD block separately."""
-    value = read_progress(record, record.spec.stdout, _mimic_progress_lines,
-                          prepare=_submitted_progress_input)
+    # Keep one extra entry to detect overflow without storing the batch in the cursor.
+    samples: deque[TemperatureSample] = deque(maxlen=MAX_TEMPERATURE_SAMPLES + 1)
+    inputs: dict = {}
+
+    def consume(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
+        nonlocal inputs
+        inputs = log.inputs
+        _mimic_progress_lines(log, lines, samples)
+
+    value = read_progress(record, record.spec.stdout, consume, prepare=_submitted_progress_input)
+    if len(samples) > MAX_TEMPERATURE_SAMPLES:
+        samples.popleft()
+        value.sample_gap = value.sample_gap or "earlier temperature samples omitted from this poll"
+    if value.availability == "measured":
+        for sample in samples:
+            if inputs.get("verified"):
+                step = sample.step - value.initial_step if value.initial_step is not None else None
+                sample.reference_k, sample.unavailable_reason = temperature_target(
+                    inputs["sections"], subsystem="qm", step=step,
+                )
+                if step is not None and (tick := inputs.get("step_ps")) is not None:
+                    sample.time_ps = step * tick
+            else:
+                sample.unavailable_reason = "the submitted temperature reference is unverified"
+            value.temperature_samples.append(sample)
     parts = []
     if value.steps_completed is not None:
         asked = f" of {value.steps_requested}" if value.steps_requested is not None else ""

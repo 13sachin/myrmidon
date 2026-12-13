@@ -8,12 +8,13 @@ from __future__ import annotations
 import math
 import re
 import statistics
+from collections import deque
 from collections.abc import Iterable
 from dataclasses import asdict
 from pathlib import Path
 
 from myrmidon.core.observable import Series, Window
-from myrmidon.core.observation import InnerProgress, ProgressFact, RunProgress
+from myrmidon.core.observation import InnerProgress, ProgressFact, RunProgress, TemperatureSample
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import ProgressLog
 
@@ -395,7 +396,8 @@ _LIVE_SCF_ROW = re.compile(
 _ODIIS_RESET = re.compile(r"\bODIIS\b.*\bRESET\w*\b|\bRESET\w*\b.*\bODIIS\b", re.I)
 
 
-def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
+def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]],
+                        samples: deque[TemperatureSample]) -> None:
     """Read CPMD's MD rows and unfinished BO electronic blocks from stdout.
 
     Energy and trajectory readers do not read CPMD's interleaved stdout diagnostics.
@@ -404,6 +406,7 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
     for offset, line in lines:
         if _LIVE_START.match(line):
             log.begin(offset)
+            samples.clear()
             log.fields["started"] = True
         if log.needs_boundary:
             continue
@@ -435,6 +438,7 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
                 if value.step is None and log.contiguous and fields.get("dynamics"):
                     _live_md_step(log, 0)
         elif line.strip() == "SUBSYSTEM TEMPERATURES:":
+            pending.pop("temperatures", None)
             _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
         elif temp := _SUBSYSTEM_TEMPERATURE.fullmatch(line):
             # These temperatures belong to the following complete NFI row.
@@ -443,16 +447,21 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
             row = _live_row(match, "NFI", reading)
             if row is None:
                 pending.clear()
+                samples.clear()
                 value.inner = None
                 log.contiguous = False
+                value.sample_gap = "unreadable MD row"
                 continue
             step = row[0]
             if value.step is not None and step < value.step:
                 log.reset()
+                samples.clear()
                 log.value.sample_gap = "step counter went backwards without a segment header"
                 continue
             _live_md_step(log, step)
             _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
+            if (qm_k := pending.get("temperatures", {}).get("QM")) is not None:
+                samples.append(TemperatureSample(step=step, measured_k=qm_k))
             _finish_live_step(value, pending, row[1])
     for issue in reading.unread:
         reading.value.facts[f"unread_{issue.section}"] = ProgressFact(

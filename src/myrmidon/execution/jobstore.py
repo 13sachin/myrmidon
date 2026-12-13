@@ -259,14 +259,78 @@ class JobStore:
         with closing(self._conn()) as conn:
             return self._last_cancel(conn, job_id)
 
-    @contextmanager
-    def cancel_dispatch(self, record: JobRecord):
-        """Own one attempt through reconciliation, dispatch and saving the reply.
+    def pending_watch(self, job_id: str) -> dict | None:
+        """Return the oldest undelivered watch event while the attempt is live."""
+        record = self.get(job_id)
+        watch = record.meta.get("watch") or {}
+        if record.state.terminal or watch.get("digest") != record.meta.get("mandate"):
+            return None
+        return next((entry["event"] for entry in watch.get("events", [])
+                     if entry["delivered_at"] is None), None)
 
-        The kernel releases this lock if the caller exits with an unanswered claim.
-        Keep the lock file in place so competing callers always lock the same inode.
-        """
-        with (self.path.parent / f"{record.job_id}.cancel.lock").open("a") as lock:
+    def ack_watch(self, job_id: str, event_id: str) -> bool:
+        """Mark the exact event delivered after attaching it to the lead interaction."""
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT meta FROM jobs WHERE job_id=?", (job_id,)).fetchone()
+            watch = json.loads(row[0] or "{}").get("watch") if row else None
+            for entry in (watch or {}).get("events", []):
+                if entry["event"]["event_id"] == event_id and entry["delivered_at"] is None:
+                    entry["delivered_at"] = datetime.now(UTC).isoformat()
+                    conn.execute("UPDATE jobs SET meta=json_set(meta, '$.watch', json(?)) "
+                                 "WHERE job_id=?", (json.dumps(watch), job_id))
+                    return True
+            return False
+
+    @staticmethod
+    def _save_watch(conn, record: JobRecord, watch: dict, *, dispatching: bool = False) -> bool:
+        row = conn.execute("SELECT json_extract(meta, '$.watch') FROM jobs WHERE job_id=?",
+                           (record.job_id,)).fetchone()
+        current = json.loads(row[0]) if row and row[0] else {}
+        previous = record.meta.get("watch") or {}
+        if current.get("sampled_at") != previous.get("sampled_at"):
+            return False
+        # A lead can acknowledge a wake while the scheduler or engine reader is busy.
+        delivered = {entry["event"]["event_id"]: entry["delivered_at"]
+                     for entry in current.get("events", []) if entry["delivered_at"] is not None}
+        watch = {**watch, "events": [
+            {**entry, "delivered_at": delivered.get(entry["event"]["event_id"],
+                                                   entry["delivered_at"])}
+            for entry in watch["events"]
+        ]}
+        # A later passive poll in the same state leaves the active sample usable.
+        # Dispatch also requires that its own revalidation remains the latest poll.
+        return conn.execute(
+            "UPDATE jobs SET meta=json_set(meta, '$.watch', json(?)) "
+            "WHERE job_id=? AND handle=? AND state=? "
+            "AND json_extract(meta, '$.mandate')=? "
+            "AND json_extract(meta, '$.refresh_status') IS ? "
+            "AND (? OR json_extract(meta, '$.last_refresh_attempt_at') IS ?)",
+            (json.dumps(watch), record.job_id, record.handle, record.state.value, watch["digest"],
+             record.meta.get("refresh_status"), not dispatching,
+             record.meta.get("last_refresh_attempt_at")),
+        ).rowcount == 1
+
+    def save_watch(self, record: JobRecord, watch: dict, *, waking: bool) -> bool:
+        """Store a bounded watch sample and claim its wake against the sampled job row."""
+        with closing(self._conn()) as conn, conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if record.state.terminal or (waking and self._last_cancel(conn, record.job_id)):
+                return False
+            return self._save_watch(conn, record, watch)
+
+    def watch_tick(self, record: JobRecord):
+        """Own one active sample across clients without holding a database transaction."""
+        return self._attempt_lock(record, "watch")
+
+    def cancel_dispatch(self, record: JobRecord):
+        """Own one attempt through reconciliation, dispatch and saving the reply."""
+        return self._attempt_lock(record, "cancel")
+
+    @contextmanager
+    def _attempt_lock(self, record: JobRecord, purpose: str):
+        # Keep the inode in place. The kernel releases ownership on process exit.
+        with (self.path.parent / f"{record.job_id}.{purpose}.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
@@ -275,7 +339,8 @@ class JobStore:
                 yield True
 
     def claim_cancel(self, record: JobRecord, intent: CancelIntent, *,
-                     retry_of: str | None = None) -> tuple[CancelRequest | None, bool]:
+                     retry_of: str | None = None,
+                     watch: dict | None = None) -> tuple[CancelRequest | None, bool]:
         """Reserve one send for a live attempt. Release the transaction before dispatch."""
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
@@ -292,6 +357,9 @@ class JobStore:
                  JobState.QUEUED.value, JobState.RUNNING.value),
             )
             if cur.rowcount == 0:
+                return prior, False
+            if watch is not None and not self._save_watch(conn, record, watch, dispatching=True):
+                conn.rollback()
                 return prior, False
             return CancelRequest(**intent.model_dump()), True
 

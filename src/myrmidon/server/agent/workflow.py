@@ -76,26 +76,48 @@ REVIEW_TOPIC = "study-review"
 MAX_REFRESH_FAILURES = 5
 
 
-def wait_on(ctx: ToolContext, job_ids) -> str:
-    """Wait until each job of ``job_ids`` has ended; its collection is the walk's. "" once
-    all have; else why the walk stops waiting: a job whose refresh failed, or left its state
-    unknown, ``MAX_REFRESH_FAILURES`` times in a row, named with what the last refresh
-    said."""
-    for job_id in dict.fromkeys(job_ids):
-        failures = 0
-        while True:
-            status = pipeline.job_status_of(
-                ctx, pipeline.JobStatusRequest(job_id=job_id, wait_seconds=600))
-            # a failed refresh, or one naming no state, leaves the state unknown
-            state = (JobState(status.state) if status.ok and status.state in {*JobState}
-                     else JobState.UNKNOWN)
-            if state.terminal:
-                break
-            failures = 0 if state is not JobState.UNKNOWN else failures + 1
-            if failures >= MAX_REFRESH_FAILURES:
-                return (f"the walk waited on job {job_id}, and {failures} refreshes "
+def wait_on(ctx: ToolContext, job_ids, *, mandate_digest: str | None = None) -> str | dict:
+    """Wait in passes over live jobs, returning a pending watch or a refresh failure."""
+    failures = dict.fromkeys(job_ids, 0)
+    previous: set[str] = set()
+    store = pipeline.existing_jobstore(ctx.workspace)
+    idle = 0
+    while failures:
+        watched = set(pipeline.watch_jobs(ctx, digest=mandate_digest))
+        observations = {}
+        lost = ""
+        jobs = tuple(failures)
+        for job_id in jobs:
+            request = pipeline.JobStatusRequest(job_id=job_id)
+            if store is not None and (mandate_digest is None or job_id in watched):
+                status = pipeline.job_status_of(ctx, request, active=True,
+                                                continuous=job_id in previous)
+            else:
+                status = pipeline.job_status_of(ctx, request)
+            # A terminal failure can still have a confirmed scheduler state.
+            if status.state in set(JobState) and JobState(status.state).terminal:
+                del failures[job_id]
+                continue
+            observations[job_id] = status
+            record = store.get(job_id) if store and status.ok else None
+            unread = (not status.ok or status.state not in (JobState.QUEUED, JobState.RUNNING)
+                      or (record and record.meta.get("refresh_status") == "failed"))
+            failures[job_id] = failures[job_id] + 1 if unread else 0
+            if failures[job_id] >= MAX_REFRESH_FAILURES and not lost:
+                lost = (f"the walk waited on job {job_id}, and {failures[job_id]} refreshes "
                         f"in a row did not read its state: {status.summary}")
-            time.sleep(pipeline.poll_seconds_of(ctx))
+        if lost:
+            return lost
+        for status in observations.values():
+            if pipeline.pending_watch(status):
+                return status.watch
+        if failures:
+            idle = idle + 1 if len(failures) == len(jobs) else 0
+            previous = {job_id for job_id, status in observations.items()
+                        if status.watch is not None}
+            cadence = pipeline.poll_seconds_of(ctx) * pipeline.BACKOFF[
+                min(max(idle - 1, 0), len(pipeline.BACKOFF) - 1)]
+            time.sleep(pipeline.poll_delay(cadence, observations.values(), watching=bool(watched)))
     return ""
 
 
@@ -246,6 +268,7 @@ class WorkflowResult(BaseModel):
     researcher's to approve), ``stopped`` (the lead did not finish a phase)."""
 
     status: Literal["completed", "needs_researcher", "stopped"]
+    watch: dict | None = None
     lead_episodes: list[Episode] = Field(default_factory=list)
     critic_verdicts: list[CriticVerdict] = Field(default_factory=list)
     operator_episodes: list[Episode] = Field(default_factory=list)
@@ -318,7 +341,8 @@ def tokens_used(directory: Path) -> int:
     for path in Path(directory).glob("*.jsonl"):
         for event in Transcript(path.parent, episode_id=path.stem).events():
             if event.get("kind") == "model_call":
-                usage = (event.get("response") or {}).get("usage") or {}
+                reply = event.get("response") or event.get("held_response") or {}
+                usage = reply.get("usage") or {}
                 total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
     return total
 
@@ -574,11 +598,15 @@ class WorkflowRunner:
                     and e.get("said")]
 
         def execute():
+            lead.mandate_digest = proposal["approval"]
             phase("execute", mandate_digest=proposal["approval"])
             while True:
                 work = pipeline.advance(self.ctx, wait_seconds=math.inf,
                                         mandate_digest=proposal["approval"])
                 result.live_job_ids = list(work.job_ids)
+                if work.watch:
+                    result.watch = work.watch
+                    return False
                 if work.status == "complete":
                     return True
                 if work.status == "running":
@@ -609,6 +637,10 @@ class WorkflowRunner:
                         lead._schemas = kept
                     stop = (result.lead_episodes[-1].stop_reason
                             if len(result.lead_episodes) > episodes else None)
+                    if stop is StopReason.JOB_STOPPED:
+                        transcript.emit("decision_uncounted", stage=work.stage,
+                                        stop_reason=stop.value)
+                        continue
                     if not asked and stop not in (*BUDGET_STOPS, StopReason.WAITING):
                         blocked(result.blocker or work.blocker)
                         return False
@@ -625,7 +657,11 @@ class WorkflowRunner:
                     if waits or live:
                         held = ([result.lead_episodes[-1].waiting_on]
                                 if stop is StopReason.WAITING else [])
-                        lost = wait_on(self.ctx, [*held, *live])
+                        lost = wait_on(self.ctx, [*held, *live],
+                                       mandate_digest=proposal["approval"])
+                        if isinstance(lost, dict):
+                            result.watch = lost
+                            return False
                         if lost:
                             blocked(lost)
                             return False

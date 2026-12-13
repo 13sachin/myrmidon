@@ -70,7 +70,7 @@ def _calls(ctx, *tools) -> list[tuple[str, str]]:
 
 def _running(monkeypatch, ctx):
     monkeypatch.setattr(ctx.backend, "poll",
-                        lambda handle, spec: JobStatus(state=JobState.RUNNING))
+                        lambda handle, spec, *, timeout=60: JobStatus(state=JobState.RUNNING))
 
 
 @pytest.mark.parametrize(
@@ -610,21 +610,57 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
         assert balance() == Spend(in_flight=1.0)
 
 
-@pytest.mark.parametrize(("backend", "poll_seconds", "waits"), [
-    ("slurm", None, [5, 15, 5, 15, 30, 30]),
-    ("simulated", None, [1 / 6, 1 / 2, 1 / 6, 1 / 2, 1, 1]),
-    ("slurm", 60, [10, 30, 10, 30, 60, 60])])
+@pytest.mark.parametrize(("backend", "poll_seconds", "watch", "waits"), [
+    ("slurm", None, None, [5, 15, 5, 15, 30, 30]),
+    ("simulated", None, None, [1 / 6, 1 / 2, 1 / 6, 1 / 2, 1, 1]),
+    ("slurm", 60, None, [10, 30, 10, 30, 60, 60]),
+    ("slurm", None, {"next_check_s": None}, [pipeline._WATCH_MAX_AGE_S / 2] * 6),
+    ("slurm", None, {"next_check_s": 2}, [2] * 6),
+])
 def test_idle_live_work_is_polled_with_backoff_and_a_moved_job_at_once(
-        ws_ctx, monkeypatch, backend, poll_seconds, waits):
+        ws_ctx, monkeypatch, backend, poll_seconds, watch, waits):
     live = iter([("a",)] * 3 + [("a", "b")] * 5 + [()])
     passes = iter([pipeline.Advance("running")] * 8 + [pipeline.Advance("complete")])
     slept = []
     monkeypatch.setattr(ws_ctx.backend, "name", backend)
     monkeypatch.setattr(pipeline, "live_jobs", lambda ws: next(live))
-    monkeypatch.setattr(pipeline, "_advance_once", lambda ctx, digest: next(passes))
+
+    def advance_once(ctx, digest, polls, previous):
+        polls["a"] = Observation(ok=True, summary="", watch=watch)
+        return next(passes)
+
+    monkeypatch.setattr(pipeline, "_advance_once", advance_once)
     monkeypatch.setattr(pipeline.time, "sleep", slept.append)
     result = pipeline.advance(ws_ctx, wait_seconds=float("inf"), poll_seconds=poll_seconds)
     assert (result.status, slept) == ("complete", pytest.approx(waits))
+
+
+def test_advance_polls_both_siblings_before_returning_a_pending_watch(ws_ctx, monkeypatch):
+    mandate = _frontier_study(ws_ctx, design="grouped")
+    _, elapsed = _hold_scheduler(ws_ctx, monkeypatch)
+    pipeline.advance(ws_ctx)
+    elapsed["nvt"] = 0.0
+    pipeline.advance(ws_ctx)
+    left, = _job_ids(ws_ctx, "left")
+    right, = _job_ids(ws_ctx, "right")
+    event = {"event_id": "wake", "job_id": left, "digest": mandate.digest, "action": "wake",
+             "terms": ["wake_stalled_share"], "evidence": {}}
+    checks = []
+
+    def status(ctx, request, *, active=False, continuous=False):
+        job_id = request.job_id
+        checks.append((job_id, request.wait_seconds, active, continuous))
+        watch = {"pending": event if job_id == left and continuous else None,
+                 "unavailable": {}, "next_check_s": None}
+        return Observation(ok=True, summary="", job_id=job_id, state=JobState.RUNNING,
+                           watch=watch)
+
+    monkeypatch.setattr(pipeline, "job_status_of", status)
+    result = pipeline.advance(ws_ctx, wait_seconds=5)
+
+    assert checks == [(left, 0, True, False), (right, 0, True, False),
+                      (left, 0, True, True), (right, 0, True, True)]
+    assert result.watch["pending"] == event
 
 
 # (the candidate stage whose run crashes, each candidate's terminal status and its stages')

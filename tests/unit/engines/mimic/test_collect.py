@@ -95,21 +95,30 @@ def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, loc
         assert obs.summary.endswith("scheduler walltime limit reached")
 
 
-def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tmp_path):
-    from myrmidon.core.observation import JobState
+@pytest.mark.parametrize("thermostat,atoms,ions_k,qm_k", [
+    (" TEMPERATURE RAMP\n 280 300 0.1\n", "", 281, None),
+    (" NOSE IONS LOCAL\n 2\n 305 4000\n 300 4000\n 2\n 1 1 1\n 2 2 2\n",
+     "&ATOMS\n *H_MT_BLYP.psp\n LMAX=S\n 1\n 0.0 0.0 0.0\n&END\n", None, 305),
+], ids=["ionic-ramp", "local-qm-target"])
+def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(
+    tmp_path, thermostat, atoms, ions_k, qm_k,
+):
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.observation import MAX_TEMPERATURE_SAMPLES, JobState
     from myrmidon.engines.mimic.collect import _mimic_progress
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.collect import progress_origin
     from myrmidon.execution.jobstore import JobRecord
 
-    (tmp_path / "run.inp").write_text(
+    deck = tmp_path / "run.inp"
+    deck.write_text(
         "&CPMD\n MIMIC\n MOLECULAR DYNAMICS BO\n MAXSTEP\n 20\n MAXITER\n 40\n"
-        " TIMESTEP\n 10\n TEMPERATURE RAMP\n 280 300 0.1\n"
-        " CONVERGENCE ORBITALS\n 1.0E-5\n&END\n")
+        f" TIMESTEP\n 10\n{thermostat} CONVERGENCE ORBITALS\n 1.0E-5\n&END\n{atoms}")
     spec = JobSpec(argv=["cpmd.x", "run.inp"], cwd=tmp_path, stdout="cpmd.out")
     record = JobRecord(job_id="job", backend="local", handle="h", spec=spec,
                        state=JobState.RUNNING, submitted_at="2000-01-01T00:00:00+00:00",
-                       meta={"kind": "mimic", "refresh_status": "observed"})
+                       meta={"kind": "mimic", "refresh_status": "observed",
+                             "input_hashes": {str(deck): sha256_cached(deck)}})
     record.meta["progress_origin"] = progress_origin(record)
     log = tmp_path / spec.stdout
     log.touch()
@@ -142,6 +151,7 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tm
     assert partial.step == 0 and partial.inner is None
     assert partial.last_inner.iteration == 2 and partial.last_inner.step is None
     assert "T(QM)" not in partial.facts and "target_ionic_temperature" not in partial.facts
+    assert partial.temperature_samples == []
     record.meta["progress_clock"]["execution_s"] = 20
     current, line = append(
         "\n       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU\n"
@@ -156,11 +166,43 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tm
     assert (current.facts["T(QM)"].value, current.facts["T(QM)"].step) == (2.81, 1)
     assert (current.facts["T(MM)"].value, current.facts["T(MM)"].step) == (0.42, 1)
     target = current.facts["target_ionic_temperature"]
-    assert (target.value, target.unit, target.source, target.step) == (281, "K", "run.inp", 1)
+    assert (target.value, target.unit, target.source, target.step) == (ions_k, "K", "run.inp", 1)
     qm_target = current.facts["target_T(QM)"]
-    assert qm_target.value is None and qm_target.unavailable_reason
+    assert qm_target.value == qm_k
+    assert bool(qm_target.unavailable_reason) == (qm_k is None)
     assert "T(QM) 2.81 K at step 1" in line
+    sample, = current.temperature_samples
+    assert (sample.step, sample.measured_k, sample.reference_k) == (1, 2.81, qm_k)
+    assert sample.time_ps == pytest.approx(0.0002418884)
+    assert sample.unavailable_reason == qm_target.unavailable_reason
+    assert _mimic_progress(record)[0].temperature_samples == []
 
+    def md_row(step):
+        return f"         {step}     0.4     -44.61965     -44.61750   0.577E-04   70.59\n"
+
+    batch, _ = append(
+        "        T(QM) = 2.82\n" + md_row(2)
+        + "        T(QM) = 2.83\n" + md_row(3))
+    assert [(s.step, s.measured_k) for s in batch.temperature_samples] == [(2, 2.82), (3, 2.83)]
+    assert batch.sample_gap is None
+
+    last_step = MAX_TEMPERATURE_SAMPLES + 4
+    capped, _ = append("".join(
+        "        T(QM) = 2.90\n" + md_row(step)
+        for step in range(4, last_step + 1)))
+    assert [s.step for s in capped.temperature_samples] == list(range(5, last_step + 1))
+    assert capped.sample_gap
+    unchanged, _ = _mimic_progress(record)
+    assert unchanged.sample_gap is None and unchanged.temperature_samples == []
+
+    pending, _ = append("        T(QM) = 2.84\n")
+    assert pending.temperature_samples == []
+    log.write_text("")
+    truncated, _ = _mimic_progress(record)
+    assert truncated.sample_gap and truncated.temperature_samples == []
+    restarted, _ = append(" PROGRAM CPMD STARTED\n" + md_row(1))
+    assert restarted.segment != batch.segment
+    assert restarted.step == 1 and restarted.temperature_samples == []
 
 
 def test_coupled_collection_retains_the_recorded_mm_and_qm_error_streams(ws_ctx):

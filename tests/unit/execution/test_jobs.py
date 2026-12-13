@@ -1231,7 +1231,8 @@ def test_a_job_whose_refresh_failed_is_said_as_last_known(ws_ctx, monkeypatch):
                         "backend_detail": "last backend response", "exit_signal": 9})
     store.update(job, JobState.RUNNING)
 
-    def unavailable(handle, spec):
+    def unavailable(handle, spec, *, timeout):
+        assert 0 < timeout <= 1
         raise OSError("scheduler unavailable")
 
     monkeypatch.setattr(ws_ctx.backend, "poll", unavailable)
@@ -1426,3 +1427,207 @@ def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, mon
     assert (progress["step"], progress["seconds_per_step"],
             progress["projected_additional_steps"]) == (20, 2, 30)
     assert "summary" in payload["omitted_fields"]
+
+
+@pytest.mark.parametrize("scenario", [
+    "interrupted_dispatch", "further_progress", "partial_row", "approval_changed", "readerless",
+])
+def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_passive(
+    ws_ctx, monkeypatch, scenario,
+):
+    from concurrent.futures import ThreadPoolExecutor
+    from datetime import UTC, datetime, timedelta
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.core.observation import RunProgress
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution import collect, jobs
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+
+    class Interrupted(BaseException):
+        pass
+
+    mandate, pinned = structure_mandate(
+        ws_ctx, watch={"wake_no_step_share": 0.1, "cancel_no_step_share": 0.25})
+    sign(ws_ctx)
+    store = open_jobstore(ws_ctx.workspace)
+    spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root)
+    log = spec.cwd / "md.log"
+    kind = "gromacs" if scenario == "partial_row" else "watch-test"
+    job, reserved = store.reserve(
+        ws_ctx.backend.name, spec, "stage:run",
+        {"kind": kind, "mandate": mandate.digest, "core_h_estimate": 1.0},
+        "run", 10, {mandate.digest},
+    )
+    assert reserved
+    if scenario == "partial_row":
+        store.set_meta(job, progress_origin=collect.progress_origin(store.get(job)))
+        log.write_text("Input Parameters:\n   init-step = 0\n   nsteps = 50\n"
+                       "           Step           Time\n            0        0.00000\n")
+    store.attach(job, "handle")
+    request = JobStatusRequest(job_id=job)
+    clock = NS(seconds=9.95, sleeps=[])
+    start = datetime(2000, 1, 1, tzinfo=UTC)
+    sends, polls = [], []
+    completed = 0
+    terminal = False
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (start + timedelta(seconds=clock.seconds)).astimezone(tz)
+
+    def sleep(seconds):
+        clock.sleeps.append(seconds)
+        clock.seconds += seconds
+
+    def poll(handle, spec, *, timeout=60):
+        nonlocal completed
+        polls.append(timeout)
+        if clock.seconds == 25 and polls.count(5.0) == 2:
+            if scenario == "further_progress":
+                completed = 1
+            elif scenario == "partial_row":
+                with log.open("a") as out:
+                    out.write("           Step           Time\n            1        0.00")
+            elif scenario == "approval_changed":
+                pinned.write_text("changed system\n")
+        if terminal:
+            return JobStatus(state=JobState.CANCELLED)
+        return JobStatus(state=JobState.RUNNING, execution_s=clock.seconds, requested_limit_s=100,
+                         effective_limit_s=100, observed_at=Clock.now(UTC).isoformat())
+
+    def progress(record):
+        return RunProgress(attempt_id=record.job_id, source="run.log", segment="segment",
+                           observed_at=Clock.now(UTC).isoformat(), availability="measured",
+                           initial_step=0, step=completed, steps_completed=completed), ""
+
+    def cancel(handle, spec):
+        sends.append(handle)
+        # A second driver can see the persisted event while the sender owns the attempt.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            concurrent = pool.submit(job_status_of, ws_ctx, request, active=True).result(5)
+        assert concurrent.watch["pending"]["action"] == "cancel"
+        assert len(polls) == 2
+        raise Interrupted
+
+    monkeypatch.setattr(jobs, "datetime", Clock)
+    monkeypatch.setattr(collect, "datetime", Clock)
+    monkeypatch.setattr(jobs, "time", NS(monotonic=lambda: clock.seconds, sleep=sleep))
+    monkeypatch.setattr(ws_ctx.backend, "poll", poll)
+    monkeypatch.setattr(ws_ctx.backend, "cancel", cancel)
+    monkeypatch.setitem(collect._COLLECTORS, "watch-test", lambda *_: jobs.Observation(
+        ok=False, summary="Job cancelled."))
+    if scenario not in ("readerless", "partial_row"):
+        monkeypatch.setitem(collect._PROGRESS, "watch-test", progress)
+
+    active = job_status_of(ws_ctx, request.model_copy(update={"wait_seconds": 30}))
+    if scenario == "readerless":
+        assert active.watch["unavailable"] == {
+            "wake_no_step_share": "no_progress_reader",
+            "cancel_no_step_share": "no_progress_reader",
+        }
+        assert active.watch["pending"] is None and not sends
+        return
+
+    wake = active.watch["pending"]
+    assert clock.seconds == pytest.approx(10.05)
+    assert len(clock.sleeps) == 1
+    assert (wake["action"], wake["terms"]) == ("wake", ["wake_no_step_share"])
+    ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+    assert open_jobstore(ws_ctx.workspace).pending_watch(job) == wake
+    assert job_status_of(ws_ctx, request, active=True).watch["pending"] == wake
+    assert store.ack_watch(job, wake["event_id"])
+    assert store.pending_watch(job) is None
+
+    clock.seconds = 25
+    passive = job_status_of(ws_ctx, request)
+    assert passive.watch is None and not sends and store.cancellation(job) is None
+    polls.clear()
+    if scenario == "interrupted_dispatch":
+        with pytest.raises(Interrupted):
+            job_status_of(ws_ctx, request, active=True)
+        ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+        replay = job_status_of(ws_ctx, request, active=True).watch["pending"]
+        assert replay["terms"] == ["cancel_no_step_share"]
+        assert store.cancellation(job).observation_ref == replay["event_id"]
+        assert store.cancellation(job).result is None
+        assert sends == ["handle"]
+        terminal = True
+        assert job_status_of(ws_ctx, request, active=True).cancellation_status == "confirmed"
+        assert store.pending_watch(job) is None
+    else:
+        observed = job_status_of(ws_ctx, request, active=True)
+        assert len(polls) == 2
+        assert not sends and store.cancellation(job) is None and store.pending_watch(job) is None
+        if scenario == "further_progress":
+            assert observed.progress.steps_completed == 1
+        elif scenario == "partial_row":
+            assert observed.progress.steps_completed == 0
+            assert observed.watch["unavailable"]["cancel_no_step_share"] == (
+                "incomplete_zero_step_evidence")
+            again = job_status_of(ws_ctx, request, active=True)
+            assert again.watch["unavailable"] == observed.watch["unavailable"]
+            with log.open("a") as out:
+                out.write("200\n")
+            finished_row = job_status_of(ws_ctx, request, active=True)
+            assert finished_row.progress.steps_completed == 1
+            assert not sends
+        else:
+            assert observed.watch is None
+
+
+def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(ws_ctx, monkeypatch):
+    from datetime import UTC, datetime
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.execution import collect
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of
+
+    mandate, _ = structure_mandate(ws_ctx, watch={"wake_qm_temperature": {
+        "reference": "fixed", "reference_k": 300.0, "deviation_k": 20.0,
+        "consecutive_samples": 2,
+    }})
+    sign(ws_ctx)
+    store = open_jobstore(ws_ctx.workspace)
+    spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root, stdout="run.log")
+    job, reserved = store.reserve(
+        ws_ctx.backend.name, spec, "stage:run",
+        {"kind": "mimic", "mandate": mandate.digest, "core_h_estimate": 1.0},
+        "run", 10, {mandate.digest},
+    )
+    assert reserved
+    store.set_meta(job, progress_origin=collect.progress_origin(store.get(job)))
+    store.attach(job, "handle")
+    monkeypatch.setattr(ws_ctx.backend, "poll", lambda *_, **__: JobStatus(
+        state=JobState.RUNNING, observed_at=datetime.now(UTC).isoformat()))
+    request = JobStatusRequest(job_id=job)
+    log = spec.cwd / spec.stdout
+    log.write_text(" PROGRAM CPMD STARTED\n")
+    read = collect.run_progress
+
+    def read_with_passive_poll(record, *, for_watch=False):
+        sample = read(record, for_watch=for_watch)
+        if for_watch:
+            assert job_status_of(ws_ctx, request).watch is None
+        return sample
+
+    monkeypatch.setattr(collect, "run_progress", read_with_passive_poll)
+
+    for step in (1, 2):
+        with log.open("a") as out:
+            out.write("        T(QM) = 350.0\n"
+                      f"         {step}     0.4     -44.61965     -44.61750   0.577E-04   70.59\n")
+        passive = job_status_of(ws_ctx, request)
+        assert [sample.step for sample in passive.progress.temperature_samples] == [step]
+        assert passive.watch is None
+        active = job_status_of(ws_ctx, request, active=True, continuous=step > 1)
+        assert [sample.step for sample in active.progress.temperature_samples] == [step]
+
+    wake = active.watch["pending"]
+    assert wake["terms"] == ["wake_qm_temperature"]
+    assert wake["evidence"]["temperature"]["consecutive_samples"] == 2

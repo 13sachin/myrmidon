@@ -11,15 +11,19 @@ import json
 import random
 import time
 from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
+from threading import Event
 
 from pydantic import BaseModel, Field
 
 from myrmidon.core.observation import DeliveryBudget, JobState, delivered_text, model_view
 from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
+from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import LOCK_FILENAME, _lock
 from myrmidon.orchestration.position import position
 from myrmidon.server.agent.prompts import default_system_prompt
@@ -149,6 +153,7 @@ class StopReason(StrEnum):
     # the model looked at a job that is still running (``AgentLoop.stop_on_wait``): the
     # episode ends there, the job named in ``Episode.waiting_on``, for its caller to wait on
     WAITING = "WAITING"
+    JOB_STOPPED = "JOB_STOPPED"
 
 
 class Episode(BaseModel):
@@ -459,7 +464,7 @@ class AgentLoop:
         return text.replace(key, "[api_key]") if key else text
 
     def _record_call(self, request: dict, turn: int, model_s: float, response=None,
-                     error: str | None = None) -> None:
+                     error: str | None = None, held_jobs: Sequence[str] = ()) -> None:
         """One request to the model, verbatim: what was added to the history since the
         previous one, the schema set, the settings (never the connection), and the reply
         or the error. Every text the loop sends reaches the model through self.messages,
@@ -472,7 +477,9 @@ class AgentLoop:
             choice = response.choices[0]
             msg = choice.message
             usage = getattr(response, "usage", None)
-            record["response"] = {
+            if held_jobs:
+                record["held_jobs"] = list(held_jobs)
+            record["held_response" if held_jobs else "response"] = {
                 "content": getattr(msg, "content", None),
                 "tool_calls": [{"id": tc.id, "name": tc.function.name,
                                 "arguments": tc.function.arguments}
@@ -491,6 +498,58 @@ class AgentLoop:
     def _notify(self, kind: str, **payload) -> None:
         if self.on_event is not None:
             self.on_event({"kind": kind, **payload})
+
+    @contextmanager
+    def _watch_model(self):
+        """Poll approved jobs while the model has control, then join before running tools."""
+        stopped_jobs: list[str] = []
+        ctx = replace(self.ctx, person=None)
+        first = (pipeline.watch_jobs(ctx, digest=self.mandate_digest)
+                 if self.tool_profile not in ("critic", "operator") else ())
+        if not first:
+            yield stopped_jobs
+            return
+
+        finished = Event()
+        watched = set(first)
+
+        def watch():
+            previous: set[str] = set()
+            jobs = first
+            interval = pipeline.poll_seconds_of(ctx)
+            while jobs and not finished.is_set():
+                watched.update(jobs)
+                observations = []
+                sampled = set()
+                for job_id in jobs:
+                    if finished.is_set():
+                        return
+                    status = pipeline.job_status_of(
+                        ctx, pipeline.JobStatusRequest(job_id=job_id), active=True,
+                        continuous=job_id in previous)
+                    observations.append(status)
+                    if status.watch is not None:
+                        sampled.add(job_id)
+                if finished.wait(pipeline.poll_delay(interval, observations, watching=True)):
+                    return
+                previous = sampled
+                jobs = pipeline.watch_jobs(ctx, digest=self.mandate_digest)
+
+        with ThreadPoolExecutor(max_workers=1) as worker:
+            running = worker.submit(watch)
+            try:
+                yield stopped_jobs
+            finally:
+                finished.set()
+                running.result()
+        store = pipeline.existing_jobstore(ctx.workspace)
+        for job_id in sorted(watched):
+            request = store.cancellation(job_id)
+            state = store.get(job_id).state
+            if state is JobState.CANCELLED or (
+                    not state.terminal and request is not None and request.approved_term is not None
+                    and (request.result is None or request.result.disposition != "refused")):
+                stopped_jobs.append(job_id)
 
     def _work(self, episode: Episode, started: float) -> None:
         transcript, messages = self.transcript, self.messages
@@ -528,34 +587,35 @@ class AgentLoop:
             study = {"ctx": self.ctx} if any(
                 isinstance(m.get("content"), list) for m in sent) else {}
             waits = list(self.retry_waits)
-            while True:
-                called = time.monotonic()
-                if self.tool_profile == "operator":
-                    remaining = self.wall_clock_s - (called - started)
-                    if remaining <= 0:
-                        episode.stop_reason = StopReason.WALL_CLOCK
-                        return
-                    forced["timeout"] = min(self.sampling.get("timeout", remaining), remaining)
-                    request["settings"] = {**self.sampling, **forced}
-                try:
-                    response = self.completion_fn(
-                        model=self.model, messages=sent, tools=tools,
-                        **self.sampling, **self.connection, **forced, **study,
-                    )
-                    error = None
-                except Exception as exc:
-                    error, text = exc, self._redacted(str(exc))
-                    self._record_call(request, episode.n_turns + 1,
-                                      time.monotonic() - called, error=text)
-                    # the history was sent with the failed request: a retry adds nothing
-                    request = dict(request, append=[])
-                    if waits and transient(exc) and \
-                            time.monotonic() - started + waits[0] < self.wall_clock_s:
-                        time.sleep(waits[0] * random.uniform(0.5, 1.0))
-                        waits.pop(0)
-                        episode.model_retries += 1
-                        continue
-                break
+            with self._watch_model() as stopped_jobs:
+                while True:
+                    called = time.monotonic()
+                    if self.tool_profile == "operator":
+                        remaining = self.wall_clock_s - (called - started)
+                        if remaining <= 0:
+                            episode.stop_reason = StopReason.WALL_CLOCK
+                            return
+                        forced["timeout"] = min(self.sampling.get("timeout", remaining), remaining)
+                        request["settings"] = {**self.sampling, **forced}
+                    try:
+                        response = self.completion_fn(
+                            model=self.model, messages=sent, tools=tools,
+                            **self.sampling, **self.connection, **forced, **study,
+                        )
+                        error = None
+                    except Exception as exc:
+                        error, text = exc, self._redacted(str(exc))
+                        self._record_call(request, episode.n_turns + 1,
+                                          time.monotonic() - called, error=text)
+                        # the history was sent with the failed request: a retry adds nothing
+                        request = dict(request, append=[])
+                        if waits and transient(exc) and \
+                                time.monotonic() - started + waits[0] < self.wall_clock_s:
+                            time.sleep(waits[0] * random.uniform(0.5, 1.0))
+                            waits.pop(0)
+                            episode.model_retries += 1
+                            continue
+                    break
             if error is not None:
                 status, body = provider_error(error)
                 body = self._redacted(body)
@@ -570,7 +630,8 @@ class AgentLoop:
                 break
 
             model_s = time.monotonic() - called
-            self._record_call(request, episode.n_turns + 1, model_s, response=response)
+            self._record_call(request, episode.n_turns + 1, model_s, response=response,
+                              held_jobs=stopped_jobs)
             episode.n_turns += 1
             turn = episode.n_turns
             usage = getattr(response, "usage", None)
@@ -585,6 +646,10 @@ class AgentLoop:
                     prompt_tokens=episode.prompt_tokens,
                     completion_tokens=episode.completion_tokens,
                 )
+
+            if stopped_jobs:
+                episode.stop_reason = StopReason.JOB_STOPPED
+                break
 
             msg = response.choices[0].message
             finish_reason = getattr(response.choices[0], "finish_reason", None)

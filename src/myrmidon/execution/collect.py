@@ -9,13 +9,14 @@ import os
 import time
 from collections import OrderedDict
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Lock
 from typing import BinaryIO
 
-from myrmidon.core.observation import Observation, RunProgress
+from myrmidon.core.observation import Observation, ProgressFact, RunProgress
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.registry import ProgressLog
 from myrmidon.execution.backend import JobState
@@ -116,16 +117,24 @@ def output_issue(path: Path, cwd: Path, began: int | None) -> str | None:
     return None
 
 
-def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
+def run_progress(record: JobRecord, *, for_watch: bool = False) -> tuple[RunProgress | None, str]:
     """How far a running job has got, by its kind's reader; (None, "") when it has none."""
     reader = _collector(_PROGRESS, kind_of(record), None)
-    return reader(record) if reader else (None, "")
+    if reader is None:
+        return None, ""
+    token = _READ_FOR_WATCH.set(for_watch)
+    try:
+        return reader(record)
+    finally:
+        _READ_FOR_WATCH.reset(token)
 
 
 
 # Limit both the bytes read in one look and the number of cursors held by this process.
 _PROGRESS_BYTES = 64 * 1024
 _STREAMS: OrderedDict[tuple[str, str, str], _ProgressCursor] = OrderedDict()
+_WATCH_STREAMS: OrderedDict[tuple[str, str, str], _ProgressCursor] = OrderedDict()
+_READ_FOR_WATCH = ContextVar("read_progress_for_watch", default=False)
 _STREAM_LOCK = Lock()
 
 
@@ -355,8 +364,9 @@ def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> R
     """Sample an engine's log incrementally on its attempt, with a bounded first look."""
     now = datetime.now(UTC).isoformat()
     key = str(record.spec.cwd), record.job_id, source
+    streams = _WATCH_STREAMS if _READ_FOR_WATCH.get() else _STREAMS
     with _STREAM_LOCK:
-        cursor = _STREAMS.pop(key, None)
+        cursor = streams.pop(key, None)
         if cursor is None:
             origin = record.meta.get("progress_origin") or {}
             verified = origin.get("source") == source and not origin.get("uncertain")
@@ -388,10 +398,15 @@ def read_progress(record: JobRecord, source: str, consume, *, prepare=None) -> R
         value.observed_at = now
         if value.availability == "unavailable" and not value.unavailable_reason:
             value.unavailable_reason = "no complete progress record"
-        _STREAMS[key] = cursor
-        if len(_STREAMS) > 128:
-            _STREAMS.popitem(last=False)
-        return value.model_copy(deep=True)
+        streams[key] = cursor
+        if len(streams) > 128:
+            streams.popitem(last=False)
+        sample = value.model_copy(deep=True)
+        if (cursor.partial or cursor.drop_line or cursor.source_stat
+                and cursor.offset < cursor.source_stat[1]):
+            sample.facts["unread_log_tail"] = ProgressFact(
+                source=source, unavailable_reason="the log ends in an incomplete or unread record")
+        return sample
 
 def pending_lines(ctx: ToolContext) -> list[str]:
     """One sentence per job this study is still waiting on, each after one poll.

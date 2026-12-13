@@ -230,6 +230,8 @@ def call(
         typer.echo(_json.dumps(obs.model_dump(mode="json", exclude_none=True), indent=1))
     else:
         typer.echo(render_observation(obs))
+        if obs.watch and obs.watch.get("pending"):
+            typer.echo(_json.dumps(obs.watch))
     raise typer.Exit(0 if obs.ok else 1)
 
 

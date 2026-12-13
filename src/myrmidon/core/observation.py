@@ -13,7 +13,7 @@ import json
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SerializeAsAny, field_validator
+from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Finding
@@ -382,6 +382,19 @@ class InnerProgress(BaseModel):
     step: int | None = None
 
 
+MAX_TEMPERATURE_SAMPLES = 128
+
+
+class TemperatureSample(BaseModel):
+    """A complete temperature measurement and its step-matched reference, when available."""
+
+    step: int
+    measured_k: FiniteFloat
+    reference_k: FiniteFloat | None = None
+    time_ps: FiniteFloat | None = None
+    unavailable_reason: str | None = None
+
+
 class RunProgress(BaseModel):
     step: int | None = None
     time_ps: float | None = None
@@ -407,6 +420,10 @@ class RunProgress(BaseModel):
     inner: InnerProgress | None = None
     last_inner: InnerProgress | None = None
     facts: dict[str, ProgressFact] = Field(default_factory=dict)
+    temperature_samples: list[TemperatureSample] = Field(
+        default_factory=list, max_length=MAX_TEMPERATURE_SAMPLES,
+        description="Complete temperature samples newly read on this poll in the current segment.",
+    )
     previous: RunProgress | None = None
 
 

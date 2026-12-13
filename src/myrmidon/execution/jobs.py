@@ -29,7 +29,7 @@ from myrmidon.core.lineage import (
     stage_preparations,
     written_with,
 )
-from myrmidon.core.observation import Observation, ToolError, failed
+from myrmidon.core.observation import MAX_TEMPERATURE_SAMPLES, Observation, ToolError, failed
 from myrmidon.core.provenance import (
     CALL_EVENT,
     CALL_INPUTS,
@@ -60,12 +60,13 @@ from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
 from myrmidon.errors import JobNotFoundError, MyrmidonError
-from myrmidon.execution import receipt
+from myrmidon.execution import gate, receipt
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import (
     CancelResult,
     JobSpec,
     JobState,
+    JobStatus,
     Resources,
     SubmissionRejected,
 )
@@ -438,7 +439,8 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
             last_refresh_attempt_at=attempted, refresh_status="observed", refresh_error=None,
             backend_detail=status.detail, exit_signal=status.exit_signal,
             progress_clock={key: getattr(status, key, None) for key in (
-                "execution_s", "effective_limit_s", "observed_at", "source", "unavailable_reason"
+                "execution_s", "requested_limit_s", "effective_limit_s", "observed_at", "source",
+                "native_state", "unavailable_reason",
             )})
     return record, record.state, record.exit_code, changed
 
@@ -784,34 +786,165 @@ class JobRequest(BaseModel):
 
 class JobStatusRequest(JobRequest):
     wait_seconds: int = Field(default=0, ge=0, le=600, description="block up to this long, "
-                              "returning as soon as the job reaches a terminal state")
+                              "returning sooner on a terminal state or pending watch event")
+
+
+_STATUS_POLL_S = 5.0
+_WATCH_MAX_AGE_S = 2 * _STATUS_POLL_S
+
+
+def _watch_digest(record: JobRecord) -> str:
+    if (record.spec.attempt_id == record.job_id
+            and (record.label or "").startswith("stage:")):
+        return record.meta.get("mandate") or ""
+    return ""
+
+
+def _watch_sample(record, digest, terms, progress, *, continuous, pending_stop):
+    from myrmidon.execution.watch import evaluate_watch
+
+    saved = record.meta.get("watch") or {}
+    if saved.get("digest") != digest:
+        saved = {}
+    now = datetime.now(UTC)
+    last_sample = saved.get("sampled_at")
+    continuous = (continuous and last_sample is not None
+                  and 0 <= (now - datetime.fromisoformat(last_sample)).total_seconds()
+                  <= _WATCH_MAX_AGE_S)
+    fresh = record.meta.get("refresh_status") == "observed"
+    status = (JobStatus(state=record.state, **(record.meta.get("progress_clock") or {}))
+              if fresh else JobStatus(state=JobState.UNKNOWN,
+                                      unavailable_reason="scheduler_refresh_unavailable"))
+    events = saved.get("events", [])
+    decision = evaluate_watch(
+        terms, job_id=record.job_id, status=status, progress=progress if fresh else None,
+        previous=saved.get("history"), claimed={term for entry in events
+                                              for term in entry["event"]["terms"]},
+        now=now, max_age_s=_WATCH_MAX_AGE_S, continuous=continuous, pending_stop=pending_stop,
+    )
+    if decision.action is not None:
+        event = {"event_id": uuid.uuid4().hex, "job_id": record.job_id, "digest": digest,
+                 "action": decision.action, "terms": list(decision.terms),
+                 "evidence": decision.evidence}
+        events = [*events, {"event": event, "delivered_at": None}]
+    return decision, {"digest": digest, "sampled_at": now.isoformat(),
+                      "history": decision.history, "events": events}
+
+
+def _status_tick(ctx, store, job_id, *, continuous, timeout, deadline):
+    from myrmidon.execution.collect import run_progress
+
+    record, state, _, changed = refresh(ctx, job_id, timeout=timeout)
+    if state.terminal or not record.handle:
+        return record, changed, None, "", None
+    digest = _watch_digest(record) if store is not None else ""
+    terms = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest) if digest else None
+    watching_progress = (terms is not None and state is JobState.RUNNING
+                         and record.meta.get("refresh_status") == "observed")
+    progress, line = run_progress(record, for_watch=watching_progress)
+    if terms is None:
+        if digest and (watch := record.meta.get("watch")) and watch.get("sampled_at"):
+            store.save_watch(record, {**watch, "sampled_at": None}, waking=False)
+        return record, changed, progress, line, None
+
+    decision, watch = _watch_sample(record, digest, terms, progress, continuous=continuous,
+                                    pending_stop=store.cancellation(job_id) is not None)
+    approved = True
+    if decision.action == "cancel":
+        def recheck(sampled):
+            nonlocal progress, line, decision, approved
+            if _watch_digest(sampled) != digest:
+                return None
+            if sampled.meta.get("refresh_status") == "observed":
+                first = progress
+                progress, line = run_progress(sampled, for_watch=True)
+                if (first and first.temperature_samples and progress and not progress.sample_gap
+                        and (first.source, first.segment, first.start_offset)
+                        == (progress.source, progress.segment, progress.start_offset)):
+                    samples = first.temperature_samples + progress.temperature_samples
+                    progress.temperature_samples = samples[-MAX_TEMPERATURE_SAMPLES:]
+                    if len(samples) > MAX_TEMPERATURE_SAMPLES:
+                        progress.sample_gap = "earlier temperature samples omitted from this poll"
+            current = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest)
+            approved = current is not None
+            if not approved:
+                if saved := sampled.meta.get("watch"):
+                    store.save_watch(sampled, {**saved, "sampled_at": None}, waking=False)
+                return None
+            decision, checked = _watch_sample(
+                sampled, digest, current, progress, continuous=continuous, pending_stop=False)
+            if decision.action != "cancel":
+                store.save_watch(sampled, checked, waking=decision.action == "wake")
+                return None
+            return checked if deadline is None or time.monotonic() < deadline else None
+
+        remaining = deadline - time.monotonic() if deadline is not None else _STATUS_POLL_S
+        if remaining > 0:
+            term = "cancel_no_step_share"
+            request_cancel(ctx, job_id, request_key=f"watch:{digest}:{term}",
+                           actor="watch", reason="No step completed at the approved time share.",
+                           approved_term=term, watch_recheck=recheck,
+                           poll_timeout=min(_STATUS_POLL_S, remaining))
+    else:
+        store.save_watch(record, watch, waking=decision.action == "wake")
+    latest = store.get(job_id)
+    view = {
+        "pending": store.pending_watch(job_id) if approved else None,
+        "unavailable": decision.unavailable,
+        "next_check_s": decision.next_check_s,
+    } if approved else None
+    return latest, changed or latest.state != state, progress, line, view
 
 
 @recorded("job_status")
-def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
-    """One tracked job's state and progress, waited on up to ``wait_seconds`` until it ends;
-    once it has ended, its collection (``collected``)."""
-    from myrmidon.execution.collect import run_progress
-
+def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = False,
+                  continuous: bool = False) -> Observation:
+    """Poll a tracked job and collect its terminal evidence. A positive wait or an
+    explicit active tick also checks its approved watch."""
     job_id, wait_seconds = params.job_id, params.wait_seconds
+    active = active or bool(wait_seconds)
+    deadline = time.monotonic() + wait_seconds if wait_seconds else None
+    interval = 0.2
+    changed = False
     try:
-        record, state, exit_code, changed = refresh(ctx, job_id)
+        store = open_jobstore(ctx.workspace) if active else None
+        while True:
+            timeout = (_STATUS_POLL_S if deadline is None else
+                       max(0.001, min(_STATUS_POLL_S, deadline - time.monotonic())))
+            prior = store.get(job_id) if store is not None else None
+            if prior is not None and not prior.state.terminal and _watch_digest(prior):
+                with store.watch_tick(prior) as owner:
+                    if owner:
+                        record, moved, progress, line, watch = _status_tick(
+                            ctx, store, job_id, continuous=continuous, timeout=timeout,
+                            deadline=deadline)
+                    else:
+                        record = store.get(job_id)
+                        moved, progress, line, watch = False, None, "", None
+                        pending = store.pending_watch(job_id)
+                        if pending and gate.mandates.approved_watch(
+                            ctx.workspace, booking_digest=pending["digest"]
+                        ) is not None:
+                            watch = {"pending": pending, "unavailable": {}, "next_check_s": None}
+            else:
+                record, moved, progress, line, watch = _status_tick(
+                    ctx, None, job_id, continuous=False, timeout=timeout if active else None,
+                    deadline=deadline)
+            changed = changed or moved
+            if (deadline is None or record.state.terminal or (watch and watch["pending"])
+                    or record.meta.get("refresh_status") == "failed"):
+                break
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            threshold = watch["next_check_s"] if watch else None
+            delay = interval if threshold is None else min(interval, max(0.1, threshold))
+            time.sleep(min(delay, remaining))
+            interval = min(_STATUS_POLL_S, interval * 2)
+            continuous = watch is not None
     except JobNotFoundError as exc:
         return _unknown(exc)
-    if wait_seconds and not state.terminal:
-        deadline = time.monotonic() + wait_seconds
-        # first look soon, then back off to every 5 s: a job that ends in half a second is
-        # collected at once, and a scheduler is asked a handful of times more at most
-        interval = 0.2
-        while time.monotonic() < deadline and record.meta.get('refresh_status') != 'failed':
-            if record.handle and state is JobState.RUNNING:
-                run_progress(record)
-            time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
-            interval = min(5.0, interval * 2)
-            record, state, exit_code, moved = refresh(ctx, job_id)
-            changed = changed or moved
-            if state.terminal:
-                break
+    state, exit_code = record.state, record.exit_code
     if not record.handle and not state.terminal:
         return _unresolved_booking(job_id).observation
     if state.terminal:
@@ -820,7 +953,6 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
             obs.cancellation_status = "confirmed"
         return obs
 
-    progress, line = run_progress(record)
     status = f"is {state.value}"
     if record.meta.get('refresh_status') == 'failed':
         status = f"last known {state.value}; refresh failed: {record.meta['refresh_error']}"
@@ -833,6 +965,8 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
         progress=progress,
         core_h_estimate=record.meta.get("core_h_estimate"),
     )
+    if watch is not None:
+        obs.watch = watch
     if declared := registry.live_sources(record):
         properties = list(declared.get("properties", ()))
         if declared.get("trajectories") and declared.get("topology"):
@@ -1012,9 +1146,11 @@ def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
 def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: str, reason: str,
                    observation_ref: str | None = None, approved_term: str | None = None,
                    recheck_approval: Callable[[], bool] | None = None,
+                   watch_recheck: Callable[[JobRecord], dict | None] | None = None,
+                   poll_timeout: float | None = None,
                    retry: bool = False) -> Observation:
-    """Refresh and request a stop once. An automatic caller supplies a stable key,
-    its evidence reference and a check of the term against the current approved mandate.
+    """Refresh and request a stop once. A watch recheck supplies the event to save
+    with the dispatch claim, after verifying the fresh evidence and approved term.
     A manual retry can supersede a refused or uncertain reply after a fresh live poll.
     """
     store = open_jobstore(ctx.workspace)
@@ -1028,20 +1164,25 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
 
     with store.cancel_dispatch(record) as owner:
         prior = store.cancellation(job_id)
-        if not owner:
+        if not owner or (watch_recheck is not None and prior is not None):
             obs = _cancel_observation(store.get(job_id), prior)
             obs.cancellation_dispatched = False
             return obs
         retry_of = prior.request_key if prior and retry and approved_term is None else None
-        record, state, _, _ = refresh(ctx, job_id)
+        record, state, _, _ = refresh(ctx, job_id, timeout=poll_timeout)
         if state.terminal:
             return _cancel_observation(record)
+        watch = None
+        if watch_recheck is not None:
+            watch = watch_recheck(record)
+            if watch is None:
+                return _cancel_observation(record, fresh=False)
+            observation_ref = watch["events"][-1]["event"]["event_id"]
         if state not in (JobState.QUEUED, JobState.RUNNING) or (
             record.meta.get("refresh_status") != "observed" or not record.handle
         ):
             return _cancel_observation(record, fresh=False)
-
-        if approved_term is not None and (
+        if watch_recheck is None and approved_term is not None and (
             not observation_ref or recheck_approval is None or not recheck_approval()
         ):
             return failed("JOB_CANCEL_REFUSED",
@@ -1055,7 +1196,7 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
             observation_ref=observation_ref or record.meta["observed_at"],
             approved_term=approved_term, requested_at=datetime.now(UTC),
         )
-        request, claimed = store.claim_cancel(record, intent, retry_of=retry_of)
+        request, claimed = store.claim_cancel(record, intent, retry_of=retry_of, watch=watch)
         if claimed:
             try:
                 result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
@@ -1069,7 +1210,7 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
                                       message="The backend returned no cancellation reply.")
             store.finish_cancel(job_id, intent.request_key, result)
             if result.disposition == "unknown":
-                refresh(ctx, job_id)
+                refresh(ctx, job_id, timeout=poll_timeout)
             request = store.cancellation(job_id)
     obs = _cancel_observation(store.get(job_id), request)
     obs.cancellation_dispatched = claimed

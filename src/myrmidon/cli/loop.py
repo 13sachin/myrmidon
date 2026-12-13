@@ -222,9 +222,12 @@ def tick_cmd(
     something was done or nothing is pending, 1 when no approved mandate holds, 3 when the
     study is locked by another tick.
     """
+    import json
     import time
 
+    from myrmidon.core import mandate as mandates
     from myrmidon.core.tool import REGISTRY
+    from myrmidon.orchestration import pipeline
     from myrmidon.orchestration.continuation import tick
 
     ctx = loop_context(study, config, mock)
@@ -236,15 +239,31 @@ def tick_cmd(
                    f"{ctx.workspace.state_dir}/tick.log 2>&1")
         return
     wake = _agent_wake(ctx, model, endpoint)
+    held = mandates.holding(ctx.workspace)
+    previous: set[str] = set()
     while True:
         report = tick(ctx, wake=wake, rerun=lambda c, tool, params: REGISTRY.call(
             tool, c, params))
         typer.echo(report.render())
         if report.blocked:
             raise typer.Exit(3 if "another tick" in report.blocked else 1)
+        observations = {}
+        for job_id in pipeline.watch_jobs(ctx, digest=held.digest) if held else ():
+            observations[job_id] = pipeline.job_status_of(
+                ctx, pipeline.JobStatusRequest(job_id=job_id), active=True,
+                continuous=job_id in previous)
+        pending = [status.watch for status in observations.values()
+                   if pipeline.pending_watch(status)]
+        if pending:
+            for watch in pending:
+                typer.echo(json.dumps(watch))
+            return
         if not follow or report.done or (report.parked and not report.running):
             return
-        time.sleep(follow)
+        previous = {job_id for job_id, status in observations.items() if status.watch is not None}
+        interval = min(follow, pipeline.poll_seconds_of(ctx)) if observations else follow
+        time.sleep(pipeline.poll_delay(interval, observations.values(),
+                                       watching=bool(observations)))
 
 
 @app.command("inbox", hidden=True)
