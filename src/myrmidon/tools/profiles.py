@@ -43,6 +43,13 @@ def shown(profile: str) -> set[str] | None:
 LEAD_PHASE = "lead_"
 
 
+def lead_phases() -> list[str]:
+    """The phases of a workflow's lead in the order it works them, one per ``lead_<phase>``
+    profile (tools/profiles.yaml)."""
+    return [profile.removeprefix(LEAD_PHASE) for profile in profiles()
+            if profile.startswith(LEAD_PHASE)]
+
+
 def phases_showing(name: str) -> list[str]:
     """The phases of a workflow's lead whose profile (``lead_<phase>``) shows ``name``."""
     return [profile.removeprefix(LEAD_PHASE) for profile, tools in profiles().items()

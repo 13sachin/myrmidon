@@ -46,6 +46,7 @@ from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
     exposed,
+    lead_phases,
     phases_showing,
     shown,
 )
@@ -784,7 +785,12 @@ class AgentLoop:
                             self.phase and name not in {s["function"]["name"]
                                                         for s in self._schemas}) else []
                         summary = (f"{name} is offered in the {', '.join(owners)} phase of "
-                                   f"this workflow; this request is in its {self.phase} phase"
+                                   f"this workflow; this request is in its {self.phase} phase, "
+                                   "whose tools are those you were given. The workflow moves "
+                                   f"on through its phases ({', '.join(lead_phases())}) after "
+                                   "you end your turn: to running once the researcher approves "
+                                   "the mandate, to analysis once the approved stages are "
+                                   "collected; each request offers its phase's tools"
                                    if owners else f"unknown tool '{name}': call one of the "
                                    "tools you were given")
                         result_text = json.dumps({"ok": False, "summary": summary})

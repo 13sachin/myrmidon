@@ -154,14 +154,19 @@ lead_setup:
   - script_run
   - doctor
 
-# The walk's requests: a decision at a check, a running job's watch event.
+# The walk's requests: a decision at a check, a running job's watch event. A force-matching
+# study assembles, fits and freezes once its approved reference has run, at a check or in
+# the analysis; a locked length changes by a mandate revision.
 lead_running:
   - study_open
   - decision_record
+  - study_list
+  - study_attention
   - study_status
   - study_ledger
   - protocol_preview
   - protocol_write
+  - mandate_write
   - mandate_show
   - stage_prepare
   - stage_run
@@ -172,6 +177,10 @@ lead_running:
   - viz_open
   - viz_command
   - qm_region
+  - snapshot_select
+  - force_matching_dataset
+  - force_matching_fit
+  - force_matching_evaluate
   - skill_lookup
   - catalog_lookup
   - knowledge_search
@@ -187,6 +196,8 @@ lead_analysis: &analysis
   - study_open
   - study_report
   - decision_record
+  - study_list
+  - study_attention
   - study_status
   - study_ledger
   - protocol_preview
@@ -197,7 +208,10 @@ lead_analysis: &analysis
   - observable_measure
   - viz_open
   - viz_command
+  - qm_region
   - snapshot_select
+  - force_matching_dataset
+  - force_matching_fit
   - force_matching_evaluate
   - skill_lookup
   - catalog_lookup

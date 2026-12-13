@@ -127,3 +127,26 @@ def test_the_orientation_a_lead_is_given_is_short_and_names_tools_the_lead_is_sh
     topic = re.search(r"topic=([\w-]+)", text).group(1)
     assert (len(text.splitlines()) <= 60, [t for t in named if t not in shown("study")],
             topic in topics()) == (True, [], True)
+
+
+# (a tool, the phases of a workflow's lead in which a skill has it used): a force-matching
+# study assembles, fits and freezes once its approved reference has run, at a check or in
+# the analysis; a QM region is read again, and a locked length revised by a mandate
+# revision, at a check; the lab's listings serve every phase
+@pytest.mark.parametrize(("tool", "phases"), [
+    ("force_matching_dataset", {"setup", "running", "analysis", "report"}),
+    ("force_matching_fit", {"setup", "running", "analysis", "report"}),
+    ("force_matching_evaluate", {"setup", "running", "analysis", "report"}),
+    ("snapshot_select", {"setup", "running", "analysis", "report"}),
+    ("qm_region", {"setup", "running", "analysis", "report"}),
+    ("mandate_write", {"setup", "running", "analysis", "report"}),
+    ("study_attention", {"setup", "running", "analysis", "report"}),
+    ("study_list", {"setup", "running", "analysis", "report"}),
+    ("study_report", {"analysis", "report"}),
+    ("stage_run", {"running"}),
+])
+def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(registry, tool, phases):
+    from myrmidon.tools.profiles import lead_phases, phases_showing
+
+    assert lead_phases() == ["setup", "running", "analysis", "report"]
+    assert set(phases_showing(tool)) == phases
