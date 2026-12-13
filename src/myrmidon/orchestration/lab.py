@@ -663,10 +663,10 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         f"- question: {_say(board.question, HANDOFF_LINE)}",
         f"- mandate: {board.mandate_digest or 'none'}; ceiling {_count(board.spend.ceiling)} "
         "core-h",
-        f"- stages: {_latest(stages, 'study_status')}",
-        f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs')}",
-        f"- decisions: {_latest(decided, 'study_ledger what=decisions')}",
-        f"- last review: {_latest(review or [], 'study_ledger what=review')}", "", ""])
+        f"- stages: {_latest(stages, 'study_status reads them')}",
+        f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
+        f"- decisions: {_latest(decided, 'study_ledger what=decisions reads them')}",
+        f"- last review: {_latest(review or [], 'study_ledger what=review reads them')}", "", ""])
 
 
 # --- terminal text --------------------------------------------------------------------
