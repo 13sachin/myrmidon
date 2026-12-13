@@ -10,7 +10,7 @@ import json
 import subprocess
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
@@ -49,9 +49,22 @@ from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFi
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.accounting import spec_core_h
-from myrmidon.execution.backend import JobSpec, JobState, Resources, SubmissionRejected
+from myrmidon.execution.backend import (
+    CancelResult,
+    JobSpec,
+    JobState,
+    Resources,
+    SubmissionRejected,
+)
 from myrmidon.execution.gate import booking_limit, request_identity, submission_gate
-from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobRecord, JobStore, open_jobstore
+from myrmidon.execution.jobstore import (
+    JOBSTORE_FILENAME,
+    CancelIntent,
+    CancelRequest,
+    JobRecord,
+    JobStore,
+    open_jobstore,
+)
 from myrmidon.execution.seed import COMPANION, companion_findings, stage_companions
 from myrmidon.knowledge.methods import running_adapter
 
@@ -297,6 +310,8 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
     attempted = datetime.now(UTC).isoformat()
     try:
         backend = booked_on(ctx.backend, record)
+        if backend.name != record.backend:
+            raise MyrmidonError(f"reconcile {job_id} on its {record.backend} backend")
         if not record.handle:
             record = _adopt(store, record, backend)
             if not record.handle:
@@ -306,16 +321,15 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
         status = backend.poll(record.handle, record.spec, **(
             {'timeout': timeout} if timeout is not None else {}))
     except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
-        store.set_meta(job_id, last_refresh_attempt_at=attempted,
-                       refresh_status='failed', refresh_error=f'{type(exc).__name__}: {exc}')
-        return store.get(job_id), record.state, record.exit_code, False
-    changed = status.state != record.state
-    if changed:
-        store.update(job_id, status.state, status.exit_code)
-    store.set_meta(job_id, observed_at=datetime.now(UTC).isoformat(),
-                   last_refresh_attempt_at=attempted, refresh_status='observed', refresh_error=None,
-                   backend_detail=status.detail, exit_signal=status.exit_signal)
-    return store.get(job_id), status.state, status.exit_code, changed
+        record, changed = store.observe(
+            job_id, None, None, last_refresh_attempt_at=attempted,
+            refresh_status="failed", refresh_error=f"{type(exc).__name__}: {exc}")
+    else:
+        record, changed = store.observe(
+            job_id, status.state, status.exit_code, observed_at=datetime.now(UTC).isoformat(),
+            last_refresh_attempt_at=attempted, refresh_status="observed", refresh_error=None,
+            backend_detail=status.detail, exit_signal=status.exit_signal)
+    return record, record.state, record.exit_code, changed
 
 
 def billed_core_h(store: JobStore, record: JobRecord, backend,
@@ -632,7 +646,10 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
     if not record.handle and not state.terminal:
         return _unresolved_booking(job_id).observation
     if state.terminal:
-        return collected(ctx, job_id, state, exit_code)
+        obs = collected(ctx, job_id, state, exit_code)
+        if state is JobState.CANCELLED:
+            obs.cancellation_status = "confirmed"
+        return obs
 
     from myrmidon.execution.collect import run_progress
 
@@ -649,6 +666,12 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
         progress=progress,
         core_h_estimate=record.meta.get("core_h_estimate"),
     )
+    if (store := existing_jobstore(ctx.workspace)) and (request := store.cancellation(job_id)):
+        cancellation = _cancel_observation(record, request)
+        obs.cancellation_status = cancellation.cancellation_status
+        obs.summary += f". {cancellation.summary}"
+        if cancellation.error:
+            obs.cancellation_hint = cancellation.error.hint
     # A poll that found nothing new is not an event: on a long campaign unchanged polls
     # would otherwise be most of the ledger, burying the calls that mattered.
     # One that did see a change is still a look, not an action, so it is recorded as an
@@ -769,29 +792,91 @@ def _written_by(ctx: ToolContext, jobs: list[str]) -> dict[str, str]:
 
 @recorded("job_cancel")
 def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
-    """A tracked job cancelled on the backend that holds it (best effort)."""
-    job_id = params.job_id
+    """Request cancellation of a tracked job."""
+    return request_cancel(ctx, params.job_id, request_key="manual",
+                          actor=ctx.person or "operator", reason="Manual cancellation request",
+                          retry=True)
+
+
+def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: str, reason: str,
+                   observation_ref: str | None = None, approved_term: str | None = None,
+                   recheck_approval: Callable[[], bool] | None = None,
+                   retry: bool = False) -> Observation:
+    """Refresh and request a stop once. An automatic caller supplies a stable key,
+    its evidence reference and a check of the term against the current approved mandate.
+    A manual retry can supersede a refused or uncertain reply after a fresh live poll.
+    """
     store = open_jobstore(ctx.workspace)
+    prior = store.cancellation(job_id) if retry and approved_term is None else None
     try:
-        record = store.get(job_id)
+        record, state, _, _ = refresh(ctx, job_id)
     except JobNotFoundError as exc:
         return _unknown(exc)
-    if record.state.terminal:
-        return failed("JOB_ALREADY_ENDED", f"{job_id} already {record.state.value}",
-                      "job_status: what the job left", job_id=job_id,
-                      state=record.state.value)
-    if not record.handle:
-        record = _adopt(store, record, ctx.backend)
-        if not record.handle:
-            raise MyrmidonError(f"cannot cancel {job_id} until its scheduler handle is known")
-    booked_on(ctx.backend, record).cancel(record.handle, record.spec)
-    store.update(job_id, JobState.CANCELLED)
-    return Observation(
-        ok=True,
-        summary=f"{job_id} cancelled",
-        job_id=job_id,
-        state=JobState.CANCELLED.value,
+    if state.terminal:
+        return _cancel_observation(record)
+    if state not in (JobState.QUEUED, JobState.RUNNING) or (
+        record.meta.get("refresh_status") != "observed" or not record.handle
+    ):
+        return _cancel_observation(record, fresh=False)
+
+    if approved_term is not None and (
+        not observation_ref or recheck_approval is None or not recheck_approval()
+    ):
+        return failed("JOB_CANCEL_REFUSED",
+                      f"{job_id}: the cancellation term lacks current approval.",
+                      "Check the approved mandate.", job_id=job_id, state=state.value,
+                      cancellation_status="refused")
+
+    intent = CancelIntent(
+        request_key=f"{request_key}:{uuid.uuid4().hex}" if prior else request_key,
+        actor=actor, reason=reason, observation_ref=observation_ref or record.meta["observed_at"],
+        approved_term=approved_term, requested_at=datetime.now(UTC),
     )
+    request, claimed = store.claim_cancel(record, intent,
+                                          retry_of=prior.request_key if prior else None)
+    if claimed:
+        try:
+            result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
+        except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
+            result = CancelResult(disposition="unknown", message="The cancellation reply was lost.",
+                                  native_code=getattr(exc, "errno", None),
+                                  native_error=type(exc).__name__)
+        if result is None:
+            result = CancelResult(disposition="unknown",
+                                  message="The backend returned no cancellation reply.")
+        store.finish_cancel(job_id, intent.request_key, result)
+        if result.disposition == "unknown":
+            refresh(ctx, job_id)
+        request = store.cancellation(job_id)
+    obs = _cancel_observation(store.get(job_id), request)
+    obs.cancellation_dispatched = claimed
+    return obs
+
+
+def _cancel_observation(record: JobRecord, request: CancelRequest | None = None, *,
+                        fresh: bool = True) -> Observation:
+    job_id, state = record.job_id, record.state
+    data = {"job_id": job_id, "state": state.value, "exit_code": record.exit_code}
+    if state.terminal:
+        if state is JobState.CANCELLED:
+            return Observation(ok=True, summary=f"{job_id}: cancellation confirmed.",
+                               cancellation_status="confirmed", **data)
+        return Observation(ok=True, summary=f"{job_id} ended as {state.value}.", **data)
+    result = request.result if request else None
+    if fresh and result and result.disposition == "accepted":
+        return Observation(ok=True,
+                           summary=f"{job_id}: cancellation requested, confirmation pending.",
+                           cancellation_status="pending", **data)
+    if fresh and result and result.disposition == "refused":
+        return failed("JOB_CANCEL_REFUSED", f"{job_id}: {result.message}",
+                      "Check cancellation permissions or command settings, then retry explicitly.",
+                      cancellation_status="refused", **data)
+    message = "The current job state could not be verified."
+    if fresh and request:
+        message = result.message if result else "The cancellation reply is unknown."
+    return failed("JOB_CANCEL_UNKNOWN", f"{job_id}: {message}",
+                  "Check job_status to reconcile the job.",
+                  cancellation_status="unknown", **data)
 
 
 # --- a ligand parametrised and a system built, by the engine that does each -----------

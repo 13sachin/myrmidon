@@ -11,7 +11,6 @@ so the MCP server can restart and still poll correctly.
 
 from __future__ import annotations
 
-import contextlib
 import os
 import signal
 import subprocess
@@ -21,6 +20,7 @@ from pathlib import Path
 from myrmidon.core.provenance import shquote
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import (
+    CancelResult,
     ChainDep,
     ExecutionBackend,
     JobSpec,
@@ -109,7 +109,10 @@ class LocalBackend(ExecutionBackend):
             run.append("rc=$code")
         else:
             run = [f"{cmd} > {shquote(spec.stdout)} 2> {shquote(spec.stderr)}", "rc=$?"]
-        parts = [*([lead] if lead else []), *scan_lines(spec, run),
+        # The wrapper reports termination from its own signal handler. Any normal
+        # exit sentinel already written wins over a late signal.
+        on_term = f'wait; [ -s {exit_file} ] || echo cancelled > {exit_file}; exit 143'
+        parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), *scan_lines(spec, run),
                  *([after] if after else []), f"echo $rc > {exit_file}"]
         inner = "(" + "\n".join(parts) + "\n)"
         wrapper = f"{inner} & echo $! > {shquote(str(run_dir / '.pid'))}"
@@ -129,20 +132,21 @@ class LocalBackend(ExecutionBackend):
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         run_dir = self._run_dir(spec, handle)
         exit_file = run_dir / ".exit"
-        if exit_file.exists():
-            try:
-                code = int(exit_file.read_text().strip())
-            except ValueError:
-                return JobStatus(state=JobState.UNKNOWN, detail="unreadable exit sentinel")
-            state = JobState.COMPLETED if code == 0 else JobState.FAILED
-            return JobStatus(state=state, exit_code=code)
+        if status := _exit_status(exit_file):
+            return status
         pid_file = run_dir / ".pid"
         if not pid_file.exists():
             return JobStatus(state=JobState.UNKNOWN, detail="no pid file — never submitted?")
-        pid = int(pid_file.read_text().strip())
+        try:
+            pid = int(pid_file.read_text().strip())
+        except ValueError:
+            pid = 0
+        if pid <= 1:
+            return JobStatus(state=JobState.UNKNOWN, detail="unreadable pid file")
         if _alive(pid):
             return JobStatus(state=JobState.RUNNING)
-        return JobStatus(
+        # The wrapper may have written the exit record since the first read.
+        return _exit_status(exit_file) or JobStatus(
             state=JobState.FAILED,
             detail="process gone without exit sentinel (killed or machine rebooted)",
         )
@@ -155,14 +159,39 @@ class LocalBackend(ExecutionBackend):
             return None
         return max(0.0, exit_file.stat().st_mtime - pid_file.stat().st_mtime)
 
-    def cancel(self, handle: str, spec: JobSpec) -> None:
+    def cancel(self, handle: str, spec: JobSpec) -> CancelResult:
         run_dir = self._run_dir(spec, handle)
-        pgid_file = run_dir / ".pgid"
-        if not pgid_file.exists():
-            return
-        pgid = int(pgid_file.read_text().strip())
-        with contextlib.suppress(ProcessLookupError, PermissionError):
+        if (run_dir / ".exit").exists():
+            return CancelResult(disposition="unknown", message="The local job has an exit record.")
+        try:
+            pgid = int((run_dir / ".pgid").read_text().strip())
+            pid = int((run_dir / ".pid").read_text().strip())
+            if min(pid, pgid) <= 1 or os.getpgid(pid) != pgid:
+                raise ValueError("process group does not match the job")
             os.killpg(pgid, signal.SIGTERM)
+        except PermissionError as exc:
+            return CancelResult(disposition="refused",
+                                message="Permission to signal the job was denied.",
+                                native_code=exc.errno, native_error=exc.strerror)
+        except (OSError, ValueError) as exc:
+            return CancelResult(disposition="unknown",
+                                message="Could not confirm the local signal.",
+                                native_code=getattr(exc, "errno", None),
+                                native_error=getattr(exc, "strerror", None) or type(exc).__name__)
+        return CancelResult(disposition="accepted", message="Sent a termination signal to the job.")
+
+
+def _exit_status(exit_file: Path) -> JobStatus | None:
+    try:
+        value = exit_file.read_text().strip()
+        if value == "cancelled":
+            return JobStatus(state=JobState.CANCELLED, exit_signal=signal.SIGTERM)
+        code = int(value)
+    except FileNotFoundError:
+        return None
+    except ValueError:
+        return JobStatus(state=JobState.UNKNOWN, detail="unreadable exit sentinel")
+    return JobStatus(state=JobState.COMPLETED if code == 0 else JobState.FAILED, exit_code=code)
 
 
 def _alive(pid: int) -> bool:

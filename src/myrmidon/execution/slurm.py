@@ -20,6 +20,7 @@ from myrmidon.core.provenance import shquote
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import (
+    CancelResult,
     ChainDep,
     ExecutionBackend,
     JobSpec,
@@ -306,10 +307,35 @@ class SlurmBackend(ExecutionBackend):
             detail="job unknown to both squeue and sacct (accounting lag?)",
         )
 
-    def cancel(self, handle: str, spec: JobSpec) -> None:
-        subprocess.run(  # noqa: S603
-            [self.scancel, handle], capture_output=True, text=True, timeout=60
-        )
+    def cancel(self, handle: str, spec: JobSpec) -> CancelResult:
+        if not handle.isascii() or not handle.isdecimal():
+            return CancelResult(disposition="unknown", message="Invalid Slurm job handle.")
+        try:
+            proc = subprocess.run(  # noqa: S603
+                [self.scancel, handle], capture_output=True, text=True, timeout=60
+            )
+        except subprocess.TimeoutExpired as exc:
+            detail = exc.stderr or ""
+            if isinstance(detail, bytes):
+                detail = detail.decode(errors="replace")
+            return CancelResult(disposition="unknown", message="Slurm cancellation timed out.",
+                                native_error=detail.strip()[-1000:] or type(exc).__name__)
+        except OSError as exc:
+            return CancelResult(disposition="refused", message="Could not run scancel.",
+                                native_code=exc.errno, native_error=exc.strerror)
+
+        detail = proc.stderr.strip()
+        native = {"native_code": proc.returncode, "native_error": detail[-1000:] or None}
+        if proc.returncode == 0:
+            return CancelResult(disposition="accepted", message="Slurm accepted the request.",
+                                **native)
+        if proc.returncode < 0 or any(part in detail.casefold() for part in (
+            "invalid job id", "already completed", "timed out", "unable to contact",
+            "communication connection",
+        )):
+            return CancelResult(disposition="unknown",
+                                message="Slurm could not confirm the request.", **native)
+        return CancelResult(disposition="refused", message="Slurm refused the request.", **native)
 
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
         """The job's ElapsedRaw from sacct; None while accounting holds no line for it."""
