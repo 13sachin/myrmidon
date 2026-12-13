@@ -880,47 +880,59 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
     A manual retry can supersede a refused or uncertain reply after a fresh live poll.
     """
     store = open_jobstore(ctx.workspace)
-    prior = store.cancellation(job_id) if retry and approved_term is None else None
     try:
-        record, state, _, _ = refresh(ctx, job_id)
+        record = store.get(job_id)
     except JobNotFoundError as exc:
         return _unknown(exc)
-    if state.terminal:
+    if record.state.terminal:
+        recover_submission(ctx, record)
         return _cancel_observation(record)
-    if state not in (JobState.QUEUED, JobState.RUNNING) or (
-        record.meta.get("refresh_status") != "observed" or not record.handle
-    ):
-        return _cancel_observation(record, fresh=False)
 
-    if approved_term is not None and (
-        not observation_ref or recheck_approval is None or not recheck_approval()
-    ):
-        return failed("JOB_CANCEL_REFUSED",
-                      f"{job_id}: the cancellation term lacks current approval.",
-                      "Check the approved mandate.", job_id=job_id, state=state.value,
-                      cancellation_status="refused")
+    with store.cancel_dispatch(record) as owner:
+        prior = store.cancellation(job_id)
+        if not owner:
+            obs = _cancel_observation(store.get(job_id), prior)
+            obs.cancellation_dispatched = False
+            return obs
+        retry_of = prior.request_key if prior and retry and approved_term is None else None
+        record, state, _, _ = refresh(ctx, job_id)
+        if state.terminal:
+            return _cancel_observation(record)
+        if state not in (JobState.QUEUED, JobState.RUNNING) or (
+            record.meta.get("refresh_status") != "observed" or not record.handle
+        ):
+            return _cancel_observation(record, fresh=False)
 
-    intent = CancelIntent(
-        request_key=f"{request_key}:{uuid.uuid4().hex}" if prior else request_key,
-        actor=actor, reason=reason, observation_ref=observation_ref or record.meta["observed_at"],
-        approved_term=approved_term, requested_at=datetime.now(UTC),
-    )
-    request, claimed = store.claim_cancel(record, intent,
-                                          retry_of=prior.request_key if prior else None)
-    if claimed:
-        try:
-            result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
-        except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
-            result = CancelResult(disposition="unknown", message="The cancellation reply was lost.",
-                                  native_code=getattr(exc, "errno", None),
-                                  native_error=type(exc).__name__)
-        if result is None:
-            result = CancelResult(disposition="unknown",
-                                  message="The backend returned no cancellation reply.")
-        store.finish_cancel(job_id, intent.request_key, result)
-        if result.disposition == "unknown":
-            refresh(ctx, job_id)
-        request = store.cancellation(job_id)
+        if approved_term is not None and (
+            not observation_ref or recheck_approval is None or not recheck_approval()
+        ):
+            return failed("JOB_CANCEL_REFUSED",
+                          f"{job_id}: the cancellation term lacks current approval.",
+                          "Check the approved mandate.", job_id=job_id, state=state.value,
+                          cancellation_status="refused")
+
+        intent = CancelIntent(
+            request_key=f"{request_key}:{uuid.uuid4().hex}" if retry_of else request_key,
+            actor=actor, reason=reason,
+            observation_ref=observation_ref or record.meta["observed_at"],
+            approved_term=approved_term, requested_at=datetime.now(UTC),
+        )
+        request, claimed = store.claim_cancel(record, intent, retry_of=retry_of)
+        if claimed:
+            try:
+                result = booked_on(ctx.backend, record).cancel(record.handle, record.spec)
+            except (OSError, subprocess.SubprocessError, MyrmidonError) as exc:
+                result = CancelResult(disposition="unknown",
+                                      message="The cancellation reply was lost.",
+                                      native_code=getattr(exc, "errno", None),
+                                      native_error=type(exc).__name__)
+            if result is None:
+                result = CancelResult(disposition="unknown",
+                                      message="The backend returned no cancellation reply.")
+            store.finish_cancel(job_id, intent.request_key, result)
+            if result.disposition == "unknown":
+                refresh(ctx, job_id)
+            request = store.cancellation(job_id)
     obs = _cancel_observation(store.get(job_id), request)
     obs.cancellation_dispatched = claimed
     return obs

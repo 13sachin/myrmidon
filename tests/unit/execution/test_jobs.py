@@ -325,6 +325,86 @@ def test_concurrent_cancellation_callers_share_the_claim(ws_ctx, monkeypatch, ca
     assert len(calls) == 1
 
 
+def test_interrupted_cancellation_can_be_retried_after_a_live_poll(
+    ws_ctx, monkeypatch, cancellation_job,
+):
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobs import JobRequest, cancel_job, refresh
+
+    store, spec, job, _ = cancellation_job
+    backend = SimulatedBackend(cancel_delay_polls=3)
+    ws_ctx.backend = backend
+    handle = backend.submit(spec)
+    store.attach(job, handle)
+    calls = []
+
+    class Interrupted(BaseException):
+        pass
+
+    send = backend.cancel
+
+    def cancel(handle, spec):
+        calls.append(handle)
+        result = send(handle, spec)
+        if len(calls) == 1:
+            raise Interrupted
+        return result
+
+    monkeypatch.setattr(backend, "cancel", cancel)
+    request = JobRequest(job_id=job)
+    with pytest.raises(Interrupted):
+        cancel_job(ws_ctx, request)
+
+    ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+    reopened = open_jobstore(ws_ctx.workspace)
+    abandoned = reopened.cancellation(job)
+    assert abandoned.result is None
+    assert refresh(ws_ctx, job)[1] is JobState.RUNNING
+    assert calls == [handle]
+    retried = cancel_job(ws_ctx, request)
+    assert retried.cancellation_dispatched and retried.cancellation_status == "pending"
+    assert reopened.cancellation(job).request_key != abandoned.request_key
+    assert not cancel_job(ws_ctx, request).cancellation_dispatched
+    assert calls == [handle, handle]
+
+
+def test_pending_cancellation_blocks_a_different_stage_booking(supplied_study, monkeypatch):
+    from myrmidon.execution.jobs import (
+        JobRequest,
+        StageRunRequest,
+        cancel_job,
+        refresh,
+        submit_stage,
+    )
+
+    ctx = supplied_study
+    ctx.person = None
+    ctx.backend = SimulatedBackend(cancel_delay_polls=2)
+    submit = ctx.backend.submit
+    bookings = []
+
+    def book(spec):
+        bookings.append(spec.attempt_id)
+        return submit(spec)
+
+    monkeypatch.setattr(ctx.backend, "submit", book)
+    first = submit_stage(ctx, StageRunRequest(stage="supplied", cores=2, walltime_min=1))
+    assert first.ok, first.summary
+    stop = cancel_job(ctx, JobRequest(job_id=first.job_id))
+    assert stop.cancellation_status == "pending"
+    changed = StageRunRequest(stage="supplied", cores=2, walltime_min=2)
+    replacement = submit_stage(ctx, changed)
+    assert not replacement.ok and replacement.error.code == "STAGE_JOB_IN_FLIGHT"
+    assert bookings == [first.job_id]
+    assert [job.job_id for job in open_jobstore(ctx.workspace).list()] == bookings
+
+    assert [refresh(ctx, first.job_id)[1] for _ in range(3)] == [
+        JobState.RUNNING, JobState.RUNNING, JobState.CANCELLED]
+    replacement = submit_stage(ctx, changed)
+    assert replacement.ok, replacement.summary
+    assert bookings == [first.job_id, replacement.job_id]
+
+
 def test_a_stale_poll_cannot_reopen_a_terminal_job(ws_ctx, monkeypatch, cancellation_job):
     from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobs import refresh

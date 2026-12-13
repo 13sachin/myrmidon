@@ -6,10 +6,11 @@ collection time (declared script outputs, the core-hour estimate, ...).
 
 from __future__ import annotations
 
+import fcntl
 import json
 import sqlite3
 import uuid
-from contextlib import closing
+from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -17,7 +18,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
 from myrmidon.core.tool import Refused
-from myrmidon.core.validation import Theirs
+from myrmidon.core.validation import Precondition, Theirs
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.backend import CancelResult, JobSpec, JobState
 
@@ -165,6 +166,22 @@ class JobStore:
                 # A collected failure is the predecessor of one identical retry.
                 key = previous
 
+            # A change in resources or inputs gives the request a new key. Keep
+            # the stage reserved until the attempt being stopped actually ends.
+            if label and label.startswith("stage:"):
+                stage = label.split(":", 2)[1]
+                stopping = conn.execute(
+                    "SELECT job_id, label FROM jobs WHERE state IN (?, ?, ?) "
+                    "AND label LIKE 'stage:%' AND EXISTS (SELECT 1 FROM job_cancellations "
+                    "WHERE job_cancellations.job_id = jobs.job_id)",
+                    (JobState.QUEUED.value, JobState.RUNNING.value, JobState.UNKNOWN.value))
+                for job_id, active_label in stopping:
+                    if active_label.split(":", 2)[1] == stage:
+                        raise Refused([Precondition(
+                            id="STAGE_JOB_IN_FLIGHT",
+                            message=f"Stage {stage} is awaiting the outcome of job {job_id}.",
+                            suggestion=f"Use job_status job_id={job_id} to confirm its outcome.")])
+
             rows = conn.execute("SELECT meta FROM jobs")
             spent = sum(m.get("core_h_billed", m.get("core_h_estimate", 0.0))
                         for (raw,) in rows if (m := json.loads(raw or "{}")).get("mandate")
@@ -242,14 +259,29 @@ class JobStore:
         with closing(self._conn()) as conn:
             return self._last_cancel(conn, job_id)
 
+    @contextmanager
+    def cancel_dispatch(self, record: JobRecord):
+        """Own one attempt through reconciliation, dispatch and saving the reply.
+
+        The kernel releases this lock if the caller exits with an unanswered claim.
+        Keep the lock file in place so competing callers always lock the same inode.
+        """
+        with (self.path.parent / f"{record.job_id}.cancel.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError:
+                yield False
+            else:
+                yield True
+
     def claim_cancel(self, record: JobRecord, intent: CancelIntent, *,
                      retry_of: str | None = None) -> tuple[CancelRequest | None, bool]:
         """Reserve one send for a live attempt. Release the transaction before dispatch."""
         with closing(self._conn()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             prior = self._last_cancel(conn, record.job_id)
-            if prior and (prior.request_key != retry_of or prior.result is None
-                          or prior.result.disposition == "accepted"):
+            if prior and (prior.request_key != retry_of
+                          or prior.result and prior.result.disposition == "accepted"):
                 return prior, False
             cur = conn.execute(
                 "INSERT INTO job_cancellations (job_id, request_key, intent)"
