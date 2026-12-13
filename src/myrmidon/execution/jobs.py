@@ -345,8 +345,7 @@ def watch_records(ws, *, job_id: str | None = None) -> list[dict]:
             decision = entry.get("decision")
             delivered = entry["delivered_at"]
             superseded = (job.state.terminal or event["digest"] != job.meta.get("mandate"))
-            state = ("superseded" if entry.get("late") or (superseded and not delivered)
-                     else "delivered" if delivered else "pending")
+            state = job.watch_state(entry, requests[-1] if requests else None)
             matched = [req for req in requests if req.observation_ref == event_id]
             cancellation = _watch_cancellation(job, matched, requests, decision, superseded,
                                                entry.get("cancel_refusal"))
@@ -1401,9 +1400,12 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
             obs = _cancel_observation(store.get(job_id), prior)
             obs.cancellation_dispatched = False
             return obs
-        retry_of = (prior.request_key if prior and retry and approved_term is None
-                    and (watch_event_id is None or prior.observation_ref != watch_event_id)
-                    else None)
+        # A lead can explicitly retry the automatic request for this same event.
+        retry_of = None
+        if prior and retry and approved_term is None and (
+            prior.actor == "watch" or prior.observation_ref != watch_event_id
+        ):
+            retry_of = prior.request_key
         record, state, _, _ = refresh(ctx, job_id, timeout=poll_timeout)
         if state.terminal:
             return _note_watch_cancel(store, job_id, watch_event_id, _cancel_observation(record))

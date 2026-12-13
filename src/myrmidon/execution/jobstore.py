@@ -58,6 +58,25 @@ class JobRecord(BaseModel):
     label: str | None = None
     meta: dict = Field(default_factory=dict)
 
+    def watch_state(self, entry: dict, latest: CancelRequest | None) -> str:
+        """Delivery state of a saved trigger, independent of the job's final outcome."""
+        if entry.get("late"):
+            return "superseded"
+        if entry["delivered_at"] is not None:
+            return "delivered"
+        event = entry["event"]
+        if self.state.terminal or event["digest"] != self.meta.get("mandate"):
+            return "superseded"
+        # A stop takes precedence over earlier wakes, including after an explicit retry.
+        if latest and latest.actor == "watch":
+            if event["action"] != "cancel" or latest.observation_ref != event["event_id"]:
+                return "superseded"
+            if latest.result and latest.result.disposition == "accepted":
+                return "requested"
+        elif self.meta["watch"]["events"][-1]["event"]["action"] == "cancel":
+            return "superseded"
+        return "pending"
+
 
 class CancelIntent(BaseModel):
     request_key: str
@@ -270,13 +289,25 @@ class JobStore:
                 for intent, result in rows]
 
     def pending_watch(self, job_id: str) -> dict | None:
-        """Return the oldest undelivered watch event while the attempt is live."""
+        """Return a live wake or an automatic stop that needs a decision about retry."""
         record = self.get(job_id)
         watch = record.meta.get("watch") or {}
-        if record.state.terminal or watch.get("digest") != record.meta.get("mandate"):
+        if (record.state.terminal or not watch.get("events")
+                or watch.get("digest") != record.meta.get("mandate")):
             return None
-        return next((entry["event"] for entry in watch.get("events", [])
-                     if entry["delivered_at"] is None), None)
+        latest = self.cancellation(job_id)
+        if latest and latest.actor == "watch" and latest.result is None:
+            # A missing reply becomes uncertain once the sender has released its lock.
+            try:
+                with (self.path.parent / f"{job_id}.cancel.lock").open("rb") as lock:
+                    fcntl.flock(lock, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    latest = self.cancellation(job_id)
+            except BlockingIOError:
+                return None
+            except FileNotFoundError:
+                pass
+        return next((entry["event"] for entry in watch["events"]
+                     if record.watch_state(entry, latest) == "pending"), None)
 
     def ack_watch(self, job_id: str, event_id: str, *, decision: dict | None = None) -> bool:
         """Record delivery and its first decision, including for a superseded event."""
@@ -392,12 +423,11 @@ class JobStore:
                 meta = json.loads(row[0] or "{}") if row else {}
                 events = (meta.get("watch") or {}).get("events", [])
                 sampled_at = record.meta.get("last_refresh_attempt_at")
+                current = record.model_copy(update={"meta": meta})
                 if (meta.get("last_refresh_attempt_at") != sampled_at
                         or not any(
                             entry["event"]["event_id"] == watch_event_id
-                            and entry["event"]["action"] == "wake"
-                            and entry["event"]["digest"] == meta.get("mandate")
-                            and (entry.get("decision") or {}).get("action") in (None, "cancel")
+                            and current.watch_state(entry, prior) == "pending"
                             for entry in events
                         )):
                     return prior, False

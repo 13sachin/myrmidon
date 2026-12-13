@@ -171,3 +171,371 @@ def test_a_constant_temperature_coupled_stage_thermostats_its_qm_and_mm_atoms_ap
                                    ["1", "1", str(qm)]]
     assert rows[at + 6][:2] == ["2", str(qm + 1)]
     assert ["NOSE", "IONS"] not in rows
+
+
+def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_with_facts(
+        ws_ctx, tmp_path, monkeypatch):
+    import json
+    import os
+    import shutil
+    from datetime import UTC, datetime, timedelta
+    from types import SimpleNamespace
+
+    import pytest
+    from tests.conftest import (
+        ACETONE,
+        GROMACS_FIXTURES,
+        QM_HAMILTONIAN,
+        prepare_and_run,
+        prepqm_answers,
+    )
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall, scripted
+
+    from myrmidon.analysis import live
+    from myrmidon.core import mandate
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.observation import JobState
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.engines.mimic.diagnostics import cpmd_facts
+    from myrmidon.execution import collect, jobs
+    from myrmidon.execution.accounting import spec_core_h
+    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.orchestration import pipeline
+    from myrmidon.orchestration.report import StudyReportRequest, write_study_report
+    from myrmidon.server.agent.transcript import Transcript
+    from myrmidon.server.agent.workflow import LEAD_EPISODE, WorkflowRunner
+
+    ws = ws_ctx.workspace
+    stage = "sample"
+    inputs = ws.stage("input")
+    top = inputs / "acetone_equilibrated.top"
+    gro = inputs / "acetone_equilibrated.gro"
+    shutil.copyfile(ACETONE / top.name, top)
+    shutil.copyfile(ACETONE / "acetone.itp", inputs / "acetone.itp")
+    shutil.copytree(ACETONE / "amber03.ff", inputs / "amber03.ff")
+    rows = (ACETONE / gro.name).read_text().splitlines()
+    box_x = float(rows[-1].split()[0])
+    for row in range(2, 12):
+        line = rows[row]
+        x = (float(line[20:28]) + 1.26) % box_x
+        rows[row] = f"{line[:20]}{x:8.3f}{line[28:]}"
+    gro.write_text("\n".join(rows) + "\n")
+
+    prepqm_answers(ws_ctx.process, "act_table")
+    ws_ctx.process.answer("gromacs", "grompp", writes={
+        "-o": FIXTURES / "cpmd" / "native_state.tpr",
+        "-po": GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp",
+        "-pp": GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top",
+    })
+    selected = REGISTRY.call("qm_region", ws_ctx, {
+        "topology": ws.relpath(top), "coords": ws.relpath(gro),
+        "selections": ["add resname is ACT"], "padding_nm": 0.4,
+    })
+    assert selected.ok, selected.summary
+
+    question = "How does the solute geometry vary under coupled dynamics?"
+    protocol = REGISTRY.call("protocol_write", ws_ctx, {
+        "system_files": [{"path": ws.relpath(gro), "kind": "structure"},
+                         {"path": ws.relpath(top), "kind": "topology"}],
+        "selections": {"solute": {"of": "ligand"}},
+        "hamiltonian": QM_HAMILTONIAN,
+        "stages": [_qmmm("reference"), _qmmm(stage, steps=20, starts_from=stage)],
+        "observables": {"solute_rmsd": {"property": "rmsd", "target": "solute",
+                                       "over": stage}},
+        "active_site": {"kind": "single_state", "state": "solvated", "production": [stage],
+                        "primary": [{"stage": stage, "deliverable": "solute_rmsd"}]},
+    })
+    assert protocol.ok, protocol.summary
+    terms = {"wake_no_step_share": 0.10, "cancel_no_step_share": 0.25}
+    proposal = REGISTRY.call("mandate_write", ws_ctx, {
+        "question": question, "ceiling_core_h": 100.0,
+        "watch": terms, "model_fixes": 1, "reruns": 1,
+    })
+    assert proposal.ok and proposal.status == "ready", proposal.summary
+
+    episodes = tmp_path / "episodes"
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected model turn")
+
+    def run(lead=unexpected, operator=unexpected, critic=unexpected, *, resume=True):
+        return WorkflowRunner(
+            "scripted", ws_ctx, transcript_dir=episodes, lead_completion_fn=lead,
+            critic_completion_fn=critic, operator_completion_fn=operator,
+        ).run(question, resume=resume)
+
+    assert run(scripted(FakeMessage(content="The protocol is ready.")), critic=scripted(
+        FakeMessage(content='{"decision":"approve","issues":[]}')), resume=False).awaits_approval
+    held = mandate.read_mandate(ws)
+    mandate.record_approval(ws, held, approver="researcher", via="terminal")
+
+    _, earlier = prepare_and_run(ws_ctx, "reference")
+    reference = {"job_id": earlier.job_id, "wait_seconds": 0}
+    assert REGISTRY.call("job_status", ws_ctx, reference).state == JobState.RUNNING
+    completed = REGISTRY.call("job_status", ws_ctx, reference)
+    assert completed.ok and completed.state == JobState.COMPLETED, completed.summary
+    reference_log = next(a.path for a in completed.artifacts if a.role == "qm_log")
+    assert cpmd_facts(ws.resolve(reference_log).read_text())["qm_temperature_last_k"] > 0
+    prior_spend = jobs.spent_under_mandates(
+        ws, {held.digest}, ws_ctx.backend, ws_ctx.config.compute).used
+    prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": stage})
+    assert prepared.ok, prepared.summary
+    periodic = selected.periodic
+    assert periodic["unwrapped"] and periodic["moved_atoms"] > 0
+    whole = ws.resolve(periodic["structure"])
+    assert whole.is_file() and whole != gro
+    partition = ws.ledger.get(selected.provenance_id)
+    (sidecar,) = [a for a in partition.outputs if a.role == "provenance"]
+    assert json.loads(ws.resolve(sidecar.path).read_text())["periodic"] == periodic
+    compile_args = ws_ctx.process.argv("gromacs", "grompp")[-1]
+    compiled_frame = Path(compile_args[compile_args.index("-c") + 1])
+    assert sha256_file(compiled_frame) == sha256_file(whole)
+    longest = periodic["longest_internal_bond"]
+    assert longest["distance_nm"] == pytest.approx(0.152, abs=0.005)
+    assert len({atom["serial"] for atom in longest["atoms"]}) == 2
+
+    # Use the simulator's booking and receipts, with delayed cancellation and accounting.
+    seconds = 0.0
+    epoch = datetime.now(UTC)
+    queue_s = 30
+    walltime_min = 17
+    limit_s = walltime_min * 60
+    wake_s, stop_s, stopped_s = 102, 255, 257
+    checkpoint = wake_s + 1
+    samples = (0, wake_s - 1, wake_s, wake_s + 1, stop_s - 1, stop_s, stop_s + 1)
+    residuals = [5.153e-5, 3.369e-5, 2.783e-5]
+    fixture = (FIXTURES / "cpmd" / "acetone_bomd_running.out").read_text()
+    header = fixture.split("       NFI", 1)[0]
+    scf = fixture.split("        INFR", 2)[1].splitlines(keepends=True)
+    polls = []
+    sends = []
+    billed_seconds = None
+    accounting_reads = []
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return (epoch + timedelta(seconds=seconds)).astimezone(tz)
+
+    class PauseReplay(BaseException):
+        pass
+
+    def advance_clock(delay):
+        nonlocal seconds
+        assert delay > 0
+        elapsed = seconds - queue_s
+        if elapsed >= checkpoint:
+            raise PauseReplay
+        seconds = queue_s + min(t for t in samples if t > elapsed)
+
+    class Scheduler(SimulatedBackend):
+        def poll(self, handle, spec, *, timeout=60):
+            elapsed = seconds - queue_s
+            polls.append(elapsed)
+            if elapsed < 0:
+                return JobStatus(state=JobState.QUEUED, observed_at=Clock.now(UTC).isoformat())
+            status = super().poll(handle, spec, timeout=timeout)
+            if status.state == JobState.RUNNING:
+                log = spec.cwd / spec.stdout
+                previous = log.read_text() if log.exists() else ""
+                if not previous:
+                    text = header + "       NFI   TEMPP           EKS      ECLASSIC"
+                    log.write_text(text + "         DIS    TCPU\n        INFR" + "".join(scf[:3]))
+                extra = "".join(row for edge, row in ((wake_s, scf[3]), (stop_s, scf[4]))
+                                if elapsed >= edge and row not in previous)
+                if extra:
+                    with log.open("a") as out:
+                        out.write(extra)
+                if not previous or extra:
+                    os.utime(log, (Clock.now(UTC).timestamp(),) * 2)
+            return status
+
+        def cancel(self, handle, spec):
+            sends.append((handle, seconds - queue_s))
+            return super().cancel(handle, spec)
+
+        def elapsed_s(self, handle, spec):
+            accounting_reads.append(handle)
+            return billed_seconds
+
+    ws_ctx.backend = Scheduler(clock=lambda: Clock.now(UTC), run_for_s=limit_s,
+                               cancel_delay_polls=1)
+    ws_ctx.config.compute.unmeasured_walltime_min = walltime_min
+    for module in (jobs, collect, live):
+        monkeypatch.setattr(module, "datetime", Clock)
+    monkeypatch.setattr(pipeline, "time", SimpleNamespace(
+        monotonic=lambda: seconds, sleep=advance_clock))
+
+    transcript = Transcript(episodes, episode_id=LEAD_EPISODE)
+    asks_before = [e for e in transcript.events() if e.get("phase") == "decision"]
+    observations = []
+    prompts = []
+    decision = {"action": "wait", "reason": "Allow another SCF interval for the first step.",
+                "observations": observations}
+
+    def lead(model, messages, tools, **kwargs):
+        if not prompts:
+            prompt = messages[-1]["content"]
+            wake = json.loads(prompt.split("\nWatch record\n", 1)[1])
+            prompts.append(wake)
+            job_id = wake["job_id"]
+            progress = wake["evidence"]["progress"]
+            scheduler = wake["evidence"]["scheduler"]
+            assert (wake["stage"], wake["job_state"], wake["digest"], wake["terms"]) == (
+                stage, "RUNNING", held.digest, ["wake_no_step_share"])
+            assert (scheduler["execution_s"], scheduler["requested_limit_s"],
+                    scheduler["effective_limit_s"], scheduler["elapsed_share"]) == (
+                wake_s, limit_s, limit_s, 0.10)
+            assert (progress["attempt_id"], progress["steps_completed"],
+                    progress["steps_requested"]) == (job_id, 0, 20)
+            schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
+            for name in ("stage_inspect", "observable_measure"):
+                assert "job_id" in schemas[name]["properties"]
+            inspect = {"job_id": job_id, "detail": "recent"}
+            assert {"stage_inspect": inspect} in wake["next_calls"]
+            frame = {"job_id": job_id, "property": "pair_distance", "pairs": {"C1-C2": [1, 2]}}
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("stage_inspect", inspect), FakeToolCall("observable_measure", frame)]))
+
+        assert not observations, "unexpected model turn after the recorded wait"
+        inspection, measurement = [e["obs"]["result"] for e in transcript.events()
+                                   if e["kind"] == "tool_result"]
+        for result in (inspection, measurement):
+            assert result["attempt_id"] == prompts[0]["job_id"] and result["provisional"]
+            observations.append(result["observation_id"])
+        assert inspection["available"]
+        evidence = inspection["evidence"]
+        assert [row["residual"] for row in evidence["inner"]["iterations"]] == residuals
+        assert "qm_temperature" not in evidence["series"]
+        assert not measurement["available"]
+        assert measurement["reason"] == "no trajectory has a verified attempt boundary"
+        return FakeResponse(FakeMessage(content=json.dumps(decision)))
+
+    with pytest.raises(PauseReplay):
+        pytest.fail(run(lead).blocker)
+    (wake,) = prompts
+    job_id = wake["job_id"]
+    store = open_jobstore(ws)
+    attempt = store.get(job_id)
+    submission = attempt.meta["event_id"]
+    hashes = attempt.meta["input_hashes"]
+    assert hashes and all(sha256_file(Path(path)) == digest for path, digest in hashes.items())
+    assert earlier.job_id != job_id and submission == wake["incident"]["submission"]
+    assert wake["incident"]["paths"]["log"] == ws.relpath(attempt.spec.cwd / attempt.spec.stdout)
+    assert all(ws.ledger.get(ref).result.attempt_id == job_id for ref in observations)
+    assert [(e["tool"], e["args"]["job_id"]) for e in transcript.events()
+            if e["kind"] == "tool_call"] == [
+        ("stage_inspect", job_id), ("observable_measure", job_id),
+    ]
+    assert attempt.spec.resources.walltime_min == walltime_min
+    assert min(polls) < 0 and wake_s - 1 in polls
+    assert not sends
+    (saved_wake,) = jobs.watch_records(ws, job_id=job_id)
+    assert (saved_wake["event_id"], saved_wake["state"], saved_wake["decision"]) == (
+        wake["event_id"], "delivered", decision)
+    assert store.pending_watch(job_id) is None
+
+    ws_ctx.workspace = ws = Workspace.open(ws.root)
+    checkpoint = stop_s + 1
+    with pytest.raises(PauseReplay):
+        pytest.fail(run().blocker)
+    assert sends == [(attempt.handle, stop_s)]
+    assert stop_s - 1 in polls
+    saved_wake, cancellation = jobs.watch_records(ws, job_id=job_id)
+    assert cancellation["terms"] == ["cancel_no_step_share"]
+    assert cancellation["event_id"] != saved_wake["event_id"]
+    clock = cancellation["evidence"]["scheduler"]
+    assert (clock["execution_s"], clock["requested_limit_s"], clock["effective_limit_s"],
+            clock["elapsed_share"]) == (stop_s, limit_s, limit_s, 0.25)
+    assert cancellation["evidence"]["progress"]["steps_completed"] == 0
+    assert cancellation["evidence"]["progress"]["inner"]["iteration"] == 4
+    assert cancellation["evidence"]["evidence_age_s"] == pytest.approx(0, abs=1e-5)
+    assert cancellation["evidence"]["prior_decisions"] == [
+        {"event_id": saved_wake["event_id"], **decision}]
+    assert store.get(job_id).state == JobState.RUNNING
+    (request,) = store.cancellations(job_id)
+    assert (request.observation_ref, request.actor, request.result.disposition) == (
+        cancellation["event_id"], "watch", "accepted")
+    assert cancellation["cancellation"]["status"] == "pending"
+    assert cancellation["incident"]["collection"] is None
+    assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
+
+    incidents = []
+
+    def operator(model, messages, tools, **kwargs):
+        incident = json.loads(messages[-1]["content"].rsplit("\n", 1)[-1])
+        incidents.append(incident)
+        return FakeResponse(FakeMessage(content="The stopped stage needs authorized preparation."))
+
+    seconds = queue_s + stopped_s
+    checkpoint = stopped_s
+    result = run(operator=operator)
+    (incident,) = incidents
+    assert len(result.operator_episodes) == 1
+    assert (incident["job_id"], incident["submission"], incident["trigger"]["cause"],
+            incident["trigger"]["event_id"]) == (
+        job_id, submission, "watch_cancelled", cancellation["event_id"])
+    terminal = incident["terminal"]
+    assert terminal["state"] == "CANCELLED" and terminal["log"]["status"] == "available"
+    assert terminal["facts"]["inner"]["iteration"] == 4
+    assert ws.resolve(terminal["log"]["path"]).is_file() and incident["log_tail"]
+    assert prepared.provenance_id in {event["event_id"]
+                                      for event in incident["preparation"]}
+    (earlier_stage,) = incident["earlier_stages"]
+    (earlier_attempt,) = earlier_stage["attempts"]
+    assert earlier_attempt["job_id"] == earlier.job_id
+    assert {row["path"] for row in earlier_attempt["outputs"]} >= {reference_log}
+    assert incident["budget"]["reserved_core_h"] == 0
+    assert incident["budget"]["used_core_h"] == round(
+        prior_spend + attempt.meta["core_h_estimate"], 3)
+    assert {row["path"]: row["sha256"] for row in incident["attempt"]["receipt_inputs"]} == {
+        ws.relpath(Path(path)): digest for path, digest in hashes.items()
+    }
+    assert incident["same_stage_siblings"] == []
+    assert incident["recovery"]["requires_authorized_preparation"]
+    assert incident["recovery"]["operator_wakes_remaining"] == 0
+    assert terminal["charge"] == {"billed_core_h": None,
+                                  "estimated_core_h": attempt.meta["core_h_estimate"]}
+    assert ws.ledger.get(incident["collection"]).ok is False
+    assert [e for e in transcript.events() if e.get("phase") == "decision"] == asks_before
+    assert len([e for e in transcript.events() if e.get("phase") == "operator"]) == 1
+    assert [rec.job_id for rec in store.list() if rec.label == f"stage:{stage}"] == [job_id]
+    assert all(sha256_file(Path(path)) == digest for path, digest in hashes.items())
+
+    assert sends == [(attempt.handle, stop_s)]
+    assert not store.pending_watch(job_id)
+    final_wake, final_stop = jobs.watch_records(ws, job_id=job_id)
+    assert final_stop["cancellation"]["confirmed"]
+    assert final_stop["incident"]["collection"] == incident["collection"]
+    assert final_wake["decision"] == decision
+    estimate = attempt.meta["core_h_estimate"]
+    assert (final_stop["charge"]["status"], final_stop["charge"]["core_h"]) == (
+        "estimated", estimate)
+
+    def spend():
+        return jobs.spent_under_mandates(ws, {held.digest}, ws_ctx.backend, ws_ctx.config.compute)
+
+    assert (spend().used, spend().in_flight) == (round(prior_spend + estimate, 3), 0)
+    billed_seconds = stopped_s
+    settled = spec_core_h(attempt.spec, ws_ctx.config.compute, minutes=billed_seconds / 60)
+    reads = accounting_reads.count(attempt.handle)
+    assert spend().used == round(prior_spend + settled, 3)
+    assert spend().used == round(prior_spend + settled, 3)
+    assert accounting_reads.count(attempt.handle) == reads + 1
+
+    ws_ctx.workspace = ws = Workspace.open(ws.root)
+    report = write_study_report(ws_ctx, StudyReportRequest(), drafted=True)
+    data = json.loads(ws.resolve(report.data_path).read_text())
+    reported_wake, reported_stop = data["watch_events"]
+    assert reported_wake["event_id"] == wake["event_id"]
+    assert reported_wake["decision"] == decision
+    assert reported_stop["event_id"] == cancellation["event_id"]
+    assert reported_stop["charge"]["status"] == "settled"
+    assert reported_stop["charge"]["billed_core_h"] == settled
+    assert reported_wake["incident"]["final_measurement"] is None
+    assert {row["event"] for row in data["provisional_observations"]
+            if row["attempt_id"] == job_id and row["provisional"]} == set(observations)
+    delivered = [e["event_id"] for e in transcript.events() if e.get("phase") == "running_watch"]
+    assert delivered == [wake["event_id"]]

@@ -1430,6 +1430,7 @@ def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, mon
 
 
 @pytest.mark.parametrize("scenario", [
+    "accepted", "refused", "unknown",
     "interrupted_dispatch", "further_progress", "partial_row", "approval_changed", "readerless",
 ])
 def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_passive(
@@ -1443,7 +1444,7 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     from myrmidon.core.observation import RunProgress
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution import collect, jobs
-    from myrmidon.execution.backend import JobStatus
+    from myrmidon.execution.backend import CancelResult, JobStatus
     from myrmidon.execution.jobs import JobStatusRequest, job_status_of
 
     class Interrupted(BaseException):
@@ -1506,12 +1507,16 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
 
     def cancel(handle, spec):
         sends.append(handle)
-        # A second driver can see the persisted event while the sender owns the attempt.
+        if len(sends) == 2:
+            return CancelResult(disposition="accepted", message="Retry accepted.")
+        # A second driver must not prompt while the first is still dispatching.
         with ThreadPoolExecutor(max_workers=1) as pool:
             concurrent = pool.submit(job_status_of, ws_ctx, request, active=True).result(5)
-        assert concurrent.watch["pending"]["action"] == "cancel"
+        assert not (concurrent.watch or {}).get("pending")
         assert len(polls) == 2
-        raise Interrupted
+        if scenario == "interrupted_dispatch":
+            raise Interrupted
+        return CancelResult(disposition=scenario, message="Scheduler reply.")
 
     monkeypatch.setattr(jobs, "datetime", Clock)
     monkeypatch.setattr(collect, "datetime", Clock)
@@ -1539,14 +1544,51 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
     assert open_jobstore(ws_ctx.workspace).pending_watch(job) == wake
     assert job_status_of(ws_ctx, request, active=True).watch["pending"] == wake
-    assert store.ack_watch(job, wake["event_id"])
-    assert store.pending_watch(job) is None
+    awaiting_reply = scenario in ("accepted", "refused", "unknown")
+    if not awaiting_reply:
+        assert store.ack_watch(job, wake["event_id"])
+        assert store.pending_watch(job) is None
 
     clock.seconds = 25
     passive = job_status_of(ws_ctx, request)
     assert passive.watch is None and not sends and store.cancellation(job) is None
     polls.clear()
-    if scenario == "interrupted_dispatch":
+    if awaiting_reply:
+        observed = job_status_of(ws_ctx, request, active=True)
+        ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
+        earlier, stop = jobs.watch_records(ws_ctx.workspace, job_id=job)
+        assert earlier["state"] == "superseded" and earlier["delivered_at"] is None
+        assert stop["action"] == "cancel" and stop["delivered_at"] is None
+        assert stop["cancellation"]["status"] == (
+            "pending" if scenario == "accepted" else scenario)
+        assert sends == ["handle"]
+        replay = job_status_of(ws_ctx, request, active=True)
+        assert observed.watch["pending"] == replay.watch["pending"]
+        if scenario == "accepted":
+            assert replay.watch["pending"] is None
+            assert replay.cancellation_status == "pending"
+            assert stop["state"] == "requested"
+        else:
+            assert replay.watch["pending"]["event_id"] == stop["event_id"]
+            token = jobs.WATCH_CANCEL_EVENT.set((job, stop["event_id"]))
+            try:
+                retry = jobs.cancel_job(ws_ctx, jobs.JobRequest(job_id=job))
+                assert retry.cancellation_dispatched and retry.cancellation_status == "pending"
+                repeated = jobs.cancel_job(ws_ctx, jobs.JobRequest(job_id=job))
+                assert not repeated.cancellation_dispatched
+            finally:
+                jobs.WATCH_CANCEL_EVENT.reset(token)
+            assert sends == ["handle", "handle"]
+            assert store.ack_watch(job, stop["event_id"])
+        assert store.pending_watch(job) is None
+        terminal = True
+        assert job_status_of(ws_ctx, request, active=True).cancellation_status == "confirmed"
+        assert store.pending_watch(job) is None
+        earlier, stop = jobs.watch_records(ws_ctx.workspace, job_id=job)
+        assert earlier["state"] == "superseded"
+        assert stop["state"] == ("superseded" if scenario == "accepted" else "delivered")
+        assert stop["cancellation"]["confirmed"]
+    elif scenario == "interrupted_dispatch":
         with pytest.raises(Interrupted):
             job_status_of(ws_ctx, request, active=True)
         ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
