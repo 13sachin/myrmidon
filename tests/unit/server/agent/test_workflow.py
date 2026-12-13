@@ -864,7 +864,9 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     headed by the study's record, with none of the setup's messages. The revision the referee
     asks for starts another, as does each request after the walk ran. The record states the
     decisions the ledger holds and the issues of the last review. A long study's digest is
-    sent in brief, once per request, the revision's included."""
+    sent in brief, once per request, the revision's included. Each session is offered its
+    phase's tools, the size of their schemas recorded: no stage or job tool after the runs,
+    and a call to one is answered with the phase that offers it."""
     from myrmidon.core.evidence import DecisionRequest
     from myrmidon.core.studies import record_decision
     from myrmidon.orchestration.lab import handoff
@@ -877,10 +879,12 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     decided = record_decision(ws_ctx, DecisionRequest(
         category="analysis", subject="window", choice="the second half of production",
         by="model", basis="the first half drifts")).provenance_id
-    sent, answer = [], scripted(*[did() for _ in range(8)])
+    run_again = FakeMessage(tool_calls=[FakeToolCall("stage_run", {"stage": "sample"})])
+    sent, offered, answer = [], [], scripted(run_again, *[did() for _ in range(8)])
 
     def lead(model, messages, tools, **kwargs):
         sent.append(messages)
+        offered.append({tool["function"]["name"] for tool in tools})
         return answer(model, messages, tools, **kwargs)
 
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
@@ -895,7 +899,13 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert sessions[:2] == ["analysis", "report"], sessions
     assert restarted == [[{"role": "system", "content": workflow_system_prompt()}]] * len(
         sessions)
-    assert len(opened) == len(sent) == len(sessions)
+    assert len(opened) == len(sent) - 1 == len(sessions)
+    sizes = [(e["n_tools"], e["schema_chars"]) for e in events if e["kind"] == "tools"]
+    assert len(sizes) == 1 + len(sessions) and sizes[0] > sizes[1]
+    assert [names & {"stage_prepare", "stage_run", "job_status", "job_cancel"}
+            for names in offered] == [set()] * len(offered)
+    refused = next(e for e in events if e["kind"] == "tool_call")
+    assert (refused["error"], json.loads(refused["result_text"])["ok"]) == ("phase-scope", False)
     analysis, revision = (opened[sessions.index(name)][1]["content"]
                           for name in ("analysis", "report"))
     assert analysis.startswith(handoff(ws_ctx)) and decided in analysis

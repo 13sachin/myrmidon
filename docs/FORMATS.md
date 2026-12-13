@@ -394,8 +394,9 @@ The question's token totals so far, after each reply.
 
 Fields: `tool`, `args`, `turn`, `error`.
 
-A tool call the model made. `error` is `bad-args` (the arguments were not JSON; no `args`)
-or `unknown-tool` (no such tool); either way the call did not reach the registry, and the
+A tool call the model made. `error` is `bad-args` (the arguments were not JSON; no `args`),
+`unknown-tool` (no such tool) or `phase-scope` (a tool another phase of a workflow's lead
+offers, named with those phases); either way the call did not reach the registry, and the
 model was told why.
 
 #### `tool_result`

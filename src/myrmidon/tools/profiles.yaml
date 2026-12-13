@@ -114,3 +114,100 @@ operator:
   - decision_record
   - stage_prepare
   - stage_run
+
+# The lead's tools in each phase of a workflow (server/agent/workflow.py), within the
+# configured profile; a tool of another phase is answered with the phases that offer it.
+# The setup builds the study up to its proposal and books nothing.
+lead_setup:
+  - study_create
+  - study_open
+  - decision_record
+  - study_list
+  - study_attention
+  - study_status
+  - study_ledger
+  - fetch_pdb
+  - structure_select
+  - ligand_parametrize
+  - system_build
+  - protocol_preview
+  - protocol_write
+  - mandate_write
+  - mandate_show
+  - stage_prepare
+  - stage_inspect
+  - observable_measure
+  - viz_open
+  - viz_command
+  - qm_region
+  - snapshot_select
+  - force_matching_dataset
+  - force_matching_fit
+  - force_matching_evaluate
+  - skill_lookup
+  - catalog_lookup
+  - knowledge_search
+  - lookup
+  - file_read
+  - file_write
+  - file_check
+  - script_run
+  - doctor
+
+# The walk's requests: a decision at a check, a running job's watch event.
+lead_running:
+  - study_open
+  - decision_record
+  - study_status
+  - study_ledger
+  - protocol_preview
+  - protocol_write
+  - mandate_show
+  - stage_prepare
+  - stage_run
+  - job_status
+  - job_cancel
+  - stage_inspect
+  - observable_measure
+  - viz_open
+  - viz_command
+  - qm_region
+  - skill_lookup
+  - catalog_lookup
+  - knowledge_search
+  - lookup
+  - file_read
+  - file_write
+  - file_check
+  - script_run
+  - doctor
+
+# The analysis writes the report from what ran; the walk runs and polls the stages.
+lead_analysis: &analysis
+  - study_open
+  - study_report
+  - decision_record
+  - study_status
+  - study_ledger
+  - protocol_preview
+  - protocol_write
+  - mandate_write
+  - mandate_show
+  - stage_inspect
+  - observable_measure
+  - viz_open
+  - viz_command
+  - snapshot_select
+  - force_matching_evaluate
+  - skill_lookup
+  - catalog_lookup
+  - knowledge_search
+  - lookup
+  - file_read
+  - file_write
+  - file_check
+  - script_run
+  - doctor
+
+# The revision of the report a referee asks for.
+lead_report: *analysis

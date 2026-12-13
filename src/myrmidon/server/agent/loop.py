@@ -42,7 +42,13 @@ from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.server.delivery import prepare_delivery
-from myrmidon.tools.profiles import OPERATOR_STAGE_FIELDS, exposed
+from myrmidon.tools.profiles import (
+    LEAD_PHASE,
+    OPERATOR_STAGE_FIELDS,
+    exposed,
+    phases_showing,
+    shown,
+)
 
 #: what one tool result may take of the model's context, measured on the text it is sent
 #: as (``delivered_text``). A skill or topic part (``knowledge/docs.py`` ``PART_CHARS``)
@@ -317,6 +323,9 @@ class AgentLoop:
         # fails the call visibly rather than running with its own default
         self.sampling = dict(sampling or {})
         self.tool_profile = tool_profile or ctx.config.tool_profile
+        # the phase of a workflow the session works in: its tools are those of the profile
+        # that the phase's (``lead_<phase>``, tools/profiles.yaml) shows; None: all of them
+        self.phase: str | None = None
         if self.tool_profile in ("critic", "operator"):
             config = ctx.config.model_copy(update={"tool_profile": self.tool_profile})
             ctx = replace(ctx, config=config, person=None, unattended=True, recovery=None)
@@ -385,10 +394,10 @@ class AgentLoop:
         """Begin a session, or — given the transcript and messages of one — resume it."""
         self.transcript = transcript or Transcript(self.transcript_dir)
         self.transcript.listener = self.on_event
+        self._schemas = self._offered = None
         if messages is not None:
             self.messages = list(messages)
             events = self.transcript.events()
-            self._schemas = self._all_tools()
             self._schema_hashes = {e["sha256"] for e in events
                                    if e.get("kind") == "tool_schemas"}
             self._acted = any(e["kind"] == "operator_action" for e in events)
@@ -404,7 +413,6 @@ class AgentLoop:
         system = system_prompt or default_system_prompt()
         self.messages = [{"role": "system", "content": system}]
         self.transcript.emit("system", content=system)
-        self._schemas = self._offered = None
         self._opening_due = self.opening is not None
 
     def ask(self, prompt: str, attachments: Sequence[dict] = (), *,
@@ -505,10 +513,15 @@ class AgentLoop:
         self._sent = len(self.messages)
 
     def _all_tools(self) -> list[dict]:
-        """The profile's tool schemas, built once a session: every request that offers
-        them carries the same set unchanged, and the transcript records it once."""
+        """The profile's tool schemas, those of the session's phase where it has one, built
+        once a session: every request that offers them carries the same set unchanged, and
+        the transcript records it once."""
         if self._offered is None:
-            self._offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
+            offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
+            if self.phase is not None:
+                names = shown(LEAD_PHASE + self.phase)
+                offered = [s for s in offered if s["function"]["name"] in names]
+            self._offered = offered
         return self._offered
 
     def _schema_ref(self, tools: list[dict]) -> str:
@@ -765,15 +778,23 @@ class AgentLoop:
                     if name not in {s["function"]["name"] for s in tools}:
                         # a name the model was not given is its mistake to recover from,
                         # told like unparsable arguments; raising would end the episode as
-                        # a harness error and excuse the model
-                        result_text = json.dumps(
-                            {"ok": False, "summary": f"unknown tool '{name}': call one of "
-                             "the tools you were given"})
+                        # a harness error and excuse the model. A tool of another phase of
+                        # the workflow is named with the phases that offer it
+                        owners = [p for p in phases_showing(name) if p != self.phase] if (
+                            self.phase and name not in {s["function"]["name"]
+                                                        for s in self._schemas}) else []
+                        summary = (f"{name} is offered in the {', '.join(owners)} phase of "
+                                   f"this workflow; this request is in its {self.phase} phase"
+                                   if owners else f"unknown tool '{name}': call one of the "
+                                   "tools you were given")
+                        result_text = json.dumps({"ok": False, "summary": summary})
                         messages.append(
                             {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                         )
                         transcript.emit("tool_call", tool=name, args=args, tool_call_id=tc.id,
-                                        result_text=result_text, error="unknown-tool", turn=turn)
+                                        result_text=result_text,
+                                        error="phase-scope" if owners else "unknown-tool",
+                                        turn=turn)
                         continue
                     lock = None
                     assignment = None

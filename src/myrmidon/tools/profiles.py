@@ -39,6 +39,16 @@ def shown(profile: str) -> set[str] | None:
     return set(known[profile])
 
 
+#: the profile a workflow's lead is shown in one phase of its work is this, then the phase
+LEAD_PHASE = "lead_"
+
+
+def phases_showing(name: str) -> list[str]:
+    """The phases of a workflow's lead whose profile (``lead_<phase>``) shows ``name``."""
+    return [profile.removeprefix(LEAD_PHASE) for profile, tools in profiles().items()
+            if profile.startswith(LEAD_PHASE) and name in tools]
+
+
 def exposed(registry: ToolRegistry, engines: dict, profile: str, *,
             operator_dispatch: bool = False) -> list[ToolSpec]:
     """The tools the model is shown: those the profile shows whose engines are present."""

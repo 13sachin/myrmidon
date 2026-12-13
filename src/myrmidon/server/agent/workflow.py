@@ -255,14 +255,12 @@ _NO_REPORT = ("the study holds no current report (its report is {status}{finding
 #: the event by which the lead's transcript keeps each review that stood: its checkpoint,
 #: the digest of the study as reviewed and the critic's episode
 REVIEW_EVENT = "review"
-#: the event by which the lead's transcript marks the start of a new session of the lead, in
-#: one phase of the workflow (``LEAD_PHASES``): what the session holds before it is the
-#: handoff alone
+#: the event by which the lead's transcript marks the start of a new session of the lead in
+#: one phase of the workflow: the setup up to the proposal, the requests of the walk while it
+#: runs the approved stages (``running``), the analysis that writes the report, and the
+#: revision of the report a referee asks for (``report``). What the session holds before it
+#: is the handoff alone
 SESSION_EVENT = "session"
-#: the phases of the lead's work, each a session of its own: the setup up to the proposal,
-#: the requests of the walk while it runs the approved stages, the analysis that writes the
-#: report, and the revision of the report a referee asks for
-LEAD_PHASES = ("setup", "running", "analysis", "report")
 
 
 def last_review(events: list[dict]) -> list[str]:
@@ -531,13 +529,14 @@ class WorkflowRunner:
                 for e in transcript.events())
 
         events = transcript.events() if recorded else []
-        lead.start(workflow_system_prompt(), transcript=transcript,
-                   messages=_saved_history(transcript) if recorded else None)
         # the phase of the session the lead is in: the latest recorded, else the setup's,
         # which a transcript of one session throughout carries; ``wake``: the walk ran since
         # the session's last request
         session = {"phase": next((e["phase"] for e in reversed(events)
                                   if e.get("kind") == SESSION_EVENT), "setup"), "wake": False}
+        lead.phase = session["phase"]
+        lead.start(workflow_system_prompt(), transcript=transcript,
+                   messages=_saved_history(transcript) if recorded else None)
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
                 wake: bool = False) -> bool:
@@ -551,14 +550,9 @@ class WorkflowRunner:
                 blocked(reached)
                 return False
             if wake or session["wake"] or phase != session["phase"]:
+                lead.phase = phase  # the phase's tools (tools/profiles.yaml, lead_<phase>)
                 lead.start(transcript=transcript, messages=[
                     {"role": "system", "content": workflow_system_prompt()}])
-                if phase in ("analysis", "report"):
-                    # Only the deterministic runner advances or polls stages during a workflow.
-                    lead._schemas = [schema for schema in lead._schemas
-                                     if schema["function"]["name"] not in {
-                                         "stage_run", "stage_prepare", "job_status",
-                                         "job_cancel"}]
                 transcript.emit(SESSION_EVENT, phase=phase)
                 session["phase"] = phase
                 prompt = handoff(self.ctx, last_review(transcript.events())) + prompt
