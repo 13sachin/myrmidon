@@ -465,8 +465,11 @@ def _check_local_log(target: Path, resolved: Path) -> None:
                 f"Use an existing, writable log directory for {target}."
             ) from exc
     else:
-        if not (stat.S_ISREG(mode) or stat.S_ISCHR(mode)) or not os.access(target, os.W_OK):
-            raise SubmissionRejected(f"Use a writable file or character device for log {target}.")
+        supported = stat.S_ISREG(mode) or (resolved == Path(os.devnull) and stat.S_ISCHR(mode))
+        if not supported or not os.access(target, os.W_OK):
+            raise SubmissionRejected(
+                f"Use a writable regular file or {os.devnull} for log {target}."
+            )
 
 
 def _native_id(handle: str | None) -> bool:

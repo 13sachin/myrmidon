@@ -336,7 +336,15 @@ def submission_gate(ctx: ToolContext, params, tool: str
     try:
         resources = booking_resources(ctx, resources, backend)
     except SubmissionRejected as exc:
-        return [Precondition(id="SLURM_PARTITION_LIST", message=str(exc))], checked
+        return [Precondition(
+            id="SLURM_PARTITION_LIST", message=str(exc),
+            suggestion=(
+                f"Retry {tool} with partition set to one approved Slurm partition."
+                if hasattr(params, "partition") else
+                "Ask the researcher to set [slurm] partition to one approved partition, "
+                f"then retry {tool}."
+            ),
+        )], checked
     est, findings = budget_warnings(resources, ctx.config.compute, backend)
     ws = ctx.workspace
     if (old := mandates.schema_refusal(ws)) is not None:

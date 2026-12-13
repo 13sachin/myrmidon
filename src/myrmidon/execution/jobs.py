@@ -751,7 +751,8 @@ _EXIT_FIELDS = ("scheduler_exit_code", "scheduler_exit_source",
 def _exit_fields(status: JobStatus, backend: str) -> dict:
     fields = {key: value for key in _EXIT_FIELDS
               if (value := getattr(status, key, None)) is not None}
-    if "scheduler_exit_code" not in fields and status.exit_code is not None:
+    if ("scheduler_exit_code" not in fields and "program_exit_code" not in fields
+            and status.exit_code is not None):
         fields["scheduler_exit_code"] = status.exit_code
     if "scheduler_exit_code" in fields:
         fields.setdefault("scheduler_exit_source", getattr(status, "source", None) or backend)
@@ -1747,7 +1748,8 @@ def _held_to_receipt(ctx: ToolContext, obs: Observation, store: JobStore,
                 if value is not None and (not isinstance(value, float) or isfinite(value))}
     evidence.update({key: record.meta[key] for key in (*_EXIT_FIELDS, "exit_signal")
                      if record.meta.get(key) is not None})
-    if evidence.get("scheduler_exit_code") is None and record.exit_code is not None:
+    if (evidence.get("scheduler_exit_code") is None and evidence.get("program_exit_code") is None
+            and record.exit_code is not None):
         evidence.update(scheduler_exit_code=record.exit_code, scheduler_exit_source=record.backend)
     receipt_exit = execution.get("exit_code")
     if type(receipt_exit) is int:

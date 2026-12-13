@@ -306,6 +306,9 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
     allocation.finish()
     expected = JobState.COMPLETED
     request = JobStatusRequest(job_id=job_id)
+    scheduler_exit_fields = {
+        "scheduler_exit_code", "scheduler_exit_source", "program_exit_mismatch",
+    }
     if name == "psij-slurm":
         # A fresh adapter sees successful batch accounting before the partner's exit arrives.
         ws_ctx.backend = allocation.backend(monkeypatch)
@@ -326,6 +329,7 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
         refreshed, state, code, changed = refresh(ws_ctx, job_id, timeout=5)
         assert (state, code, changed) == (expected, 7, True)
         assert refreshed.meta["program_exit_code"] == 7
+        assert scheduler_exit_fields.isdisjoint(refreshed.meta)
 
     final = job_status_of(ws_ctx, request)
     assert (final.state, final.ok) == (expected, expected is JobState.COMPLETED)
@@ -334,9 +338,14 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
     if name == "psij-slurm":
         assert (final.scheduler["scheduler_exit_code"], final.scheduler["program_exit_code"]) == (
             0, 7)
+        assert final.scheduler["scheduler_exit_source"] == "sacct.ExitCode"
         assert final.scheduler["program_exit_mismatch"] is True
+    if name == "local":
+        assert final.scheduler["scheduler_exit_code"] == 0
+        assert final.scheduler["scheduler_exit_source"] == "local"
     if name == "psij-local":
         assert finished.exit_code == final.exit_code == final.scheduler["program_exit_code"] == 7
+        assert all(final.scheduler.get(field) is None for field in scheduler_exit_fields)
         assert final.error.code == "SCRIPT_FAILED"
         assert final.log_tail == final.diagnosis == diagnosis
         assert final.outputs_missing == []
@@ -366,6 +375,10 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
     assert spent_under_mandates(ws, {digest}, ws_ctx.backend, compute) == spend
     assert store.get(job_id) == settled
     assert settled.handle == handle and settled.meta["core_h_billed"] == spend.used
+    if name == "psij-local":
+        assert settled.meta["accounting"]["program_exit_code"] == 7
+        assert scheduler_exit_fields.isdisjoint(settled.meta)
+        assert scheduler_exit_fields.isdisjoint(settled.meta["accounting"])
 
     assert unread_outcome == (JobState.RUNNING, False, "failed")
 

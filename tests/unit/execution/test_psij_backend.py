@@ -293,6 +293,8 @@ def _check_slurm_restart(root):
     ({"stderr": "missing/error"}, False),
     ({"stderr": "."}, False),
     ({"stdout": "output/"}, False),
+    ({"stdout": "/dev/tty"}, False),
+    ({"stderr": "/dev/zero"}, False),
 ])
 def test_unsupported_jobs_fail_before_executor_creation(isolated_commands, tmp_path, update, after):
     backend = PsijBackend(MyrmidonConfig(backend="psij-local"))
@@ -379,7 +381,9 @@ def _check_local_completion(root, outcome):
         stdout="log with spaces", prelude=["/bin/bash", "-c", ": > marker"],
         receipt="receipt", receipt_inputs=["input"],
     )
-    if outcome == "launcher_failure":
+    if outcome == "completed":
+        spec = spec.model_copy(update={"stderr": os.devnull})
+    elif outcome == "launcher_failure":
         spec = spec.model_copy(update={"stdout": "missing/output"})
         parent = tmp_path / "missing"
         parent.mkdir()
