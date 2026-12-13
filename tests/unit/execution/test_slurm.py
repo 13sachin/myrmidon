@@ -1,7 +1,7 @@
 """What SlurmBackend reads of the scheduler's answers, on output recorded from a real Slurm
 (tests/fixtures/slurm/README.md)."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from subprocess import CompletedProcess, TimeoutExpired
 
@@ -14,7 +14,6 @@ from myrmidon.execution.slurm import (
     SlurmBackend,
     sacct_elapsed_s,
     sacct_status,
-    squeue_status,
     submitted_job_id,
 )
 
@@ -111,15 +110,103 @@ def test_submitted_attempt_can_be_identified_after_restart(tmp_path, monkeypatch
     assert commands == ["sbatch", "sacct", "sacct", "sacct"]
 
 
-@pytest.mark.parametrize("answer,state", [("squeue_pending.txt", JobState.QUEUED),
-                                          ("squeue_running.txt", JobState.RUNNING)])
-def test_a_queued_or_running_jobs_state_is_read_from_squeue(answer, state):
-    assert squeue_status((SLURM / answer).read_text()).state is state
+@pytest.mark.parametrize(
+    "native,elapsed,limit,minutes,age,state,execution,effective,share,reason", [
+        ("PENDING", "0:00", "1:00:00", 60, 0, JobState.QUEUED, 0, 3600, None, "not_running"),
+        ("RUNNING", "5:00", "1:00:00", 60, 0, JobState.RUNNING, 300, 3600, 300 / 3600, None),
+        ("RUNNING", "1-00:00:01", "2-00:00:00", 2880, 0, JobState.RUNNING,
+         86401, 172800, 86401 / 172800, None),
+        ("RUNNING", "5:00", "1:00:00", 60, 31, JobState.RUNNING,
+         300, 3600, None, "stale_observation"),
+        ("RUNNING", "5:00", "1:00:00", 60, -1, JobState.RUNNING,
+         300, 3600, None, "stale_observation"),
+        ("RUNNING", "5:00", "2:00:00", 60, 0, JobState.RUNNING,
+         300, 7200, None, "conflicting_booking"),
+        ("RUNNING", "5:00", "UNLIMITED", 60, 0, JobState.RUNNING,
+         300, None, None, "invalid_effective_limit"),
+        ("RUNNING", "5:00", "", 60, 0, JobState.RUNNING,
+         300, None, None, "invalid_effective_limit"),
+        ("RUNNING", "", "", 60, 0, JobState.RUNNING,
+         None, None, None, "invalid_execution_time"),
+        ("RUNNING", "-5:00", "1:00:00", 60, 0, JobState.RUNNING,
+         None, 3600, None, "invalid_execution_time"),
+        ("SUSPENDED", "5:00", "1:00:00", 60, 0, JobState.RUNNING,
+         300, 3600, None, "not_running"),
+    ],
+)
+def test_a_queued_or_running_jobs_state_is_read_from_squeue(
+    tmp_path, monkeypatch, native, elapsed, limit, minutes, age, state, execution,
+    effective, share, reason,
+):
+    from myrmidon.execution import slurm
+
+    def command(argv, **kwargs):
+        assert argv == ["squeue", "-j", "42", "-h", "-o", "%i|%T|%M|%l|%C"]
+        rows = (f"43|PENDING|0:00|1:00:00|1\n42.batch|RUNNING|0:01|1:00:00|1\n"
+                f"42|{native}|{elapsed}|{limit}|1\n")
+        return CompletedProcess(argv, 0, stdout=rows, stderr="")
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(walltime_min=minutes))
+    status = SlurmBackend().poll("42", spec)
+    assert (status.state, status.native_state, status.source) == (state, native, "squeue")
+    assert (status.execution_s, status.effective_limit_s, status.requested_limit_s) == (
+        execution, effective, minutes * 60)
+    now = datetime.fromisoformat(status.observed_at) + timedelta(seconds=age)
+    assert status.elapsed_share(now=now, max_age_s=30) == (share, reason)
 
 
-def test_a_job_squeue_no_longer_holds_has_no_queue_state():
-    """squeue says so on stderr and prints nothing on stdout."""
-    assert squeue_status("") is None
+@pytest.mark.parametrize("queue,code,error,accounting,state", [
+    ("43|RUNNING|5:00|1:00:00|1", 0, "", "42|COMPLETED|0:0", JobState.COMPLETED),
+    ("", 1, "Invalid job id specified", "42|COMPLETED|0:0", JobState.COMPLETED),
+    ("", 0, "", "", JobState.UNKNOWN),
+])
+def test_a_job_squeue_no_longer_holds_has_no_queue_state(
+    tmp_path, monkeypatch, queue, code, error, accounting, state,
+):
+    from myrmidon.execution import slurm
+
+    def command(argv, **kwargs):
+        if argv[0] == "squeue":
+            return CompletedProcess(argv, code, stdout=queue, stderr=error)
+        assert argv == ["sacct", "-j", "42", "-n", "-X", "-P", "-o", "JobIDRaw,State,ExitCode"]
+        rows = f"43|COMPLETED|0:0\n42.batch|FAILED|1:0\n{accounting}"
+        return CompletedProcess(argv, 0, stdout=rows, stderr="")
+
+    monkeypatch.setattr(slurm.subprocess, "run", command)
+    status = SlurmBackend().poll("42", JobSpec(argv=["engine"], cwd=tmp_path))
+    assert status.state is state
+    assert (status.exit_code, status.native_state, status.source, status.unavailable_reason) == (
+        (0, "COMPLETED", "sacct", "no_live_accounting_clock") if accounting
+        else (None, None, None, "missing_allocation")
+    )
+
+
+def test_slurm_clock_counts_execution_across_refreshes(tmp_path, monkeypatch):
+    from myrmidon.execution import slurm
+
+    tick = datetime(2000, 1, 1, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz):
+            return tick
+
+    rows = iter(["42|PENDING|0:00|1:00:00|1", "42|RUNNING|5:00|1:00:00|2",
+                 "42|RUNNING|5:00|2:00:00|2"])
+    monkeypatch.setattr(slurm, "datetime", Clock)
+    monkeypatch.setattr(slurm.subprocess, "run", lambda argv, **_: CompletedProcess(
+        argv, 0, stdout=next(rows), stderr=""))
+    backend = SlurmBackend()
+    spec = JobSpec(argv=["engine"], cwd=tmp_path)
+    assert backend.poll("42", spec).state is JobState.QUEUED
+    tick += timedelta(hours=2, minutes=5)
+    running = backend.poll("42", spec)
+    assert running.elapsed_share(now=tick, max_age_s=30) == (300 / 3600, None)
+    assert (running.requested_cpus, running.allocated_cpus) == (1, 2)
+    revised = backend.poll("42", spec)
+    assert revised.unavailable_reason == "conflicting_booking"
+    assert (revised.requested_limit_s, revised.effective_limit_s) == (3600, 7200)
 
 
 # (sacct's answer, the state, the exit code, the exit signal)

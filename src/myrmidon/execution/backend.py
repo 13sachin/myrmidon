@@ -14,6 +14,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
+from datetime import datetime
+from math import isfinite
 from pathlib import Path
 from typing import Literal
 
@@ -114,6 +116,48 @@ class JobStatus(BaseModel):
     exit_code: int | None = None
     exit_signal: int | None = None
     detail: str | None = None
+
+    execution_s: float | None = None
+    requested_limit_s: float | None = None
+    effective_limit_s: float | None = None
+    requested_cpus: int | None = None
+    allocated_cpus: int | None = None
+    source: str | None = None
+    observed_at: str | None = None
+    native_state: str | None = None
+    unavailable_reason: str | None = None
+
+    def elapsed_share(
+        self, *, now: datetime, max_age_s: float,
+    ) -> tuple[float | None, str | None]:
+        """Return elapsed / booked seconds, or the reason it is unavailable.
+
+        Use the current attempt's successful refresh and a caller-supplied freshness bound.
+        Times are UTC ISO 8601 strings and ``now`` is timezone-aware.
+        """
+        if self.unavailable_reason:
+            return None, self.unavailable_reason
+        if self.state is not JobState.RUNNING:
+            return None, "not_running"
+        if self.observed_at is None:
+            return None, "missing_observation_time"
+        try:
+            age = (now - datetime.fromisoformat(self.observed_at)).total_seconds()
+        except (TypeError, ValueError):
+            return None, "invalid_observation_time"
+        if not isfinite(max_age_s) or not 0 <= age <= max_age_s:
+            return None, "stale_observation"
+        elapsed, effective, requested = (
+            self.execution_s, self.effective_limit_s, self.requested_limit_s,
+        )
+        if elapsed is None or not isfinite(elapsed) or elapsed < 0:
+            return None, "invalid_execution_time"
+        if effective is None or not isfinite(effective) or effective <= 0:
+            return None, "invalid_effective_limit"
+        if effective != requested:
+            return None, "conflicting_booking"
+        share = elapsed / effective
+        return (share, None) if isfinite(share) else (None, "invalid_elapsed_share")
 
 
 class CancelResult(BaseModel):

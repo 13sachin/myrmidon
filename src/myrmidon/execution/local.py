@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import uuid
+from datetime import UTC, datetime
 from pathlib import Path
 
 from myrmidon.core.provenance import shquote
@@ -112,8 +113,9 @@ class LocalBackend(ExecutionBackend):
         # The wrapper reports termination from its own signal handler. Any normal
         # exit sentinel already written wins over a late signal.
         on_term = f'wait; [ -s {exit_file} ] || echo cancelled > {exit_file}; exit 143'
-        parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), *scan_lines(spec, run),
-                 *([after] if after else []), f"echo $rc > {exit_file}"]
+        start_file = shquote(str(run_dir / ".started"))
+        parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), f": > {start_file}",
+                 *scan_lines(spec, run), *([after] if after else []), f"echo $rc > {exit_file}"]
         inner = "(" + "\n".join(parts) + "\n)"
         wrapper = f"{inner} & echo $! > {shquote(str(run_dir / '.pid'))}"
         env = {**os.environ, **spec.env}
@@ -131,6 +133,28 @@ class LocalBackend(ExecutionBackend):
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         run_dir = self._run_dir(spec, handle)
+        status = self._poll(run_dir)
+        now = datetime.now(UTC)
+        status.source = self.name
+        status.observed_at = now.isoformat()
+        status.native_state = status.state.value
+        if status.state is not JobState.RUNNING:
+            status.unavailable_reason = "not_running"
+            return status
+        limit = spec.resources.walltime_min * 60
+        status.requested_limit_s = status.effective_limit_s = limit
+        try:
+            status.execution_s = now.timestamp() - (run_dir / ".started").stat().st_mtime
+        except FileNotFoundError:
+            status.unavailable_reason = "missing_execution_start"
+        else:
+            if status.execution_s < 0:
+                status.unavailable_reason = "invalid_execution_time"
+            elif limit <= 0:
+                status.unavailable_reason = "invalid_effective_limit"
+        return status
+
+    def _poll(self, run_dir: Path) -> JobStatus:
         exit_file = run_dir / ".exit"
         if status := _exit_status(exit_file):
             return status

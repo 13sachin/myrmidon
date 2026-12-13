@@ -12,7 +12,7 @@ import re
 import subprocess
 import time
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from myrmidon.config import SlurmDefaults
@@ -271,6 +271,7 @@ class SlurmBackend(ExecutionBackend):
 
     def poll(self, handle: str, spec: JobSpec, *, timeout: float = 60) -> JobStatus:
         deadline = time.monotonic() + timeout
+        observed_at = datetime.now(UTC).isoformat()
 
         def remaining():
             seconds = deadline - time.monotonic()
@@ -279,17 +280,22 @@ class SlurmBackend(ExecutionBackend):
             return seconds
 
         squeue = subprocess.run(  # noqa: S603
-            [self.squeue, "-j", handle, "-h", "-o", "%T"],
+            [self.squeue, "-j", handle, "-h", "-o", "%i|%T|%M|%l|%C"],
             capture_output=True,
             text=True,
             timeout=remaining(),
         )
-        queued = squeue_status(squeue.stdout) if squeue.returncode == 0 else None
+        # Slurm can report a vanished allocation as an invalid ID instead of an empty queue.
+        if squeue.returncode and "invalid job id specified" not in squeue.stderr.casefold():
+            raise MyrmidonError(
+                f"scheduler refresh failed: squeue exit {squeue.returncode}: "
+                f"{squeue.stderr.strip() or squeue.stdout.strip()}")
+        queued = None if squeue.returncode else squeue_status(squeue.stdout, handle, spec)
         if queued is not None:
-            return queued
+            return queued.model_copy(update={"observed_at": observed_at})
 
         sacct = subprocess.run(  # noqa: S603
-            [self.sacct, "-j", handle, "-n", "-X", "-P", "-o", "State,ExitCode"],
+            [self.sacct, "-j", handle, "-n", "-X", "-P", "-o", "JobIDRaw,State,ExitCode"],
             capture_output=True,
             text=True,
             timeout=remaining(),
@@ -299,12 +305,13 @@ class SlurmBackend(ExecutionBackend):
                 f'scheduler refresh failed: sacct exit {sacct.returncode}: '
                 f'{sacct.stderr.strip() or sacct.stdout.strip()}; '
                 f'squeue exit {squeue.returncode}: {squeue.stderr.strip()}')
-        ended = sacct_status(sacct.stdout)
+        ended = sacct_status(sacct.stdout, handle)
         if ended is not None:
-            return ended
+            return ended.model_copy(update={"observed_at": observed_at})
         return JobStatus(
             state=JobState.UNKNOWN,
             detail="job unknown to both squeue and sacct (accounting lag?)",
+            unavailable_reason="missing_allocation",
         )
 
     def cancel(self, handle: str, spec: JobSpec) -> CancelResult:
@@ -358,29 +365,71 @@ def submitted_job_id(stdout: str) -> str | None:
     return m.group(1) if m else None
 
 
-def squeue_status(stdout: str) -> JobStatus | None:
-    """A queued or running job's state as ``squeue -o %T`` prints it; None when squeue
-    holds no such job (it has ended)."""
-    lines = stdout.strip().splitlines()
-    if not lines:
+def _allocation_fields(stdout: str, handle: str) -> list[str] | None:
+    rows = [fields[1:] for line in stdout.splitlines()
+            if (fields := line.strip().split("|"))[0].strip() == handle]
+    if len(rows) > 1:
+        raise MyrmidonError(f"scheduler refresh returned multiple rows for allocation {handle}")
+    return rows[0] if rows else None
+
+
+def _duration_s(value: str) -> int | None:
+    """Parse Slurm minutes:seconds, hours:minutes:seconds or days-hours:minutes:seconds."""
+    match = re.fullmatch(r"(?:(\d+)-)?(?:(\d+):)?(\d+):(\d{2})", value)
+    if match is None:
         return None
-    raw = lines[0].strip()
-    return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN), detail=f"squeue: {raw}")
+    day_text, hour_text, _, _ = match.groups()
+    day, hour, minute, second = (int(part or 0) for part in match.groups())
+    if (second >= 60 or (hour_text is not None and minute >= 60)
+            or (day_text is not None and (hour_text is None or hour >= 24))):
+        return None
+    return ((day * 24 + hour) * 60 + minute) * 60 + second
 
 
-def sacct_status(stdout: str) -> JobStatus | None:
-    """An ended job's state and exit code as ``sacct -o State,ExitCode -P`` prints them;
-    None when accounting holds no line for it yet."""
-    for line in stdout.strip().splitlines():
-        fields = line.strip().split("|")
-        if len(fields) < 2:
+def squeue_status(stdout: str, handle: str, spec: JobSpec) -> JobStatus | None:
+    """Read the exact allocation's state and native durations from squeue."""
+    fields = _allocation_fields(stdout, handle)
+    if fields is None:
+        return None
+    raw, elapsed, limit, cpus = (fields + [""] * 4)[:4]
+    state = _SQUEUE_STATE.get(raw, JobState.UNKNOWN)
+    effective = _duration_s(limit)
+    execution = _duration_s(elapsed)
+    requested = spec.resources.walltime_min * 60
+    if raw != "RUNNING":
+        reason = "not_running"
+    elif execution is None:
+        reason = "invalid_execution_time"
+    elif effective is None or effective <= 0:
+        reason = "invalid_effective_limit"
+    elif effective != requested:
+        reason = "conflicting_booking"
+    else:
+        reason = None
+    requested_cpus = spec.resources.ntasks * spec.resources.cpus_per_task
+    allocated_cpus = int(cpus) if raw == "RUNNING" and cpus.isascii() and cpus.isdecimal() else None
+    return JobStatus(state=state, detail=f"squeue: {'|'.join(fields)}",
+                     native_state=raw or None, source="squeue", execution_s=execution,
+                     effective_limit_s=effective, requested_limit_s=requested,
+                     requested_cpus=requested_cpus, allocated_cpus=allocated_cpus,
+                     unavailable_reason=reason)
+
+
+def sacct_status(stdout: str, handle: str | None = None) -> JobStatus | None:
+    """Read an allocation's accounting state and exit code."""
+    rows = [_allocation_fields(stdout, handle)] if handle is not None else [
+        line.strip().split("|") for line in stdout.splitlines()]
+    for fields in rows:
+        if fields is None or len(fields) < 2 or not fields[0].strip():
             continue
         raw = fields[0].split()[0].rstrip("+")  # e.g. "CANCELLED by 123"
         m = re.fullmatch(r"(\d+):(\d+)", fields[1])
         return JobStatus(state=_SQUEUE_STATE.get(raw, JobState.UNKNOWN),
                          exit_code=int(m.group(1)) if m else None,
                          exit_signal=int(m.group(2)) if m else None,
-                         detail=f"sacct: {line.strip()}")
+                         detail=f"sacct: {'|'.join(fields)}",
+                         source="sacct", native_state=fields[0].strip(),
+                         unavailable_reason="no_live_accounting_clock")
     return None
 
 
