@@ -1148,8 +1148,9 @@ def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its
                         lambda ctx, request, rules=(): Observation(ok=True, summary="prepared"))
     monkeypatch.setattr(pipeline, "submit_stage", lambda ctx, request, rules=(): Observation(
         ok=True, summary="submitted", job_id="again", provenance_id=_rerun(ctx, request.stage)))
-    monkeypatch.setattr(pipeline, "job_status_of", lambda ctx, request: Observation(
-        ok=True, summary="collected", state="COMPLETED"))
+    monkeypatch.setattr(pipeline, "job_status_of",
+                        lambda ctx, params, *, active=False, continuous=False: Observation(
+                            ok=True, summary="collected", state="COMPLETED"))
     def checks():
         return sum(e.params.get("stage") == "nve_check" for e in ctx.workspace.ledger.events()
                    if e.tool == "stage_run")

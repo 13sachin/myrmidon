@@ -22,7 +22,27 @@ metadata:
 - A run that ended badly in, a named cause and the change it calls for out. The tools return
   the evidence and its findings; the reading is yours.
 
-## Running watches and stopped attempts
+## Decisions
+
+| Whose | What |
+|---|---|
+| researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
+| researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
+| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `decision_record` |
+
+## Workflow
+
+Audit:
+
+1. `study_open` (or `study_create`; the file is readable from a new study), then `file_check`:
+   findings, `provenance` (a stage's template, an input set, a hand edit, unknown) and `keys`.
+2. Each key left unset: `knowledge_search` for the option; quote what the engine assumes,
+   cited for the installed version.
+3. A choice: `knowledge_search` for the decision and each alternative it names.
+4. A template or input set that fits: `catalog_lookup kind=inputset` with its id; a key that
+   differs is reported, not changed.
+
+Running watches and stopped attempts
 
 - Read the watch's trigger, scheduler state, coverage and unavailable reasons. Use
   `stage_inspect(job_id=..., detail="recent")` for the attempt's provisional log history.
@@ -48,26 +68,6 @@ metadata:
 - Diagnose the stopped attempt from its trigger, terminal evidence and preparation. If the
   attempt needs new preparation, report the change and the authorization it requires.
   Preserve the submitted inputs and wait for an authorized assignment.
-
-## Decisions
-
-| Whose | What |
-|---|---|
-| researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
-| researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
-| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `decision_record` |
-
-## Workflow
-
-Audit:
-
-1. `study_open` (or `study_create`; the file is readable from a new study), then `file_check`:
-   findings, `provenance` (a stage's template, an input set, a hand edit, unknown) and `keys`.
-2. Each key left unset: `knowledge_search` for the option; quote what the engine assumes,
-   cited for the installed version.
-3. A choice: `knowledge_search` for the decision and each alternative it names.
-4. A template or input set that fits: `catalog_lookup kind=inputset` with its id; a key that
-   differs is reported, not changed.
 
 Failed run:
 

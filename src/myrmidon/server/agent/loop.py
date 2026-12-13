@@ -845,14 +845,13 @@ class AgentLoop:
                    if watch and name == "job_cancel" and isinstance(args, dict)
                    and args.get("job_id") == watch["job_id"] else None)
         repeated = binding is not None and self._watch_decided
-        decision = {}
         if binding and not repeated:
-            decision = {"watch_decision": {
+            watch_fields["watch_intent"] = {
                 "action": "cancel", "reason": "The lead called job_cancel for this attempt.",
                 "observations": list(dict.fromkeys(self._watch_observations)),
-            }}
+            }
         transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id,
-                        **watch_fields, **decision)
+                        **watch_fields)
         call_started = time.monotonic()
         token = WATCH_CANCEL_EVENT.set(binding)
         try:
@@ -872,6 +871,11 @@ class AgentLoop:
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
         finally:
             WATCH_CANCEL_EVENT.reset(token)
+        intent = watch_fields.pop("watch_intent", None)
+        if (intent and getattr(obs, "cancellation_dispatched", None) is not False
+                and (getattr(obs, "cancellation_status", None)
+                     or obs.state and JobState(obs.state).terminal)):
+            watch_fields["watch_decision"] = intent
         call_s = time.monotonic() - call_started
         episode.n_tool_calls += 1
         if (self.stop_on_wait and name == "job_status" and obs.ok and obs.job_id

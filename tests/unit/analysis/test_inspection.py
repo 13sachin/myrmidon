@@ -401,15 +401,21 @@ def test_a_live_inspection_identifies_the_attempt_and_preserves_the_active_histo
     assert not ended.collection["event"]
 
 
-def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx):
+def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx, monkeypatch):
+    import hashlib
+    import shutil
+
+    from tests.conftest import FIXTURES
+
+    from myrmidon.analysis import trajectory
     from myrmidon.analysis.live import LOG_BYTES
     from myrmidon.core.tool import REGISTRY
     from myrmidon.engines.mimic.reader import AU_TIME_PS
 
     fixture = plant_live_attempt(ws_ctx)
     header, body = fixture.fixture.split("        INFR", 1)
-    fixture.log.write_text(header + "\n" * (2 * LOG_BYTES) + "        INFR" + body)
-    args = {"job_id": fixture.job_id, "property": "qm_temperature"}
+    fixture.log.write_text(header + "\n" * (20 * LOG_BYTES) + "        INFR" + body)
+    args = {"job_id": fixture.job_id, "property": "qm_temperature", "window": {"last_ps": 1.0}}
     read = REGISTRY.call("observable_measure", ws_ctx, args)
     assert read.result.available and read.result.sources[0]["truncated"]
     inspection = REGISTRY.call("stage_inspect", ws_ctx, {"job_id": fixture.job_id,
@@ -424,9 +430,43 @@ def test_live_log_rejects_rewritten_header_outside_its_tail(ws_ctx):
     assert ws_ctx.workspace.relpath(fixture.frames) in frames["omitted_sources"]
     source = read.result.sources[0]
     original = fixture.log.read_bytes()
+    gap = source["continuity"]
+    assert gap["start_byte"] == source["header_end_byte"]
+    assert gap["end_byte"] == source["start_byte"]
+    assert gap["sha256"] == hashlib.sha256(original[gap["start_byte"]:gap["end_byte"]]).hexdigest()
+    assert source["end_byte"] - source["start_byte"] <= LOG_BYTES
+    older = REGISTRY.call("observable_measure", ws_ctx,
+                          args | {"before_byte": source["older_before_byte"]}).result
+    assert older.sources[0]["end_byte"] == source["start_byte"]
+
+    shutil.copyfile(FIXTURES / "mimic_stage/01_production/production.trr", fixture.frames)
+    decode = trajectory.live_frame_window
+    marker = b" PROGRAM CPMD STARTED\n"
+    position = gap["start_byte"] + 256 * 1024 - 10
+
+    def restart_during_read(*args, **kwargs):
+        decoded = decode(*args, **kwargs)
+        assert decoded["available"] and decoded["times_ps"][1] == pytest.approx(1000 * AU_TIME_PS)
+        with fixture.log.open("r+b") as stream:
+            stream.seek(position)
+            stream.write(marker)
+        return decoded
+
+    with monkeypatch.context() as patched:
+        patched.setattr(trajectory, "live_frame_window", restart_during_read)
+        during = REGISTRY.call("observable_measure", ws_ctx, {
+            "job_id": fixture.job_id, "property": "pair_distance", "pairs": {"C1-C2": [1, 2]},
+        }).result
+    assert not during.available and not during.sources
+    assert fixture.log.stat().st_size == len(original)
+    later = REGISTRY.call("observable_measure", ws_ctx, args).result
+    assert not later.available and not later.sources
+
     start = original.index(b"10.0000", original.index(b"TIME STEP FOR IONS:"))
     assert start < source["header_end_byte"] < source["start_byte"]
     with fixture.log.open("r+b") as stream:
+        stream.seek(position)
+        stream.write(original[position:position + len(marker)])
         stream.seek(start)
         stream.write(b"20.0000")
     updated = REGISTRY.call("observable_measure", ws_ctx, args)

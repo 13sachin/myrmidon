@@ -86,11 +86,13 @@ def test_compiled_atom_identity_expands_recorded_molecule_blocks(old, new, valid
 def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypatch):
     from datetime import UTC, datetime, timedelta
 
+    from myrmidon.core.mandate import WatchTerms
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import run_progress
     from myrmidon.execution import collect
-    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.backend import JobSpec, JobStatus
     from myrmidon.execution.jobstore import JobRecord
+    from myrmidon.execution.watch import evaluate_watch
 
     time = datetime(2000, 1, 1, tzinfo=UTC)
 
@@ -127,7 +129,7 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
         stream.write("continuing from step 500\n")
     initial, _ = append(
         "Reading checkpoint file md.cpt\nInput Parameters:\n   init-step = 0\n"
-        "   nsteps = 525\n"
+        "   nsteps = 525\n   nstlog = 10\n"
         "           Step           Time\n          500        1.00000", 5)
     assert initial.step is initial.steps_completed is None
     restarted, line = append("\n", 10)
@@ -135,6 +137,23 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
     assert restarted.steps_requested == 25
     assert restarted.seconds_per_step is restarted.ns_per_day is None
     assert "step 500 · 0 of 25 steps this attempt" in line
+
+    # Rereading the log cannot reveal work between consecutive output steps.
+    sparse, line = append("", 25)
+    assert sparse.observed_at > restarted.observed_at
+    assert (sparse.initial_step, sparse.step, sparse.steps_completed) == (500, 500, 0)
+    status = JobStatus(state=JobState.RUNNING, observed_at=time.isoformat(),
+                       execution_s=25, requested_limit_s=100, effective_limit_s=100)
+    decision = evaluate_watch(
+        WatchTerms(cancel_no_step_share=0.25), job_id=record.job_id, status=status,
+        progress=sparse, previous=None, claimed=set(), now=time, max_age_s=1,
+        continuous=False, pending_stop=False,
+    )
+    assert decision.action is None
+    reason = sparse.facts["current_step"].unavailable_reason
+    assert reason and reason in line
+    assert decision.unavailable["cancel_no_step_share"] == reason
+    assert decision.evidence["progress"]["current_step_unavailable_reason"] == reason
 
     advanced, _ = append("           Step           Time\n          510        1.02000\n", 30, 95)
     assert advanced.steps_completed == 10 and advanced.steps_remaining == 15
@@ -160,6 +179,7 @@ def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypat
     resumed, _ = append("Input Parameters:\n  init-step = 0\n"
                         "           Step           Time\n            0        0.00000\n", 45)
     assert resumed.steps_completed == 0 and resumed.steps_requested is None
+    assert resumed.facts["current_step"].unavailable_reason
     assert resumed.seconds_per_step is None and resumed.previous.step == 510
     assert resumed.segment != resumed.previous.segment
 

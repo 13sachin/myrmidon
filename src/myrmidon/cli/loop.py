@@ -352,9 +352,7 @@ def status_cmd(
     import json
 
     from myrmidon.cli._app import studies_root_path
-    from myrmidon.execution.jobs import watch_records
     from myrmidon.orchestration.lab import render_board, study_board
-    from myrmidon.orchestration.report import watch_lines
 
     ctx = loop_context(study, config, mock=False)
     if refresh:
@@ -363,13 +361,7 @@ def status_cmd(
         for line in pending_lines(ctx):
             typer.echo(f"refreshed: {line}", err=as_json)
     board = study_board(ctx, studies_root_path(ctx.config))
-    watches = watch_records(ctx.workspace)
     if as_json:
-        typer.echo(json.dumps({**board.model_dump(mode="json"), "watch_events": watches},
-                              ensure_ascii=False, indent=2))
+        typer.echo(json.dumps(board.model_dump(mode="json"), ensure_ascii=False, indent=2))
     else:
         typer.echo(render_board(board))
-        if watches:
-            typer.echo("\nRunning-job watch")
-            for line in watch_lines(watches):
-                typer.echo(line)

@@ -5,7 +5,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from dataclasses import dataclass
+import time
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import BinaryIO
@@ -41,6 +42,21 @@ def _digest(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
 
 
+def _continuity_matches(stream: BinaryIO, coverage: dict | None, deadline: float) -> bool:
+    """Recheck the bytes linking the clock header to the sample, including across reads."""
+    if not coverage:
+        return True
+    position, end = coverage["start_byte"], coverage["end_byte"]
+    digest = hashlib.sha256()
+    while position < end:
+        if time.monotonic() >= deadline:
+            raise TimeoutError("log continuity verification timed out")
+        chunk = _read(stream, position, min(position + 256 * 1024, end))
+        digest.update(chunk)
+        position += len(chunk)
+    return digest.hexdigest() == coverage["sha256"]
+
+
 @dataclass(frozen=True)
 class LogWindow:
     path: Path
@@ -54,12 +70,15 @@ class LogWindow:
     header: bytes
     pending: bool
     origin: dict
+    deadline: float
+    continuity: dict | None = None
 
     @classmethod
     def pin(cls, path: Path, origin: dict, *, before_byte: int | None = None,
             previous: dict | None = None) -> LogWindow:
         if origin.get("uncertain") or "offset" not in origin:
             raise SourceUnavailable("no verified start boundary for this attempt's log")
+        deadline = time.monotonic() + 10.0
         with path.open("rb") as stream:
             stat = os.fstat(stream.fileno())
             base = origin["offset"]
@@ -76,7 +95,8 @@ class LogWindow:
                         or _digest(_read(stream, lo, hi)) != previous["sample_digest"]
                         or _digest(_read(stream, previous["header_start_byte"],
                                          previous["header_end_byte"]))
-                        != previous["header_digest"]):
+                        != previous["header_digest"]
+                        or not _continuity_matches(stream, previous.get("continuity"), deadline)):
                     raise SourceUnavailable("the log changed since its recorded observation")
             end = stat.st_size if before_byte is None else before_byte
             if end < base or end > stat.st_size:
@@ -97,7 +117,7 @@ class LogWindow:
                 header, header_start = header[skip:], base + skip
             return cls(path, identity, stat.st_size, stat.st_mtime_ns, base, start,
                        _complete(data), header_start, _complete(header),
-                       has_partial and before_byte is None, origin)
+                       has_partial and before_byte is None, origin, deadline)
 
     def unchanged(self) -> bool:
         """Allow an append while requiring the consumed bytes and file identity to survive."""
@@ -114,7 +134,8 @@ class LogWindow:
                     return False
                 if (_read(stream, self.start, self.start + len(self.data)) != self.data
                         or _read(stream, self.header_start,
-                                 self.header_start + len(self.header)) != self.header):
+                                 self.header_start + len(self.header)) != self.header
+                        or not _continuity_matches(stream, self.continuity, self.deadline)):
                     return False
                 return _identity(self.path.stat()) == self.identity
         except (OSError, SourceUnavailable):
@@ -129,6 +150,7 @@ class LogWindow:
             "header_start_byte": self.header_start,
             "header_end_byte": self.header_start + len(self.header),
             "header_digest": _digest(self.header),
+            **({"continuity": self.continuity} if self.continuity else {}),
             "last_source_change_at": datetime.fromtimestamp(self.mtime_ns / 1e9, UTC).isoformat(),
             "bound_bytes": LOG_BYTES, "header_bound_bytes": HEADER_BYTES,
             "pending": self.pending,
@@ -252,6 +274,11 @@ def _log(ws, attempt, name: str, previous: dict, before_byte: int | None) -> tup
                            header=pinned.header.decode(errors="replace"), offset=pinned.start)
     if not pinned.unchanged():
         raise SourceUnavailable("the log changed while its complete records were read")
+    if continuity := history.pop("continuity", None):
+        if (continuity["identity"] != pinned.identity or continuity["end_byte"] != pinned.start
+                or continuity["start_byte"] != pinned.header_start + len(pinned.header)):
+            raise SourceUnavailable("the continuity interval does not match the pinned log")
+        pinned = replace(pinned, continuity=continuity)
     return history, pinned
 
 

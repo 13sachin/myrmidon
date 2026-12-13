@@ -204,6 +204,14 @@ def evaluate_watch(
         step_reason = "conflicting_step_counters"
     if not step_reason and completed > 0:
         history["has_progress"] = True
+    current_step = progress.facts.get("current_step")
+    uncertainty = current_step.unavailable_reason if current_step else None
+    if uncertainty:
+        # A printed count is a lower bound. Keep it separate from a verified live count.
+        evidence["progress"].update(
+            steps_completed_at_last_report=completed, steps_completed=None,
+            current_step_unavailable_reason=uncertainty,
+        )
     for name in ("wake_no_step_share", "cancel_no_step_share"):
         if (threshold := enabled.get(name)) is None:
             continue
@@ -212,6 +220,8 @@ def evaluate_watch(
         elif completed == 0 and not history["has_progress"]:
             if progress.sample_gap or any(key.startswith("unread_") for key in progress.facts):
                 unavailable[name] = "incomplete_zero_step_evidence"
+            elif name == "cancel_no_step_share" and uncertainty:
+                unavailable[name] = uncertainty
             elif share >= threshold:
                 matched.append(name)
             else:

@@ -159,6 +159,14 @@ def test_live_cpmd_tail_cannot_use_an_earlier_invocations_clock(tmp_path):
                            offset=start)
     assert changed["step_ps"] is None
 
+    # A launch banner split between continuity chunks breaks the clock even if
+    # that invocation has not printed a different timestep.
+    prefix = uninterrupted[:len(header.encode())] + b"\n" * (256 * 1024 - 10)
+    prefix += b" PROGRAM CPMD STARTED\n"
+    path.write_bytes(prefix + tail.encode())
+    restarted = live_history(record, log_text=tail, header=header, offset=len(prefix))
+    assert restarted["step_ps"] is None
+
 
 def _log_to_step(step: int) -> str:
     """The excerpt's log as a run that ended after ``step`` writes it: every line up to that

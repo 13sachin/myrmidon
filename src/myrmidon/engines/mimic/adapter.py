@@ -240,7 +240,8 @@ def _live_sources(record) -> dict:
 
 
 def _live_history(record, *, log_text: str, header: str, offset: int) -> dict:
-    prefix = reader.live_clock_prefix(record, header=header, tail=log_text, offset=offset)
+    prefix, continuity = reader.live_clock_prefix(
+        record, header=header, tail=log_text, offset=offset)
     text, segment_offset, submitted = diagnostics.live_segment(
         log_text, offset, prefix=prefix)
     settings = reader.live_input_settings(record) if submitted else {}
@@ -249,6 +250,8 @@ def _live_history(record, *, log_text: str, header: str, offset: int) -> dict:
     result = diagnostics.live_log_history(
         text, offset=segment_offset, step_ps=step_ps,
         scf_limit=settings.get("scf_limit"), scf_criterion=settings.get("scf_criterion"))
+    if continuity:
+        result["continuity"] = continuity
     # A malformed deck value can contain a path outside the study.
     for issue in settings.get("unread", ()):
         result["unread"].append({

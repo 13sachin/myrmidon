@@ -19,6 +19,7 @@ TARGET = {"reference": "stage_target", "deviation_k": 20, "consecutive_samples":
 INNER_LIMIT = InnerProgress(label="iteration", block=200, iteration=5, limit=5)
 CLOCK_START = datetime.fromtimestamp(1000, UTC)
 STALE_TIME = (CLOCK_START - timedelta(seconds=20)).isoformat()
+SPARSE = {"facts": {"current_step": {"unavailable_reason": "between reports"}}}
 
 
 def sample(step, measured=330, reference=None):
@@ -41,6 +42,12 @@ def tick(at, *, action=None, matched=(), unavailable=None, delay=None, streak=No
         tick(25, claimed=(WAKE,), action="cancel", matched=(CANCEL,)),
         tick(26, claimed=(WAKE, CANCEL)),
     ], id="elapsed-boundaries-and-claimed-terms"),
+    pytest.param({WAKE: 0.1, CANCEL: 0.25}, [
+        tick(25, progress=SPARSE, action="wake", matched=(WAKE,),
+             unavailable={CANCEL: "between reports"}),
+        tick(26, progress=SPARSE, claimed=(WAKE,), unavailable={CANCEL: "between reports"}),
+        tick(27, progress=SPARSE, steps=10, claimed=(WAKE,)),
+    ], id="last-reported-zero-can-wake-but-cannot-authorize-a-stop"),
     pytest.param({WAKE: 0.1, CANCEL: 0.1, INNER: True}, [
         tick(11, action="cancel", matched=(WAKE, CANCEL, INNER), progress={"inner": INNER_LIMIT}),
     ], id="cancel-takes-priority-over-simultaneous-wakes"),

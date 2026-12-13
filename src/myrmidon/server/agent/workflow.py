@@ -574,13 +574,23 @@ class WorkflowRunner:
         if resume:
             # The transcript can hold a decision made just before the process exited.
             # Restore its history even if the attempt has since ended.
-            saved = {e["watch_event_id"]: e["watch_decision"] for e in events
-                     if e.get("watch_decision")}
+            saved = {e["watch_event_id"]: e for e in events
+                     if e.get("watch_decision") or e.get("watch_intent")}
             if saved:
                 for record in jobs.watch_records(self.ctx.workspace):
-                    if not record["decision"] and (decision := saved.get(record["event_id"])):
-                        open_jobstore(self.ctx.workspace).ack_watch(
-                            record["job_id"], record["event_id"], decision=decision)
+                    entry = saved.get(record["event_id"])
+                    if record["decision"] or not entry:
+                        continue
+                    if entry["kind"] == "tool_call":
+                        # Older transcripts also label the intent as a decision. A
+                        # matching automatic stop cannot prove the lead's retry ran.
+                        outcome = record["cancellation"] or {}
+                        if not any(request["actor"] != "watch"
+                                   for request in outcome.get("attempts", [])):
+                            continue
+                    open_jobstore(self.ctx.workspace).ack_watch(
+                        record["job_id"], record["event_id"],
+                        decision=entry.get("watch_decision") or entry["watch_intent"])
         revising = set()  # the checkpoints whose revision was interrupted, carried on below
         for current in (proposal, post):
             marker = next((e for e in reversed(events)

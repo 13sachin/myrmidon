@@ -23,6 +23,7 @@ import json
 import math
 import os
 import re
+import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
 
@@ -136,49 +137,71 @@ def live_input_settings(record) -> dict:
     return reading.value
 
 
-def live_clock_prefix(record, *, header: str, tail: str, offset: int) -> str | None:
-    """Verify continuity to the submitted CPMD header without extending the sample window."""
+def live_clock_prefix(record, *, header: str, tail: str, offset: int) -> tuple[str | None, dict]:
+    """Verify continuity to the submitted CPMD header without extending the sample window.
+
+    Only the explicit live read checks the intervening log. Return its precise range
+    and digest so the caller can verify it again after reading partner frames.
+    """
     origin = record.meta.get("progress_origin") or {}
     start = origin.get("offset")
     if (origin.get("source") != LOG_NAME or origin.get("uncertain") or origin.get("partial")
             or start is None or start < 0 or offset < start):
-        return None
+        return None, {}
     size = offset - start
     if size == 0:
-        return ""
-    # Never infer continuity across unseen bytes. Limit the additional startup scan
-    # even when the caller requests a page far into a long production run.
-    if size > 1024 * 1024 or not header or record.spec.stdout != LOG_NAME:
-        return None
+        return "", {}
+    if not header or record.spec.stdout != LOG_NAME or record.state.terminal:
+        return None, {}
     if "\ufffd" in header or "\ufffd" in tail:
-        return None
+        return None, {}
     head, sample = header.encode(), tail.encode()
     if size <= len(head):
         if head[size - 1:size] != b"\n" or not sample.startswith(head[size:]):
-            return None
-        return head[:size].decode()
+            return None, {}
+        return head[:size].decode(), {}
     path = record.spec.cwd / LOG_NAME
     try:
         if path.is_symlink() or not path.is_file():
-            return None
+            return None, {}
         with path.open("rb") as stream:
             stat = os.fstat(stream.fileno())
             identity = f"{stat.st_dev}:{stat.st_ino}"
             if origin.get("identity", identity) != identity:
-                return None
+                return None, {}
             stream.seek(start)
-            prefix = stream.read(size)
-            if (len(prefix) != size or not prefix.startswith(head) or not prefix.endswith(b"\n")
-                    or stream.read(len(sample)) != sample):
-                return None
-            stream.seek(start)
-            if stream.read(size) != prefix or not os.path.samestat(stat, path.stat()):
-                return None
-            return prefix.decode()
-    except (OSError, UnicodeError):
-        # No data lost: None disables the prefix and deck clock. The pinned tail still
-        # supplies its own samples and live_step_clock reports any missing clock.
-        return None
+            if stream.read(len(head)) != head:
+                return None, {}
+            # A second launch, shutdown or clock record breaks the binding to the header.
+            markers = (b"PROGRAM CPMD STARTED", b"PROGRAM CPMD ENDED", b"TIME STEP FOR IONS:")
+            overlap = max(map(len, markers)) - 1
+            carry = b""
+            digest = hashlib.sha256()
+            continuous = True
+            deadline = time.monotonic() + 5.0
+            while stream.tell() < offset:
+                if time.monotonic() >= deadline:
+                    raise TimeoutError("CPMD log continuity check timed out")
+                chunk = stream.read(min(256 * 1024, offset - stream.tell()))
+                if not chunk:
+                    raise OSError("the CPMD log was truncated during the continuity check")
+                digest.update(chunk)
+                block = carry + chunk
+                if any(marker in block for marker in markers):
+                    continuous = False
+                carry = block[-overlap:]
+            if (not carry.endswith(b"\n") or stream.read(len(sample)) != sample
+                    or not os.path.samestat(stat, path.stat())):
+                return None, {}
+            coverage = {"identity": identity, "start_byte": start + len(head),
+                        "end_byte": offset, "sha256": digest.hexdigest()}
+            return header if continuous else None, coverage
+    except TimeoutError:
+        raise
+    except OSError:
+        # No data lost: the pinned tail retains its samples. Returning None withholds
+        # the header and deck clocks, and live_step_clock reports any missing timestep.
+        return None, {}
 
 
 def live_step_clock(text: str, *, timestep_au: float | None) -> tuple[float | None, str | None]:

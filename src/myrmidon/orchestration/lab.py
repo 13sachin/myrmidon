@@ -451,6 +451,7 @@ class StudyBoard(StudyCard):
     stages: list[StageRow] = Field(default_factory=list)
     deliverables: list[DeliverableRow] = Field(default_factory=list)
     comparisons: list[ComparisonRow] = Field(default_factory=list)
+    watch_events: list[dict] = Field(default_factory=list, exclude_if=lambda events: not events)
     deviations: list[dict] = Field(default_factory=list)
     open_findings: list[dict] = Field(default_factory=list)
     decisions: list[dict] = Field(default_factory=list)
@@ -467,6 +468,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
 
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.jobs import watch_records
     from myrmidon.orchestration.report import execution_digest, review_snapshot
 
     ws = ctx.workspace
@@ -479,6 +481,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
         except (OSError, ValueError, ValidationError):
             return board
         digest = execution_digest(look)
+        board.watch_events = digest.get("watch_events", []) if digest else watch_records(ws)
         snapshot = review_snapshot(look, "post_analysis")
         spec = read_protocol(ws)
         mandate = read_mandate(ws)
@@ -681,6 +684,10 @@ def render_board(board: StudyBoard) -> str:
                                    + (f" · {s.target}" if s.target else "")
                                    + (f" · {', '.join(s.checks)}" if s.checks else "")
                                    for s in board.stages]
+    if board.watch_events:
+        from myrmidon.orchestration.report import watch_lines
+
+        lines += ["", "RUNNING-JOB WATCH", *watch_lines(board.watch_events)]
     if board.deliverables:
         lines += ["", "EVIDENCE"]
         for d in board.deliverables:

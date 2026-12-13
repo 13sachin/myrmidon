@@ -462,6 +462,9 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]],
             _finish_live_scf(value, pending, log.inputs.get("scf_criterion"))
             if (qm_k := pending.get("temperatures", {}).get("QM")) is not None:
                 samples.append(TemperatureSample(step=step, measured_k=qm_k))
+            else:
+                samples.clear()
+                value.sample_gap = f"no readable T(QM) at MD step {step}"
             _finish_live_step(value, pending, row[1])
     for issue in reading.unread:
         reading.value.facts[f"unread_{issue.section}"] = ProgressFact(

@@ -978,6 +978,9 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
         assert "job_id" in schemas["stage_inspect"]["properties"]
         assert "job_id" in schemas["job_status"]["properties"]
         replies.append(delivered["event_id"])
+        if len(replies) == 1:
+            call = FakeToolCall("job_cancel", {"job_id": job_id}, call_id="stop")
+            return scripted(FakeMessage(tool_calls=[call]))(model, messages, tools, **kwargs)
         return scripted(did(json.dumps(decision)))(model, messages, tools, **kwargs)
 
     def unexpected(*args, **kwargs):
@@ -999,6 +1002,26 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
     lead = iter([start_wait, answer_wake])
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: next(advances))
 
+    # Interrupt the stop after the tool call is durable but before it reaches dispatch.
+    dispatch = REGISTRY.call
+
+    def interrupt_cancel(name, ctx, args):
+        if name == "job_cancel":
+            assert jobs.WATCH_CANCEL_EVENT.get() == (job_id, pending["event_id"])
+            raise KeyboardInterrupt
+        return dispatch(name, ctx, args)
+
+    with monkeypatch.context() as interrupted:
+        interrupted.setattr(REGISTRY, "call", interrupt_cancel)
+        interrupted.setattr(workflow, "wait_on", unexpected)
+        stopped = run(lambda *a, **k: next(lead)(*a, **k))
+    assert stopped.lead_episodes[-1].stop_reason is StopReason.INTERRUPTED
+    assert stopped.watch["event_id"] == pending["event_id"]
+    assert store.pending_watch(job_id) == pending and store.cancellation(job_id) is None
+    assert [e["tool_call_id"] for e in transcript.events()
+            if e["kind"] == "tool_call" and e["tool"] == "job_cancel"] == ["stop"]
+    advances = iter([pipeline.Advance("needs_lead", stage="sample", watch={"pending": pending})])
+
     # Lose the process after the decision reaches the transcript, before delivery is saved.
     def interrupted_ack(self, attempt, event_id, **kwargs):
         assert (attempt, event_id, kwargs["decision"]) == (job_id, pending["event_id"], decision)
@@ -1007,7 +1030,7 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
     with monkeypatch.context() as interrupted:
         interrupted.setattr(type(store), "ack_watch", interrupted_ack)
         with pytest.raises(KeyboardInterrupt):
-            run(lambda *a, **k: next(lead)(*a, **k))
+            run(answer_wake)
 
     event_id = pending["event_id"]
     assert store.pending_watch(job_id) == pending
@@ -1041,5 +1064,5 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
         event_id, "CANCELLED", decision)
     assert store.pending_watch(job_id) is None
     assert store.cancellation(job_id) is None
-    assert replies == [event_id]
+    assert replies == [event_id, event_id]
     assert [e["stage"] for e in transcript.events() if e.get("phase") == "decision"] == ask_stages

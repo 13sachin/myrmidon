@@ -218,6 +218,10 @@ def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
                 value.initial_step = 0
                 fields["zero_confirmed"] = True
             value.step = step
+            value.facts["current_step"] = ProgressFact(
+                step=step, unavailable_reason="The current step is unknown because the run "
+                "can advance between log writes.",
+            )
             value.work_unit = "steps"
             value.time_ps = None if fields.get("integrator") in _MINIMISERS else time_ps
             value.availability, value.unavailable_reason = "measured", None

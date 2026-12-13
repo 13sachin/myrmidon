@@ -928,6 +928,13 @@ def _watch_digest(record: JobRecord) -> str:
     return ""
 
 
+def _scheduler_sample(record: JobRecord) -> JobStatus:
+    """The latest successful poll's booking clock, withheld on refresh failure."""
+    if record.meta.get("refresh_status") != "observed":
+        return JobStatus(state=JobState.UNKNOWN, unavailable_reason="scheduler_refresh_unavailable")
+    return JobStatus(state=record.state, **(record.meta.get("progress_clock") or {}))
+
+
 def _watch_sample(ctx, record, digest, terms, progress, *, continuous, pending_stop):
     from myrmidon.execution.watch import evaluate_watch
 
@@ -940,9 +947,7 @@ def _watch_sample(ctx, record, digest, terms, progress, *, continuous, pending_s
                   and 0 <= (now - datetime.fromisoformat(last_sample)).total_seconds()
                   <= _WATCH_MAX_AGE_S)
     fresh = record.meta.get("refresh_status") == "observed"
-    status = (JobStatus(state=record.state, **(record.meta.get("progress_clock") or {}))
-              if fresh else JobStatus(state=JobState.UNKNOWN,
-                                      unavailable_reason="scheduler_refresh_unavailable"))
+    status = _scheduler_sample(record)
     events = saved.get("events", [])
     decision = evaluate_watch(
         terms, job_id=record.job_id, status=status, progress=progress if fresh else None,
@@ -1188,6 +1193,16 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
         progress=progress,
         core_h_estimate=record.meta.get("core_h_estimate"),
     )
+    now = datetime.now(UTC)
+    sample = _scheduler_sample(record)
+    share, reason = sample.elapsed_share(now=now, max_age_s=_WATCH_MAX_AGE_S)
+    clock = sample.model_dump(mode="json", exclude={"state"}, exclude_none=True)
+    obs.scheduler = {
+        **{key: value for key, value in clock.items()
+           if not isinstance(value, float) or isfinite(value)},
+        "elapsed_share": share, "elapsed_share_unavailable_reason": reason,
+    }
+    obs.scheduler_observed_at = record.meta.get("observed_at")
     if watch is not None:
         obs.watch = watch
     if declared := registry.live_sources(record):
@@ -1200,11 +1215,9 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
             obs.next_call.append({"observable_measure": {"job_id": job_id, "property": example}})
         if "pair_distance" in properties:
             obs.pair_distance_requires = ["pairs"]
-        now = datetime.now(UTC)
         changed_at = progress.last_source_change_at if progress else None
         obs.evidence_age_s = (max(0, (now - datetime.fromisoformat(changed_at)).total_seconds())
                               if changed_at else None)
-        obs.scheduler_observed_at = record.meta.get("observed_at")
     if (store := existing_jobstore(ctx.workspace)) and (request := store.cancellation(job_id)):
         cancellation = _cancel_observation(record, request)
         obs.cancellation_status = cancellation.cancellation_status
@@ -1283,7 +1296,7 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
                                core_h_estimate=record.meta.get("core_h_estimate"))
         if prior is not None and prior.findings == obs.findings:
             # Keep the complete result and point to the evidence already in the ledger.
-            obs.provenance_id = prior.event_id
+            obs.collection_event = prior.event_id
             obs.quiet.add("findings")
         obs.kind, obs.record = "observe", False
     elif not obs.ok and getattr(obs, "collection_pending", False):

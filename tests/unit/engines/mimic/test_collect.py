@@ -203,6 +203,13 @@ def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(
     restarted, _ = append(" PROGRAM CPMD STARTED\n" + md_row(1))
     assert restarted.segment != batch.segment
     assert restarted.step == 1 and restarted.temperature_samples == []
+    assert restarted.sample_gap
+    after_gap, _ = append(
+        "        T(QM) = 340.00\n" + md_row(2)
+        + "        T(QM) = ********\n" + md_row(3)
+        + "        T(QM) = 341.00\n" + md_row(4))
+    assert after_gap.sample_gap and after_gap.sample_gap != restarted.sample_gap
+    assert [(s.step, s.measured_k) for s in after_gap.temperature_samples] == [(4, 341)]
 
 
 def test_coupled_collection_retains_the_recorded_mm_and_qm_error_streams(ws_ctx):

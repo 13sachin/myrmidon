@@ -159,9 +159,12 @@ def run_progress(record: JobRecord) -> tuple[RunProgress, str]:
     value = read_progress(record, f"{spec_deffnm(record)}.log", consume)
     bits = []
     if value.step is not None:
-        bits.append(f"step {value.step}")
+        bits.append(f"last printed step {value.step}")
     if value.steps_completed is not None and value.steps_requested is not None:
-        bits.append(f"{value.steps_completed} of {value.steps_requested} steps this attempt")
+        bits.append(f"{value.steps_completed} of {value.steps_requested} steps this attempt "
+                    "at that log entry")
+    if value.steps_completed == 0:
+        bits.append(value.facts["current_step"].unavailable_reason)
     if value.time_ps is not None:
         bits.append(f"{value.time_ps} ps")
     if value.ns_per_day is not None:
