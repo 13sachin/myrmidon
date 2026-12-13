@@ -114,14 +114,22 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
                        periodic=image.facts)
     record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary,
                               image.facts, image.whole)
+    # Where the bonds are unread, an extent inside half the box along every axis is the check
+    # a fresh partition passes; a regenerated one is held to the same check, not a stricter one.
+    periodic = record.periodic
+    if periodic.get("checked_by") == "extent_within_half_box":
+        periodic = {k: v for k, v in periodic.items() if k != "unread"}
     if isinstance(params, PartitionRefresh) and not checked_geometry(
-            record.periodic, qm_geometry(record.sections).value):
-        reason = record.periodic.get("unread") or (
-            "the CPMD input and the prepared frame do not show matching whole geometry")
+            periodic, qm_geometry(record.sections).value):
+        reason = periodic.get("unread") or (
+            "the QM cell and extent in the CPMD input differ from those measured on the "
+            "prepared frame")
         return refused([Precondition(
             id="QM_REGION_GEOMETRY_UNVERIFIED",
             message=f"The regenerated QM region cannot be verified: {reason}.",
-            suggestion="qm_region again with a readable topology and a whole starting frame")],
+            suggestion="provide a starting frame whose QM molecules are whole in one image "
+            "(gmx trjconv -pbc mol) and a topology whose bonds GROMACS reads, then call "
+            "stage_prepare again")],
             command=argv, artifacts=record.artifacts, periodic=record.periodic)
     return partition_observation(ctx, params, argv, inp, record)
 
@@ -222,6 +230,8 @@ def region_image(ctx: ToolContext, params: PartitionRequest, view: MimicView, co
         facts["longest_internal_bond"] = {"unavailable_reason": "connectivity_unavailable"}
         facts["qm_extent_nm"] = facts["qm_extent_given_nm"]
         axes = split_axes(frame.positions, frame.box, qm)
+        if not axes:
+            facts["checked_by"] = "extent_within_half_box"
         refusal = [] if not axes else [Precondition(
             id="QM_REGION_SPLIT_ACROSS_BOX",
             message=f"the QM region is split across the periodic box: its atoms extend "

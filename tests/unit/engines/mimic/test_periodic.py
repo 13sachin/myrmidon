@@ -122,10 +122,11 @@ def test_prepqm_reads_the_whole_frame_and_the_record_states_it(
     assert held["longest_internal_bond"] == longest
 
 
-@pytest.mark.parametrize(("span", "without_record"), [
-    (0.6, []), (2.2, ["QM_REGION_SPLIT_ACROSS_BOX"]),
-], ids=["compact", "over-half-box"])
-def test_a_whole_region_is_prepared_from_the_frame_as_given(ws_ctx, engine, span, without_record):
+@pytest.mark.parametrize(("span", "funct", "prepqm_calls", "without_record"), [
+    (0.6, 1, 1, []), (2.2, 1, 1, ["QM_REGION_SPLIT_ACROSS_BOX"]), (0.6, 99, 2, []),
+], ids=["compact", "over-half-box", "compact-bonds-unread"])
+def test_a_whole_region_is_prepared_from_the_frame_as_given(
+        ws_ctx, engine, span, funct, prepqm_calls, without_record):
     from tests.conftest import QM_HAMILTONIAN, _qmmm, compiles
 
     from myrmidon.core.simulation import SimulationSpec, write_protocol
@@ -138,7 +139,7 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(ws_ctx, engine, span
     ws = ws_ctx.workspace
     rows = [(x, 1.0, z + 0.15 * i) for x, z in [(1.0, 1.0), (1.3, 1.0 + span - 0.45)]
             for i in range(4)]
-    (ws.root / "chains.top").write_text(CHAINS_TOP.format(funct=1))
+    (ws.root / "chains.top").write_text(CHAINS_TOP.format(funct=funct))
     (ws.root / "chains.gro").write_text(_gro(rows, box=4.0))
     atoms = "\n".join(" ".join(str(v * BOHR_PER_NM) for v in row) for row in rows)
     box = " ".join([str(4 * BOHR_PER_NM)] * 3)
@@ -158,8 +159,12 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(ws_ctx, engine, span
     assert prepared.ok, prepared.summary
     image = prepared.partition["periodic"]
     assert image["qm_extent_nm"][2] == span and image["unwrapped"] is False
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"}).ok
-    assert len(engine.argv("mimicpy", "prepqm")) == 1
+    # Unread bonds leave the partition unchecked: a second preparation partitions again and
+    # accepts the region on its extent, as the first one did.
+    again = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
+    assert again.ok, again.summary
+    assert len(engine.argv("mimicpy", "prepqm")) == prepqm_calls
+    assert ("checked_by" in ((again.partition or {}).get("periodic") or {})) == (funct == 99)
     partition = stage_partition(ws, spec, spec.stage("a"))
     assert not any(a.role == "whole_structure" for a in partition.outputs)
     ws.resolve(next(a.path for a in partition.outputs if a.role == "provenance")).unlink()
