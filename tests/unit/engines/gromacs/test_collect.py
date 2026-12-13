@@ -167,12 +167,16 @@ def test_a_minimisation_collects_by_its_steps_and_convergence(
         assert set(obs.missing_outputs) == {ws_ctx.workspace.relpath(stage / "em.log")}
 
 
-def test_a_rerun_waits_for_its_declared_outputs(ws_ctx):
+@pytest.mark.parametrize("enabled", [None, "nstxout", "nstvout", "nstfout", "energy-only"],
+                         ids=["unknown", "positions", "velocities", "forces", "energy-only"])
+def test_a_rerun_waits_for_its_declared_outputs(ws_ctx, enabled):
     import os
     from types import SimpleNamespace
 
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observation import JobState
     from myrmidon.engines.gromacs.collect import collect_run
+    from myrmidon.engines.gromacs.run import write_sidecar
     from myrmidon.execution.backend import JobSpec
     from myrmidon.execution.receipt import BEFORE, EXECUTION
 
@@ -186,8 +190,17 @@ def test_a_rerun_waits_for_its_declared_outputs(ws_ctx):
             "-o", "forces.trr", "-e", "energy.edr", "-g", "run.log"]
     record = SimpleNamespace(job_id="job", label="sp", meta={},
                              spec=JobSpec(argv=argv, cwd=stage, receipt=str(receipt)))
-    sources = {"forces.trr": GMX.parent / "force_matching" / "frame0_rerun.trr",
-               "energy.edr": EDR, "run.log": GMX / "mdrun_npt_completed.log"}
+    if enabled is not None:
+        tpr = stage / "sp.tpr"
+        tpr.write_bytes(b"compiled input")
+        digest = sha256_file(tpr)
+        record.meta["input_hashes"] = {str(tpr): digest}
+        intervals = {k: "1" if k == enabled else "0" for k in ("nstxout", "nstvout", "nstfout")}
+        write_sidecar(tpr, run_input={"sha256": digest, "integrator": "md", **intervals,
+                                      "nstenergy": "0", "nstxout-compressed": "1"})
+    sources = {"energy.edr": EDR, "run.log": GMX / "mdrun_npt_completed.log"}
+    if enabled != "energy-only":
+        sources["forces.trr"] = GMX.parent / "force_matching" / "frame0_rerun.trr"
     missing = collect_run(ws_ctx, record, JobState.COMPLETED, 0)
     assert not missing.ok and missing.collection_pending
     assert {Path(path).name for path in missing.missing_outputs} == set(sources)
