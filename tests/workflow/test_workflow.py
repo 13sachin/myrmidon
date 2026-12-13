@@ -691,6 +691,42 @@ def test_a_researcher_proceeds_past_a_review_s_findings_only_by_accepting_them(
         "one start is the pilot's design", True, True)
 
 
+# (whether the study's protocol states a criteria set). A study compiled with none has
+# the digest it had before the evidence could bind one, so an acceptance recorded then
+# still holds; a later review the researcher has not accepted does not take it back
+@pytest.mark.parametrize("criteria", [False, True])
+def test_an_accepted_review_still_passes_the_study_it_was_of_after_a_later_review(
+        deposited_site_ctx, tmp_path, monkeypatch, criteria):
+    import hashlib
+
+    from tests.conftest import sign
+
+    from myrmidon.cli.loop import _approve_mandate
+    from myrmidon.core import mandate as mandates
+    from myrmidon.orchestration import spec as specs
+    from myrmidon.orchestration.report import review_snapshot
+
+    if not criteria:
+        monkeypatch.setattr(specs, "criteria_source", lambda spec, preferred=None: ("", ""))
+    ctx, eps = deposited_site_ctx, tmp_path / "eps"
+    _reviewed_spec(ctx, tmp_path / "spec.yaml", eps, says("revise", "one start is too few"))
+    sign(ctx)
+    _approve_mandate(ctx, digest="", show=False, as_json=True, yes=True, via="terminal",
+                     approver="researcher", accept_review="one start is the pilot's design")
+    ws = ctx.workspace
+    mandates.record_review(ws, decision="needs_researcher", issues=["the critic stopped"],
+                           digest="a later revision")
+    snapshot = review_snapshot(ctx, "pre_spend")
+    shape = {k: snapshot["evidence"][k]
+             for k in ("checkpoint", "protocol_sha256", "mandate_digest", "design")}
+    before = hashlib.sha256(json.dumps(shape, sort_keys=True).encode()).hexdigest()
+    runner = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                            critic_completion_fn=scripted())
+    assert (snapshot["digest"] == before, snapshot["criteria"] is not None,
+            mandates.proposal_review(ws, mandates.read_mandate(ws))["accepted"],
+            runner._waived(snapshot)) == (not criteria, criteria, None, True)
+
+
 def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
         deposited_site_ctx, tmp_path):
     """A hand-written spec carried to its approval with no model writing the mandate: the

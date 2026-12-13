@@ -964,6 +964,17 @@ def proposal_review(ws, mandate: Mandate) -> dict | None:
                 "event": accepted.event_id}}
 
 
+def review_accepted(ws, mandate: Mandate, digest: str) -> bool:
+    """Whether the researcher accepted the findings of any review of this mandate before
+    spend that was of the study as ``digest`` states it: a later review, accepted or not,
+    does not take back an acceptance of the study as it stands."""
+    events = list(ws.ledger.events())
+    reviews = {ev.event_id for ev in events if ev.tool == REVIEW_EVENT and ev.ok
+               and ev.mandate == mandate.digest and ev.params.get("digest") == digest}
+    return any(ev.tool == REVIEW_ACCEPTED and ev.ok and ev.params.get("review") in reviews
+               for ev in events)
+
+
 def accept_review(ws, review: dict, *, reason: str, approver: str) -> str:
     """The researcher's decision to proceed past a review's findings, for ``reason``, in the
     ledger with the findings it accepts. Returns the event id."""

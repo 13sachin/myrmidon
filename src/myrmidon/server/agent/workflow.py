@@ -1043,11 +1043,10 @@ class WorkflowRunner:
 
     def _waived(self, proposal: dict) -> bool:
         """Whether the researcher accepted the findings of a review of the proposal as it
-        stands, to proceed past them."""
+        stands, to proceed past them: any such review, not only the latest."""
         ws = self.ctx.workspace
         mandate = mandates.read_mandate(ws) if ws is not None else None
-        review = mandates.proposal_review(ws, mandate) if mandate is not None else None
-        return bool(review and review["accepted"] and review["digest"] == proposal["digest"])
+        return mandate is not None and mandates.review_accepted(ws, mandate, proposal["digest"])
 
     def _spec_built(self) -> bool:
         """Whether the study's mandate pins a revision of this spec that decides what it

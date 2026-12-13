@@ -2597,7 +2597,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       ``reason``): its ``path`` in the study, ``type``, ``sha256``, ``role`` and what it
       ``shows``.
     - ``criteria``: the criteria set the claims are judged against, as the protocol holds
-      it (``SimulationSpec.criteria``), None without one; the digest binds it.
+      it (``SimulationSpec.criteria``), None without one; the digest binds it where the
+      protocol states one, and a study without one has the digest it had before criteria
+      existed.
     - ``calibration``: under a calibration design, its scorecard as it stands
       (``calibration_scorecard``), None without one; for ``post_analysis`` the digest also
       binds every dataset, revision and frozen evaluation the ledger records, the frozen
@@ -2651,8 +2653,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                        "findings": [f.id for f in refused]}
     evidence = {"checkpoint": checkpoint, "protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
                 "mandate_digest": mandate.digest if mandate is not None else "",
-                "design": spec.guided_design(),
-                "criteria": spec.criteria.model_dump(mode="json") if spec.criteria else None}
+                "design": spec.guided_design()}
+    if spec.criteria:  # bound only where stated, so a study without one keeps its digest
+        evidence["criteria"] = spec.criteria.model_dump(mode="json")
     scored = calibration_scorecard(ws, spec, view.events, since)
     if checkpoint == "post_analysis":
         evidence |= {"runs": [run.run_id for run in StageRun.all(ws, include_failed=True)],
@@ -2721,7 +2724,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                                            "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],
             "calibration": scored, "workflow_findings": screened or None,
-            "criteria": evidence["criteria"], "evidence": evidence}
+            "criteria": evidence.get("criteria"), "evidence": evidence}
 
 
 @recorded("study_report", contract=Contract(produces=(Produces("report"),)))
