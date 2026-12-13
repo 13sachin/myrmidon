@@ -353,7 +353,7 @@ class JobStore:
             record = self._current(conn, job_id)
             if record.state.terminal:
                 if state is not None and state.terminal:
-                    record = self._note_terminal_conflict(conn, record, state, exit_code, fields)
+                    record = self._merge_terminal(conn, record, state, exit_code, fields)
                 return record, False
             attempted = fields.get("last_refresh_attempt_at")
             terminal = state is not None and state.terminal
@@ -370,7 +370,8 @@ class JobStore:
                                  finished_at=finished, fields=fields)
             return updated, state != record.state
 
-    def _note_terminal_conflict(self, conn, current, state, exit_code, fields) -> JobRecord:
+    def _merge_terminal(self, conn, current, state, exit_code, fields) -> JobRecord:
+        """Fill gaps in a confirmed exit or retain a contradictory observation separately."""
         exit_fields = ("exit_signal", "scheduler_exit_code", "program_exit_code")
         conflicting_exit = (
             exit_code is not None and current.exit_code not in (None, exit_code)
@@ -382,7 +383,17 @@ class JobStore:
         observed_native = fields.get("native_state") or observed_clock.get("native_state")
         if (state == current.state and not conflicting_exit
                 and (not observed_native or saved_native in (None, observed_native))):
-            return current
+            missing = {key: fields[key] for key in exit_fields
+                       if fields.get(key) is not None and current.meta.get(key) is None}
+            for actor in ("scheduler", "program"):
+                source = f"{actor}_exit_source"
+                if (fields.get(f"{actor}_exit_code") is not None and fields.get(source)
+                        and current.meta.get(source) is None):
+                    missing[source] = fields[source]
+            code = current.exit_code if current.exit_code is not None else exit_code
+            if not missing and code == current.exit_code:
+                return current
+            return self._save(conn, current, exit_code=code, fields=missing)
         conflicts = current.meta.get("terminal_conflicts", [])
         evidence = {**fields, "state": state.value, "exit_code": exit_code}
         if "accounting" in evidence:

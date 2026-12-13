@@ -69,19 +69,27 @@ def test_an_ended_job_whose_billing_is_not_known_holds_its_booking(tmp_path):
     assert reopened.get(job).meta["core_h_billed"] == 0.0
 
 
-def test_partial_accounting_preserves_a_conflicting_terminal_exit(tmp_path, monkeypatch):
+@pytest.mark.parametrize("accounted,exit_pair", [
+    ("FAILED", "1:0"),
+    ("CANCELLED", "0:15"),
+])
+def test_partial_accounting_preserves_a_conflicting_terminal_exit(
+    ws_ctx, monkeypatch, accounted, exit_pair,
+):
     from subprocess import CompletedProcess
 
-    from myrmidon.execution import slurm
-    from myrmidon.execution.jobs import refresh
+    from myrmidon.core.observation import Observation
+    from myrmidon.execution import collect, slurm
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of, refresh
 
-    ws = NS(root=tmp_path, state_dir=tmp_path / ".myrmidon")
-    ws.state_dir.mkdir()
-    ctx = NS(workspace=ws, backend=slurm.SlurmBackend())
+    ws = ws_ctx.workspace
+    ws_ctx.backend = slurm.SlurmBackend()
+    monkeypatch.setitem(collect._COLLECTORS, "test", lambda *_: Observation(
+        ok=False, summary="Job cancelled."))
     store = open_jobstore(ws)
-    spec = JobSpec(argv=["engine"], cwd=tmp_path)
-    job, _ = store.reserve("slurm", spec, "stage:test",
-                           {"mandate": DIGEST, "core_h_estimate": 1.0}, "key", 1.0, {DIGEST})
+    spec = JobSpec(argv=["engine"], cwd=ws.root)
+    meta = {"kind": "test", "mandate": DIGEST, "core_h_estimate": 1.0}
+    job, _ = store.reserve("slurm", spec, "stage:test", meta, "key", 1.0, {DIGEST})
     store.attach(job, "42")
     elapsed = ""
 
@@ -89,23 +97,38 @@ def test_partial_accounting_preserves_a_conflicting_terminal_exit(tmp_path, monk
         if argv[0] == "squeue":
             return CompletedProcess(argv, 0, stdout=f"42|{job}|CANCELLED|0:00|1:00:00|1")
         assert argv[0] == "sacct"
-        return CompletedProcess(argv, 0, stdout=f"42|42|{job}|FAILED|1:0|{elapsed}|1")
+        return CompletedProcess(argv, 0, stdout=f"42|42|{job}|{accounted}|{exit_pair}|{elapsed}|1")
 
     monkeypatch.setattr(slurm.subprocess, "run", scheduler)
-    assert refresh(ctx, job)[1] is JobState.CANCELLED
+    terminal, state, _, _ = refresh(ws_ctx, job)
+    assert state is JobState.CANCELLED and terminal.exit_code is None
     for _ in range(2):
-        assert spent_under_mandates(ws, {DIGEST}, ctx.backend, COMPUTE) == Spend(used=1.0)
+        assert spent_under_mandates(ws, {DIGEST}, ws_ctx.backend, COMPUTE) == Spend(used=1.0)
         partial = open_jobstore(ws).get(job)
-        assert partial.state is JobState.CANCELLED and partial.exit_code is None
+        assert partial.state is JobState.CANCELLED and partial.finished_at == terminal.finished_at
         assert "core_h_billed" not in partial.meta
+        assert partial.revision == terminal.revision + 1
+    if accounted == "FAILED":
+        assert partial.exit_code is None
         conflict, = partial.meta["terminal_conflicts"]
         assert (conflict["state"], conflict["exit_code"], conflict["scheduler_exit_source"]) == (
             "FAILED", 1, "sacct.ExitCode")
         assert conflict["accounting"]["source"] == "sacct"
+    else:
+        assert not partial.meta.get("terminal_conflicts")
+        assert (partial.exit_code, partial.meta["exit_signal"]) == (0, 15)
+        observed = job_status_of(ws_ctx, JobStatusRequest(job_id=job))
+        assert (observed.state, observed.exit_code, observed.scheduler["scheduler_exit_code"],
+                observed.scheduler["exit_signal"], observed.scheduler["scheduler_exit_source"]) == (
+            "CANCELLED", 0, 0, 15, "sacct.ExitCode")
     elapsed = "36"
-    assert spent_under_mandates(ws, {DIGEST}, ctx.backend, COMPUTE) == Spend(used=0.01)
+    assert spent_under_mandates(ws, {DIGEST}, ws_ctx.backend, COMPUTE) == Spend(used=0.01)
     settled = open_jobstore(ws).get(job)
-    assert settled.state is JobState.CANCELLED and conflict in settled.meta["terminal_conflicts"]
+    assert settled.state is JobState.CANCELLED and settled.exit_code == partial.exit_code
+    if accounted == "FAILED":
+        assert conflict in settled.meta["terminal_conflicts"]
+    else:
+        assert settled.meta["exit_signal"] == 15 and not settled.meta.get("terminal_conflicts")
 
 
 @pytest.mark.parametrize("resources,seconds,charge", [
