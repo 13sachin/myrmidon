@@ -31,7 +31,9 @@ from __future__ import annotations
 from collections import deque
 from collections.abc import Collection, Iterable
 from dataclasses import dataclass, field
+from math import isclose
 from pathlib import Path
+from sys import float_info
 
 import numpy as np
 
@@ -175,4 +177,36 @@ def split_axes(positions: np.ndarray, box: np.ndarray, qm: Collection[int]) -> l
     """The axes along which the QM atoms extend over half the box: a region no bond holds
     together that is still split, where the bonds cannot be read."""
     extent = qm_extent_nm(positions, qm)
-    return [axis for k, axis in enumerate("xyz") if extent[k] > box[k, k] / 2]
+    return _extent_split_axes(extent, box.diagonal())
+
+
+def _extent_split_axes(extent, box) -> list[str]:
+    return [axis for k, axis in enumerate("xyz") if extent[k] > box[k] / 2]
+
+
+def checked_geometry(periodic: object, geometry: dict | None) -> bool:
+    """Whether a partition checked its bonds and the deck holds that whole region."""
+    if (not isinstance(periodic, dict) or not geometry or "unread" in periodic
+            or type(periodic.get("unwrapped")) is not bool
+            or periodic.get("bond_tolerance_nm") != BOND_TOLERANCE_NM):
+        return False
+    if (periodic.get("qm_cell_bohr") != geometry["cell_bohr"]
+            or periodic.get("qm_extent_bohr") != geometry["extent_bohr"]):
+        return False
+    box, extent = periodic.get("box_nm"), periodic.get("qm_extent_nm")
+    cell = geometry["cell_bohr"]
+    if not (_dimensions(box) and min(box) > 0 and _dimensions(extent)
+            and _dimensions(cell) and min(cell) > 0):
+        return False
+    # Bond checks use the full box vectors during preparation. This extent screen
+    # uses the same conservative half-box check as the unread-graph fallback.
+    # The frame extent is recorded to 0.001 nm and the deck extent to 0.001 bohr.
+    tolerance = 0.0005 * (BOHR_PER_NM + 1)
+    return (not _extent_split_axes(extent, box)
+            and all(isclose(nm * BOHR_PER_NM, bohr, rel_tol=0, abs_tol=tolerance)
+                    for nm, bohr in zip(extent, geometry["extent_bohr"], strict=True)))
+
+
+def _dimensions(values: object) -> bool:
+    return (isinstance(values, list) and len(values) == 3
+            and all(type(v) in (float, int) and 0 <= v <= float_info.max for v in values))

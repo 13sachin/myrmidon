@@ -228,14 +228,26 @@ def _reused(ws_ctx):
     """A stage that reuses an expert selection recorded for another stage tag."""
     from tests.conftest import _qmmm, coupled_study
 
+    from myrmidon.core.tool import REGISTRY
+
     coupled_study(ws_ctx, [_qmmm("a")])
+    # Record the expert selection with the stage's approved potential table before reuse.
+    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"}).ok
 
 
-@pytest.mark.parametrize("study", [_fresh, _reused])
+@pytest.mark.parametrize(("study", "lost_role", "new_calls"), [
+    pytest.param(_fresh, None, 2, id="fresh"),
+    pytest.param(_reused, None, 0, id="verified-reuse"),
+    pytest.param(_reused, "provenance", 2, id="missing-sidecar"),
+    pytest.param(_reused, "whole_structure", 2, id="missing-whole-frame"),
+    pytest.param(_reused, "cpmd_input", 2, id="missing-cpmd-input"),
+])
 def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
-        ws_ctx, monkeypatch, tmp_path, study):
+        ws_ctx, monkeypatch, tmp_path, study, lost_role, new_calls):
     """The run input and the QM input of a fresh coupled start are written from the same
     frame, with the QM region whole, whichever stage the partition was tagged for."""
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.core.tool import REGISTRY
     from myrmidon.engines.mimic.periodic import qm_extent_nm, read_gro, split_axes
     from myrmidon.engines.mimic.preparation import stage_partition
@@ -244,12 +256,34 @@ def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
     box = _acetone_split(tmp_path, monkeypatch)
     study(ws_ctx)
     ws, process = ws_ctx.workspace, ws_ctx.process
+    spec = read_protocol(ws)
+    stage = spec.stage("a")
+    prior = stage_partition(ws, spec, stage)
+    if lost_role:
+        lost = next(ref for ref in prior.outputs if ref.role == lost_role)
+        ws.resolve(lost.path).unlink()
+    before = len(process.argv("mimicpy", "prepqm"))
     prepared = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
     assert prepared.ok, prepared.summary
-    from myrmidon.core.simulation import read_protocol
 
-    spec = read_protocol(ws)
-    partition = stage_partition(ws, spec, spec.stage("a"))
+    partition = stage_partition(ws, spec, stage)
+    assert len(process.argv("mimicpy", "prepqm")) - before == new_calls
+    coords, top = "01_input/acetone_equilibrated.gro", "01_input/acetone_equilibrated.top"
+    assert {r.role: (r.path, r.sha256) for r in partition.inputs if r.role in {
+        "coords", "topology"}} == {
+            "coords": (coords, sha256_file(ws.resolve(coords))),
+            "topology": (top, sha256_file(ws.resolve(top))),
+        }
+    selection = next(r for r in partition.outputs if r.role == "qm_selection")
+    commands = "add id >= 1 and id <= 10" if prior is None else "add resname is ACT"
+    assert ws.resolve(selection.path).read_text().splitlines() == [commands]
+    if lost_role:
+        # A replacement leaves every surviving artifact from the old partition intact.
+        for ref in prior.outputs:
+            if ref.role == lost_role:
+                assert not ws.resolve(ref.path).exists()
+            else:
+                assert sha256_file(ws.resolve(ref.path)) == ref.sha256
     whole = next(a.path for a in partition.outputs if a.role == WHOLE_STRUCTURE)
     compiled = [a[a.index("-c") + 1] for a in process.argv("gromacs", "grompp")
                 if "-o" in a and a[a.index("-o") + 1].endswith(".tpr")]
@@ -264,7 +298,8 @@ def test_a_coupled_stage_compiles_and_partitions_on_the_region_made_whole(
     assert prepared.partition is None or prepared.partition["periodic"]["unwrapped"]
 
 
-def test_a_whole_frame_lost_after_the_partition_stops_the_stage(ws_ctx, monkeypatch, tmp_path):
+def test_a_regenerated_partition_with_mismatched_geometry_stops_the_stage(
+        ws_ctx, monkeypatch, tmp_path):
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.tool import REGISTRY
     from myrmidon.engines.mimic.preparation import stage_partition
@@ -272,11 +307,16 @@ def test_a_whole_frame_lost_after_the_partition_stops_the_stage(ws_ctx, monkeypa
 
     _acetone_split(tmp_path, monkeypatch)
     _reused(ws_ctx)
-    assert REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"}).ok
     ws = ws_ctx.workspace
     spec = read_protocol(ws)
     partition = stage_partition(ws, spec, spec.stage("a"))
     whole = next(a.path for a in partition.outputs if a.role == WHOLE_STRUCTURE)
     ws.resolve(whole).write_text("lost\n")
+    process = ws_ctx.process
+    done, writes = process.answers[("mimicpy", "prepqm")][-1]
+    stale_input = writes["cpmd.inp"].read_text().replace("22.903480632369", "52.903480632369")
+    process.answer("mimicpy", "prepqm", stdout=done.stdout, stderr=done.stderr,
+                   writes={**writes, "cpmd.inp": stale_input})
     again = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "a"})
-    assert (again.ok, again.error.code) == (False, "QM_REGION_WHOLE_FRAME_MISSING")
+    assert (again.ok, again.error.code) == (False, "QM_REGION_GEOMETRY_UNVERIFIED")
+    assert stage_partition(ws, spec, spec.stage("a")).event_id == partition.event_id

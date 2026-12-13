@@ -1,30 +1,63 @@
 import pytest
 
+SEMANTIC = ["add id >= 1 and id <= 10"]
+EXPERT = ["add resname is ACT"]
+
 
 @pytest.fixture
 def recorded_partition(ws_ctx, request):
     import json
+    import shutil
     from pathlib import Path
 
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec
-    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
     from myrmidon.engines.mimic.partition_record import pp_facts
+    from myrmidon.engines.mimic.periodic import BOND_TOLERANCE_NM, qm_extent_nm, read_gro
     from myrmidon.engines.mimic.pp_runtime import prepared_potentials
     from myrmidon.engines.qm import PartitionPreparation, QMSelection
 
     params, commands, mutation, reuse = request.param
     ws = ws_ctx.workspace
     coords, top, selection = (ws.root / name for name in ("coords.gro", "topology.top", "sele.dat"))
-    coords.write_text("recorded coordinate source")
-    top.write_text("recorded topology source")
+    fixtures = Path(__file__).parents[3] / "fixtures"
+    shutil.copyfile(fixtures / "acetone/acetone_equilibrated.gro", coords)
+    shutil.copyfile(fixtures / "acetone/acetone_equilibrated.top", top)
     selection.write_text("\n".join(commands) + "\n")
     inp = ws.root / "cpmd.inp"
-    inp.write_text((Path(__file__).parents[3] / "fixtures/mimicpy/prepqm_acetone.inp").read_text())
+    deck = (fixtures / "mimicpy/prepqm_acetone.inp").read_text()
+    if mutation == "split":
+        # Wrap the same atom in the coordinate source and in the recorded deck.
+        from myrmidon.engines.mimic.periodic import BOHR_PER_NM
+
+        box = read_gro(coords).box[2, 2]
+        rows = coords.read_text().splitlines()
+        rows[2] = rows[2][:36] + f"{float(rows[2][36:44]) - box:8.3f}" + rows[2][44:]
+        coords.write_text("\n".join(rows) + "\n")
+        z = "22.695610758643"
+        deck = deck.replace(z, str(float(z) - box * BOHR_PER_NM))
+    inp.write_text(deck)
+    sections = parse_cpmd(deck)
+    geometry = qm_geometry(sections).value
+    frame = read_gro(coords)
+    extent = qm_extent_nm(frame.positions, range(1, 11))
+    periodic = {"source": coords.name, "unwrapped": False,
+                "bond_tolerance_nm": BOND_TOLERANCE_NM, "box_nm": frame.box.diagonal().tolist(),
+                "qm_extent_given_nm": extent, "qm_extent_nm": extent,
+                "qm_extent_bohr": geometry["extent_bohr"], "qm_cell_bohr": geometry["cell_bohr"]}
+    if mutation == "stale":
+        periodic["qm_extent_bohr"] = [0, 0, 0]
+    if mutation == "unchecked":
+        periodic["unread"] = "the topology's covalent graph is unread"
+    record = pp_facts(prepared_potentials(ws_ctx, sections, ws.root).value, 0)
+    if mutation == "oversized-box":
+        periodic["box_nm"] = [10 ** 400] * 3
+    if mutation != "legacy":
+        record["periodic"] = periodic if mutation != "periodic-array" else []
     side = inp.with_name(inp.name + ".myrmidon.json")
-    side.write_text(json.dumps(pp_facts(prepared_potentials(ws_ctx, parse_cpmd(inp.read_text()),
-                                                         ws.root).value, 0)))
+    side.write_text(json.dumps(record if mutation != "record-array" else []))
     event = ProvenanceEvent(tool="qm_region", params={"stage": "generated",
         "components": ["solute"], "selections": params, "padding_nm": 0.4},
         inputs=[ArtifactRef.from_path(coords, "coords", root=ws.root),
@@ -33,42 +66,65 @@ def recorded_partition(ws_ctx, request):
                  ArtifactRef.from_path(inp, "cpmd_input", root=ws.root),
                  ArtifactRef.from_path(side, "provenance", root=ws.root)])
     ws.ledger.append(event)
+    if mutation == "missing":
+        side.unlink()
+    if mutation == "changed":
+        side.write_text(json.dumps(record | {"updated": True}))
     if mutation == "selection":
         selection.write_text("different selection")
     if mutation == "source":
         coords.write_text("different source coordinates")
     target = coords
-    if mutation == "target":
+    if mutation == "target" or (commands == EXPERT and mutation not in {"selection", "source"}):
         target = ws.root / "next-frame.gro"
-        target.write_text("a different requested frame")
+        target.write_text(coords.read_text().replace("Acetone molecule in water", "Next frame"))
     mandate = SimulationSpec.model_validate({"stages": [{"name": "generated",
                                                         "kind": "energy_minimization",
         "regime": "qmmm", "steps": 10, "qm_region": {
             "components": ["solute"], "charge": 0, "padding_nm": 0.4}}]})
-    resolved = QMSelection(commands=["add id is 1"])
+    resolved = QMSelection(commands=SEMANTIC)
     return PartitionPreparation(mandate, mandate.stages[0], target.name, top.name,
                                 resolved, {event.event_id: resolved}), reuse
 
 
 @pytest.mark.parametrize("recorded_partition", [
-    (["add id is 1"], ["add id is 1"], "", True),  # historical expanded parameters
-    ([], ["add id is 1"], "", True),  # semantic parameters, commands in verified artifact
-    ([], ["add id is 1"], "selection", False),
-    ([], ["add id is 1"], "source", False),
-    (["add id is 2"], ["add id is 2"], "", True),  # preserve the expert's own commands
-    (["add id is 2"], ["add id is 2"], "target", True),  # downstream owns target compatibility
+    (SEMANTIC, SEMANTIC, "", True),  # historical expanded parameters
+    ([], SEMANTIC, "", True),  # semantic parameters, commands in verified artifact
+    ([], SEMANTIC, "selection", False),
+    ([], SEMANTIC, "source", False),
+    (EXPERT, EXPERT, "", True),  # preserve the expert's own commands
+    (EXPERT, EXPERT, "target", True),  # downstream owns target compatibility
+    *((params, commands, mutation, False)
+      for params, commands in [(SEMANTIC, SEMANTIC), ([], SEMANTIC), (EXPERT, EXPERT)]
+      for mutation in ("missing", "legacy", "split", "unchecked", "stale", "changed")),
+    *(([], SEMANTIC, mutation, False)
+      for mutation in ("oversized-box", "periodic-array", "record-array")),
 ], indirect=True)
 def test_reuse_reads_verified_commands_for_historical_and_semantic_calls(
         ws_ctx, recorded_partition):
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.engines.mimic.partition_prepare import prepare_partition
 
     request, reuse = recorded_partition
-    assert (prepare_partition(ws_ctx, request) is None) is reuse
+    prepared = prepare_partition(ws_ctx, request)
+    assert (prepared is None) is reuse
+    if prepared is not None:
+        ws = ws_ctx.workspace
+        event = list(ws.ledger.events())[-1]
+        expert = event.params["selections"] == EXPERT
+        assert prepared.request.selections == (EXPERT if expert else [])
+        assert prepared.request.components == ([] if expert else ["solute"])
+        assert (prepared.request.coords, prepared.request.topology) == (
+            event.inputs[0].path if expert else request.structure, request.topology)
+        if expert:
+            assert [sha256_file(ws.resolve(path)) for path in
+                    (prepared.request.coords, prepared.request.topology)] == [
+                ref.sha256 for ref in event.inputs]
 
 
 @pytest.mark.parametrize("recorded_partition", [
-    (["add id is 2"], ["add id is 2"], "selection", False),
-    (["add id is 2"], ["add id is 2"], "source", False),
+    (EXPERT, EXPERT, "selection", False),
+    (EXPERT, EXPERT, "source", False),
 ], indirect=True)
 def test_unverified_expert_commands_cannot_be_replaced_by_stage_components(
         ws_ctx, recorded_partition):
@@ -85,7 +141,7 @@ def test_unverified_expert_commands_cannot_be_replaced_by_stage_components(
     {"boundaries": [{"core": {"of": "solute", "name": "CB"},
                       "cap": {"of": "solute", "name": "CA"}}]},
 ])
-@pytest.mark.parametrize("recorded_partition", [([], ["add id is 1"], "", True)], indirect=True)
+@pytest.mark.parametrize("recorded_partition", [([], SEMANTIC, "", True)], indirect=True)
 def test_reuse_identity_includes_explicit_partition_chemistry(ws_ctx, recorded_partition, change):
     from myrmidon.core.simulation import QMRegion
     from myrmidon.engines.mimic.partition_prepare import _same_chemistry
@@ -100,8 +156,8 @@ def test_reuse_identity_includes_explicit_partition_chemistry(ws_ctx, recorded_p
 
 
 @pytest.mark.parametrize("recorded_partition", [
-    ([], ["add id is 1"], "", True),
-    (["add id is 2"], ["add id is 2"], "target", True),
+    ([], SEMANTIC, "", True),
+    (EXPERT, EXPERT, "target", True),
 ], indirect=True)
 def test_changed_library_refreshes_without_replacing_manual_atoms_or_sources(
         ws_ctx, recorded_partition, monkeypatch, tmp_path):

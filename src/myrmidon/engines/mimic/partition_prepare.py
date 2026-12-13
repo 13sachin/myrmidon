@@ -7,14 +7,20 @@ from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import QMRegion, SimulationSpec, Stage
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Precondition
-from myrmidon.engines.mimic.partition_record import PARTITION_TOOL
+from myrmidon.engines.mimic.partition_record import PARTITION_TOOL, _read_chemistry
+from myrmidon.engines.mimic.periodic import checked_geometry
 from myrmidon.engines.qm import (
+    WHOLE_STRUCTURE,
     PartitionPreparation,
     PartitionRequest,
     PreparedPartition,
     QMSelection,
     RegionSettings,
 )
+
+
+class PartitionRefresh(PartitionRequest):
+    """Replace recorded partition artifacts with checked evidence in a new directory."""
 
 
 def prepare_partition(ctx: ToolContext,
@@ -43,6 +49,7 @@ def prepare_partition(ctx: ToolContext,
     precheck(ctx, list(settings.refusals))
     padding, table = settings.padding_nm, settings.pp_table
     manual_commands = None
+    refresh = False
     selection_stage = stage.name
     wanted = _commands(request.selection)
     latest = next((ev for ev in reversed(made) if ev.params.get("stage") == stage.name),
@@ -55,7 +62,8 @@ def prepare_partition(ctx: ToolContext,
             if sha256_file(path) == selected.sha256:
                 given = path.read_text().splitlines()
         read = {i.role: i for i in latest.inputs}
-        sources_match = all(role in read and read[role].sha256 == sha256_file(ws.resolve(path))
+        sources_match = all(role in read and ws.resolve(path).is_file()
+                            and read[role].sha256 == sha256_file(ws.resolve(path))
                             for role, path in (("coords", structure), ("topology", topology)))
         sources_verified = all(
             role in read and ws.resolve(read[role].path).is_file()
@@ -78,11 +86,14 @@ def prepare_partition(ctx: ToolContext,
             selection_stage = latest.params.get("stage") or stage.name
             structure, topology = read["coords"].path, read["topology"].path
         stated = region.padding_nm
-        if (given is not None and given == wanted and sources_match
-                and (not stated or latest.params.get("padding_nm") == stated)
+        same_selection = given is not None and given == wanted and sources_match
+        if (same_selection and (not stated or latest.params.get("padding_nm") == stated)
                 and _same_chemistry(ctx, latest, region, table, padding)
                 and _boundary_source_current(ctx, latest, request)):
             return None
+        refresh = manual_commands is not None or same_selection
+        if refresh and padding is None:
+            padding = latest.params.get("padding_nm")
     call = {"topology": topology, "coords": structure,
             "components": region.components, "boundaries": region.boundaries,
             "charge": region.charge, "multiplicity": region.multiplicity,
@@ -96,7 +107,8 @@ def prepare_partition(ctx: ToolContext,
         path.write_text(table)
         call["pp_info"] = ws.relpath(path)
         artifacts.append(ArtifactRef.from_path(path, "pp_info", root=ws.root))
-    return PreparedPartition(PartitionRequest.model_validate(call), artifacts)
+    request_type = PartitionRefresh if refresh else PartitionRequest
+    return PreparedPartition(request_type.model_validate(call), artifacts)
 
 
 def _commands(selection: QMSelection) -> list[str]:
@@ -127,28 +139,45 @@ def _same_chemistry(ctx: ToolContext, event: ProvenanceEvent, region: QMRegion,
 
 
 def _dependencies_current(ctx: ToolContext, event: ProvenanceEvent) -> bool:
-    from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-    from myrmidon.engines.mimic.partition_record import _read_chemistry
+    from myrmidon.engines.mimic.cpmd_input import parse_cpmd, qm_geometry
     from myrmidon.engines.mimic.pp_runtime import dependencies_match, prepared_potentials
 
-    source = next((r for r in event.outputs if r.role == "cpmd_input"), None)
-    side = next((r for r in event.outputs if r.role == "provenance"), None)
-    if source is None or side is None:
+    ws = ctx.workspace
+    outputs = {ref.role: ref for ref in event.outputs}
+    source, side = outputs.get("cpmd_input"), outputs.get("provenance")
+    coords = next((r for r in event.inputs if r.role == "coords"), None)
+    if source is None or side is None or coords is None:
         return False
-    for ref in (source, side):
-        path = ctx.workspace.resolve(ref.path)
-        if not path.is_file() or sha256_file(path) != ref.sha256:
+    path = ws.resolve(source.path)
+    sidecar = path.with_name(path.name + ".myrmidon.json")
+    if sidecar != ws.resolve(side.path):
+        return False
+    try:
+        if sha256_file(path) != source.sha256 or sha256_file(sidecar) != side.sha256:
             return False
-    path = ctx.workspace.resolve(source.path)
-    recorded = _read_chemistry(ctx.workspace.resolve(side.path))
-    current = prepared_potentials(ctx, parse_cpmd(path.read_text()), path.parent)
-    return not recorded.unread and dependencies_match(recorded.value.get("pseudopotentials"),
-        recorded.value.get("pseudopotential_library"), current)
+        sections = parse_cpmd(path.read_text())
+        recorded = _read_chemistry(sidecar)
+        periodic = recorded.value.get("periodic")
+        if (recorded.unread or not checked_geometry(periodic, qm_geometry(sections).value)
+                or periodic.get("source") != ws.relpath(ws.resolve(coords.path))):
+            return False
+        whole = outputs.get(WHOLE_STRUCTURE)
+        if periodic.get("unwrapped") is True:
+            if whole is None or periodic.get("structure") != whole.path:
+                return False
+            if sha256_file(ws.resolve(whole.path)) != whole.sha256:
+                return False
+        elif whole is not None or "structure" in periodic:
+            return False
+    except (OSError, UnicodeError):
+        return False
+    current = prepared_potentials(ctx, sections, path.parent)
+    return dependencies_match(recorded.value.get("pseudopotentials"),
+                              recorded.value.get("pseudopotential_library"), current)
 
 
 def _boundary_source_current(ctx: ToolContext, event: ProvenanceEvent,
                              request: PartitionPreparation) -> bool:
-    from myrmidon.engines.mimic.partition_record import _read_chemistry
     from myrmidon.engines.mimic.view import system_view
     from myrmidon.engines.registry import ViewFailed
 

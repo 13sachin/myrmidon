@@ -18,6 +18,7 @@ from myrmidon.engines.mimic.boundary import (
     validate_boundary,
 )
 from myrmidon.engines.mimic.cpmd_input import qm_geometry
+from myrmidon.engines.mimic.partition_prepare import PartitionRefresh
 from myrmidon.engines.mimic.partition_prepare import prepare_partition as prepare_partition
 from myrmidon.engines.mimic.partition_prepare import region_settings as region_settings
 from myrmidon.engines.mimic.partition_record import (
@@ -35,6 +36,7 @@ from myrmidon.engines.mimic.partition_validation import (
 )
 from myrmidon.engines.mimic.periodic import (
     BOND_TOLERANCE_NM,
+    checked_geometry,
     make_whole,
     qm_extent_nm,
     read_gro,
@@ -74,7 +76,8 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
     region it wrote holds."""
     precheck(ctx, command_findings(params))
     stage = ctx.workspace.stage(params.stage)
-    if (stage / "cpmd.inp").exists():  # a mandate may hold what an earlier selection wrote
+    if isinstance(params, PartitionRefresh) or (stage / "cpmd.inp").exists():
+        # A recorded partition can have other inputs still held by an earlier submission.
         stage = ctx.workspace.run_dir(stage, "selection")
     gmx = ctx.engines.get("gromacs")
     data_dir = gmx.data_dir if gmx else None
@@ -111,6 +114,15 @@ def partition_qm(ctx: ToolContext, params: PartitionRequest) -> Observation:
                        periodic=image.facts)
     record = record_partition(ctx, params, proc, stage, view, topology, coords, boundary,
                               image.facts, image.whole)
+    if isinstance(params, PartitionRefresh) and not checked_geometry(
+            record.periodic, qm_geometry(record.sections).value):
+        reason = record.periodic.get("unread") or (
+            "the CPMD input and the prepared frame do not show matching whole geometry")
+        return refused([Precondition(
+            id="QM_REGION_GEOMETRY_UNVERIFIED",
+            message=f"The regenerated QM region cannot be verified: {reason}.",
+            suggestion="qm_region again with a readable topology and a whole starting frame")],
+            command=argv, artifacts=record.artifacts, periodic=record.periodic)
     return partition_observation(ctx, params, argv, inp, record)
 
 
