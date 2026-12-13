@@ -380,7 +380,10 @@ def test_backend_results_preserve_attempt_identity_and_accounting_under_reordere
         assert scheduler_exit_fields.isdisjoint(settled.meta)
         assert scheduler_exit_fields.isdisjoint(settled.meta["accounting"])
 
-    assert unread_outcome == (JobState.RUNNING, False, "failed")
+    # a scheduler that answers without knowing the job is an observation that counts toward
+    # ending it; a record the backend cannot read is a failed refresh
+    assert unread_outcome == ((JobState.UNKNOWN, True, "observed") if name == "slurm"
+                              else (JobState.RUNNING, False, "failed"))
 
 
 @pytest.mark.parametrize("source", ["request", "slurm", "compute"])

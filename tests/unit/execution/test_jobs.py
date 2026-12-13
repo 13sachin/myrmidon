@@ -23,6 +23,9 @@ def test_a_simulated_job_is_held_by_a_simulated_backend_in_any_session():
 # What a study's jobs hold against its ceiling: a job booked for 5 minutes on 128 cores
 # (10.667 core-h at a rate of 1), on the simulated backend, under one mandate
 DIGEST = "d" * 64
+#: what a Slurm poll returns for a job neither squeue nor sacct knows
+MISSING = {"state": JobState.UNKNOWN, "unavailable_reason": "missing_allocation",
+           "detail": "job unknown to both squeue and sacct (accounting lag?)"}
 COMPUTE = ComputeDefaults()
 
 
@@ -207,7 +210,14 @@ def test_explicit_unknown_is_an_observation_not_a_transport_failure(ws_ctx, monk
     store = open_jobstore(ws_ctx.workspace)
     job = store.add(ws_ctx.backend.name, '42',
                     JobSpec(argv=['engine'], cwd=ws_ctx.workspace.root))
-    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(state=JobState.UNKNOWN))
+    # An unanswered accounting query is a failed refresh and counts no unknown poll.
+    outage = JobStatus(state=JobState.UNKNOWN, unavailable_reason="accounting_unavailable")
+    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: outage)
+    for _ in range(UNKNOWN_POLL_LIMIT):
+        assert refresh(ws_ctx, job)[1] == JobState.QUEUED
+    assert store.get(job).meta['refresh_status'] == 'failed'
+    assert 'unknown_polls' not in store.get(job).meta
+    monkeypatch.setattr(ws_ctx.backend, 'poll', lambda *args: JobStatus(**MISSING))
     _, state, _, changed = refresh(ws_ctx, job)
     assert state == JobState.UNKNOWN and changed
     assert store.get(job).meta['refresh_status'] == 'observed'
@@ -217,7 +227,7 @@ def test_explicit_unknown_is_an_observation_not_a_transport_failure(ws_ctx, monk
     assert states == [JobState.UNKNOWN] * (UNKNOWN_POLL_LIMIT - 2) + [JobState.FAILED]
     assert store.get(job).meta['ended_unknown'] == {
         'unknown_polls': UNKNOWN_POLL_LIMIT, 'cancel_accepted': False,
-        'last_known_state': 'QUEUED', 'backend_detail': None}
+        'last_known_state': 'QUEUED', 'backend_detail': MISSING["detail"]}
 
 
 def test_terminal_refresh_does_not_invent_an_observation_time(ws_ctx, monkeypatch):
@@ -514,8 +524,10 @@ def test_pending_cancellation_blocks_a_different_stage_booking(supplied_study, m
     assert [job.job_id for job in open_jobstore(ctx.workspace).list()] == bookings
 
     if purged:  # the scheduler has purged the record of the job a stop was accepted for
-        monkeypatch.setattr(ctx.backend, "poll", lambda *a, **k: JobStatus(state=JobState.UNKNOWN))
-        assert refresh(ctx, first.job_id)[1] == JobState.FAILED
+        monkeypatch.setattr(ctx.backend, "poll", lambda *a, **k: JobStatus(**MISSING))
+        # accounting can lag an accepted stop, so a few unknown polls end the attempt
+        assert [refresh(ctx, first.job_id)[1] for _ in range(3)] == [
+            JobState.UNKNOWN, JobState.UNKNOWN, JobState.FAILED]
         assert open_jobstore(ctx.workspace).get(first.job_id).meta["ended_unknown"][
             "cancel_accepted"]
     else:

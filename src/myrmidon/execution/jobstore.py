@@ -97,6 +97,8 @@ class CancelRequest(CancelIntent):
 JOBSTORE_FILENAME = "jobs.sqlite"
 #: consecutive polls a scheduler answers without knowing a job before it is ended as unknown
 UNKNOWN_POLL_LIMIT = 10
+#: the same once a stop was accepted: a few, since accounting can lag the scheduler's queue
+UNKNOWN_POLLS_AFTER_STOP = 3
 #: how long an accepted stop may stay unconfirmed before a manual request sends it again
 CANCEL_RESEND_AFTER = timedelta(minutes=5)
 
@@ -380,8 +382,9 @@ class JobStore:
 
     def _unknown(self, conn, record: JobRecord, fields: dict) -> tuple[JobState, bool]:
         """A poll the scheduler answered without knowing the job (its record purged, say).
-        Once a stop was accepted, or after ``UNKNOWN_POLL_LIMIT`` such polls in a row, the
-        attempt is ended as unknown with those facts, and its stage is free."""
+        After ``UNKNOWN_POLL_LIMIT`` such polls in a row, or ``UNKNOWN_POLLS_AFTER_STOP`` once
+        a stop was accepted, the attempt is ended as unknown with those facts, and its stage
+        is free."""
         if record.state == JobState.UNKNOWN:
             polls, known = record.meta.get("unknown_polls", 0) + 1, record.meta.get("known_state")
         else:
@@ -389,7 +392,7 @@ class JobStore:
         fields.update(unknown_polls=polls, known_state=known)
         cancel = self._last_cancel(conn, record.job_id)
         stopped = bool(cancel and cancel.result and cancel.result.disposition == "accepted")
-        if not stopped and polls < UNKNOWN_POLL_LIMIT:
+        if polls < (UNKNOWN_POLLS_AFTER_STOP if stopped else UNKNOWN_POLL_LIMIT):
             return JobState.UNKNOWN, False
         fields["ended_unknown"] = {
             "unknown_polls": polls, "cancel_accepted": stopped,

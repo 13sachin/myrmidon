@@ -729,7 +729,9 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
     else:
         reason = getattr(status, "unavailable_reason", None)
         error = None
-        if status.state == JobState.UNKNOWN and reason:
+        # A scheduler that answered without knowing the job is an observation; any other
+        # unanswered query is a failed refresh.
+        if status.state == JobState.UNKNOWN and reason and reason != "missing_allocation":
             error = getattr(status, "detail", None) or reason
 
     if error is not None:
