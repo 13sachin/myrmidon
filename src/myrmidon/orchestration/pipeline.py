@@ -936,7 +936,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
                          - state.fixes, "reruns_remaining": max(0, held.recovery.reruns
                          - state.reruns.get(root, 0)), "deadline_h": held.recovery.deadline_h,
                          "requires_authorized_preparation": bool(watch_stop),
-                         "revision_published": _recovery_prepared(view, run.submission),
+                         "prepared": _recovery_prepared(view, run.submission),
                          "operator_turns_used": reserved.get("turns", 0)},
         }
     finally:

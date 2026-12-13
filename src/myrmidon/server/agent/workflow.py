@@ -810,8 +810,9 @@ class WorkflowRunner:
                 run_call = f"stage_run(stage={stage_arg})"
                 if watch_recovery:
                     prepare_call = f"stage_prepare(stage={stage_arg}, recovery=true)"
-                    if recovery["revision_published"]:
-                        action = f"The verified revision is ready. Submit it with {run_call}."
+                    if recovery["prepared"]:
+                        action = ("The stage is prepared again for this replacement. "
+                                  f"Submit it with {run_call}.")
                     else:
                         action = (f"Regenerate the approved inputs with {prepare_call}. "
                                   f"After it succeeds, submit with {run_call}.")

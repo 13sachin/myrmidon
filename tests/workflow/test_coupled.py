@@ -608,7 +608,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
             assert resumed["submission"] == submission
             assert resumed["collection"] == incident["collection"]
             assert resumed["recovery"] == {**incident["recovery"], "operator_turns_used": 1}
-            assert not resumed["recovery"]["revision_published"]
+            assert not resumed["recovery"]["prepared"]
         if operator_turns <= 2:
             return FakeResponse(FakeMessage(tool_calls=[
                 FakeToolCall("stage_prepare", prepare_call, call_id="prepare_replacement")]))

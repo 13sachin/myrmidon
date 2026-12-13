@@ -115,15 +115,6 @@ def recovery_binding(ctx: ToolContext, stage: str | None, *, sizing: bool = Fals
     return prior, parent
 
 
-def recovery_findings(ctx: ToolContext, tool: str, params: dict) -> list[Finding]:
-    """Hold a scoped launch to its assignment."""
-    try:
-        booking_recovery(ctx, tool, params)
-    except Refused as exc:
-        return exc.findings
-    return []
-
-
 def booking_recovery(ctx: ToolContext, tool: str, params: dict) -> JobRecord | None:
     """The stopped attempt an operator's booking replaces; None outside a recovery."""
     assignment = ctx.recovery

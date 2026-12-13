@@ -213,7 +213,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         assert resumed["collection"] == reservation["collection"]
         assert resumed["recovery"] == reservation["recovery"]
         assert resumed["recovery"]["operator_turns_used"] == 0
-        assert not resumed["recovery"]["revision_published"]
+        assert not resumed["recovery"]["prepared"]
     direct = REGISTRY.call("stage_prepare", ws_ctx, {"stage": "nvt", "recovery": True})
     assert not direct.ok and direct.error.code == "RECOVERY_PREPARATION_DENIED"
 
@@ -335,7 +335,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
             work = pipeline.advance(ws_ctx, wait_seconds=0)
             assert (work.status, work.submission) == ("needs_operator", original.provenance_id)
             resumed = pipeline.reserve_operator(ws_ctx, work, held.digest)
-            assert resumed["recovery"]["revision_published"]
+            assert resumed["recovery"]["prepared"]
             assert resumed["recovery"]["operator_wakes_remaining"] == 0
             assert resumed["recovery"]["operator_turns_used"] == 3
 
