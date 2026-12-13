@@ -181,6 +181,37 @@ def test_a_walk_returns_at_the_first_failed_run_and_starts_no_later_stage(two_st
         False, "nvt", [("stage_run", "nvt")])
 
 
+def test_a_scientific_successor_waits_for_verified_collection(two_stages, monkeypatch):
+    ctx = two_stages
+    submit = ctx.backend.submit
+    poll = ctx.backend.poll
+    submitted = []
+
+    def queue(spec):
+        submitted.append(spec.cwd)
+        return submit(spec)
+
+    def complete_without_structure(handle, spec, **kwargs):
+        observed = poll(handle, spec, **kwargs)
+        if observed.state == JobState.COMPLETED:
+            from pathlib import Path
+
+            (Path(spec.cwd) / "nvt.gro").unlink(missing_ok=True)
+        return observed
+
+    monkeypatch.setattr(ctx.backend, "submit", queue)
+    monkeypatch.setattr(ctx.backend, "poll", complete_without_structure)
+    stopped = _walk(ctx, "nvt", "longer")
+    assert (stopped.ok, stopped.stopped_at, stopped.error.code) == (
+        False, "nvt", "GMX_MDRUN_OUTPUTS_MISSING")
+    assert len(submitted) == 1
+
+    ctx.workspace = Workspace.open(ctx.workspace.root)
+    reopened = _walk(ctx, "nvt", "longer")
+    assert (reopened.ok, reopened.stopped_at) == (False, "nvt")
+    assert len(submitted) == 1
+
+
 def test_a_walk_stopped_at_the_walltime_names_the_continuation(two_stages):
     two_stages.backend.outcomes = lambda spec: TimedOut(0.5)
     walked = _walk(two_stages, "nvt", "longer")
