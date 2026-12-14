@@ -619,6 +619,18 @@ BRIEFS = [
     ({"ok": True, "summary": "Recorded the choice", "provenance_id": "ev-2"},
      {"ok": True, "summary": "Recorded the choice", "provenance_id": "ev-2"}, "ev-2"),
 ]
+
+
+@pytest.mark.parametrize("read", [True, False], ids=["a_read", "a_change"])
+def test_a_brief_names_the_same_call_only_for_a_read_no_file_or_event_holds(read):
+    """A result neither a file nor a ledger event holds is read again by the same call
+    where its tool only reads; the brief of one that changes the study names no route."""
+    from myrmidon.server.agent.loop import brief
+
+    result = json.dumps({"ok": True, "summary": "Two studies"})
+    plain, stated = (json.loads(brief(result, read=r))["stubbed"] for r in (False, read))
+    assert (stated != plain) is read
+
 # (the reply of the session a result answered; the call the history is sent at; whether the
 # result is then in brief). The boundary moves once in six calls: the results of the
 # session's first five replies are whole to its eleventh call and brief from its twelfth,

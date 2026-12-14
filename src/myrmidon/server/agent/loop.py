@@ -75,12 +75,14 @@ STUB_AFTER_CALLS = 6
 HELD_WHOLE = frozenset({"skill_lookup"})
 
 
-def brief(content) -> str:
+def brief(content, read: bool = False) -> str:
     """A tool result as it is sent once it is old: its outcome, its summary, an error's code
     and repair, the ledger event of the call, and what reads it again: the file the study
-    kept it whole in, else the ledger event that records the call, else (a call that
-    recorded nothing: a read, a look) the same call. A result that is not a JSON object
-    (one cut at a size cap by an earlier version) keeps its first characters."""
+    kept it whole in, else the ledger event that records the call, else, for the result
+    of a tool that only reads (``read``), the same call. The brief of any other result
+    names no such route: a call that changes the study is not one to make again for its
+    text. A result that is not a JSON object (one cut at a size cap by an earlier version)
+    keeps its first characters."""
     try:
         view = json.loads(content or "{}")
     except ValueError:
@@ -97,10 +99,10 @@ def brief(content) -> str:
     detail = view.get("detail")
     path = detail.get("path") if isinstance(detail, dict) else None
     event = view.get("provenance_id")
-    out["stubbed"] = "an earlier result in brief; " + (
-        f"file_read path={path} reads it whole" if path
-        else f"the study's ledger records the call as event {event}" if event
-        else "the same call returns it again")
+    out["stubbed"] = "an earlier result in brief" + (
+        f"; file_read path={path} reads it whole" if path
+        else f"; the study's ledger records the call as event {event}" if event
+        else "; the same call reads it again" if read else "")
     return delivered_text(out)
 
 
@@ -494,9 +496,9 @@ class AgentLoop:
             self._replies, self._briefs, self._held = 0, {}, {}
             for i, m in enumerate(self.messages):
                 self._replies += m.get("role") == "assistant"
-                if m.get("role") == "tool" and named.get(
-                        m.get("tool_call_id")) not in HELD_WHOLE:
-                    self._briefs[i] = (self._replies, brief(m["content"]))
+                tool = named.get(m.get("tool_call_id"))
+                if m.get("role") == "tool" and tool not in HELD_WHOLE:
+                    self._briefs[i] = (self._replies, brief(m["content"], self._reads(tool)))
             self._emit_trace(resumed=True)
             self._record_resumed(events)
             return
@@ -644,6 +646,10 @@ class AgentLoop:
         self.transcript.emit("tools", n_tools=len(self._offered), whole=sorted(self._asked),
                              schema_chars=len(json.dumps(self._offered, sort_keys=True)))
         self._asked = set()
+
+    def _reads(self, name: str | None) -> bool:
+        """Whether ``name`` is a registered tool that finds or reads and changes nothing."""
+        return any(spec.navigation for spec in self.registry.specs() if spec.name == name)
 
     def _schema_ref(self, tools: list[dict]) -> str:
         """The schema set's hash; the set itself the first time this transcript sees it."""
@@ -990,7 +996,8 @@ class AgentLoop:
                         if lock:
                             lock.close()
                     if name not in HELD_WHOLE and tc.id not in self._answered_fields:
-                        self._briefs[len(messages)] = (self._replies, brief(result_text))
+                        self._briefs[len(messages)] = (
+                            self._replies, brief(result_text, self._reads(name)))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
