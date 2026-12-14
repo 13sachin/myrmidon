@@ -58,6 +58,17 @@ class Door(TyperGroup):
                 return super().resolve_command(ctx, ["ask", *args])
             raise
 
+    def invoke(self, ctx):
+        """Run the command; a study this code cannot read is answered with the fact the
+        workspace stated and a failing exit, as any other mistake at the terminal is."""
+        from myrmidon.errors import WorkspaceError
+
+        try:
+            return super().invoke(ctx)
+        except WorkspaceError as exc:
+            typer.echo(str(exc), err=True)
+            raise typer.Exit(1) from None
+
 
 app = typer.Typer(
     cls=Door,

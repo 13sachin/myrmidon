@@ -18,6 +18,12 @@ def _run(*args):
     return result.exit_code, result.output
 
 
+def _exit(*args):
+    """How the command ended: the exit it made, or the exception that escaped it."""
+    result = CliRunner().invoke(app, list(args))
+    return type(result.exception), result.exit_code
+
+
 @pytest.fixture
 def lab(cli_env, tmp_path, monkeypatch):
     """A project directory to run in, and its studies: one awaiting approval, one running
@@ -100,9 +106,12 @@ def test_doctor_strays_and_open_error_point_to_studies(lab, ctx):
     strays = next(line for line in _run("doctor")[1].splitlines()
                   if line.lstrip().startswith("!") and "tmp_by_hand" in line)
     code, missing = _run("status", "--study", str(root / "absent"))
+    (root / "approval" / "protocol.yaml").write_text("schema: 99\nstages: []\n")
+    later = [_exit(*args, "--study", "approval") for args in (["status"], ["approve", "--show"])]
 
     assert doctor.workspace_strays == ["tmp_by_hand"]
     assert (opened.error.code, opened.next_call) == ("STUDY_NOT_OPENED", [{"study_list": {}}])
     assert [c["path"] for c in listed.console] == ["approval", "running", "_scratch/idle"]
     assert "myrmidon studies" in strays
     assert code == 2 and "myrmidon studies" in missing
+    assert later == [(SystemExit, 1)] * 2
