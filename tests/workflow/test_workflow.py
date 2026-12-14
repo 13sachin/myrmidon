@@ -1334,19 +1334,22 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
     phase does not offer among them; the first states no earlier request."""
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.orchestration import pipeline
+    from myrmidon.server.agent.workflow import check_values
 
     ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
     monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
-    asked = []
+    asked, stated = [], []  # each request at the check, and the check's values as it was made
 
     def first(messages):
         asked.append(messages[-1]["content"])
+        stated.append(check_values(ctx, "nve_check"))
         ctx.workspace.ledger.append(ProvenanceEvent(
             tool="observable_measure", measured={"conserved_energy": {"drift": 0.1}}))
         return calls("study_status")
 
     def second(messages):
         asked.append(messages[-1]["content"])
+        stated.append(check_values(ctx, "nve_check"))
         return PROCEEDS
 
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
@@ -1357,8 +1360,9 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
     assert "Your previous request at this check" not in asked[0]
     # each request states what was recorded of the annealing and its check; a study with
     # one check of an annealing has no other check's decision to state
-    assert all("\nRecorded of anneal (" in request and "\nRecorded of nve_check (" in request
-               and "Recorded at the other checks" not in request for request in asked)
+    assert pipeline.decided_checks(ctx, "nve_check") == []
+    assert all(values and values in request
+               for values, request in zip(stated, asked, strict=True))
     previous = asked[1].split("Your previous request at this check")[1].splitlines()
     assert previous[1:3] == ["- you said: Measured the drift.", "- tool calls: 2"]
     assert previous[3].startswith("- study_status: ok")

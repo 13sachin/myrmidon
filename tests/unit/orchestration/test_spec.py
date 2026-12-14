@@ -62,9 +62,10 @@ def test_the_approval_shows_the_reason_beside_each_choice():
     unreasoned = {r["field"] for r in rows if not r["reasoned"]
                   and r["field"].startswith(("system.", "method."))}
     assert unreasoned and not any(f.startswith("method.region.") for f in unreasoned)
-    marked = [line.split()[0] for line in render_rows(rows, detail=True).splitlines()
-              if line.endswith("reason: none recorded")]
-    assert (set(marked), render_rows(rows).count("none recorded")) == (unreasoned, 0)
+    plain, detailed = (render_rows(rows, detail=detail).splitlines()
+                       for detail in (False, True))
+    assert {shown.split()[0] for shown, marked in zip(plain, detailed, strict=True)
+            if shown != marked} == unreasoned
 
 
 @pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])
