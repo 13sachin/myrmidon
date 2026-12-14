@@ -59,8 +59,10 @@ from myrmidon.orchestration.report import (
     draft_report,
     execution_digest,
     report_for_request,
+    report_sections,
     review_digests,
     review_snapshot,
+    standing_request,
 )
 from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import OPERATOR_TOKEN_LIMIT, Episode, StopReason
@@ -224,9 +226,46 @@ DRAFT_CHARS = 60_000
 _REPORT_WHOLE = "\n\nThe report as it stands ({path}, {chars} characters), whole:\n"
 _REPORT_HEAD = """
 
-The report as it stands ({path}, {chars} characters), its first {head} characters; file_read \
-path={path} offset=N reads on from a section's heading:
+The report as it stands ({path}, {chars} characters), its first {head} characters:
 """
+#: what heads a report the lead wrote, in a request that asks for its correction
+_REPORT_WRITTEN = """
+
+The report as it stands ({path}, {chars} characters): the claims and narrative of the \
+study_report call that wrote it, as that call takes them:
+"""
+_SECTIONS = "\n\nIts sections; file_read path={path} offset=N reads on from a section's heading:\n"
+
+
+def standing_report(ctx: ToolContext, path: str, *, written: bool = False
+                    ) -> tuple[str, bool]:
+    """(the report at ``path`` as a request carries it, whether that is its whole text);
+    ("", False) for no report. ``written``: the request is of a report the lead wrote, and
+    carries the claims and narrative its report call gave (``standing_request``) within
+    ``DRAFT_CHARS``, then each section's heading, offset and size. Any other report, and
+    one no report call states, is its text within ``DRAFT_CHARS``, else its first page and
+    its sections."""
+    file = ctx.workspace.root / path
+    if not path or not file.is_file():
+        return "", False
+    text = file.read_text(errors="replace")
+
+    def listed(sections: list[dict]) -> str:
+        return _SECTIONS.format(path=path) + "\n".join(
+            f"{s['heading']}: offset {s['offset']}, {s['chars']} characters" for s in sections)
+
+    given = standing_request(ctx.workspace, path) if written else None
+    stated = json.dumps(given, ensure_ascii=False) if given else ""
+    if stated and len(stated) <= DRAFT_CHARS:
+        return (_REPORT_WRITTEN.format(path=path, chars=len(text)) + stated
+                + listed(report_sections(text))), False
+    shown, sections = report_for_request(text, DRAFT_CHARS)
+    if not sections:
+        return _REPORT_WHOLE.format(path=path, chars=len(text)) + shown, True
+    return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
+            + listed(sections)), False
+
+
 #: what the lead is told at a check the walk stops at for its decision; what the check is
 #: and what it reads come with the walk's own account of it (``blocker``)
 _DECISION = """The walk stops at stage {stage} for a decision: {blocker}. Read the \
@@ -1236,33 +1275,19 @@ class WorkflowRunner:
             phase("report_drafted", path=written.path or "", ok=written.ok)
             return (written.path or "") if written.ok else ""
 
-        def standing(path: str) -> tuple[str, bool]:
-            """(the report at ``path`` as a request carries it, whether that is the whole of
-            it): its text within ``DRAFT_CHARS``, else its first page and each section's
-            heading, offset and size; ("", False) for no report."""
-            file = self.ctx.workspace.root / path
-            if not path or not file.is_file():
-                return "", False
-            text = file.read_text(errors="replace")
-            shown, sections = report_for_request(text, DRAFT_CHARS)
-            if not sections:
-                return _REPORT_WHOLE.format(path=path, chars=len(text)) + shown, True
-            return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
-                    + "\n\nIts sections:\n" + "\n".join(
-                        f"{s['heading']}: offset {s['offset']}, {s['chars']} characters"
-                        for s in sections)), False
-
         def synthesis(lead_in: str = "", *, revision: bool = False) -> str:
             """A synthesis request: the study's situation and what it is for (a revision's,
             whose issues ``lead_in`` states), then the guides, the digest in brief and the
-            report as it stands (the harness's draft, or the one a revision corrects); its
+            report as it stands (``standing_report``: the harness's draft, or the one a
+            revision corrects, by what its report call gave); its
             first instruction is the draft's where the harness drafted the report, else the
             measurements outstanding. Where the report is given whole, the digest in brief
             leaves out the sections the report states (``REPORT_STATES``)."""
             path = drafted()
             purpose = "revise" if revision else "drafted" if path else "outstanding"
-            report, whole = standing(
-                path or (snapshot("post_analysis")["report"]["path"] if revision else ""))
+            report, whole = standing_report(
+                self.ctx, path or (snapshot("post_analysis")["report"]["path"]
+                                   if revision else ""), written=revision)
             return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,

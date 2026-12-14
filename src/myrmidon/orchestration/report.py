@@ -2322,11 +2322,34 @@ def report_for_request(text: str, limit: int) -> tuple[str, list[dict]]:
     that reading a file page from an offset starts at the section it names."""
     if len(text) <= limit:
         return text, []
+    return text[:PAGE_CHARS], report_sections(text)
+
+
+def standing_request(ws, output: str) -> dict | None:
+    """The ``claims`` and ``narrative`` of the report at ``output`` as the latest report call
+    that wrote it gave them, each claim with its evidence, in the form the call takes: sent
+    back with corrections they are that call's parameters. None where no call wrote the
+    report or the one that did gave neither (the harness's draft)."""
+    wrote = next((ev for ev in reversed(list(ws.ledger.events()))
+                  if ev.ok and ev.tool == write_study_report.step.name
+                  and any(a.role == "report" and a.path == output for a in ev.outputs)),
+                 None)
+    if wrote is None:
+        return None
+    given = StudyReportRequest(**wrote.params)
+    if not given.claims and not given.narrative:
+        return None
+    return given.model_dump(mode="json", include={"claims", "narrative"})
+
+
+def report_sections(text: str) -> list[dict]:
+    """Each section of a report's ``text`` by its ``heading``, the ``offset`` its heading
+    starts at and its ``chars``, so that reading a file page from an offset starts at the
+    section it names."""
     starts = [m.start() for m in re.finditer(r"^## .*$", text, re.M)]
-    return text[:PAGE_CHARS], [
-        {"heading": text[start:text.index("\n", start)].strip(), "offset": start,
-         "chars": end - start}
-        for start, end in zip(starts, [*starts[1:], len(text)], strict=True)]
+    return [{"heading": text[start:text.index("\n", start)].strip(), "offset": start,
+             "chars": end - start}
+            for start, end in zip(starts, [*starts[1:], len(text)], strict=True)]
 
 
 def draft_report(ctx: ToolContext) -> Observation:

@@ -890,6 +890,32 @@ def test_the_reports_record_states_its_claims(ws_ctx):
     assert record["claims"] == [claim]
 
 
+def test_a_standing_reports_claims_are_given_as_the_report_call_takes_them(ws_ctx):
+    """What a request to correct a report carries of it is what the call that wrote it gave:
+    read back, it is that call's parameters. A report no call wrote, and the harness's
+    draft, state none."""
+    from myrmidon.orchestration.report import (
+        StudyReportRequest,
+        draft_report,
+        standing_request,
+    )
+
+    ws = ws_ctx.workspace
+    _claimed_study(ws, 42.0, None)
+    assert standing_request(ws, "report.md") is None
+    request = StudyReportRequest(
+        claims=[{"claim": "the ligand stays bound", "status": "supported",
+                 "deliverables": ["rmsd"], "caveats": ["one replica"],
+                 "scope": "one start at 300 K", "kind": "exploratory"}],
+        narrative={"results": "The RMSD stays under 2 Å.", "limits": "one start"})
+    assert REGISTRY.call("study_report", ws_ctx, request.model_dump(mode="json")).ok
+    given = standing_request(ws, "report.md")
+    assert StudyReportRequest(**json.loads(json.dumps(given))) == request
+    assert standing_request(ws, "other.md") is None
+    assert draft_report(ws_ctx).ok
+    assert standing_request(ws, "report.md") is None
+
+
 def test_the_reports_record_states_the_chemical_state_the_ledger_holds(ws_ctx):
     from myrmidon.core.provenance import ProvenanceEvent
 

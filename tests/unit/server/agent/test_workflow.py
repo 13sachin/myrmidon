@@ -387,6 +387,7 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
 def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_path, monkeypatch):
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.orchestration.report import StudyReportRequest
 
     _drafted(ws_ctx, monkeypatch)
     ws = ws_ctx.workspace
@@ -404,12 +405,14 @@ def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_pa
     })])
     report = FakeMessage(tool_calls=[FakeToolCall("study_report", {"claims": [PRIMARY]})])
     answer_lead = scripted(did(), analysis, did(), report, did())
-    submitted = []
+    submitted, opened = [], []
 
     def lead(model, messages, tools, **kwargs):
         if not submitted and store.list():
             (job,) = store.list(pending_only=True)
             submitted.append(job.job_id)
+        if len(messages) == 2:
+            opened.append(messages[1]["content"])
         return answer_lead(model, messages, tools, **kwargs)
 
     answer_critic = scripted(says("approve"), says("revise", "run the additional analysis"),
@@ -435,6 +438,10 @@ def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_pa
     assert [v.decision for v in result.critic_verdicts] == ["approve", "revise", "approve"]
     assert len(submitted) == 1
     assert result.live_job_ids == []
+    # the revision's request holds what the report call gave, as that call takes it
+    revision = opened[1]
+    given, _ = json.JSONDecoder().raw_decode(revision[revision.index('{"narrative"'):])
+    assert StudyReportRequest(**given) == StudyReportRequest(claims=[PRIMARY])
 
 
 def test_resume_routes_by_current_approval_and_evidence(
