@@ -1104,6 +1104,15 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert start_lineage(protocol, ["production", "mm_production"], ["qmmm", "mm"]) == {
         "branches_from": "equilibrate",
         "conditioning": {"qmmm": ["anneal", "nve_check", "heat", "equilibrate_qmmm"], "mm": []}}
+    # the approval view states what each comparison plans: the shared start, the coupled
+    # arm's window beside the classical one's, and that no smallest effect is declared
+    from myrmidon.core.simulation import comparison_facts
+
+    facts = mandates.view(ws, mandate)["design_facts"]
+    assert facts == comparison_facts(protocol)
+    assert [(f["starts"], f["shorter_over_longer"], f["meaningful_effect"])
+            for f in facts if f["comparison"] == "hold"] == [
+        ({"shared_start": ["start_1"]}, {"start_1": 0.0024 / 2}, None)]
     assert (protocol.active_site.kind, {arm: b.deliverable for arm, b in
                                         protocol.active_site.bindings["start_1"].items()}) == (
         "classical_baseline_comparison", {"qmmm": "hold_qmmm_start_1", "mm": "hold_mm_start_1"})

@@ -332,6 +332,42 @@ def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(st
                                        "comparisons": {"state": {**_COMPARISON, **stated}}})
 
 
+# (the arm stages' lengths, the start's independence, what the comparison declares; the
+# starts by independence, each arm's planned length and unit, the shorter over the longer
+# length, the sign and smallest effect declared): a length in steps beside one in ps has
+# no ratio, and what is not declared is None
+DESIGNS = [
+    ([{"duration_ps": 2.0}, {"duration_ps": 100.0}], "shared_start", {},
+     {"shared_start": ["a"]}, [(2.0, "ps"), (100.0, "ps")], 0.02, (None, None)),
+    ([{"duration_ps": 5.0}, {"duration_ps": 5.0}], "independent_conformer",
+     {"expected_sign": "positive", "meaningful_effect": 0.1},
+     {"independent_conformer": ["a"]}, [(5.0, "ps"), (5.0, "ps")], 1.0, ("positive", 0.1)),
+    ([{"duration_ps": None, "steps": 500}, {"duration_ps": 1.0}], "velocity_seed", {},
+     {"velocity_seed": ["a"]}, [(500, "steps"), (1.0, "ps")], None, (None, None)),
+]
+
+
+@pytest.mark.parametrize("lengths,independence,declared,starts,planned,ratio,effect", DESIGNS,
+                         ids=["shared-unequal-undeclared", "independent-equal-declared",
+                              "an-arm-in-steps"])
+def test_a_comparison_states_its_planned_design_as_facts(lengths, independence, declared,
+                                                         starts, planned, ratio, effect):
+    from myrmidon.core.simulation import SimulationSpec, comparison_facts
+
+    spec = SimulationSpec.model_validate({
+        "stages": [{**arm, **length} for arm, length in zip(_ARMS, lengths, strict=True)],
+        "comparisons": {"state": {**_COMPARISON, **declared, "matched_starts": [
+            {**_START, "independence": independence}]}}})
+    (facts,) = comparison_facts(spec)
+    assert (facts["comparison"], facts["starts"],
+            [(row["start"], row["arm"], row["stage"]) for row in facts["planned"]],
+            [(row["length"], row["unit"]) for row in facts["planned"]],
+            facts["shorter_over_longer"], (facts["expected_sign"], facts["meaningful_effect"]),
+            facts["competing_explanation"]) == (
+        "state", starts, [("a", "prot", "prot_a"), ("a", "deprot", "deprot_a")], planned,
+        {"a": ratio}, effect, _COMPARISON["competing_explanation"])
+
+
 # (the QM part as stated, as the approval reads it): a choice per element reads element=value
 QM_WORDS = [
     ({"functional": "BLYP", "cutoff_ry": 70}, "functional BLYP at 70 Ry"),

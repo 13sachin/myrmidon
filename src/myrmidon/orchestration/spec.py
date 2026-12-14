@@ -376,7 +376,8 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
     the spec leaves to be inferred shows the value in effect as a default. The reason the
     spec gives for a field
     stands beside its row, or the first row within it; a reason for a field that has no row
-    is a row of its own."""
+    is a row of its own. ``reasoned``: whether the spec gives a reason for the row's field
+    or one it lies within, or the agent's decision states its basis."""
     from myrmidon.core.evidence import study_decisions
 
     decided = {}
@@ -469,6 +470,10 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
                 "researcher" if _holds_field(spec, path) else "no such field in the spec")
             held = rows[-1]
         held["reason"] = "; ".join(filter(None, [held["reason"], reason]))
+    for held in rows:  # a reason given for a field covers every row within it
+        path = held["field"]
+        held["reasoned"] = held["origin"] == "agent" or any(
+            path == given or path.startswith(given + ".") for given in spec.reasons)
     return rows
 
 
@@ -532,9 +537,10 @@ def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
     return out
 
 
-def render_rows(rows: list[dict]) -> str:
+def render_rows(rows: list[dict], detail: bool = False) -> str:
     """The table of the spec's rows: field, value, origin, basis with the reason given,
-    lock."""
+    lock. With ``detail``, a stated or default choice of the system or the method that
+    carries no reason is said to record none."""
     import json
 
     def cell(value) -> str:
@@ -544,7 +550,10 @@ def render_rows(rows: list[dict]) -> str:
 
     lines = [("field", "value", "origin", "basis")] + [
         (r["field"], cell(r["value"]), r["origin"],
-         "; ".join(filter(None, [r["basis"], r["reason"] and f"reason: {r['reason']}"]))
+         "; ".join(filter(None, [r["basis"], r["reason"] and f"reason: {r['reason']}",
+                                 "reason: none recorded" if detail and not r["reasoned"]
+                                 and r["origin"] in ("researcher", "default")
+                                 and r["field"].startswith(("system.", "method.")) else ""]))
          + ("  LOCK" if r["lock"] else "")) for r in rows]
     widths = [min(max(len(line[i]) for line in lines), 48) for i in range(3)]
     return "\n".join(f"{a:<{widths[0]}}  {b[:48]:<{widths[1]}}  {c:<{widths[2]}}  {d}".rstrip()
@@ -564,11 +573,12 @@ def pinned_spec(ws) -> tuple[str, StudySpec] | None:
     return None
 
 
-def spec_view(ctx: ToolContext) -> str:
+def spec_view(ctx: ToolContext, detail: bool = False) -> str:
     """The table of the spec revision the mandate pins, as the approval shows it above the
-    mandate; empty for a study started without one."""
+    mandate (``detail``: as ``render_rows`` states it for the model and an auditor); empty
+    for a study started without one."""
     held = pinned_spec(ctx.workspace)
     if held is None:
         return ""
     path, spec = held
-    return f"SPEC          {path}\n\n{render_rows(spec_rows(ctx, spec))}\n\n"
+    return f"SPEC          {path}\n\n{render_rows(spec_rows(ctx, spec), detail)}\n\n"

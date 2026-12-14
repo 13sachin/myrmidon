@@ -1068,9 +1068,9 @@ class WorkflowRunner:
                 return False
             phase("synthesis", mandate_digest=before["approval"], guides=before["guides"])
             revises = part == "report"
-            if not until_answered(lambda: synthesis(prompt + "\n" + spec_view(self.ctx),
-                                                    revision=revises), part,
-                                  revision=revises and bool(prompt)):
+            if not until_answered(lambda: synthesis(
+                    prompt + "\n" + spec_view(self.ctx, detail=True), revision=revises),
+                    part, revision=revises and bool(prompt)):
                 return False
             after = snapshot("pre_spend")
             if after["approval"] != proposal["approval"]:

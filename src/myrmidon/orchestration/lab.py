@@ -724,12 +724,15 @@ def _mandate_line(ctx, spend: Spend) -> str:
 def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
-    what is owed and open. The question, the mandate (``_mandate_line``), each stage, how
+    what is owed and open. The question, the mandate (``_mandate_line``), each comparison's
+    planned design (``comparison_facts``), each stage, how
     far its latest run got and its end values (``stage_end_text``), the jobs not yet
     collected, the decisions recorded with the reason each states, and ``review``, the
     issues of the last review as its caller recorded them. Read from the board, so it
     states what ``study_status`` states; each line holds at most ``HANDOFF_LINE``
     characters, the stages' and the decisions' ``HANDOFF_DECISIONS``."""
+    from myrmidon.core.mandate import design_words
+    from myrmidon.core.simulation import comparison_facts, read_protocol
     from myrmidon.core.studies import studies_dir
 
     if ctx.workspace is None:
@@ -741,10 +744,16 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
                + (f", reason: {d['reason']}" if d.get("reason") else "")
                for d in board.decisions]
+    with _looking():
+        spec = read_protocol(ctx.workspace)
+    design = [f"{facts['comparison']}: " + "; ".join([
+        *(f"{how.replace('_', ' ')} {', '.join(ids)}" for how, ids in facts["starts"].items()),
+        *design_words(facts)]) for facts in (comparison_facts(spec) if spec else [])]
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {_say(board.question, HANDOFF_LINE)}",
         f"- mandate: {_mandate_line(ctx, board.spend)}",
+        f"- design: {_latest(design, 'mandate_show reads them')}",
         "- stages: "
         f"{_latest(stages, 'study_status reads them', HANDOFF_DECISIONS, HANDOFF_LINE)}",
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",

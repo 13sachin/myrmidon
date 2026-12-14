@@ -57,6 +57,14 @@ def test_the_approval_shows_the_reason_beside_each_choice():
         "method.nonesuch": ("no such field in the spec", reasons["method.nonesuch"]),
         "sampling.protocol": ("researcher", reasons["sampling.protocol"])}
     assert "reason: the shell exchanges within it" in render_rows(rows)
+    # a reason covers every row within its field; a stated or default choice of the
+    # system or the method with none is the detail view's to mark
+    unreasoned = {r["field"] for r in rows if not r["reasoned"]
+                  and r["field"].startswith(("system.", "method."))}
+    assert unreasoned and not any(f.startswith("method.region.") for f in unreasoned)
+    marked = [line.split()[0] for line in render_rows(rows, detail=True).splitlines()
+              if line.endswith("reason: none recorded")]
+    assert (set(marked), render_rows(rows).count("none recorded")) == (unreasoned, 0)
 
 
 @pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])

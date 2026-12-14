@@ -1043,6 +1043,40 @@ class SimulationSpec(_Strict):
         return hashlib.sha256(text.encode()).hexdigest()
 
 
+def comparison_facts(spec: SimulationSpec) -> list[dict]:
+    """What each comparison of the protocol plans, as stated before any arm runs:
+    ``starts``, its matched starts by how independent each is; ``planned``, per start and
+    arm the stage and the length it is set to sample (``length`` in ``unit``, ps or steps;
+    None where the stage states neither); ``shorter_over_longer``, per start the shortest
+    planned length over the longest, None where the arms' lengths are not in one unit;
+    ``competing_explanation``; and ``expected_sign`` and ``meaningful_effect``, each as
+    declared, None where the comparison declares none."""
+    facts = []
+    for name, c in spec.comparisons.items():
+        starts: dict[str, list[str]] = {}
+        planned, ratios = [], {}
+        for start in c.matched_starts:
+            starts.setdefault(start.independence, []).append(start.id)
+            rows = []
+            for arm in c.arms:
+                stage = spec.stage(start.stages[arm])
+                length, unit = ((stage.duration_ps, "ps") if stage.duration_ps is not None
+                                else (stage.steps, "steps") if stage.steps is not None
+                                else (None, None))
+                rows.append({"start": start.id, "arm": arm, "stage": stage.name,
+                             "length": length, "unit": unit})
+            lengths = [row["length"] for row in rows]
+            ratios[start.id] = (min(lengths) / max(lengths) if None not in lengths
+                                and len({row["unit"] for row in rows}) == 1 and max(lengths)
+                                else None)
+            planned += rows
+        facts.append({"comparison": name, "starts": starts, "planned": planned,
+                      "shorter_over_longer": ratios, "expected_sign": c.expected_sign,
+                      "meaningful_effect": c.meaningful_effect,
+                      "competing_explanation": c.competing_explanation})
+    return facts
+
+
 def lock_path(path: str) -> tuple[str, str]:
     """(stage name or ``*``, field path) of a lock's path: ``production.duration_ps``,
     ``*.temperature_k``, ``temperature_k``, ``nvt.qm_region.charge``."""

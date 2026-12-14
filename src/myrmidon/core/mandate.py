@@ -52,6 +52,7 @@ from myrmidon.core.simulation import (
     Pin,
     SimulationSpec,
     _Strict,
+    comparison_facts,
     constraint_words,
     field_value,
     file_hash,
@@ -720,6 +721,27 @@ def _keys(keys: dict[str, Any]) -> str:
     return ", ".join(f"{k} {constraint_words(v)}" for k, v in keys.items())
 
 
+def design_words(facts: dict) -> list[str]:
+    """One comparison's planned design (``comparison_facts``) as the approval states it:
+    the length each arm is set to sample from each start with the shortest over the
+    longest, and the sign and smallest effect declared, each said to be not declared where
+    the comparison states none."""
+    by_start: dict[str, list[str]] = {}
+    for row in facts["planned"]:
+        length = f"{row['length']:g} {row['unit']}" if row["unit"] else "no length stated"
+        by_start.setdefault(row["start"], []).append(f"{row['arm']} {length}")
+    sampling = []
+    for start, arms in by_start.items():
+        ratio = facts["shorter_over_longer"][start]
+        sampling.append(f"{start}: {', '.join(arms)}" + (
+            f" (shorter over longer {ratio:.3g})" if ratio is not None else ""))
+    return ["planned sampling: " + "; ".join(sampling),
+            "declared before the runs: " + "; ".join(
+                f"{word} {'not declared' if facts[key] is None else facts[key]}"
+                for word, key in (("expected sign", "expected_sign"),
+                                  ("smallest effect that matters", "meaningful_effect")))]
+
+
 def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                    pad: str = " " * 14, concise: bool = False) -> list[str]:
     """The protocol as the approval shows it: the system and its parts, how the energy is
@@ -789,6 +811,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             lines.append(f"{pad}      → {measured[name]}")
     if spec.comparisons:
         lines.append(pad + "comparisons:")
+    designs = {facts["comparison"]: facts for facts in comparison_facts(spec)}
     for name, c in spec.comparisons.items():
         effect = (f", expected sign {c.expected_sign}" if c.expected_sign else "") + (
             f", smallest effect that matters {c.meaningful_effect:g}"
@@ -803,6 +826,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                 + (f", of follow-up {s.followup}" if s.followup else "") + ": "
                 + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
                 for s in c.matched_starts),
+            *(f"{pad}    {line}" for line in design_words(designs[name])),
             f"{pad}    follow-ups allowed: " + ("; ".join(
                 f"{f.id} when {f.trigger}"
                 for f in c.allowed_followups) or "none")]
@@ -1044,6 +1068,7 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
     elif compute_digest(ws, mandate) != mandate.digest:
         blocked = why_not_holding(ws)
     decided = [d for _, d in study_decisions(ws.ledger.events())]
+    spec = read_protocol(ws)
     estimate = comp.estimate_core_h if comp is not None else 0.0
     blocked = blocked or over_ceiling(estimate, mandate.ceiling_core_h)
     # a study built from a spec is approved on its proposal's review
@@ -1062,7 +1087,7 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
         "kind": "mandate",
         "study": str(ws.root),
         "question": mandate.question,
-        "text": render(mandate, read_protocol(ws), comp=comp, spent=spent, detail=detail,
+        "text": render(mandate, spec, comp=comp, spent=spent, detail=detail,
                        decided=decided, concise=concise)
         + "\n".join(reviewed),
         "watch": watch_view(mandate),
@@ -1085,5 +1110,6 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
                                    if d.by != "researcher" and not old], ""),
         "approved": mandate.digest in approved_digests(ws),
         "review": review,
+        "design_facts": comparison_facts(spec) if spec is not None else [],
         "blocked": blocked,
     }
