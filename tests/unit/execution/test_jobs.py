@@ -2672,3 +2672,21 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
     assert wake["terms"] == ["wake_qm_temperature"]
     assert wake["evidence"]["temperature"]["consecutive_samples"] == 2
     assert wake["evidence"]["temperature"]["step"] == second_batch[-1]
+
+
+def test_a_collected_job_states_what_its_stage_ended_at(ws_ctx, nvt_system):
+    """A completed stage's status states the values its engine names first of such a run,
+    as the run's log holds them; a later look at the collected job states the same."""
+    from tests.conftest import prepare_and_run, wait_for
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.engines.facts import engine_log, headline_values
+    from myrmidon.execution.jobstore import open_jobstore
+
+    _, run = prepare_and_run(ws_ctx, "nvt", {"structure": nvt_system["structure"]})
+    first = wait_for(ws_ctx, run.job_id)
+    log = engine_log(open_jobstore(ws_ctx.workspace).get(run.job_id))
+    stated = headline_values(log.read_text(), "molecular_dynamics", "NVT", log=log).value
+    again = REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+    assert stated and first.stage_end == again.stage_end == [
+        {"label": label, "value": value, "unit": unit} for label, value, unit in stated]

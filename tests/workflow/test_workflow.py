@@ -1192,6 +1192,14 @@ def test_the_walk_waits_at_an_nve_check_of_an_annealing_for_a_decision_since_its
     before = checks()
     walked = pipeline.advance(ctx, wait_seconds=60)
     assert (walked.status, checks() - before) == expected, walked.blocker
+    # what a decision at the check rests on is the board's rows of the annealing and of
+    # the check, in that order
+    from myrmidon.core.studies import studies_dir
+    from myrmidon.orchestration.lab import study_board
+
+    rows = {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+    assert (pipeline.check_rows(ctx, "nve_check"), pipeline.check_rows(ctx, "anneal")) == (
+        [rows["anneal"], rows["nve_check"]], [])
 
 
 # (the lead's answers, the requests at the check before this run, those at another check,

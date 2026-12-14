@@ -246,6 +246,27 @@ def _board(ws, root):
     return study_board(ctx, root), ctx
 
 
+WINDOW = {"quantity": "temperature", "tail_fraction": 0.25, "from_ps": 150.0, "to_ps": 200.0,
+          "mean": 299.5, "standard_error": 0.4, "effective_samples": 12.0, "drift": -0.01,
+          "units": {"mean": "K", "standard_error": "K", "drift": "K/ps"}}
+
+
+def _inspected(ws, stage: str, facts: dict) -> str:
+    """An inspection of ``stage``'s collected run on the ledger, its record stating
+    ``facts`` and ``WINDOW`` of that run: the inspection's event."""
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.stage_run import StageRun
+
+    run = StageRun.resolve(ws, stage=stage).run_id
+    path = ws.stage(stage) / f"{run}.inspect.json"
+    path.write_text(json.dumps({**facts, "run_id": run,
+                                "over_requested_window": [{**WINDOW, "run": run}]}))
+    return ws.ledger.append(ProvenanceEvent(
+        tool="stage_inspect", params={"stage": stage},
+        outputs=[ArtifactRef.from_path(path, "inspection", ws.root)]))
+
+
 def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_backend):
     from dataclasses import replace
 
@@ -260,6 +281,12 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
     planted_run(ws, "production", job=ENDED, findings=[drift])
     measured = planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0,
                                    end_ps=200.0)
+    # what the inspection of the run that stands recorded of its end, by the keys the
+    # stage's engine names first of such a run; a fact it does not name is no end value
+    from myrmidon.engines.registry import adapter
+
+    label, unit = adapter("gromacs").fact_labels["mean_temperature_k"]
+    _inspected(ws, "production", {"mean_temperature_k": 299.7, "atoms": 9})
 
     board, ctx = _board(ws, root)
     digest = execution_digest(replace(ctx, backend=None))
@@ -267,6 +294,9 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
     assert [(s.name, s.reached, s.target, s.checks) for s in board.stages] == [
         ("equilibrate", "collected, unmeasured", "100 steps", []),
         ("production", "collected, unmeasured", "100 steps", ["DRIFT_UNEXPLAINED"])]
+    assert [(s.values, s.window, s.values_reason) for s in board.stages] == [
+        ([], [], "not_inspected"),
+        ([{"label": label, "value": 299.7, "unit": unit}], [WINDOW], "")]
     row = board.deliverables[0]
     recorded = digest["deliverables"]["rmsd"]
     assert (row.measured, row.source, row.quantities, row.window, row.uncertainty) == (
@@ -292,7 +322,8 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
     planted_run(ws, "production", job=ENDED, findings=[
         Theirs(id="DRIFT_UNEXPLAINED", message="energy drifts")])
     planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0, end_ps=200.0)
-    _, ctx = _board(ws, root)
+    _inspected(ws, "production", {"mean_temperature_k": 299.7})
+    board, ctx = _board(ws, root)
 
     def asked(what, **more):
         return query_ledger(ctx, LedgerQueryRequest(what=what, **more)).summary
@@ -324,7 +355,14 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
         by="model", basis="the first half drifts")).provenance_id for n in range(40)]
     record = handoff(ctx, ["post_analysis: the window is unstated"])
     lines = dict(line[2:].split(": ", 1) for line in record.splitlines()[1:] if line)
-    assert all(len(text) <= HANDOFF_LINE for name, text in lines.items() if name != "decisions")
+    assert all(len(text) <= HANDOFF_LINE for name, text in lines.items()
+               if name not in ("decisions", "stages"))
+    # each stage's line states its end values as the board's row holds them
+    from myrmidon.orchestration.lab import stage_end_text
+
+    assert lines["stages"].split("; production ")[1] == (
+        "(molecular_dynamics): collected, unmeasured, target 100 steps "
+        f"[{stage_end_text(board.stages[1])}]")
     assert HANDOFF_LINE < len(lines["decisions"]) <= HANDOFF_DECISIONS
     assert made[-1] in lines["decisions"] and made[0] not in lines["decisions"]
     assert lines["decisions"].startswith(f"{len(made) - lines['decisions'].count('ev-')} earlier")

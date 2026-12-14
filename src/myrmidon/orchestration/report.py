@@ -1536,6 +1536,23 @@ def run_continued(earlier: list[StageRun], run: StageRun | None, view: LedgerVie
     return by_time, "inferred_by_time" if by_time is not None else ""
 
 
+def _inspections(ws, view: LedgerView, stage: str, run: StageRun):
+    """Each inspection of ``stage`` made after ``run`` was collected, latest first: its
+    event and what its record states; None for a record whose bytes are not those the
+    ledger holds."""
+    import json
+
+    from myrmidon.core.artifacts import sha256_file
+
+    after = view.order.get(run.segments[-1].collection, -1)
+    seen = [(e, a) for e in view.calls if e.ok and _stage_of_inspection(e) == stage
+            and view.order[e.event_id] > after for a in e.outputs if a.role == "inspection"]
+    for event, record in reversed(seen):
+        path = ws.root / record.path
+        intact = path.is_file() and sha256_file(path) == record.sha256
+        yield event, json.loads(path.read_text()) if intact else None
+
+
 def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None) -> dict:
     """What an inspection of ``stage`` after ``run`` was collected measured of that run over
     the window a criterion asks (``analysis/inspection.py::over_requested_window``, as the
@@ -1546,23 +1563,15 @@ def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None
     ``inspection_of_other_run``; ``not_measured``, the record states no such quantity.
     Each run's inspection keeps a record of its own, so a later run inspected leaves an
     earlier run's record as it was."""
-    import json
-
-    from myrmidon.core.artifacts import sha256_file
-
     if run is None:
         return {"inspection": "", "measured": [], "reason": "not_run"}
-    after = view.order.get(run.segments[-1].collection, -1)
-    seen = [(e, a) for e in view.calls if e.ok and _stage_of_inspection(e) == stage
-            and view.order[e.event_id] > after for a in e.outputs if a.role == "inspection"]
     latest = {"inspection": "", "measured": [], "reason": "not_inspected"}
-    for n, (event, record) in enumerate(reversed(seen)):
-        path = ws.root / record.path
-        if not path.is_file() or sha256_file(path) != record.sha256:
+    for n, (event, held) in enumerate(_inspections(ws, view, stage, run)):
+        if held is None:
             found = {"inspection": event.event_id, "measured": [],
                      "reason": "inspection_changed"}
         else:
-            stated = json.loads(path.read_text()).get("over_requested_window") or []
+            stated = held.get("over_requested_window") or []
             measured = [{k: v for k, v in m.items() if k != "run"} for m in stated
                         if m.get("run") == run.run_id]
             found = {"inspection": event.event_id, "measured": measured, "reason": ""
@@ -1572,6 +1581,40 @@ def inspected_over_window(ws, view: LedgerView, stage: str, run: StageRun | None
         if n == 0:
             latest = found
     return latest
+
+
+def stage_end(ws, view: LedgerView, stage, run: StageRun | None) -> dict:
+    """What the latest inspection of ``run``, the stage's run that stands, states of how it
+    ended: ``values``, the facts the engine that runs the stage names first of a run of its
+    kind and ensemble, each with its label and unit; ``window``, each quantity measured
+    over the window a criterion asks (``inspected_over_window``); the ``inspection`` event;
+    and the ``reason`` neither is stated: ``not_run``, ``not_inspected``,
+    ``inspection_changed``, ``inspection_of_other_run`` or ``not_measured``. Read from the
+    inspection's record alone."""
+    from myrmidon.knowledge.methods import running_adapter
+
+    if run is None:
+        return {"inspection": "", "values": [], "window": [], "reason": "not_run"}
+    engine = running_adapter(stage)
+    how = stage.ensemble or ("annealing" if stage.annealing_factor is not None else "")
+    headline = (engine.headline if engine is not None else None) or {}
+    keys = headline.get(f"{stage.kind} {how}".strip()) or headline.get(stage.kind, ())
+    labels = (engine.fact_labels if engine is not None else None) or {}
+    reason, at = "not_inspected", ""
+    for event, held in _inspections(ws, view, stage.name, run):
+        if held is None or held.get("run_id", run.run_id) != run.run_id:
+            if not at:
+                reason = "inspection_changed" if held is None else "inspection_of_other_run"
+                at = event.event_id
+            continue
+        values = [{"label": labels.get(key, (key, ""))[0], "value": held[key],
+                   "unit": labels.get(key, (key, ""))[1]} for key in keys if key in held]
+        window = [{k: v for k, v in m.items() if k != "run"}
+                  for m in held.get("over_requested_window") or []
+                  if m.get("run") == run.run_id]
+        return {"inspection": event.event_id, "values": values, "window": window,
+                "reason": "" if values or window else "not_measured"}
+    return {"inspection": at, "values": [], "window": [], "reason": reason}
 
 
 def lineage_controls(ws, spec: SimulationSpec, view: LedgerView,

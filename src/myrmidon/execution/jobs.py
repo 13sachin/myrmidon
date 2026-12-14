@@ -1585,6 +1585,8 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
             obs.quiet.add("scheduler")
     if not obs.summary.startswith(job_id):
         obs.summary = f"{job_id} {state.value.lower()}: {obs.summary}"
+    if obs.ok and state is JobState.COMPLETED and (ended := _stage_end(ctx, record)):
+        obs.stage_end = ended
     if already:
         prior = ctx.workspace.ledger.get(record.meta.get("collection_event", ""))
         if prior is not None and not prior.ok and (
@@ -1624,6 +1626,22 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
         if record.meta.get("event_id"):
             obs.refs = [*obs.refs, f"{COLLECTS}{record.meta['event_id']}"]
     return obs
+
+
+def _stage_end(ctx: ToolContext, record: JobRecord) -> list[dict]:
+    """What the log of a stage's completed run states first of a run of its kind and
+    ensemble (``engines/facts.py::headline_values``), each value with its label and unit;
+    [] for a job that ran no stage of the protocol, or whose log states none."""
+    from myrmidon.engines.facts import engine_log, headline_values, is_run_log
+
+    spec = read_protocol(ctx.workspace)
+    stage = spec.stage(record.label.removeprefix("stage:")) if spec is not None else None
+    log = engine_log(record)
+    if stage is None or not is_run_log(log):
+        return []
+    how = stage.ensemble or ("annealing" if stage.annealing_factor is not None else "")
+    read = headline_values(log.read_text(errors="replace"), stage.kind, how, log=log)
+    return [{"label": label, "value": value, "unit": unit} for label, value, unit in read.value]
 
 
 #: how long after a job ends its collection waits for missing evidence (a shared

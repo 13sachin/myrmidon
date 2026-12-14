@@ -384,8 +384,11 @@ class Line(BaseModel):
 
 
 class StageRow(BaseModel):
-    """A protocol stage: how far its latest run got, what it was set to run, and the open
-    findings its latest collection left."""
+    """A protocol stage: how far its latest run got, what it was set to run, the open
+    findings its latest collection left, and what the inspection of the run that stands
+    states of its end (``report.py::stage_end``): the engine's first ``values`` of such a
+    run, each quantity over the ``window`` a criterion asks, and where it states neither,
+    why (``values_reason``)."""
 
     name: str
     kind: str
@@ -393,6 +396,9 @@ class StageRow(BaseModel):
     target: str
     checks: list[str] = Field(default_factory=list)
     source: str | None = None
+    values: list[dict] = Field(default_factory=list)
+    window: list[dict] = Field(default_factory=list)
+    values_reason: str = ""
 
 
 class DeliverableRow(BaseModel):
@@ -495,7 +501,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
                          for name, rec in digest.get("claim_evidence", {}).items()]
     board.deviations = digest.get("deviations", [])
     board.open_findings = digest.get("open_findings", [])
-    board.stages = _stage_rows(view, spec, _stored_jobs(ws) or [], board.open_findings)
+    board.stages = _stage_rows(ws, view, spec, _stored_jobs(ws) or [], board.open_findings)
     board.decisions = [{**{k: d.get(k) for k in ("category", "subject", "choice", "by", "event")},
                         "reason": (d.get("basis") or {}).get("says", "")}
                        for d in digest.get("decisions", [])]
@@ -513,13 +519,20 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     return board
 
 
-def _stage_rows(view: LedgerView, spec, jobs: list, findings: list[dict]) -> list[StageRow]:
-    """Each protocol stage's latest run, its target length, and as its checks the codes its
-    collection surfaced and the open findings it raised (``open_findings``)."""
+def _stage_rows(ws: Workspace, view: LedgerView, spec, jobs: list, findings: list[dict]
+                ) -> list[StageRow]:
+    """Each protocol stage's latest run, its target length, as its checks the codes its
+    collection surfaced and the open findings it raised (``open_findings``), and what the
+    inspection of its run that stands states of its end."""
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.orchestration.report import stage_end
+
     rows = []
     latest = {r.stage: r for r in run_positions(view, jobs)}
+    stands = {r.stage: r for r in StageRun.all(ws)}
     for stage in spec.stages if spec is not None else []:
         run = latest.get(stage.name)
+        end = stage_end(ws, view, stage, stands.get(stage.name))
         target = ", ".join(t for t in (f"{stage.steps} steps" if stage.steps else "",
                                        f"{stage.duration_ps:g} ps" if stage.duration_ps else "")
                            if t)
@@ -529,8 +542,42 @@ def _stage_rows(view: LedgerView, spec, jobs: list, findings: list[dict]) -> lis
                                  [*(run.findings if run else ()),
                                   *(f["id"] for f in findings
                                     if f.get("source_stage") == stage.name)])),
-                             source=run.source_event if run is not None else None))
+                             source=run.source_event if run is not None else None,
+                             values=end["values"], window=end["window"],
+                             values_reason=end["reason"]))
     return rows
+
+
+#: why a collected stage's row states no end values, by ``report.py::stage_end``'s reason
+_NOT_STATED = {
+    "not_inspected": "no inspection of this run is recorded",
+    "inspection_changed": "the inspection's record changed after it was written",
+    "inspection_of_other_run": "the recorded inspection is of another run",
+    "not_measured": "the inspection's record states none",
+}
+
+
+def stage_end_text(row: StageRow) -> str:
+    """A stage's end values in words: each value with its label and unit, each quantity
+    over the window a criterion asks with its time span and statistics, or why the row
+    states none; "" for a stage with no run that stands."""
+    said = [f"{v['label']} {_count(v['value'])}{' ' + v['unit'] if v['unit'] else ''}"
+            for v in row.values]
+    for m in row.window:
+        if "not_measured" in m:
+            said.append(f"{m['quantity']} over the closing {m['tail_fraction']} of the run "
+                        f"not measured: {m['not_measured']}")
+            continue
+        units = m.get("units", {})
+        stats = ", ".join(f"{k.replace('_', ' ')} {_count(m[k])}"
+                          + (f" {units[k]}" if units.get(k) else "")
+                          for k in ("mean", "standard_error", "effective_samples", "drift")
+                          if m.get(k) is not None)
+        said.append(f"{m['quantity']} over {_count(m['from_ps'])}–{_count(m['to_ps'])} ps "
+                    f"(the closing {m['tail_fraction']} of the run): {stats}")
+    if not said and row.values_reason in _NOT_STATED:
+        return f"end values not stated: {_NOT_STATED[row.values_reason]}"
+    return "; ".join(said)
 
 
 def _deliverable_row(name: str, rec: dict) -> DeliverableRow:
@@ -628,15 +675,17 @@ def situation(ctx, purpose: str) -> str:
 
 #: the most characters of one line of a session's handoff (``handoff``): the latest items
 #: that fit, the earlier ones counted with the call that reads them; the decisions' line
-#: holds ``HANDOFF_DECISIONS``, as what the study decided outweighs older detail
+#: holds ``HANDOFF_DECISIONS``, as what the study decided outweighs older detail, and so
+#: does the stages' line, which states each collected stage's end values
 HANDOFF_LINE = 600
 HANDOFF_DECISIONS = 3 * HANDOFF_LINE
 
 
-def _latest(items: list[str], more: str, width: int = HANDOFF_LINE) -> str:
+def _latest(items: list[str], more: str, width: int = HANDOFF_LINE,
+            each: int = HANDOFF_LINE // 2) -> str:
     kept: list[str] = []
     for item in reversed(items):
-        item = _say(item, HANDOFF_LINE // 2)
+        item = _say(item, each)
         if kept and len("; ".join([item, *kept])) > width:
             break
         kept.insert(0, item)
@@ -675,18 +724,19 @@ def _mandate_line(ctx, spend: Spend) -> str:
 def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
-    what is owed and open. The question, the mandate (``_mandate_line``), each stage and how
-    far its latest run got, the jobs not yet collected, the decisions recorded with the
-    reason each states, and ``review``, the issues of the last review as its caller recorded
-    them. Read from the board, so it states what ``study_status`` states; each line holds at
-    most ``HANDOFF_LINE`` characters, the decisions' ``HANDOFF_DECISIONS``."""
+    what is owed and open. The question, the mandate (``_mandate_line``), each stage, how
+    far its latest run got and its end values (``stage_end_text``), the jobs not yet
+    collected, the decisions recorded with the reason each states, and ``review``, the
+    issues of the last review as its caller recorded them. Read from the board, so it
+    states what ``study_status`` states; each line holds at most ``HANDOFF_LINE``
+    characters, the stages' and the decisions' ``HANDOFF_DECISIONS``."""
     from myrmidon.core.studies import studies_dir
 
     if ctx.workspace is None:
         return ""
     board = study_board(ctx, studies_dir(ctx))
     stages = [f"{s.name} ({s.kind}): {s.reached}" + (f", target {s.target}" if s.target else "")
-              for s in board.stages]
+              + (f" [{said}]" if (said := stage_end_text(s)) else "") for s in board.stages]
     jobs = [f"{j.stage or j.job_id} {j.state.lower()} ({j.job_id})" for j in board.execution.jobs]
     decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
                + (f", reason: {d['reason']}" if d.get("reason") else "")
@@ -695,7 +745,8 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {_say(board.question, HANDOFF_LINE)}",
         f"- mandate: {_mandate_line(ctx, board.spend)}",
-        f"- stages: {_latest(stages, 'study_status reads them')}",
+        "- stages: "
+        f"{_latest(stages, 'study_status reads them', HANDOFF_DECISIONS, HANDOFF_LINE)}",
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
         f"- decisions: "
         f"{_latest(decided, 'study_ledger what=decisions reads them', HANDOFF_DECISIONS)}",
@@ -764,6 +815,7 @@ def render_board(board: StudyBoard) -> str:
         lines += ["", "STAGES"] + [f"  {s.name:<16} {s.reached}"
                                    + (f" · {s.target}" if s.target else "")
                                    + (f" · {', '.join(s.checks)}" if s.checks else "")
+                                   + (f" · {said}" if (said := stage_end_text(s)) else "")
                                    for s in board.stages]
     if board.watch_events:
         from myrmidon.orchestration.report import watch_lines

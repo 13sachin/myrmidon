@@ -43,7 +43,7 @@ from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
-from myrmidon.orchestration.lab import handoff, situation
+from myrmidon.orchestration.lab import handoff, situation, stage_end_text
 from myrmidon.orchestration.report import (
     criteria_lines,
     criterion_value,
@@ -423,6 +423,15 @@ def _model_tokens(transcript: Transcript) -> int:
 def workflow_guide(snapshot: dict) -> str:
     """The guides applicable to the recorded study, in orchestration order."""
     return "\n".join(snapshot["guides"])
+
+
+def check_values(ctx: ToolContext, stage: str) -> str:
+    """What the latest inspection of the annealing and of its check ``stage`` states of each
+    run's end, one line each, as the lead reads them at the check (``pipeline.check_rows``,
+    the board's rows); "" for a stage that checks no annealing."""
+    return "".join(f"\nRecorded of {row.name} ({row.reached}): "
+                   f"{stage_end_text(row) or 'no run of it stands'}"
+                   for row in pipeline.check_rows(ctx, stage))
 
 
 def stage_criteria(ctx: ToolContext, stage: str) -> str:
@@ -878,6 +887,7 @@ class WorkflowRunner:
                     prompt = (situation(self.ctx, PURPOSES["decision"])
                               + _DECISION.format(stage=work.stage, blocker=work.blocker,
                                                  n=len(given) + 1, limit=MAX_ASKS)
+                              + check_values(self.ctx, work.stage)
                               + stage_criteria(self.ctx, work.stage) + previous)
                     lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))

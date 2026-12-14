@@ -298,8 +298,22 @@ def _undecided(ws, spec, stage) -> Advance | None:
         return None
     return Advance("needs_lead", stage.name, (
         f"NVE check {stage.name} of annealing {annealing.name} is collected, with no decision "
-        f"on it since: stage_inspect stage={annealing.name} and stage_inspect "
-        f"stage={stage.name} state their measurements"))
+        "on it since"))
+
+
+def check_rows(ctx: ToolContext, stage: str) -> list:
+    """The board's rows of the annealing an NVE check checks and of the check itself, in
+    that order, each with its end values: what a decision at the check rests on. [] for a
+    stage that checks no annealing."""
+    from myrmidon.core.studies import studies_dir
+    from myrmidon.orchestration.lab import study_board
+
+    spec = read_protocol(ctx.workspace)
+    annealing = spec.checks_annealing(stage) if spec is not None else None
+    if annealing is None:
+        return []
+    rows = {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+    return [rows[annealing.name], rows[stage]]
 
 
 def live_jobs(ws) -> tuple[str, ...]:
