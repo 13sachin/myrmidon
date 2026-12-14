@@ -42,8 +42,8 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, GetJsonSchemaHandler, ValidationError
-from pydantic.json_schema import SkipJsonSchema
+from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, ValidationError
+from pydantic.json_schema import GenerateJsonSchema, SkipJsonSchema
 from pydantic_core import core_schema
 
 from myrmidon.analysis.observables import OBSERVABLES, property_named
@@ -217,20 +217,29 @@ APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the est
 class _Design:
     """A workflow's design stated under the field that names it in a call
     (``simulation.LEGACY_DESIGNS``): read, and described to the caller, by the model of the
-    workflow that owns it, which is loaded when a call is read. ``model``: the design is one
-    model, described under that model's title and none of the field's."""
+    workflow that owns it, which is loaded when a call is read."""
 
-    def __init__(self, field: str, model: bool = False):
+    def __init__(self, field: str):
         self.kind = simulation.LEGACY_DESIGNS[field][0]
-        self.ref = f"{field}:design" if model else None
 
     def __get_pydantic_core_schema__(self, source, handler) -> core_schema.CoreSchema:
         return core_schema.no_info_plain_validator_function(
             lambda stated: stated if stated is None
-            else workflow_of(self.kind).design.validate_python(stated), ref=self.ref)
+            else workflow_of(self.kind).design.validate_python(stated))
 
     def __get_pydantic_json_schema__(self, schema, handler: GetJsonSchemaHandler) -> dict:
         return handler(core_schema.nullable_schema(workflow_of(self.kind).design.core_schema))
+
+
+def _titled_as_its_model(schema: dict, model: type[BaseModel]) -> None:
+    """A design field's description as its workflow's model gives it: a field read by one
+    model is described under that model's title and takes none from its own name, by the
+    rule the schema generator holds every field typed by a model to."""
+    titled = GenerateJsonSchema().field_title_should_be_set
+    for name, (kind, _) in simulation.LEGACY_DESIGNS.items():
+        if name in schema.get("properties", {}) and not titled(
+                workflow_of(kind).design.core_schema):
+            schema["properties"][name].pop("title", None)
 
 
 class ProtocolStatement(BaseModel):
@@ -239,6 +248,8 @@ class ProtocolStatement(BaseModel):
     with none, as its published protocol states it). An observable is stated as a
     deliverable is (``simulation.observable_of``): the Observable's fields and the
     ``reference_frame`` it is measured from."""
+
+    model_config = ConfigDict(json_schema_extra=_titled_as_its_model)
 
     system_description: str | None = Field(default=None, description="what will be "
                                            "simulated, in words: molecules, force field, "
@@ -278,7 +289,7 @@ class ProtocolStatement(BaseModel):
         "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
         "{groups: {<group>: {role: training|selection|final, conformer}}, "
         "block_separation_frames}}. It stands once a dataset is assembled")
-    cryoem_pose: Annotated[Any, _Design("cryoem_pose", model=True)] = Field(
+    cryoem_pose: Annotated[Any, _Design("cryoem_pose")] = Field(
         default=None,
         description="the candidate placements of one ligand against a cryo-EM map, "
         "stated before any candidate is refined: {ligand: <selection>, "
