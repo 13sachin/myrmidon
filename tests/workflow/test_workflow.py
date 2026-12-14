@@ -1147,9 +1147,10 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
         [("pre_spend", "approve"), ("post_analysis", "approve")])
 
 
-def _baseline_ran(ws_ctx, tmp_path, monkeypatch):
+def _baseline_ran(ws_ctx, tmp_path, monkeypatch, critic=None):
     """The baseline spec approved, every stage run and collected, each inspection clean:
-    (the context, the spec's aim, the transcript directory)."""
+    (the context, the spec's aim, the transcript directory). ``critic``: the model that
+    reviews the proposal, in place of one that approves it."""
     import yaml
     from tests.conftest import FIXTURES, sign
 
@@ -1161,7 +1162,7 @@ def _baseline_ran(ws_ctx, tmp_path, monkeypatch):
     ctx, path, eps = _site(ws_ctx, deposited=True), tmp_path / "spec.yaml", tmp_path / "eps"
     path.write_text(yaml.safe_dump(BASELINE_SPEC))
     WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
-                   critic_completion_fn=scripted(says("approve")), spec=path
+                   critic_completion_fn=critic or scripted(says("approve")), spec=path
                    ).run(BASELINE_SPEC["aim"])
     sign(ctx)
     ran(ctx)
@@ -1367,6 +1368,66 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
     assert previous[1:3] == ["- you said: Measured the drift.", "- tool calls: 2"]
     assert previous[3].startswith("- study_status: ok")
     assert previous[4].startswith("- fetch_pdb: refused: fetch_pdb is offered in the setup")
+
+
+def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_each_wake(
+        ws_ctx, tmp_path, monkeypatch):
+    """The classical-baseline study (one shared start, unequal planned windows, no smallest
+    effect declared) from its proposal to its report. The critic's opening message and the
+    approval view state each comparison as planned; the review's finding heads the lead's
+    first request of the run; the request at the check states the board's end values of the
+    annealing and its check, and the session that follows starts from a record with the
+    end values of the latest stage that ran and what each comparison declared; the
+    referee's opening message stays within the bound of a review's."""
+    from tests.unit.orchestration.test_lab import _inspected
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import comparison_facts, read_protocol
+    from myrmidon.core.studies import studies_dir
+    from myrmidon.orchestration.lab import handoff, stage_end_text, study_board
+    from myrmidon.server.agent.workflow import CRITIC_OPENING_CHARS, check_values, last_review
+
+    finding, opened, asked = "both arms share one start", [], []
+
+    def critic(model, messages, tools, **kwargs):
+        sent = messages[-1]["content"]  # its text, where figures are shown with it
+        opened.append(sent if isinstance(sent, str) else sent[0]["text"])
+        return FakeResponse(says("approve", *([finding] if len(opened) == 1 else [])))
+
+    ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch, critic=critic)
+    ws = ctx.workspace
+    facts = comparison_facts(read_protocol(ws))
+    assert mandates.view(ws, mandates.read_mandate(ws))["design_facts"] == facts
+    assert facts and all(words in opened[0] for f in facts for words in mandates.design_words(f))
+    assert {f["meaningful_effect"] for f in facts} == {None}
+    _inspected(ws, "anneal", {"final_temperature_k": 12.5, "qm_atoms": 14})
+    _inspected(ws, "nve_check", {"eclassic_drift_ha_per_ps": 2.5e-05, "half_span_ps": None})
+
+    def at(step):
+        """The lead's ``step``, the request it answers kept with the study's record, the
+        check's values and the board's rows as they stood when it was made."""
+        def reply(messages):
+            reviewed = last_review(Transcript(eps, episode_id=LEAD_EPISODE).events())
+            asked.append((messages[-1]["content"], handoff(ctx, reviewed),
+                          check_values(ctx, "nve_check"),
+                          {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}))
+            return step
+        return reply
+
+    result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
+        at(PROCEEDS), FakeMessage(content="Heating."), at(CLAIMS),
+        FakeMessage(content="Done.")), critic_completion_fn=critic).run(aim, resume=True)
+    assert result.status == "completed", result.blocker
+    (check, record, values, rows), (analysis, later, _, after) = asked
+    assert check.startswith(record) and finding in record
+    assert [row.values[0]["value"] for row in (rows["anneal"], rows["nve_check"])] == [
+        12.5, 2.5e-05]
+    assert values in check and all(
+        stage_end_text(rows[name]) in values for name in ("anneal", "nve_check"))
+    ran_last = [row for row in after.values() if row.reached != "not run"][-1]
+    assert analysis.startswith(later) and stage_end_text(ran_last) in later
+    assert all(mandates.design_words(f)[1] in later for f in facts)
+    assert len(opened) == 2 and len(opened[1]) < CRITIC_OPENING_CHARS
 
 
 def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_referee_once(
