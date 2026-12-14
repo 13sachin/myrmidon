@@ -44,8 +44,10 @@ field and of a closed-shell QM region. Read this whenever such a centre is in th
   (`coordination_number`, `unique_coordinators`) before fitting.
 - Point-charge ions often need their short-range repulsion refitted: the target atoms' types
   are cloned (`stage: lj`), so bulk copies keep theirs.
-- Thermal data fix the repulsive wall and leave dispersion flat: `FM_LJ_UNDERIDENTIFIED`
-  asks for a held convention (`hold: epsilon` or `c6`) or displaced windows.
+- Thermal data often determine the repulsive wall and leave dispersion weakly determined:
+  the revision's `identifiability` states the singular values and condition number of the
+  fitted parameters' Jacobian and its `weak_direction`. A held convention (`hold: epsilon`
+  or `c6`) removes the weak combination from the fit; displaced windows add data along it.
 - A residual that remains with a large `pair_force_balance` is polarisation or many-body
   physics, not a pairwise error: report it as the model's floor.
 - Compare fitted and parent arms by coordination retention: the `retention_difference`

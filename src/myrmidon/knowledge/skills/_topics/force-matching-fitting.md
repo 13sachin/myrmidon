@@ -26,9 +26,13 @@ read what moved, and chain from the revision that earned it (`parent_fit`).
 
 Impropers and ring planarity: `FM_IMPROPERS_ALTERED` (rows the written topology lost),
 `FM_NEGATIVE_FORCE_CONSTANT` (a term with no restoring force) and `FM_GEOMETRY_OUT_OF_RANGE`
-(an equilibrium value beside the method's range, both stated) each name a term of the written
-topology. Read that term in the revision's itp beside its parent's before chaining from the
-revision. A larger `regularization_alpha` holds bonded terms nearer the parent's.
+(an equilibrium angle outside the interval an angle is defined on) each name a term of the
+written topology. Read that term in the revision's itp beside its parent's before chaining
+from the revision. How far each equilibrium bond length and every other parameter moved from
+the parent's is in the revision's `largest_shifts`; no bound is set on a shift, so whether a
+moved bond length is the reference's geometry or a compensation for another term is read
+from the residuals by role. A larger `regularization_alpha` holds bonded terms nearer the
+parent's.
 
 ## What a revision's checks say
 
@@ -79,14 +83,56 @@ revisions compared on `selection` ──► the one kept ──► force_matchin
   hold: a better revision found later is a calibration of its own, on references no
   candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
   are fixed at the source, never worked around.
-- Read the evaluation by its endpoint and the worst group regression; a stage listed in
+- Read the evaluation by its endpoint and by the largest rise of a group's force error
+  (`worst_group`, `worst_regression`: candidate minus parent); a stage listed in
   `unassessed` is reported as such.
 - Paired replicas: the bundle's topology a system file, fitted arms `parameters_from` it,
   parent and fitted arms from the same reserved starts alike; each non-regression observable
   stated over every arm.
 - Figures: `plot_calibration("parameter_shifts")`, `plot_calibration("final_force_residuals")`,
   and the non-regression deliverable drawn (`plot_deliverable`) for `ensemble_retention`.
-- The report's `force_matching` record holds a `recommendation` computed from the design's
-  endpoint and non-regression bounds: `recommend_candidate`, `retain_parent` (the candidate's
-  `status` `experimental`), or `insufficient_evidence`. The prose states it with the
-  force-error reduction and any ensemble regression side by side.
+
+## Reading the criteria table and deciding
+
+The report's `force_matching` record holds a `criteria` table. Each row is a measurement
+beside the bound it is read against; no row and no field says what follows from it.
+
+| Field | What it states |
+|---|---|
+| `value`, `unit`, `formula`, `inputs` | the measured number, how it is computed and from which recorded numbers |
+| `uncertainty`, `uncertainty_of` | its uncertainty and what that is of (the standard error across paired starts), or why none is estimated |
+| `bound`, `bound_kind` | the number it is read against, and whether that is a least or a greatest value |
+| `bound_source` | who set the bound: the researcher's design (the field named), a limit of the fitting method with its source, or `not declared` |
+| `value_minus_bound` | the plain difference; its sign is read with `bound_kind` |
+| `missing` | why a value cannot be given (no frozen candidate scored, no paired run measured, no start holding both arms) |
+
+Rows: the endpoint's reduction on the selection groups and on the sealed final groups; each
+bonded revision's force closure; each Lennard-Jones revision's condition number; each
+non-regression quantity's mean paired change in its bound's direction; and, where the
+reference holds a coordination shell fixed, the share of its coordinators the fitted arm
+keeps minus the parent's.
+
+What to read together before deciding:
+
+- A difference beside its uncertainty. The smaller the difference is against the standard
+  error, the less the row tells the two sides of the bound apart; with one paired start
+  there is no standard error, and the row says so.
+- The selection reduction beside the final one. The revision was chosen on the selection
+  groups, so only the final groups are evidence the choice did not see.
+- The force-error reduction beside every paired change. A lower force error and a moved
+  ensemble observable can both be true; which matters is answered by the question the
+  researcher asked.
+- A row with `bound_source` `not declared` (a condition number, a retention difference) has
+  no approved criterion: say what the number means physically for this system (which
+  combination of parameters the singular values leave weakly determined, which coordinator
+  left) instead of comparing it with a number of your own.
+- What is not in the table: `bundle_changed`, `unassessed` stages, `unpaired` starts,
+  `prior_access`, and a split of one trajectory's blocks each limit what any row supports.
+
+Then record the recommendation as your decision: `decision_record` with category `method`
+and subject `calibrated force field`, the choice in words (which topology later classical
+runs of this system should use, or that the evidence does not settle it), and a basis that
+cites the evaluation and the measurements and names each row the choice rests on and each
+row that speaks against it. The report shows that decision under the table, and shows it
+as pending while none is recorded. The referee reads the same table and checks whether the
+reasons follow from its numbers.

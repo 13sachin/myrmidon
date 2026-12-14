@@ -25,7 +25,8 @@ what anyone says about it, and changes nothing.
 - A calibration's record: each `force_matching_dataset`, `force_matching_fit` and
   `force_matching_evaluate` result in `study_open`'s ledger view, in order; after analysis,
   `report.json` `force_matching` (selection evidence, sealed final evaluation, paired
-  ensemble validation, recommendation and its reasons). A pose screen's: `report.json`
+  ensemble validation, the `criteria` table of measurements beside their bounds, and the
+  lead's recorded `decision` on the candidate). A pose screen's: `report.json`
   `cryoem_pose` (the outcome, its set, its reasons and every candidate's score, releases
   and what it lacks).
 - A figure is audited by its evidence file (`<figure>.myrmidon.json`, beside it): the
@@ -142,4 +143,4 @@ Does each claim state no more than the evidence of the design supports?
 | *calibration* bundle | `bundle_changed` names a file, or a fitted arm ran on a topology outside the bundle frozen |
 | *calibration* sealed evaluation | more than one candidate was scored on the final groups, or a revision was fitted after they were opened and offered as the candidate |
 | *calibration* transferability | a split of one trajectory's blocks is stated to hold across conformers or environments |
-| *calibration* recommendation | the prose recommends otherwise than the scorecard (`recommend_candidate`, `retain_parent`, `insufficient_evidence`), drops a reason it gives, or reports a force-error reduction without the ensemble regression beside it |
+| *calibration* recommendation | no decision on the candidate is recorded (`decision`), or the prose recommends otherwise than it; a reason given is not a row of the `criteria` table or a recorded measurement, or misstates the row's value, uncertainty, bound or the bound's source; a row that speaks against the recommendation (a value on the other side of its bound, within its uncertainty of the bound, or `missing`) is not addressed; a number with no declared bound is held to a threshold nobody approved; a force-error reduction is reported without the paired ensemble changes beside it |

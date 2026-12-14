@@ -36,6 +36,7 @@ metadata:
 | researcher | a guided calibration: targets, applicability, endpoint and its required improvement, fitted stages, non-regression bounds, grouped split | `protocol_write` `force_matching`, before the first dataset |
 | defaults | weights, regularization, bounds, the held-out block | `catalog_lookup kind=method` (`mimic_force_matching`) |
 | yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
+| yours | a guided calibration's recommendation on the frozen candidate, with its reasons | `decision_record` category `method`, subject `calibrated force field`, citing the evaluation and the measurements |
 
 ## Workflow
 
@@ -72,8 +73,10 @@ A guided calibration (`force_matching` stated) replaces steps 7–8:
 4. The sealed evaluation is collected, the paired replicas run and their native observables
    are measured without a call of yours. A resumed study reads the recorded evaluation of
    that frozen bundle. What remains is yours: the scripted measurements still outstanding,
-   the three calibration figures and the scoped report. The referee checks their sources
-   and the report's `force_matching` record before the report stands.
+   the three calibration figures, the recommendation on the candidate recorded as your
+   decision, and the scoped report. The referee reads the same `force_matching` record
+   (its measurements, its `criteria` table and your decision) and checks your reasons
+   against those numbers.
 
 As a workflow: setup states the design, then, where the references hold forces, assembles,
 fits and freezes in the session, booking nothing and opening no final group; the proposal
@@ -86,7 +89,8 @@ approved design and its files keep the bytes frozen. Each review is
 
 What each reading means:
 
-- a dataset refusal names a hygiene failure: fix the reference, never the check;
+- a dataset refusal names what in the reference files stopped the assembly: the repair is
+  in the reference;
 - `force_closure_error` exceeds the method's bound: the engine's forces on the written
   topology are not the fitted model's, so the revision's errors do not describe a run on it;
 - the held-out error rises while training falls: more free parameters than the training
@@ -113,8 +117,12 @@ What each reading means:
   the parameters it moved, and which was kept and why.
 - The ensemble comparison: per observable, `mean_deviation`, `fluctuation_ratio` and
   `retention_difference` (coordination retention or hydrogen-bond occupancy) for parent and
-  fitted arms, the stages pooled stated; a claim of improvement only where the held-out error and the ensembles agree.
+  fitted arms, the stages pooled stated; a claim of improvement states the held-out error
+  and the ensemble comparison it rests on, and where the two disagree.
 - A guided calibration: the selection evidence, the sealed final evaluation and the
-  ensemble validation apart, as `report.json` `force_matching` holds them; its
-  `recommendation` is computed from the design's endpoint and bounds, stated with its
-  `reasons`, and a one-trajectory split's scope is that environment alone.
+  ensemble validation apart, as `report.json` `force_matching` holds them, with its
+  `criteria` table. The record states measurements beside bounds and concludes nothing:
+  the recommendation is your recorded decision, which the report shows as `decision` (or
+  as pending while none is recorded). How to read the table:
+  `skill_lookup(topic="force-matching-fitting")`. A one-trajectory split's scope is that
+  environment alone.
