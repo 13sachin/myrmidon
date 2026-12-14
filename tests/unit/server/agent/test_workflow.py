@@ -28,7 +28,13 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
-from myrmidon.orchestration.report import CALIBRATION_GUIDE, REPORT_STATES, review_snapshot
+from myrmidon.orchestration.report import (
+    CALIBRATION_GUIDE,
+    RECORD_SECTIONS,
+    REPORT_STATES,
+    report_for_request,
+    review_snapshot,
+)
 from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
@@ -986,14 +992,17 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert revision.startswith(handoff(ws_ctx)) and revision.count(asked[0]) == 1
     assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
     assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS + DRAFT_CHARS
-    # the request to interpret the harness's draft holds the draft's text, whole, and gives
-    # the digest's sections that text states by their size alone
+    # the request to interpret the harness's draft shows the draft without the sections
+    # that restate the record, each of which it names by its offset in the file; the digest
+    # in brief then states every section
     draft = (ws_ctx.workspace.root / "report.md").read_text()
     brief = json.loads(analysis[analysis.index('{"'):analysis.index(
         "\n\nThe report as it stands")])
-    assert analysis.endswith(draft) and len(draft) < DRAFT_CHARS
-    assert not set(REPORT_STATES) & set(brief)
-    assert set(REPORT_STATES) < set(brief["section_chars"])
+    shown, aside = report_for_request(draft, DRAFT_CHARS)
+    assert shown in analysis and len(aside) == len(RECORD_SECTIONS)
+    assert [f"{s['heading']}: offset {s['offset']}," in analysis for s in aside] == [
+        True] * len(aside)
+    assert set(REPORT_STATES) < set(brief)
     # a session that completed leaves the next one of its phase no account of it
     assert previous_session(events, sessions[-1]) == ""
     # the referee reads the same digest in brief, within the same bound
@@ -1081,6 +1090,9 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
                                                                 strict=False)] == [True] * 2
     assert left_by[0].strip() not in opened[0] and opened[0] != opened[1]
     assert [e["kind"] for e in events[-2:]] == ["allowance_cap", "phase"]
+    # the session after the cap is handed the last account alone: no call of that session
+    after_cap = previous_session(events, "analysis")
+    assert account in after_cap and "file_read" not in after_cap
     assert (events[-1]["phase"], allowance_stops(events)) == ("needs_researcher", [])
 
 

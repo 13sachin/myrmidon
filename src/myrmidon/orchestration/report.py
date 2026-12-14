@@ -2315,14 +2315,27 @@ def design_figures(ctx: ToolContext) -> Observation | None:
                                          walltime_min=2, stage="figures"))
 
 
+#: the sections of a report that restate the study's record and take no part of what the
+#: report call writes: a request names them by offset
+RECORD_SECTIONS = ("stages", "methods", "decisions", "record")
+
+
 def report_for_request(text: str, limit: int) -> tuple[str, list[dict]]:
-    """A report's text as a request to the lead carries it: (the text, no sections) within
-    ``limit`` characters; for a longer one (its first page, each section the report
-    renders by its ``heading``, the ``offset`` its heading starts at and its ``chars``), so
-    that reading a file page from an offset starts at the section it names."""
-    if len(text) <= limit:
-        return text, []
-    return text[:PAGE_CHARS], report_sections(text)
+    """A report's text as a request to the lead carries it: (the text shown, the sections
+    not shown whole, each as ``report_sections`` gives it). Shown are the report's head and
+    every section but those that restate the record (``RECORD_SECTIONS``); where that
+    passes ``limit`` characters, the report's first page alone, with every section."""
+    sections = report_sections(text)
+    titles = {f"## {_TITLES[key]}" for key in RECORD_SECTIONS}
+    aside = [s for s in sections if s["heading"] in titles]
+    shown, at = "", 0
+    for s in aside:
+        shown += text[at:s["offset"]]
+        at = s["offset"] + s["chars"]
+    shown += text[at:]
+    if len(shown) > limit:
+        return text[:PAGE_CHARS], sections
+    return shown, aside
 
 
 def standing_request(ws, output: str) -> dict | None:

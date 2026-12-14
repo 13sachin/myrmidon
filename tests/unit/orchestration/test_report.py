@@ -2420,20 +2420,34 @@ def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole
 
 
 def test_a_draft_over_the_request_bound_is_sent_as_its_head_and_the_offsets_of_its_sections():
-    """A report within the bound is the request's text whole; a longer one is its first page
-    and its sections, each offset the start of the heading it names and the sizes covering
-    the report from the first heading to its end."""
+    """A report within the bound is shown without the sections that restate the record,
+    which are given by offset; a longer one is its first page and every section. Each
+    offset is the start of the heading it names, the sizes covering the report from the
+    first heading to its end."""
     from myrmidon.execution.files import PAGE_CHARS
-    from myrmidon.orchestration.report import SECTIONS, render_sections, report_for_request
+    from myrmidon.orchestration.report import (
+        RECORD_SECTIONS,
+        SECTIONS,
+        render_sections,
+        report_for_request,
+    )
 
     rows = {key: [f"| {key} {n} | {n * 1.5:.2f} |" for n in range(400)] for key in SECTIONS}
     text = render_sections(rows, {"limits": "one start per arm"})
-    assert report_for_request(text, len(text)) == (text, [])
-    head, sections = report_for_request(text, len(text) - 1)
+
+    def bodies(sections):
+        return [text[s["offset"]:s["offset"] + s["chars"]] for s in sections]
+
+    shown, aside = report_for_request(text, len(text))
+    assert len(aside) == len(RECORD_SECTIONS)
+    assert len(shown) + sum(s["chars"] for s in aside) == len(text)
+    assert [body in shown for body in bodies(aside)] == [False] * len(aside)
+    head, sections = report_for_request(text, len(shown) - 1)
     assert head == text[:PAGE_CHARS]
-    assert [text[s["offset"]:s["offset"] + len(s["heading"])] for s in sections] == [
-        s["heading"] for s in sections]
     assert len(sections) == len(SECTIONS) + 1
+    assert [body in shown for body in bodies(sections)] == [
+        s not in aside for s in sections]
+    assert [body.startswith(s["heading"]) for s, body in zip(sections, bodies(sections),
+                                                             strict=True)] == [True] * len(sections)
     assert [s["offset"] + s["chars"] for s in sections] == [
         *(s["offset"] for s in sections[1:]), len(text)]
-

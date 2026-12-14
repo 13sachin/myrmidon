@@ -219,14 +219,15 @@ accepted of the proposal's critique, where the arms part, and the design's figur
 the measured series. Its interpretation is empty: it holds no claim (with its status, evidence,
 scope and caveats, the study's limits) and no prose interpreting the measurements. study_report
 writes both into the report."""
-#: the most characters of a report a request holds whole; a longer one is sent as its first
+#: the most characters of a report's text a request holds; a longer one is sent as its first
 #: page and the offset of each section (``report_for_request``)
 DRAFT_CHARS = 60_000
-#: what heads a report's text in a request: whole, or its first page with its sections
+#: what heads a report's text in a request: whole, or the part shown, its other sections
+#: listed after it
 _REPORT_WHOLE = "\n\nThe report as it stands ({path}, {chars} characters), whole:\n"
 _REPORT_HEAD = """
 
-The report as it stands ({path}, {chars} characters), its first {head} characters:
+The report as it stands ({path}, {chars} characters), {head} characters of it:
 """
 #: what heads a report the lead wrote, in a request that asks for its correction
 _REPORT_WRITTEN = """
@@ -234,7 +235,8 @@ _REPORT_WRITTEN = """
 The report as it stands ({path}, {chars} characters): the claims and narrative of the \
 study_report call that wrote it, as that call takes them:
 """
-_SECTIONS = "\n\nIts sections; file_read path={path} offset=N reads on from a section's heading:\n"
+_SECTIONS = ("\n\nIts sections{rest}; file_read path={path} offset=N reads on from a "
+             "section's heading:\n")
 
 
 def standing_report(ctx: ToolContext, path: str, *, written: bool = False
@@ -243,15 +245,15 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False
     ("", False) for no report. ``written``: the request is of a report the lead wrote, and
     carries the claims and narrative its report call gave (``standing_request``) within
     ``DRAFT_CHARS``, then each section's heading, offset and size. Any other report, and
-    one no report call states, is its text within ``DRAFT_CHARS``, else its first page and
-    its sections."""
+    one no report call states, is the part of its text ``report_for_request`` shows, then
+    the sections not shown whole."""
     file = ctx.workspace.root / path
     if not path or not file.is_file():
         return "", False
     text = file.read_text(errors="replace")
 
-    def listed(sections: list[dict]) -> str:
-        return _SECTIONS.format(path=path) + "\n".join(
+    def listed(sections: list[dict], rest: str = "") -> str:
+        return _SECTIONS.format(path=path, rest=rest) + "\n".join(
             f"{s['heading']}: offset {s['offset']}, {s['chars']} characters" for s in sections)
 
     given = standing_request(ctx.workspace, path) if written else None
@@ -263,7 +265,7 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False
     if not sections:
         return _REPORT_WHOLE.format(path=path, chars=len(text)) + shown, True
     return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
-            + listed(sections)), False
+            + listed(sections, " not shown whole")), False
 
 
 #: what the lead is told at a check the walk stops at for its decision; what the check is
@@ -722,18 +724,22 @@ def _calls_of(events: list[dict]) -> tuple[list[dict], dict[tuple, dict]]:
 def previous_session(events: list[dict], phase: str) -> str:
     """What the lead's latest session left where it ended on its allowance in ``phase``
     (``ALLOWANCE_EVENT`` the last record of a session), for the head of the next request
-    of that phase: its closing account and each call it made since the session began; ""
-    where the latest session ended otherwise or in another phase."""
-    end = next((i for i in range(len(events) - 1, -1, -1)
-                if events[i].get("kind") in (ALLOWANCE_EVENT, SESSION_EVENT, "episode_end")),
+    of that phase: its closing account and each call it made since the session began; its
+    account alone where the study stopped at the cap after it (``ALLOWANCE_CAP_EVENT``):
+    the study may have changed since those calls. "" where the latest session ended
+    otherwise or in another phase."""
+    ends = (ALLOWANCE_EVENT, SESSION_EVENT, "episode_end")
+    end = next((i for i in range(len(events) - 1, -1, -1) if events[i].get("kind") in ends),
                None)
     if end is None or events[end].get("kind") != ALLOWANCE_EVENT \
             or events[end].get("phase") != phase:
         return ""
     start = next((i for i in range(end, -1, -1)
                   if events[i].get("kind") == SESSION_EVENT), 0)
-    return _last_request((events[end].get("said") or "")[:ACCOUNT_CHARS],
-                         *_calls_of(events[start:end]), heading=_IN_PHASE,
+    said = (events[end].get("said") or "")[:ACCOUNT_CHARS]
+    if any(e.get("kind") == ALLOWANCE_CAP_EVENT for e in events[end:]):
+        return "\n".join(["", "", _IN_PHASE, f"- you said: {said}"]) if said else ""
+    return _last_request(said, *_calls_of(events[start:end]), heading=_IN_PHASE,
                          listed=SESSION_CALLS, detailed=True)
 
 
