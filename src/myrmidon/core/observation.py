@@ -379,7 +379,10 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     word for word, counted), their texts held to the widest allowance that fits; only
     where that cannot fit are they grouped by severity, id
     and the reason their details state, one example of each group beside the details of
-    every finding of the group (``members``), so each finding is still told apart.
+    every finding of the group (``members``), so each finding is still told apart. Where
+    the allowance holds fewer groups than there are, the findings of the groups left out are
+    counted (``omitted_finding_count``) and the notice states them beside the file that
+    holds them.
     """
     full = model_view(obs)
     if budget is None:
@@ -465,11 +468,15 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                 view['finding_count'] = len(full['findings'])
                 view['finding_group_count'] = len(ordered)
                 view['omitted_finding_groups'] = max(0, len(ordered) - items)
+                view['omitted_finding_count'] = sum(f['count'] for f in ordered[items:])
             omitted = sorted(key for key in full if view.get(key) != full[key])
+            unshown = view.get('omitted_finding_count')
             if detail:
                 view['detail'] = {**detail, 'omitted_fields': omitted}
-                view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} "
-                                           'reads the whole result.')
+                view['delivery_notice'] = (
+                    'Abbreviated; ' + (f"{unshown} of {len(full['findings'])} findings are "
+                                       'not shown; ' if unshown else '')
+                    + f"file_read path={detail['path']} reads the whole result.")
             else:
                 view['omitted_fields'] = omitted
                 view['delivery_notice'] = unkept

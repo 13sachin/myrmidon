@@ -97,15 +97,17 @@ def _refused_claims() -> Observation:
 # shown, the claims they name): an error too long for the budget is itself shortened; one the
 # budget holds stays whole while the findings beside it stay one entry each with shorter
 # texts, and under a budget that cannot hold them so are grouped, one example of each reason
-# beside the details of every finding of its group
-@pytest.mark.parametrize('obs, limit, whole, reasons, claims', [
+# beside the details of every finding of its group; a budget that holds fewer groups than
+# there are counts the findings of the groups it leaves out
+@pytest.mark.parametrize('obs, limit, whole, reasons, claims, unshown', [
     (failed('INPUT_PARSE_FAILED', 'bad input ' * 2000, 'choose the input file'), 4000, False,
-     [], []),
-    (_refused_claims(), 6000, True, sorted(_REASONS * 4), list(range(16))),
-    (_refused_claims(), 5000, True, sorted(_REASONS), list(range(16))),
-], ids=['error_over_the_budget', 'findings_shortened', 'findings_grouped'])
+     [], [], None),
+    (_refused_claims(), 6000, True, sorted(_REASONS * 4), list(range(16)), None),
+    (_refused_claims(), 5000, True, sorted(_REASONS), list(range(16)), 0),
+    (_refused_claims(), 3000, True, _REASONS[:2], [0, 1, 4, 5, 8, 9, 12, 13], 8),
+], ids=['error_over_the_budget', 'findings_shortened', 'findings_grouped', 'groups_left_out'])
 def test_delivery_abbreviates_a_large_error_without_losing_its_code(obs, limit, whole, reasons,
-                                                                    claims):
+                                                                    claims, unshown):
     from myrmidon.core.observation import DeliveryBudget, delivery_view
 
     budget = DeliveryBudget(limit=limit, unit='bytes')
@@ -118,6 +120,7 @@ def test_delivery_abbreviates_a_large_error_without_losing_its_code(obs, limit, 
     assert sorted(f['details']['reason'] for f in view.get('findings', [])) == reasons
     assert sorted(m['claim'] for f in view.get('findings', [])
                   for m in f.get('members', [f['details']])) == claims
+    assert view.get('omitted_finding_count') == unshown
     assert view['ok'] is False
 
 
