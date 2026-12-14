@@ -95,25 +95,33 @@ def test_a_fit_starts_from_a_recorded_dataset_and_parent(ws_ctx, fits, dataset, 
 
 
 # (the dataset's name, its source, the minutes its reruns take) -> the refusal before
-# anything is assembled
-@pytest.mark.parametrize("name,source,minutes,code", [
+# anything is assembled, or the kind of the job it is booked as
+@pytest.mark.parametrize("name,source,minutes,found", [
     ("d", {"references": ["r.json"], "trajectories": ["r.trr"]}, 1, "FM_DATASET_EXISTS"),
     ("new", {"stage": "absent"}, 1, "FM_SOURCE_UNREAD"),
     ("new", {"stage": "hot", "study": "elsewhere"}, 1, "FM_SOURCE_UNREAD"),
-    # reruns past the session's envelope never run on the login node
+    # reruns past the session's envelope are a job, as a fit's are: none runs on the login
+    # node, and the frames pooled stay the ones the call states
     ("new", {"references": ["r.json"], "trajectories": ["r.trr"]}, 600,
-     "FM_DATASET_EXCEEDS_SESSION"),
+     "force_matching_fit"),
 ])
 def test_a_dataset_is_named_once_read_from_runs_and_held_to_the_session(ws_ctx, name, source,
-                                                                       minutes, code):
+                                                                       minutes, found):
     from myrmidon.execution.fitting import DatasetCall, assemble_dataset
+    from myrmidon.execution.jobs import open_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend
 
+    ws_ctx.backend = SimulatedBackend()
     _recorded(ws_ctx.workspace)
     files = dict(topology="t.top", coords="c.gro", selection="s.dat", index="i.ndx",
                  parameters="m.mdp")
-    obs = assemble_dataset(ws_ctx, DatasetCall(name=name, sources=[source],
-                                               walltime_min=minutes, **files))
-    assert obs.error.code == code
+    call = DatasetCall(name=name, sources=[source], walltime_min=minutes, **files)
+    obs = assemble_dataset(ws_ctx, call)
+    booked = open_jobstore(ws_ctx.workspace).get(obs.job_id) if obs.job_id else None
+    assert (obs.error.code if obs.error else booked.meta.get("kind")) == found
+    if booked is not None:  # the name is taken while its job assembles it
+        assert (booked.label, assemble_dataset(ws_ctx, call).error.code) == (
+            "dataset:new", "FM_DATASET_EXISTS")
 
 
 #: what a run of stage ``hot`` is submitted on: kind -> the recorded acetone file

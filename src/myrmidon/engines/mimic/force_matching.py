@@ -595,8 +595,9 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
 
 def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
          summary: str) -> StageJob:
-    """A fit or an evaluation too large for the session as a job: this module run on the
-    node with its plan, writing the observation its collector reads (``collect_fit``)."""
+    """A dataset, a fit or an evaluation too large for the session as a job: this module run
+    on the node with its plan, writing the observation its collector reads
+    (``collect_fit``)."""
     import sys
 
     from myrmidon.execution.backend import JobSpec
@@ -613,6 +614,15 @@ def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
     return StageJob(spec=spec, kind=JOB_KIND, label=label, summary=summary,
                     artifacts=[ArtifactRef.from_path(written, "provenance",
                                                      root=ctx.workspace.root)])
+
+
+def dataset_job(ctx: ToolContext, request: DatasetRequest, directory: Path,
+                design: ForceMatchingDesign | None, resources) -> StageJob:
+    """A dataset's assembly as a job (``_job``)."""
+    return _job(ctx, {"assemble": request.model_dump(mode="json"),
+                      "design": design.model_dump(mode="json") if design else None},
+                directory, resources, f"dataset:{request.name}", f"dataset {request.name} "
+                f"assembled as a job in {ctx.workspace.relpath(directory)}")
 
 
 def fit_job(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
@@ -644,8 +654,8 @@ RERUNS = {"charges": 1, "bonded": 3}
 
 
 def main(plan_path: str) -> int:
-    """A fit or an evaluation booked as a job, run on its node: the plan's call, its
-    observation written."""
+    """A dataset, a fit or an evaluation booked as a job, run on its node: the plan's call,
+    its observation written."""
     from myrmidon.config import MyrmidonConfig
     from myrmidon.core.workspace import Workspace
     from myrmidon.engines.discovery import EngineInfo
@@ -654,13 +664,19 @@ def main(plan_path: str) -> int:
     ctx = ToolContext(config=MyrmidonConfig.load(), workspace=Workspace(Path(plan["root"])),
                       engines={k: EngineInfo(**v) for k, v in plan["engines"].items()})
     directory = Path(plan["directory"])
-    data = DatasetSummary.model_validate(plan["dataset"])
     frozen = FrozenEvaluationSummary.model_validate(plan["frozen"]) if "frozen" in plan else None
     try:
-        obs = (evaluate_final(ctx, data, frozen, directory) if frozen is not None else run_fit(
-            ctx, FitRequest.model_validate(plan["request"]), data,
-            FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
-            plan["fit_id"], directory))
+        if "assemble" in plan:
+            obs = dataset.assemble(
+                ctx, DatasetRequest.model_validate(plan["assemble"]), directory,
+                ForceMatchingDesign.model_validate(plan["design"]) if plan["design"] else None)
+        else:
+            data = DatasetSummary.model_validate(plan["dataset"])
+            obs = (evaluate_final(ctx, data, frozen, directory) if frozen is not None
+                   else run_fit(
+                       ctx, FitRequest.model_validate(plan["request"]), data,
+                       FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
+                       plan["fit_id"], directory))
     except Refused as exc:  # No data lost: the refusal is the record its collector reads
         stop = exc.findings[0]
         obs = Observation(ok=False, summary=f"{directory.name} refused: {stop.message}",
@@ -672,8 +688,8 @@ def main(plan_path: str) -> int:
 
 
 def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
-    """A fit or evaluation job that has ended: the observation it wrote, or why it wrote
-    none. An evaluation that wrote none still carries its frozen candidate: the attempt is
+    """A dataset, fit or evaluation job that has ended: the observation it wrote, or why it
+    wrote none. An evaluation that wrote none still carries its frozen candidate: the attempt is
     on record, its final groups opened, and the same candidate may be evaluated again."""
     from myrmidon.text import tail
 
@@ -706,6 +722,10 @@ class MimicForceMatcher:
     def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
                  design: ForceMatchingDesign | None = None) -> Observation:
         return dataset.assemble(ctx, request, directory, design)
+
+    def assemble_job(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
+                     design: ForceMatchingDesign | None, resources: object) -> StageJob:
+        return dataset_job(ctx, request, directory, design, resources)
 
     def fit(self, ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:

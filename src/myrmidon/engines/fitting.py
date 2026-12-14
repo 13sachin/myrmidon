@@ -180,6 +180,11 @@ class ForceMatcher(Protocol):
     def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
                  design: ForceMatchingDesign | None = None) -> Observation: ...
 
+    def assemble_job(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
+                     design: ForceMatchingDesign | None, resources: object) -> StageJob:
+        """The same assembly as a job on ``resources``, its collector reading what it
+        wrote."""
+
     def fit(self, ctx: ToolContext, request: FitRequest, dataset: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation: ...
 

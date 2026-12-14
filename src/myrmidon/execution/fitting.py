@@ -246,7 +246,7 @@ class DatasetCall(DatasetRequest):
     """A dataset request as a call states it: the system files a stage source ran on may be
     left unset. Its parent-force-field rerun of every pooled frame, and the two reruns that
     hold each isolated molecule to the parent's forces, run in the session when they fit its
-    envelope; a dataset too large for it is refused, never run on the login node."""
+    envelope, else as a job under the approved mandate."""
 
     #: the fields this call's cost is computed from
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
@@ -281,18 +281,18 @@ class DatasetCall(DatasetRequest):
 
 
 def dataset_findings(ctx: ToolContext, request: DatasetCall) -> list:
-    """What stops a dataset before anything runs: its name taken, or reruns the session
-    cannot hold."""
-    from myrmidon.execution.backend import place
+    """What stops a dataset before anything runs: its name taken by a recorded dataset, or
+    by one a job is still assembling."""
+    from myrmidon.execution.jobs import existing_jobstore
 
-    if dataset_summary(ctx, request.name) is not None:
+    store = existing_jobstore(ctx.workspace)
+    assembling = store is not None and any(
+        job.label == f"dataset:{request.name}" for job in store.list(pending_only=True))
+    if dataset_summary(ctx, request.name) is not None or assembling:
         return [Precondition(id="FM_DATASET_EXISTS", message=f"a dataset {request.name} is "
-                             "already recorded", suggestion="name the new dataset otherwise")]
-    placement = place(request.resources(), ctx.config.session)
-    if not placement.in_session:
-        return [Precondition(id="FM_DATASET_EXCEEDS_SESSION", message="the dataset's reruns "
-                             f"do not fit the session: {placement.reason}",
-                             suggestion="pool fewer frames (a stride or a burn-in)")]
+                             + ("being assembled by a job" if assembling
+                                else "already recorded"),
+                             suggestion="name the new dataset otherwise")]
     return []
 
 
@@ -303,11 +303,13 @@ def dataset_findings(ctx: ToolContext, request: DatasetCall) -> list:
               reads=dict(READS), produces=(Produces("fm_dataset"), Produces("fm_trajectory"))))
 def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     """A reference dataset assembled by the engine that fits, in a directory of its own: its
-    sources pooled, checked, split and the parent force field's errors on it measured."""
+    sources pooled, checked, split and the parent force field's errors on it measured; in
+    the session where its reruns fit the envelope, else as a job its collector reads."""
     precheck(ctx, dataset_findings(ctx, request))
     engine = force_matcher()
     if engine is None:
         return failed("FM_UNAVAILABLE", "no engine here fits force-field parameters")
+    resources = request.resources()
     try:
         request = resolved_dataset(ctx, request)
     except StageRunError as exc:
@@ -319,13 +321,25 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
         return failed("FM_SYSTEM_UNSET", f"the dataset's {', '.join(unset)} are neither given "
                       "nor read from a stage source", "name them, or a stage source")
     from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.backend import place
+    from myrmidon.execution.jobs import submit_job
 
     ws = ctx.workspace
     spec = read_protocol(ws)
-    return engine.assemble(ctx, DatasetRequest.model_validate(request.model_dump(
-        include=set(DatasetRequest.model_fields))),
-                           ws.run_dir(ws.stage(STAGE), request.name),
-                           spec.force_matching if spec is not None else None)
+    design = spec.force_matching if spec is not None else None
+    stated = DatasetRequest.model_validate(request.model_dump(
+        include=set(DatasetRequest.model_fields)))
+    directory = ws.run_dir(ws.stage(STAGE), request.name)
+    placement = place(resources, ctx.config.session)
+    if placement.in_session:
+        return engine.assemble(ctx, stated, directory, design)
+    job = engine.assemble_job(ctx, stated, directory, design, resources)
+    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
+                           outputs=job.artifacts,
+                           identity_data=[stated.model_dump(mode="json")])
+    return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
+                       summary=f"{job.summary}: submitted as {submitted.job_id} "
+                       f"({placement.reason}); job_status collects it when it ends")
 
 
 def dataset_summary(ctx: ToolContext, name: str) -> DatasetSummary | None:
