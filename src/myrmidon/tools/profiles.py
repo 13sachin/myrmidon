@@ -20,11 +20,26 @@ OPERATOR_STAGE_FIELDS = {
 }
 
 
+#: the entry of profiles.yaml that lists, per profile, those of its tools sent by name
+BY_NAME = "by_name"
+
+
+@cache
+def _file() -> dict:
+    return yaml.safe_load(PROFILES_FILE.read_text()) or {}
+
+
 @cache
 def profiles() -> dict[str, tuple[str, ...]]:
-    data = yaml.safe_load(PROFILES_FILE.read_text()) or {}
+    data = _file()
     return {name: tuple([*data["critic"], *tools] if name == "operator" else tools)
-            for name, tools in data.items()}
+            for name, tools in data.items() if name != BY_NAME}
+
+
+def by_name(profile: str) -> frozenset[str]:
+    """Those of a profile's tools a session is sent as name and description, without their
+    parameters, until it first calls them; none for a profile that lists none."""
+    return frozenset(_file().get(BY_NAME, {}).get(profile, ()))
 
 
 def shown(profile: str) -> set[str] | None:

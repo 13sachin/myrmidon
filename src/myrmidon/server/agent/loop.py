@@ -47,6 +47,7 @@ from myrmidon.server.delivery import prepare_delivery
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
+    by_name,
     exposed,
     lead_phases,
     phases_showing,
@@ -265,6 +266,20 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
     return schemas
 
 
+#: what a tool sent by name states after its description
+BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A first call with any "
+                "arguments runs nothing, and the requests after it show the parameters.")
+
+
+def named(schema: dict) -> dict:
+    """A tool definition as sent by name: its name and description, saying so, with a
+    parameter object that states no field."""
+    fn = schema["function"]
+    return {"type": "function",
+            "function": {"name": fn["name"], "description": fn["description"] + BY_NAME_NOTE,
+                         "parameters": {"type": "object", "additionalProperties": True}}}
+
+
 def watch_reply(answer: str, observations: Sequence[str]) -> dict:
     """The lead's reply to a watch event as the recorded reason to keep waiting.
 
@@ -402,8 +417,12 @@ class AgentLoop:
         self._held: dict[tuple[str, str], tuple[int, str | None]] = {}
         self.transcript: Transcript | None = None
         self._schemas: list[dict] | None = None
-        # the profile's whole schema set, built once a session (``_all_tools``)
+        # the session's schema set, built once a session (``_all_tools``)
         self._offered: list[dict] | None = None
+        # the tools of it sent by name -> each one's whole definition, and those of them
+        # the model's latest reply called
+        self._whole: dict[str, dict] = {}
+        self._asked: set[str] = set()
         # a tool schema the first turn of a session is offered alone, with a call required
         # (session.build_loop gives the skill choice); skipped when the session's tools do
         # not include it, and on a resumed session, which made its choice already
@@ -556,14 +575,36 @@ class AgentLoop:
     def _all_tools(self) -> list[dict]:
         """The profile's tool schemas, those of the session's phase where it has one, built
         once a session: every request that offers them carries the same set unchanged, and
-        the transcript records it once."""
+        the transcript records it once. The tools the phase's profile sends by name
+        (``by_name``) are in it as ``named`` until the session calls them: the set then
+        changes once, to that tool's whole definition in the same place (``_send_whole``)."""
         if self._offered is None:
             offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
+            self._whole, self._asked = {}, set()
             if self.phase is not None:
                 names = shown(LEAD_PHASE + self.phase)
                 offered = [s for s in offered if s["function"]["name"] in names]
+                called = {call["function"]["name"] for m in self.messages
+                          for call in m.get("tool_calls") or ()}
+                brief_names = by_name(LEAD_PHASE + self.phase) - called
+                self._whole = {s["function"]["name"]: s for s in offered
+                               if s["function"]["name"] in brief_names}
+                offered = [named(s) if s["function"]["name"] in self._whole else s
+                           for s in offered]
             self._offered = offered
         return self._offered
+
+    def _send_whole(self) -> None:
+        """The tools sent by name that the latest reply called are sent whole from the next
+        request on, each in its place in the set; the transcript records the change."""
+        if not self._asked:
+            return
+        for i, schema in enumerate(self._offered):
+            if schema["function"]["name"] in self._asked:
+                self._offered[i] = self._whole.pop(schema["function"]["name"])
+        self.transcript.emit("tools", n_tools=len(self._offered), whole=sorted(self._asked),
+                             schema_chars=len(json.dumps(self._offered, sort_keys=True)))
+        self._asked = set()
 
     def _schema_ref(self, tools: list[dict]) -> str:
         """The schema set's hash; the set itself the first time this transcript sees it."""
@@ -904,6 +945,7 @@ class AgentLoop:
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
+                self._send_whole()
                 transcript.emit("turn", **turn_record,
                                 tools_s=round(time.monotonic() - tools_started, 3))
                 if self._waiting_on:
@@ -1005,6 +1047,12 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
+            elif name in self._whole:
+                self._asked.add(name)
+                obs = Observation(
+                    ok=True, record=False, ran=False,
+                    summary=f"{name} did not run: it was listed by name, and this call asked "
+                    "for its parameters. The tool list shows them from the next request on")
             elif held is not None and not args.get("again"):
                 obs = Observation(
                     ok=True, record=False, held_at_model_call=held[0], sha256=held[1],

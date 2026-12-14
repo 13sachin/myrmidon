@@ -83,13 +83,43 @@ def test_the_first_reply_without_tool_calls_is_the_answer(ctx, tmp_path):
     assert [e["kind"] for e in _events(episode)][-3:] == ["turn", "assistant", "episode_end"]
 
 
-def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, tmp_path):
-    fn = scripted(FakeMessage(tool_calls=[FakeToolCall("session_summary", {})]),
-                  FakeMessage(content="done"))
+# (the phase of the session; the tool its model calls twice; how each call is recorded; in
+# which requests the tool's definition states its parameters). A tool the profile does not
+# show is answered as unknown. One the phase sends by name is offered without its
+# parameters; the first call to it runs nothing, both calls of that reply are answered so,
+# and the requests after it carry the whole definition in the same place of the set
+@pytest.mark.parametrize("phase,tool,recorded,whole", [
+    (None, "session_summary", ["unknown-tool"] * 2, None),
+    ("analysis", "protocol_preview", [None] * 2, [False, True]),
+    ("analysis", "study_ledger", [None] * 2, [True, True]),
+])
+def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(
+        ctx, tmp_path, phase, tool, recorded, whole):
+    from myrmidon.server.agent.loop import tool_schemas
+
+    sent = []
+
+    def fn(model, messages, tools, **kw):
+        sent.append(json.loads(json.dumps(tools)))
+        return FakeResponse(FakeMessage(content="done") if len(sent) == 2 else FakeMessage(
+            tool_calls=[FakeToolCall(tool, {}, "c1"), FakeToolCall(tool, {}, "c2")]))
+
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    loop.phase = phase
     episode = loop.run("What went through the harness?")
-    calls = [e for e in _events(episode) if e["kind"] == "tool_call"]
-    assert [c.get("error") for c in calls] == ["unknown-tool"]
+    events = _events(episode)
+    assert [e.get("error") for e in events if e["kind"] == "tool_call"] == recorded
+    if whole is None:
+        return
+    full = {s["function"]["name"]: s for s in tool_schemas(loop.registry, ctx.engines, "study")}
+    assert [[s["function"]["name"] for s in tools] for tools in sent] == [
+        [s["function"]["name"] for s in sent[0]]] * 2
+    assert [next(s for s in tools if s["function"]["name"] == tool) == full[tool]
+            for tools in sent] == whole
+    by_name = not whole[0]
+    assert [e["obs"].get("ran", True) for e in events if e["kind"] == "tool_result"] == [
+        not by_name] * 2
+    assert [e.get("whole") for e in events if e["kind"] == "tools"] == [None] + [[tool]] * by_name
 
 
 @pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",

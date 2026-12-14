@@ -125,6 +125,9 @@ def states(starts, followup=""):
 
 
 PROPOSES = calls("mandate_write", question=QUESTION, ceiling_core_h=100.0)
+#: the lead's follow-up proposal in the analysis or the revision, whose sessions list the
+#: protocol tool by name: the first call is answered with its parameters, the second writes
+FOLLOWS = (states("ab", followup="b"),) * 2
 
 
 def led(*steps):
@@ -201,7 +204,7 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
         "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=led(
             measures(**a), reports("supported"), done,
-            lambda _: followup_decision(complex_ctx), states("ab", followup="b"), done,
+            lambda _: followup_decision(complex_ctx), *FOLLOWS, done,
             measures(**a, prot_b=0.30, deprot_b=0.55),
             reports("inconclusive", scope="two conformers, opposite in sign",
                     next_test="both arms from further independent conformers"), done),
@@ -298,7 +301,7 @@ def test_resumed_workflow_preserves_followup_and_scientific_limits(complex_ctx, 
         raise KeyboardInterrupt
 
     stopped = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-        measures(**first), lambda _: followup_decision(ctx), states("ab", followup="b"),
+        measures(**first), lambda _: followup_decision(ctx), *FOLLOWS,
         done, interrupt), critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert stopped.status == "stopped", stopped.blocker
     initial = [j.job_id for j in open_jobstore(ctx.workspace).list()]
@@ -348,7 +351,7 @@ def test_unaffordable_followup_books_neither_arm(complex_ctx, tmp_path):
 
     result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-            measured, lambda _: followup_decision(ctx), states("ab", followup="b"), done),
+            measured, lambda _: followup_decision(ctx), *FOLLOWS, done),
         critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert result.status == "needs_researcher" and result.blocker
     record = result.execution_digest

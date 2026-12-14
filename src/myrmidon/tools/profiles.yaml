@@ -225,3 +225,22 @@ lead_analysis: &analysis
 
 # The revision of the report a referee asks for.
 lead_report: *analysis
+
+# Of a profile's tools, those a session is sent as name and description alone. The first
+# call to one runs nothing and is answered with that fact; the requests after it carry the
+# tool's parameters. The tools here are those the phase's work seldom calls.
+by_name:
+  lead_analysis: &seldom
+    - study_list
+    - study_attention
+    - protocol_preview
+    - protocol_write
+    - mandate_write
+    - viz_open
+    - viz_command
+    - qm_region
+    - snapshot_select
+    - force_matching_dataset
+    - force_matching_fit
+    - force_matching_evaluate
+  lead_report: *seldom
