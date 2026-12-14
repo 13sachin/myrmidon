@@ -22,7 +22,6 @@ from myrmidon.core.fitting import (
     FitStage,
     FitSummary,
     FrozenEvaluationSummary,
-    IdentifiabilityReport,
 )
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import ForceMatchingDesign, GroupedSplit
@@ -236,13 +235,3 @@ def split_leaks(sources: list[DatasetSource], split: GroupedSplit,
              for n, (g, x) in enumerate(named) for h, y in named[n + 1:]
              if x.conformer and x.conformer == y.conformer and x.role != y.role]
     return said, blocks
-
-
-def underidentified(report: IdentifiabilityReport | None, max_condition: float) -> bool:
-    """Whether the data leave a combination of the fitted parameters flat: the Jacobian's
-    condition number above ``max_condition`` (the method's), or a vanishing singular
-    value."""
-    if report is None or not report.singular_values:
-        return False
-    return report.condition_number > max_condition or min(report.singular_values) <= 0
-

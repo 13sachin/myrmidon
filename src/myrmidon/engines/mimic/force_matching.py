@@ -34,7 +34,7 @@ from myrmidon.core.simulation import ForceMatchingDesign
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
-from myrmidon.engines.fitting import DatasetRequest, FitRequest, underidentified
+from myrmidon.engines.fitting import DatasetRequest, FitRequest
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic import dataset
 from myrmidon.engines.mimic.dataset import (
@@ -193,9 +193,9 @@ def _pairs(region: Region) -> int:
 
 def physicality(parent: Region, fitted: Region, bound: dict[str, Any]) -> list[Finding]:
     """What a fitted parameter set says of itself: a harmonic bond or angle constant that is
-    not positive (no restoring force), an equilibrium angle outside its range or a bond
-    moved further than the method allows from the parent's, and improper or pair rows the
-    write-back dropped."""
+    not positive (no restoring force), an equilibrium angle outside the interval an angle
+    is defined on, and improper or pair rows the write-back dropped. How far an equilibrium
+    bond length moved from the parent's is stated with the revision's parameter shifts."""
     found = []
     before, after = _interactions(parent), _interactions(fitted)
     low, high = (np.radians(a) for a in bound["angle_range_deg"])
@@ -209,20 +209,12 @@ def physicality(parent: Region, fitted: Region, bound: dict[str, Any]) -> list[F
                 id="FM_NEGATIVE_FORCE_CONSTANT", message=f"the fitted {term[:-1]} {name} has "
                 f"force constant {values[1]:g}: no restoring force",
                 suggestion="fit force constants with stronger regularization"))
-        parent_b0 = before.get(key, values)[0]
-        out = (not low < values[0] < high) if term == "angles" else (
-            abs(values[0] - parent_b0) > bound["max_bond_length_shift_fraction"] * parent_b0)
-        if out:
+        if term == "angles" and not low < values[0] < high:
             lowest, highest = bound["angle_range_deg"]
-            said = (f"{np.degrees(values[0]):.4g} deg; the method's range is {lowest:g} to "
-                    f"{highest:g} deg (angle_range_deg)"
-                    if term == "angles" else f"{values[0]:.4g}; the parent's is "
-                    f"{parent_b0:.4g} and the method's bound on the shift is "
-                    f"{bound['max_bond_length_shift_fraction']:.0%} "
-                    "(max_bond_length_shift_fraction)")
             found.append(Finding(
-                id="FM_GEOMETRY_OUT_OF_RANGE", message=f"the fitted {term[:-1]} {name} has "
-                f"equilibrium value {said}",
+                id="FM_GEOMETRY_OUT_OF_RANGE", message=f"the fitted angle {name} has "
+                f"equilibrium value {np.degrees(values[0]):.4g} deg; an angle lies between "
+                f"{lowest:g} and {highest:g} deg (angle_range_deg)",
                 suggestion="a fit of force constants alone leaves equilibrium values at the "
                 "parent's"))
     impropers = [{k[:3] for k in rows if k[0] == "dihedrals" and k[2] in _IMPROPER}
@@ -468,14 +460,6 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             (reference - classical)[data.training_frames], _shell(
                 files["coords"], after, request.lj_atoms, bound["lj_contact_shell_nm"]),
             [position[a] for a in request.lj_atoms])
-        if underidentified(identifiability, bound["lj_max_condition_number"]):
-            findings.append(Finding(
-                id="FM_LJ_UNDERIDENTIFIED", message="the reference forces determine one "
-                "combination of the fitted Lennard-Jones parameters and leave another flat "
-                f"(condition number {identifiability.condition_number:.3g}; the method's "
-                f"bound is {bound['lj_max_condition_number']:g}): typically the repulsive wall "
-                "is fixed and the dispersion is not",
-                suggestion="hold epsilon or c6 at the parent's, or add displaced windows"))
     vectors = _vectors(directory / f"{fit_id}.vectors.json", after,
                        (reference - classical)[data.training_frames],
                        [files["reference"], rerun], root)
@@ -534,6 +518,9 @@ def revision_observation(summary: FitSummary, findings: list[Finding],
         + (f", held out {held.relative_force_rmse:.3f}" if held else "")
         + (f", force closure {closure:.2%}" if closure is not None else "")
         + f", potential error {summary.esp_relative_error:.3f}"
+        + (f", condition number of the fitted parameters' Jacobian {flat.condition_number:.3g}"
+           f" (singular values {', '.join(f'{v:.3g}' for v in flat.singular_values)})"
+           if (flat := summary.identifiability) is not None else "")
         + (f"; {error.code}: {error.message}" if error else ""))
 
 
@@ -597,7 +584,7 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
         f"final frames: force error {p.force_rmse:.1f} kJ/mol/nm for the parent, "
         f"{c.force_rmse:.1f} for the candidate ({p.relative_force_rmse:.3f} -> "
         f"{c.relative_force_rmse:.3f} relative), potential error {pv:.3f} -> {cv:.3f}, field "
-        f"error {pe:.3f} -> {ce:.3f}; worst group regression {result.worst_group} "
+        f"error {pe:.3f} -> {ce:.3f}; largest rise of a group's force error {result.worst_group} "
         f"{result.worst_regression:+.1f} kJ/mol/nm")
     obs.inputs = [ArtifactRef.from_path(path, role, root=root) for path, role in (
         (files["topology"], "topology"), (candidate, "topology"), (h5, "fm_dataset"),

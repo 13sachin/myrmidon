@@ -94,19 +94,9 @@ parameters:
       the written topology and the optimizer's own model change; a correct write-back
       reproduces it to well under a percent, a few percent is a unit, convention or row error
     source: 3
-  max_bond_length_shift_fraction:
-    value: 0.1
-    rationale: a fitted equilibrium bond length moved more than this fraction from the
-      parent's is reported as out of the physical range of a bond of that type
-    validated_on: Not stated; a harness choice.
   angle_range_deg:
     value: [0.0, 180.0]
     rationale: an equilibrium bond angle lies in this open interval by definition
-  lj_max_condition_number:
-    value: 100.0
-    rationale: above this condition number of the Lennard-Jones Jacobian the data constrain
-      one combination of sigma and epsilon (the repulsive wall) and leave the other flat
-    validated_on: Not stated; a harness choice for reporting underidentification.
   lj_contact_shell_nm:
     value: 0.5
     rationale: QM atoms within this distance of a fitted atom are where its Lennard-Jones

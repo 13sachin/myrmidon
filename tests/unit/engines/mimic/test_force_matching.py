@@ -414,7 +414,7 @@ LJ = FM / "fit_lj"
 
 # (the quantities held) -> the holds fitlj is handed
 @pytest.mark.parametrize("hold,holds", [([], []), (["epsilon"], ["o_FM:eps"])])
-def test_a_repulsion_fit_clones_its_atoms_types_and_says_what_the_data_leave_flat(
+def test_a_repulsion_fit_clones_its_atoms_types_and_states_its_identifiability(
         fm_ctx, engine, hold, holds):
     from myrmidon.engines.fitting import FitRequest
     from myrmidon.engines.mimic.dataset import assemble
@@ -434,7 +434,8 @@ def test_a_repulsion_fit_clones_its_atoms_types_and_says_what_the_data_leave_fla
     argv = engine.argv("mimicpy", "fitlj")[0]
     fit = obs.result
 
-    assert (obs.ok, [f.id for f in obs.findings]) == (True, ["FM_LJ_UNDERIDENTIFIED"])
+    assert (obs.ok, [f.id for f in obs.findings]) == (True, [])
+    assert fit.identifiability.condition_number > 1 and fit.identifiability.singular_values
     assert (argv[argv.index("-types") + 1], Path(argv[argv.index("-ffnb") + 1]).name) == (
         "o_FM", "ACT_LJ_atomtypes.itp")
     assert [argv[i + 1] for i, w in enumerate(argv) if w == "-hold"] == holds
@@ -458,20 +459,6 @@ def test_a_residual_that_no_pair_term_removes_is_told_from_one_that_one_does(fit
 
     residual = np.array([[fitted, shell, [5.0, 5.0, 5.0]]] * 2)  # the third atom is outside
     assert pair_force_balance(residual, [0, 1], [0]) == pytest.approx(balance)
-
-
-# (singular values, condition number) -> whether a combination of parameters is left flat
-@pytest.mark.parametrize("values,condition,flat", [
-    ([], 1.0, False), ([1.0, 0.5], 2.0, False), ([1.0, 1e-3], 1e3, True), ([1.0, 0.0], 1.0, True),
-])
-def test_a_flat_parameter_combination_is_underidentified(values, condition, flat):
-    from myrmidon.core.fitting import IdentifiabilityReport
-    from myrmidon.engines.fitting import underidentified
-    from myrmidon.engines.mimic.dataset import method
-
-    report = IdentifiabilityReport(parameters=["a", "b"][:len(values)], singular_values=values,
-                                   condition_number=condition)
-    assert underidentified(report, method()["lj_max_condition_number"]) is flat
 
 
 def _region(bonds, angles, impropers, pairs):
@@ -498,7 +485,8 @@ IMPROPER = ([0, 1, 2, 3], 4, [180.0, 4.6, 2.0])
 @pytest.mark.parametrize("bond,angle,impropers,pairs,found", [
     (BOND, ANGLE, [IMPROPER], 2, []),
     (([0, 1], 1, [0.150, -10.0]), ANGLE, [IMPROPER], 2, ["FM_NEGATIVE_FORCE_CONSTANT"]),
-    (([0, 1], 1, [0.200, 250000.0]), ANGLE, [IMPROPER], 2, ["FM_GEOMETRY_OUT_OF_RANGE"]),
+    # an equilibrium bond length moved from the parent's is a parameter shift, no finding
+    (([0, 1], 1, [0.200, 250000.0]), ANGLE, [IMPROPER], 2, []),
     (BOND, ([0, 1, 2], 1, [3.3, 400.0]), [IMPROPER], 2, ["FM_GEOMETRY_OUT_OF_RANGE"]),
     (BOND, ANGLE, [], 2, ["FM_IMPROPERS_ALTERED"]),
     (BOND, ANGLE, [IMPROPER], 1, ["FM_IMPROPERS_ALTERED"]),
