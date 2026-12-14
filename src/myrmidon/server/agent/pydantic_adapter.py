@@ -187,6 +187,10 @@ def tool_definitions(tools: list[dict]) -> list:
             for t in tools]
 
 
+#: the usage details by which providers state the reasoning part of a reply's output tokens
+_REASONING_DETAILS = ("reasoning_tokens", "thinking_tokens", "thoughts_tokens")
+
+
 def from_pydantic_response(response) -> SimpleNamespace:
     """A PydanticAI ModelResponse in the shape ``AgentLoop`` reads."""
     from pydantic_ai.messages import TextPart, ThinkingPart, ToolCallPart
@@ -204,8 +208,12 @@ def from_pydantic_response(response) -> SimpleNamespace:
         choices=[SimpleNamespace(message=message, finish_reason=_FINISH.get(finish, finish))],
         # the server's own word for it, before PydanticAI normalised it
         provider_finish_reason=(response.provider_details or {}).get("finish_reason"),
+        # the reasoning among the output tokens, under the name each provider family
+        # reports it by; 0 where the provider states none
         usage=SimpleNamespace(prompt_tokens=usage.input_tokens,
-                              completion_tokens=usage.output_tokens),
+                              completion_tokens=usage.output_tokens,
+                              reasoning_tokens=sum(usage.details.get(name, 0)
+                                                   for name in _REASONING_DETAILS)),
     )
 
 

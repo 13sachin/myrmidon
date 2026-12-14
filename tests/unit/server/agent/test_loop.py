@@ -446,19 +446,22 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
     assert [e.get("allowance_stated") for e in recorded] == stated
 
 
-# (what the study may still spend; how the episode ends, after how many calls, its tokens
-# counted once and its prompts summed). Ten calls at a prompt of 50,000 tokens that grows
-# 1,000 a call are the first prompt and each call's growth counted once, within the
-# episode's allowance, and every prompt against the spend its caller allows
+# (what the study may still spend; the reasoning tokens among each completion's 500; how
+# the episode ends, after how many calls, its tokens counted once and its prompts summed).
+# Ten calls at a prompt of 50,000 tokens that grows 1,000 a call are the first prompt and
+# each call's growth counted once, within the episode's allowance, and every prompt against
+# the spend its caller allows. Reasoning is not sent back, so a prompt grows from the
+# completion before it less its reasoning: 300 more of each later prompt are new
 COUNTS = [
-    (None, StopReason.MAX_TURNS, 10, 59_500, 545_000),
-    (20_000, StopReason.TOKEN_CEILING, 1, 50_500, 50_000),
+    (None, 0, StopReason.MAX_TURNS, 10, 59_500, 545_000),
+    (None, 300, StopReason.MAX_TURNS, 10, 62_200, 545_000),
+    (20_000, 0, StopReason.TOKEN_CEILING, 1, 50_500, 50_000),
 ]
 
 
-@pytest.mark.parametrize("spend,stop,calls,once,summed", COUNTS)
+@pytest.mark.parametrize("spend,reasoning,stop,calls,once,summed", COUNTS)
 def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every_token(
-        ctx, tmp_path, spend, stop, calls, once, summed):
+        ctx, tmp_path, spend, reasoning, stop, calls, once, summed):
     asked = []
 
     def fn(model, messages, tools, **kw):
@@ -466,6 +469,7 @@ def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every
         response.usage = FakeUsage()
         response.usage.prompt_tokens = 50_000 + 1_000 * len(asked)
         response.usage.completion_tokens = 500
+        response.usage.reasoning_tokens = reasoning
         asked.append(len(tools))
         return response
 

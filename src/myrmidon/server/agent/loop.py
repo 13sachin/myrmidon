@@ -219,8 +219,10 @@ class Episode(BaseModel):
     prompt_tokens: int = 0
     completion_tokens: int = 0
     #: the tokens of the episode counted once: of each call, the part of its prompt the
-    #: call before it neither sent nor answered, and its completion. ``prompt_tokens`` sums
-    #: every call's whole prompt, which is what the calls are billed
+    #: call before it neither sent nor answered, and its completion, reasoning included
+    #: (a provider that does not state the reasoning among its output tokens leaves what
+    #: the next call adds short by it). ``prompt_tokens`` sums every call's whole prompt,
+    #: which is what the calls are billed
     new_tokens: int = 0
     transcript_path: str | None = None
     workspace: str | None = None
@@ -776,7 +778,10 @@ class AgentLoop:
                 added = max(0, call_prompt - last_call) + call_completion
                 episode.new_tokens += added
                 last_new = added if last_call else 0
-                last_call = call_prompt + call_completion
+                # the reasoning in a completion is never sent back: the next prompt holds
+                # the completion less it, where the provider states how much it was
+                last_call = call_prompt + call_completion - (
+                    getattr(usage, "reasoning_tokens", 0) or 0)
                 transcript.emit(
                     "usage",
                     prompt_tokens=episode.prompt_tokens,
