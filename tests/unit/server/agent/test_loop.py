@@ -5,6 +5,7 @@ import json
 import pytest
 
 from myrmidon.server.agent.loop import AgentLoop, StopReason
+from myrmidon.server.agent.workflow import _tokens_once
 
 
 class FakeFunction:
@@ -469,6 +470,8 @@ def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every
     episode = loop.run("Which engines are there?")
     assert (episode.stop_reason, episode.n_turns, episode.new_tokens,
             episode.prompt_tokens) == (stop, calls, once, summed)
+    # a later episode of the same work reads the once-counted tokens from the transcript
+    assert _tokens_once(loop.transcript) == once
 
 
 def _events(episode):

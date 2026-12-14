@@ -456,6 +456,20 @@ def _model_tokens(transcript: Transcript) -> int:
     return total
 
 
+def _tokens_once(transcript: Transcript) -> int:
+    """The tokens of every episode ``transcript`` records, each counted once
+    (``Episode.new_tokens``): the measure an episode's allowance is held to. A usage
+    record that states no such count is taken at its summed prompts and completions."""
+    total = latest = 0
+    for event in transcript.events():
+        if event.get("kind") == "usage":
+            latest = event.get("new_tokens",
+                               event["prompt_tokens"] + event["completion_tokens"])
+        elif event.get("kind") == "episode_end":
+            total, latest = total + latest, 0
+    return total + latest
+
+
 def workflow_guide(snapshot: dict) -> str:
     """The guides applicable to the recorded study, in orchestration order."""
     return "\n".join(snapshot["guides"])
@@ -1138,7 +1152,7 @@ class WorkflowRunner:
                     blocked(f"The operator ended its diagnosis of {work.stage} "
                             f"({finished['stop_reason']}). Review the stopped attempt.")
                     return False
-                used = sum(_model_tokens(Transcript(self.transcript_dir, episode_id=key))
+                used = sum(_tokens_once(Transcript(self.transcript_dir, episode_id=key))
                            for key in previous)
                 token_budget = min(left, min(self.ctx.config.session.max_episode_tokens,
                                              OPERATOR_TOKEN_LIMIT) - used)
