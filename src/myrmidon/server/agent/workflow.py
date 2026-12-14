@@ -30,7 +30,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
@@ -233,6 +233,13 @@ _REPORT_WRITTEN = """
 The report as it stands ({path}, {chars} characters): the claims and narrative of the \
 study_report call that wrote it, as that call takes them:
 """
+#: what a request states of a report whose recorded call does not read as the tool's
+#: parameters: the report's text follows in place of that call's claims and narrative
+_CALL_UNREAD = """
+
+The study_report call that wrote {path} is recorded with parameters the tool does not take \
+as they stand; the report's own text is given in place of that call's claims and narrative.\
+"""
 _SECTIONS = ("\n\nIts sections{rest}; file_read path={path} offset=N reads on from a "
              "section's heading:\n")
 
@@ -242,7 +249,8 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False) -> st
     request is of a report the lead wrote, and carries the claims and narrative its report
     call gave (``standing_request``) within ``DRAFT_CHARS``, then each section's heading,
     offset and size. Any other report, and one no report call states, is the part of its
-    text ``report_for_request`` shows, then the sections not shown whole."""
+    text ``report_for_request`` shows, then the sections not shown whole; so is one whose
+    recorded call does not validate as the tool's parameters, which the request states."""
     file = ctx.workspace.root / path if path else None
     if file is None or not file.is_file():
         return ""
@@ -252,13 +260,17 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False) -> st
         return _SECTIONS.format(path=path, rest=rest) + "\n".join(
             f"{s['heading']}: offset {s['offset']}, {s['chars']} characters" for s in sections)
 
-    given = standing_request(ctx.workspace, path) if written else None
+    unread = ""
+    try:
+        given = standing_request(ctx.workspace, path) if written else None
+    except ValidationError:
+        given, unread = None, _CALL_UNREAD.format(path=path)
     stated = json.dumps(given, ensure_ascii=False) if given else ""
     if stated and len(stated) <= DRAFT_CHARS:
         return (_REPORT_WRITTEN.format(path=path, chars=len(text)) + stated
                 + listed(report_sections(text)))
     shown, sections = report_for_request(text, DRAFT_CHARS)
-    return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
+    return (unread + _REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
             + (listed(sections, " not shown whole") if sections else ""))
 
 

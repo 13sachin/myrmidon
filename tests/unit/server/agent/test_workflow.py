@@ -12,6 +12,7 @@ from tests.unit.orchestration.test_report import (
     THREE_FIGURES,
     _calibration_figures,
     _calibration_study,
+    _claimed_study,
     _figure_replaced,
     _figures,
     _measured_again,
@@ -387,6 +388,31 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
         (v.checkpoint, v.n_turns, v.stop_reason.value) for v in result.critic_verdicts]
     assert [v.n_turns for v in result.critic_verdicts] == [2, 1]
     assert ws_ctx.config.tool_profile == "study"
+
+
+BOUND = {"claim": "the ligand stays bound", "status": "supported", "deliverables": ["rmsd"]}
+
+
+# (what the ledger records as the parameters of the call that wrote the report, whether a
+# request to correct the report carries that call): recorded parameters the tool does not
+# take as they stand leave the request the report's text, and the request says so
+@pytest.mark.parametrize("recorded, carried", [
+    ({"claims": [BOUND]}, True),
+    ({"claims": [{**BOUND, "status": "a status the tool does not take"}]}, False),
+])
+def test_a_request_carries_a_written_reports_call_where_its_record_reads(
+        ws_ctx, recorded, carried):
+    from myrmidon.core.provenance import new_event_id
+    from myrmidon.server.agent.workflow import _CALL_UNREAD, standing_report
+
+    _claimed_study(ws_ctx.workspace, 42.0, None)
+    assert REGISTRY.call("study_report", ws_ctx, {"claims": [BOUND]}).ok
+    ledger = ws_ctx.workspace.ledger
+    wrote = next(e for e in reversed(list(ledger.events())) if e.tool == "study_report")
+    ledger.append(wrote.model_copy(update={"event_id": new_event_id(), "params": recorded}))
+    request = standing_report(ws_ctx, "report.md", written=True)
+    text = _CALL_UNREAD.format(path="report.md") + standing_report(ws_ctx, "report.md")
+    assert (request == text) is not carried
 
 
 def test_referee_revision_collects_its_analysis_job_before_review(ws_ctx, tmp_path, monkeypatch):
