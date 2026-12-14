@@ -116,12 +116,22 @@ class JobFreshness(BaseModel):
     exit_signal: int | None = None
 
 
+class EndedJob(BaseModel):
+    """A job in a final state, by the name it was submitted under."""
+
+    job_id: str
+    name: str | None = None
+    state: str
+
+
 class ViewFreshness(BaseModel):
     generated_at: str
     last_event: EventTime | None = None
     jobs: list[JobFreshness] = Field(default_factory=list)
     # jobs in a final state that ``jobs`` leaves out
     jobs_ended: int | None = None
+    # the latest jobs to end whose end no status call has collected yet
+    ended_uncollected: list[EndedJob] = Field(default_factory=list)
 
 
 class Observation(BaseModel):

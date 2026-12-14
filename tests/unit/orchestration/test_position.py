@@ -802,9 +802,11 @@ def test_finalized_change_names_the_call_that_changed_the_study(ws_ctx):
                                     outputs=[ArtifactRef.from_path(
                                         path, 'structure', root=ws.root)]))
     store = open_jobstore(ws)
-    ended = [store.add('scheduler', str(n), _job().spec, meta={}) for n in range(25)]
+    ended = [store.add('scheduler', str(n), _job().spec, label=f'stage:run_{n}', meta={})
+             for n in range(25)]
     for job_id in ended:
         store.update(job_id, JobState.COMPLETED)
+    store.set_meta(ended[-1], collected=True)
     running = store.add('scheduler', '99', _job().spec, meta={})
     store.update(running, JobState.RUNNING)
     obs = REGISTRY.call('file_write', ws_ctx, {'path': 'structure.pdb', 'content': 'changed'})
@@ -816,6 +818,9 @@ def test_finalized_change_names_the_call_that_changed_the_study(ws_ctx):
     assert read.ok and read.changed == [] and read.study is None
     assert ([job.job_id for job in read.freshness.jobs], read.freshness.jobs_ended) == (
         [running], 25)
+    # of the jobs that ended, the latest not collected yet are named with their state
+    assert [(job.job_id, job.name, job.state) for job in read.freshness.ended_uncollected] == [
+        (ended[n], f'stage:run_{n}', 'COMPLETED') for n in range(19, 24)]
 
 
 def test_switching_workspace_finalizes_only_the_new_study(ws_ctx):

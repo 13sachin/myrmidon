@@ -30,6 +30,7 @@ from myrmidon.core.lineage import (
     stage_preparations,
 )
 from myrmidon.core.observation import (
+    EndedJob,
     EventTime,
     JobFreshness,
     JobState,
@@ -186,6 +187,10 @@ def run_positions(view: LedgerView, jobs: list[JobRecord],
     return out
 
 
+#: the most ended jobs a view names as not collected yet, the latest to end
+ENDED_LISTED = 5
+
+
 def view_freshness(events: list[ProvenanceEvent], jobs: list[JobRecord],
                    generated_at: datetime | None = None) -> ViewFreshness:
     """Keep the time of rendering, the ledger and backend observations separate.
@@ -195,7 +200,11 @@ def view_freshness(events: list[ProvenanceEvent], jobs: list[JobRecord],
     """
     now = generated_at or datetime.now(UTC)
     latest = events[-1] if events else None
+    ended = sorted((job for job in jobs if job.state.terminal and not job.meta.get('collected')),
+                   key=lambda job: job.finished_at or job.submitted_at)
     return ViewFreshness(
+        ended_uncollected=[EndedJob(job_id=job.job_id, name=job.label, state=job.state.value)
+                           for job in ended[-ENDED_LISTED:]],
         generated_at=now.astimezone(UTC).isoformat(),
         last_event=EventTime(event_id=latest.event_id,
                              timestamp=latest.timestamp.astimezone(UTC).isoformat())
@@ -757,13 +766,17 @@ def told_researcher(ws, obs) -> None:
 
 def _call_freshness(before: ViewFreshness | None, after: ViewFreshness) -> ViewFreshness:
     """The freshness a result carries: a row for each job that can still change state or
-    whose state the call changed, and the count of the jobs that ended before the call."""
+    whose state the call changed, the count of the jobs that ended before the call, and of
+    those the latest whose end is not collected yet, by name and state."""
     known = {job.job_id: job.state for job in before.jobs} if before is not None else {}
     final = {state.value for state in JobState if state.terminal}
     listed = [job for job in after.jobs
               if job.state not in final or known.get(job.job_id, job.state) != job.state]
-    return after.model_copy(update={"jobs": listed,
-                                    "jobs_ended": len(after.jobs) - len(listed) or None})
+    rows = {job.job_id for job in listed}
+    return after.model_copy(update={
+        "jobs": listed, "jobs_ended": len(after.jobs) - len(listed) or None,
+        "ended_uncollected": [job for job in after.ended_uncollected
+                              if job.job_id not in rows]})
 
 
 def finalize_result(ctx, *, environment_reader=None):
