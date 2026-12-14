@@ -1718,7 +1718,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
                   index=f"{HELD}/index.ndx", parameters=f"{HELD}/reference.mdp", sources=[
                       {"references": [f"{HELD}/{group}.h5"],
                        "trajectories": [f"{HELD}/reference.trr"],
-                       "cpmd_input": f"{HELD}/reference.inp", "group": group, **window}
+                       "qm_input": f"{HELD}/reference.inp", "group": group, **window}
                       for group, window in WINDOWS.items()]),
             reruns(calls("force_matching_fit", dataset="reference", stage="charges"),
                    FM / "fit_charges" / "verification.trr"),
