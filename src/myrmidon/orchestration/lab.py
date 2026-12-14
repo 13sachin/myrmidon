@@ -383,6 +383,10 @@ class Line(BaseModel):
     source: str = ""
 
 
+#: how far a stage with no run got, as its row states it
+NOT_RUN = "not run"
+
+
 class StageRow(BaseModel):
     """A protocol stage: how far its latest run got, what it was set to run, the open
     findings its latest collection left, and what the inspection of the run that stands
@@ -537,7 +541,7 @@ def _stage_rows(ws: Workspace, view: LedgerView, spec, jobs: list, findings: lis
                                        f"{stage.duration_ps:g} ps" if stage.duration_ps else "")
                            if t)
         rows.append(StageRow(name=stage.name, kind=stage.kind,
-                             reached=run.state if run is not None else "not run",
+                             reached=run.state if run is not None else NOT_RUN,
                              target=target, checks=list(dict.fromkeys(
                                  [*(run.findings if run else ()),
                                   *(f["id"] for f in findings
@@ -693,6 +697,26 @@ def _latest(items: list[str], more: str, width: int = HANDOFF_LINE,
     return "; ".join([*([f"{left} earlier ({more})"] if left else []), *kept]) or "none"
 
 
+def _stages_line(rows: list[StageRow]) -> str:
+    """The stages in one line of ``HANDOFF_DECISIONS`` characters: each stage with a run,
+    the latest of the protocol first, with how far it got and its end values
+    (``stage_end_text``), as many as fit; then the count of the earlier ones with the call
+    that reads them, and the count of the stages not run."""
+    ran = [s for s in rows if s.reached != NOT_RUN]
+    kept: list[str] = []
+    for s in reversed(ran):
+        item = _say(f"{s.name} ({s.kind}): {s.reached}"
+                    + (f", target {s.target}" if s.target else "")
+                    + (f" [{said}]" if (said := stage_end_text(s)) else ""), HANDOFF_LINE)
+        if kept and len("; ".join([*kept, item])) > HANDOFF_DECISIONS - 80:
+            break
+        kept.append(item)
+    earlier, waiting = len(ran) - len(kept), len(rows) - len(ran)
+    return "; ".join([*kept,
+                      *([f"{earlier} earlier (study_status reads them)"] if earlier else []),
+                      *([f"{waiting} not run"] if waiting else [])]) or "none"
+
+
 def _mandate_line(ctx, spend: Spend) -> str:
     """The mandate in one line: its revision and whether an approval holds it, the ceiling
     with what is used, in flight and left of it, the criteria the claims are judged against
@@ -725,8 +749,8 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
     what is owed and open. The question, the mandate (``_mandate_line``), each comparison's
-    planned design (``comparison_facts``), each stage, how
-    far its latest run got and its end values (``stage_end_text``), the jobs not yet
+    planned design (``comparison_facts``), the stages that ran, the latest first, with how
+    far each got and its end values (``_stages_line``), the jobs not yet
     collected, the decisions recorded with the reason each states, the review of the
     proposal as the ledger records it (``_review_rows``) and ``review``, the issues of the
     last review as its caller recorded them. Read from the board, so it states what
@@ -739,8 +763,6 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     if ctx.workspace is None:
         return ""
     board = study_board(ctx, studies_dir(ctx))
-    stages = [f"{s.name} ({s.kind}): {s.reached}" + (f", target {s.target}" if s.target else "")
-              + (f" [{said}]" if (said := stage_end_text(s)) else "") for s in board.stages]
     jobs = [f"{j.stage or j.job_id} {j.state.lower()} ({j.job_id})" for j in board.execution.jobs]
     decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
                + (f", reason: {d['reason']}" if d.get("reason") else "")
@@ -756,8 +778,7 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         f"- question: {_say(board.question, HANDOFF_LINE)}",
         f"- mandate: {_mandate_line(ctx, board.spend)}",
         f"- design: {_latest(design, 'mandate_show reads them')}",
-        "- stages: "
-        f"{_latest(stages, 'study_status reads them', HANDOFF_DECISIONS, HANDOFF_LINE)}",
+        f"- stages: {_stages_line(board.stages)}",
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
         f"- decisions: "
         f"{_latest(decided, 'study_ledger what=decisions reads them', HANDOFF_DECISIONS)}",

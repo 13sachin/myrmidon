@@ -363,9 +363,23 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
     # each stage's line states its end values as the board's row holds them
     from myrmidon.orchestration.lab import stage_end_text
 
-    assert lines["stages"].split("; production ")[1] == (
-        "(molecular_dynamics): collected, unmeasured, target 100 steps "
+    assert lines["stages"].split("; equilibrate ")[0] == (
+        "production (molecular_dynamics): collected, unmeasured, target 100 steps "
         f"[{stage_end_text(board.stages[1])}]")
+    # of a long protocol the line holds the latest stages that ran, each with its end
+    # values, and counts the earlier ones and those not run
+    from myrmidon.orchestration.lab import StageRow, _stages_line
+
+    held = [{"label": "temperature " * 20, "value": 300.0, "unit": "K"}]
+    long = [StageRow(name=f"ran_{n}", kind="molecular_dynamics", reached="collected",
+                     target="", values=held) for n in range(26)] + [
+        StageRow(name=f"waits_{n}", kind="molecular_dynamics", reached="not run", target="",
+                 values_reason="not_run") for n in range(16)]
+    shown = _stages_line(long).split("; ")
+    assert len("; ".join(shown)) <= HANDOFF_DECISIONS and shown[-1] == "16 not run"
+    assert [row.split(" ")[0] for row in shown[:-2]] == [
+        f"ran_{n}" for n in range(25, 25 - len(shown[:-2]), -1)]
+    assert len(shown) > 4 and shown[-2].startswith(f"{26 - len(shown[:-2])} earlier")
     assert HANDOFF_LINE < len(lines["decisions"]) <= HANDOFF_DECISIONS
     assert made[-1] in lines["decisions"] and made[0] not in lines["decisions"]
     assert lines["decisions"].startswith(f"{len(made) - lines['decisions'].count('ev-')} earlier")
