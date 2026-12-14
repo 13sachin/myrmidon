@@ -465,11 +465,12 @@ def check_values(ctx: ToolContext, stage: str) -> str:
         return "".join(f"\nRecorded of {row.name} ({row.reached}): "
                        f"{stage_end_text(row) or 'no run of it stands'}" for row in rows)
 
+    rows = pipeline.stage_rows(ctx)  # the board, read once for the check and the others
     others = "".join(
         f"\nAt {made['check']} of annealing {made['annealing']}: {made['choice']} "
         f"({made['by']}, {made['event']}), basis: {made['basis']}" + recorded(made["rows"])
-        for made in pipeline.decided_checks(ctx, stage))
-    return recorded(pipeline.check_rows(ctx, stage)) + (
+        for made in pipeline.decided_checks(ctx, stage, rows))
+    return recorded(pipeline.check_rows(ctx, stage, rows)) + (
         "\nRecorded at the other checks of an annealing in this study:" + others
         if others else "")
 

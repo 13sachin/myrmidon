@@ -301,32 +301,37 @@ def _undecided(ws, spec, stage) -> Advance | None:
         "on it since"))
 
 
-def check_rows(ctx: ToolContext, stage: str) -> list:
-    """The board's rows of the annealing an NVE check checks and of the check itself, in
-    that order, each with its end values: what a decision at the check rests on. [] for a
-    stage that checks no annealing."""
+def stage_rows(ctx: ToolContext) -> dict:
+    """The board's row of each stage by its name, each with its end values."""
     from myrmidon.core.studies import studies_dir
     from myrmidon.orchestration.lab import study_board
 
+    return {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+
+
+def check_rows(ctx: ToolContext, stage: str, rows: dict | None = None) -> list:
+    """The board's rows of the annealing an NVE check checks and of the check itself, in
+    that order, each with its end values: what a decision at the check rests on. [] for a
+    stage that checks no annealing. ``rows``: the board's rows where the caller has read
+    them (``stage_rows``)."""
     spec = read_protocol(ctx.workspace)
     annealing = spec.checks_annealing(stage) if spec is not None else None
     if annealing is None:
         return []
-    rows = {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+    rows = rows if rows is not None else stage_rows(ctx)
     return [rows[annealing.name], rows[stage]]
 
 
-def decided_checks(ctx: ToolContext, stage: str) -> list[dict]:
+def decided_checks(ctx: ToolContext, stage: str, rows: dict | None = None) -> list[dict]:
     """What the study decided at its other NVE checks of an annealing, oldest first: for
     each check but ``stage`` whose collected run a decision stands on (the latest whose
     subject is that check, recorded after its latest collection), the ``check`` and its
     ``annealing``, the decision's ``event``, ``choice``, ``by`` and ``basis`` sentence,
     and the board's ``rows`` of that annealing and check with their end values. A decision
     a later one on the same check replaced, one made before the check ran again and one on
-    any other subject are not listed."""
+    any other subject are not listed. ``rows``: the board's rows where the caller has read
+    them (``stage_rows``)."""
     from myrmidon.core.evidence import study_decisions
-    from myrmidon.core.studies import studies_dir
-    from myrmidon.orchestration.lab import study_board
 
     ws = ctx.workspace
     spec, view = read_protocol(ws), LedgerView.read(ws)
@@ -345,7 +350,7 @@ def decided_checks(ctx: ToolContext, stage: str) -> list[dict]:
             found.append((annealing.name, other.name, *standing[-1]))
     if not found:
         return []
-    rows = {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+    rows = rows if rows is not None else stage_rows(ctx)
     return [{"check": check, "annealing": annealing, "event": event, "choice": d.choice,
              "by": d.by, "basis": d.basis.says, "rows": [rows[annealing], rows[check]]}
             for annealing, check, event, d in sorted(found, key=lambda f: view.order[f[2]])]
