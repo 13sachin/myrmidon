@@ -373,9 +373,10 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     A shortened view keeps every number, boolean and text entry of ``data`` and holds its
     tables and nested maps to the allowance; only where that cannot fit are its entries
     held to the allowance too. Where one text is what exceeds the limit, that text alone is
-    cut, to the room the rest leaves, and everything else is delivered as it is. An error
-    is shortened last: its code, message and hint stay whole wherever the rest can be held
-    to an allowance beside them. Findings stay one entry each (one for those that repeat
+    cut, to the room the rest leaves, and everything else is delivered as it is. An error's
+    code, message and hint stay whole wherever the rest can be held to an allowance beside
+    them with every finding still told apart; its texts are shortened before a finding is
+    left out. Findings stay one entry each (one for those that repeat
     word for word, counted), their texts held to the widest allowance that fits; only
     where that cannot fit are they grouped by severity, id
     and the reason their details state, one example of each group beside the details of
@@ -442,10 +443,14 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     tiers = [(512, 8), (256, 4), (128, 2), (64, 1)]
     # each finding alone at the widest allowance that fits, then one example a group beside
     # its members: all of them, then as many as the allowance holds, then none
-    for whole, listing, scalars, (width, items) in [
-            (whole, listing, every, tier)
-            for whole in ((True, False) if 'error' in full else (False,))
+    # every finding is told apart with the error shortened before any is left out beside
+    # the error whole: the file the notice names holds the error's whole text. Of the views
+    # that fit, the first that leaves out the fewest findings is the one delivered
+    fewest: tuple[int, dict] | None = None
+    for listing, whole, scalars, (width, items) in [
+            (listing, whole, every, tier)
             for listing in (('each', 'all', 'some', 'none') if ordered else ('none',))
+            for whole in ((True, False) if 'error' in full else (False,))
             for every in (True, False) for tier in tiers]:
         rest = {key: compact(value, width, items, tables=key == 'data',
                              scalars=scalars and key == 'data')
@@ -490,8 +495,13 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
             else:
                 view['omitted_fields'] = omitted
                 view['delivery_notice'] = unkept
-            if budget.size(view) <= budget.limit:
-                return view
+            if budget.size(view) <= budget.limit and (fewest is None
+                                                      or (unshown or 0) < fewest[0]):
+                fewest = (unshown or 0, view)
+            if fewest is not None and not fewest[0]:
+                return fewest[1]
+    if fewest is not None:
+        return fewest[1]
     raise ValueError('delivery budget cannot hold the critical evidence and detail reference')
 
 
