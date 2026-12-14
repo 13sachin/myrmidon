@@ -115,3 +115,23 @@ def test_the_approval_pins_every_arms_structure_and_index_beyond_the_first_syste
                    "index": f"prep/{arm}.ndx"} for arm in ("a", "b")}
     assert arm_files(built) == ["prep/b.gro", "prep/b.top", "prep/b.ndx"]
     assert arm_files({"": built["a"]}) == []
+
+
+# (a design kind a spec states, the kind whose workflow answers it; None where none does)
+ANSWERED = [("qmmm", "qmmm"), ("site", "qmmm"), ("comparison", "qmmm"),
+            ("ligand_placement", "ligand_placement"), ("unanswered", None)]
+
+
+@pytest.mark.parametrize("kind,answered_by", ANSWERED)
+def test_each_workflow_states_every_required_hook(kind, answered_by):
+    """A kind is answered by one record under every name it goes by, a spec stating the kind
+    is validated by that record's model, and each hook the framework calls without asking is
+    there to call; a kind nothing answers is validated by the framework's model."""
+    from myrmidon.core.study_spec import StudySpec, spec_model, workflow
+
+    held = workflow(kind)
+    required = [getattr(held, name, None) for name in
+                ("undecided", "problems", "build", "compile_spec")]
+    assert (held is (workflow(answered_by) if answered_by else None),
+            spec_model({"design": {"kind": kind}}) is (held.spec if held else StudySpec),
+            [callable(hook) for hook in required]) == (True, True, [held is not None] * 4)

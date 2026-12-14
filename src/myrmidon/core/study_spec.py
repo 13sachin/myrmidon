@@ -13,16 +13,25 @@ import hashlib
 import importlib
 import json
 import re
+from collections.abc import Callable
+from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from types import ModuleType
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from myrmidon.errors import MyrmidonError
 from myrmidon.text import YAML_LOADER
+
+if TYPE_CHECKING:
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.core.tool import ToolContext
+    from myrmidon.core.workspace import Workspace
 
 SPEC_FILE = "spec.yaml"
 
@@ -427,17 +436,67 @@ class StudySpec(_Spec):
         return {}
 
 
+@dataclass
+class CompiledSpec:
+    """What a spec compiles to over its built system: the protocol call, the mandate call,
+    and what kept it from compiling."""
+
+    protocol: dict = field(default_factory=dict)
+    mandate: dict = field(default_factory=dict)
+    problems: list[str] = field(default_factory=list)
+
+
+@dataclass
+class WorkflowBuild:
+    """What a workflow's build hands its compiler: every system it runs on, by name (none
+    where it runs no stage), and the files its compiler pins beyond them, each by a role
+    the workflow names."""
+
+    systems: dict[str, dict[str, str]]
+    artifacts: dict[str, ArtifactRef] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Workflow:
+    """What a workflow package provides the framework, as its ``WORKFLOW``: the answers of one
+    design kind, each called by the framework layer that owns the act. A hook left None has
+    the framework's own answer."""
+
+    #: the study spec of its kind: the framework's fields with the workflow's own
+    spec: type[StudySpec]
+    #: (spec) -> the fields of its own that nobody has chosen yet
+    undecided: Callable[[StudySpec], list[str]]
+    #: (spec, ctx) -> what keeps the spec from compiling, each as ``field: cause``
+    problems: Callable[[StudySpec, ToolContext | None], list[str]]
+    #: (ctx, spec, the deposit, step) -> the systems it runs on by name, built through the
+    #: recorded steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), or
+    #: every system with the files its compiler pins beside them; None where a step
+    #: stopped, a ``field: cause`` where what the spec states cannot be built
+    build: Callable[[ToolContext, StudySpec, str | None, Callable[..., Any]],
+                    dict[str, dict[str, str]] | WorkflowBuild | str | None]
+    #: (ctx, spec, systems, the archived revision[, artifacts=a build's files by role]) ->
+    #: the protocol and mandate calls over them
+    compile_spec: Callable[..., CompiledSpec]
+    #: (ws, spec, protocol, events, the digests reviewed, since) -> (its Results lines, its
+    #: record): its own evidence check over the ledger
+    report_rows: Callable[
+        [Workspace, StudySpec, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
+        tuple[list[str], dict]] | None = None
+    #: (spec) -> the figure roles its report owes
+    figure_roles: Callable[[StudySpec], list[str]] | None = None
+    #: (ctx) -> its own evaluation, run by the walk once every stage is walked
+    evaluate: Callable[[ToolContext], Observation | None] | None = None
+
+
 #: the package whose subpackages are the workflows, each named by the design kind it answers
 WORKFLOWS = "myrmidon.workflows"
 
 
-@cache
-def workflow(kind: str) -> ModuleType | None:
-    """The workflow package that answers a design kind (``myrmidon.workflows.<kind>``, or
-    the package an older kind name is read by, ``myrmidon.workflows.KINDS``), loaded by its
-    name as the engine registry loads an engine, so no framework module imports a workflow;
-    None for a kind no package answers. The package provides what
-    ``myrmidon/workflows/__init__.py`` lists."""
+def _package(kind: str):
+    """The package that answers a design kind (``myrmidon.workflows.<kind>``, or the package
+    an older kind name is read by, ``myrmidon.workflows.KINDS``), loaded by its name as the
+    engine registry loads an engine, so no framework module imports a workflow; None for a
+    kind no package answers."""
     if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
         return None
     kind = getattr(importlib.import_module(WORKFLOWS), "KINDS", {}).get(kind, kind)
@@ -448,6 +507,21 @@ def workflow(kind: str) -> ModuleType | None:
         if exc.name != name:
             raise
         return None
+
+
+@cache
+def workflow(kind: str) -> Workflow | None:
+    """The workflow that answers a design kind: its package's ``WORKFLOW``; None for a kind
+    no package answers."""
+    package = _package(kind)
+    return package.WORKFLOW if package is not None else None
+
+
+def workflow_root(kind: str) -> Path | None:
+    """The directory of the package that answers a design kind, where its data ships beside
+    its code; None for a kind no package answers."""
+    package = _package(kind)
+    return Path(package.__file__).parent if package is not None else None
 
 
 def workflow_data(folder: str, pattern: str) -> list[Path]:
@@ -464,7 +538,7 @@ def spec_model(data: Any) -> type[StudySpec]:
     design = data.get("design") if isinstance(data, dict) else None
     kind = design.get("kind") if isinstance(design, dict) else None
     held = workflow(kind) if isinstance(kind, str) else None
-    return held.SPEC if held is not None else StudySpec
+    return held.spec if held is not None else StudySpec
 
 
 def resname(label: str) -> str:

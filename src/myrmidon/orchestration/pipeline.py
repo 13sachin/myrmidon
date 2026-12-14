@@ -1132,7 +1132,7 @@ def _advance_once(ctx, mandate_digest, polls):
 
     pinned = pinned_spec(ws)
     named = workflow(getattr(pinned[1].design, "kind", "")) if pinned else None
-    evaluated = named.evaluate(ctx) if named is not None and hasattr(named, "evaluate") else None
+    evaluated = named.evaluate(ctx) if named is not None and named.evaluate is not None else None
     if evaluated is not None and not evaluated.ok:
         return Advance("needs_researcher", blocker=evaluated.summary)
     return Advance("complete")

@@ -8,14 +8,13 @@ from pathlib import PurePath
 
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import QMRegion, Scan, Stage
-from myrmidon.core.study_spec import resname, value_at
+from myrmidon.core.study_spec import CompiledSpec, resname, value_at
 from myrmidon.core.tool import ToolContext
 from myrmidon.orchestration.spec import (
     CLASSICAL_PRODUCTION,
     COUPLED_STAGES,
     LENGTHS,
     ROLES,
-    CompiledSpec,
     arm_files,
     bare_key,
     coupled_stages,

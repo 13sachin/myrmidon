@@ -659,14 +659,14 @@ _UNSETTLED = ("incomplete", "under_sampled", "indistinguishable", "unmeasured")
 def workflow_rows(ws, spec, events, digests=frozenset(), since=None
                   ) -> tuple[list[str], dict, str]:
     """(the Results lines, the record, the kind) of the workflow the pinned spec's kind
-    names, as its own evidence check reads the ledger (``report_rows`` of the package
+    names, as its own evidence check reads the ledger (``report_rows`` of the record
     ``core/study_spec.py::workflow`` loads); nothing where the kind names none."""
     from myrmidon.core.study_spec import workflow
 
     pinned = pinned_spec(ws)
     kind = getattr(pinned[1].design, "kind", "") if pinned else ""
     held = workflow(kind) if kind else None
-    if held is None or not hasattr(held, "report_rows"):
+    if held is None or held.report_rows is None:
         return [], {}, ""
     lines, record = held.report_rows(ws, pinned[1], spec, events, digests, since)
     return lines, record, kind if record else ""
@@ -681,7 +681,7 @@ def workflow_figure_roles(ws, spec) -> list[str]:
         return []
     pinned = pinned_spec(ws)
     held = workflow(getattr(pinned[1].design, "kind", "")) if pinned else None
-    return (held.figure_roles(pinned[1]) if held is not None and hasattr(held, "figure_roles")
+    return (held.figure_roles(pinned[1]) if held is not None and held.figure_roles is not None
             else list(POSE_FIGURE_ROLES))
 
 

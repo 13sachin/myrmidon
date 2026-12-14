@@ -20,7 +20,15 @@ from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
 from myrmidon.core.observation import Observation
 from myrmidon.core.simulation import CriteriaSet, Criterion, Stage
-from myrmidon.core.study_spec import StudySpec, undecided, value_at, workflow
+from myrmidon.core.study_spec import (
+    CompiledSpec,
+    StudySpec,
+    WorkflowBuild,
+    undecided,
+    value_at,
+    workflow,
+    workflow_root,
+)
 from myrmidon.core.tool import ToolContext
 
 #: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
@@ -97,8 +105,7 @@ def criteria_source(spec: StudySpec, preferred: str | None = None) -> tuple[str,
         return spec.criteria.set_, STATED
     if preferred:
         return preferred, "the lab's preferred set (machine config criteria_set)"
-    held = workflow(spec.design.kind)
-    package = Path(held.__file__).parent if held is not None else None
+    package = workflow_root(spec.design.kind)
     templates = [Path(knowledge.__file__).parent / "specs" / f"{spec.design.kind}.yaml"]
     if package is not None:
         templates[:0] = [package / "specs" / f"{spec.design.kind}.yaml"]
@@ -147,8 +154,8 @@ def shipped_criteria(spec: StudySpec, ref: str) -> tuple[CriteriaSet | None, str
     from myrmidon import knowledge
     from myrmidon.text import YAML_LOADER
 
-    held = workflow(spec.design.kind)
-    roots = [Path(held.__file__).parent] if held is not None else []
+    package = workflow_root(spec.design.kind)
+    roots = [package] if package is not None else []
     roots.append(Path(knowledge.__file__).parent)
     found = next((path for root in roots
                   if (path := root / CRITERIA / f"{ref}.yaml").is_file()), None)
@@ -171,26 +178,6 @@ def length_keys() -> set[str]:
     from myrmidon.engines.registry import adapters
 
     return {bare_key(key) for engine in adapters() for key in engine.length_keys}
-
-
-@dataclass
-class CompiledSpec:
-    """What a spec compiles to over its built system: the protocol call, the mandate call,
-    and what kept it from compiling."""
-
-    protocol: dict = field(default_factory=dict)
-    mandate: dict = field(default_factory=dict)
-    problems: list[str] = field(default_factory=list)
-
-
-@dataclass
-class WorkflowBuild:
-    """What a workflow's build hands its compiler: every system it runs on, by name (none
-    where it runs no stage), and the files its compiler pins beyond them, each by a role
-    the workflow names."""
-
-    systems: dict[str, dict[str, str]]
-    artifacts: dict[str, ArtifactRef] = field(default_factory=dict)
 
 
 def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str, str]],

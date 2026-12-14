@@ -16,6 +16,7 @@ from pathlib import PurePosixPath
 
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import Stage
+from myrmidon.core.study_spec import CompiledSpec, WorkflowBuild
 from myrmidon.core.tool import ToolContext
 from myrmidon.knowledge.methods import PS_PER
 from myrmidon.workflows.ligand_placement.assessment import (
@@ -248,7 +249,6 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
         build_system,
         parametrize_ligand,
     )
-    from myrmidon.orchestration.spec import WorkflowBuild
     from myrmidon.workflows.ligand_placement.evidence import receptor_source
 
     keep, states, ligand = spec.system.keep, spec.system.states, spec.ligand
@@ -320,7 +320,7 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     stops at assessment (``stops_at_assessment``) no system is built: the protocol states
     the selected receptor and no stage, and the mandate pins what the assessment read."""
     from myrmidon.knowledge.methods import ProtocolStore
-    from myrmidon.orchestration.spec import CompiledSpec, arm_files
+    from myrmidon.orchestration.spec import arm_files
 
     out = CompiledSpec()
     ws, maps, candidates = ctx.workspace, spec.maps, spec.design.candidates
