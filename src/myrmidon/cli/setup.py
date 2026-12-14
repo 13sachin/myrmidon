@@ -16,10 +16,10 @@ from myrmidon.cli._app import (
     serve_context,
 )
 from myrmidon.client_registry import REGISTRY
-from myrmidon.config import BACKEND_CHOICES, MyrmidonConfig, backend_family
+from myrmidon.config import MyrmidonConfig, backend_choices, backend_family
 from myrmidon.errors import ConfigError
 
-_BACKEND_HELP = " | ".join(BACKEND_CHOICES)
+_BACKEND_HELP = " | ".join(backend_choices())
 
 
 @app.command(hidden=True)

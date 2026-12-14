@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Collection
 from dataclasses import dataclass
 
-from myrmidon.config import BACKEND_CHOICES, backend_family
+from myrmidon.config import backend_choices, backend_family
 
 #: how a collection names the submission it collects, in its event's knowledge_refs
 COLLECTS = "collects:"
@@ -857,7 +857,7 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
         yield tool, str(params[key]), ""
     if key in resources and (target == "*" or booking in (backend, backend_family(backend))):
         yield f"the {backend} booking", str(resources[key]), ""
-    if target == tool or booking in (backend, *BACKEND_CHOICES):
+    if target == tool or booking in (backend, *backend_choices()):
         return
     for path, sha, kind in files:
         if not lin.names(target, path, sha):
@@ -887,7 +887,7 @@ def _unattributed(lin: Lineage, ws, spec, mandate, tool: str, backend: str,
     from myrmidon.core.validation import Precondition
 
     aimed = [d for d in mandate.locks if d.target not in ("*", tool, backend)
-             and d.target.partition("@")[0] not in (backend, *BACKEND_CHOICES)]
+             and d.target.partition("@")[0] not in (backend, *backend_choices())]
     findings = []
     for path, sha, kind in files:
         stage = spec.stage(lin.stage_of(path, sha)) if spec is not None else None

@@ -29,26 +29,53 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr, field_validator, model_validator
 
+from myrmidon import registered
 from myrmidon.errors import ConfigError
 
-_PSIJ_FAMILIES = {"psij-local": "local", "psij-slurm": "slurm"}
-BACKEND_CHOICES = ("local", "slurm", *_PSIJ_FAMILIES)
+#: the entry-point group an execution backend is registered under, each
+#: ``<name> = "<module>:<attribute>"`` naming an ``execution/backend.py::BackendKind``
+BACKENDS = "myrmidon.backends"
+#: the backends that ship with the harness, each registered as an entry point of the group
+#: states it
+BUILT_IN_BACKENDS = {
+    "local": "myrmidon.execution.local:LOCAL",
+    "slurm": "myrmidon.execution.slurm:SLURM",
+    "psij-local": "myrmidon.execution.psij_backend:PSIJ_LOCAL",
+    "psij-slurm": "myrmidon.execution.psij_backend:PSIJ_SLURM",
+}
+
+
+def backend_choices() -> tuple[str, ...]:
+    """The names a configuration may state as its backend: those that ship with the harness
+    in the table's order, then each an installed distribution registers, in name order."""
+    return tuple(registered(BACKENDS, BUILT_IN_BACKENDS))
+
+
+def backend_kind(name: str):
+    """What is registered under a backend's name: an ``execution/backend.py::BackendKind``,
+    loaded by name since this module is below it in the import order; None for a name
+    nothing registers."""
+    entry = registered(BACKENDS, BUILT_IN_BACKENDS).get(name)
+    return entry.load() if entry is not None else None
 
 
 def backend_family(name: str) -> str:
-    """Return the resource family while preserving all other backend names."""
-    return _PSIJ_FAMILIES.get(name, name)
+    """The resource family a registered backend states; any other name is its own."""
+    kind = backend_kind(name)
+    return kind.family if kind is not None else name
 
 
 def validate_backend(name: str, *, require_extra: bool = False) -> str:
     """Check a configured adapter and, before use, its optional dependency."""
-    if name not in BACKEND_CHOICES:
-        choices = ", ".join(BACKEND_CHOICES)
+    entry = registered(BACKENDS, BUILT_IN_BACKENDS).get(name)
+    if entry is None:
+        choices = ", ".join(backend_choices())
         raise ConfigError(f"Unknown execution backend {name!r}. Set backend to one of {choices}.")
-    if require_extra and name in _PSIJ_FAMILIES and find_spec("psij") is None:
-        raise ConfigError(f"Backend {name!r} requires PSI/J. Install it with "
-                          "`python -m pip install 'myrmidon[psij]'` or, from a checkout, "
-                          "`python -m pip install -e '.[psij]'`")
+    if require_extra and (kind := entry.load()).extra and find_spec(kind.extra) is None:
+        raise ConfigError(f"Backend {name!r} requires the optional dependency {kind.extra!r}. "
+                          f"Install it with `python -m pip install 'myrmidon[{kind.extra}]'` "
+                          "or, from a checkout, "
+                          f"`python -m pip install -e '.[{kind.extra}]'`")
     return name
 
 

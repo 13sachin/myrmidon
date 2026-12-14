@@ -160,6 +160,19 @@ def test_watch_readback_shows_a_stored_stop_request_and_its_confirmation(
     assert (confirmed["charge"]["status"], confirmed["charge"]["core_h"]) == ("settled", 0.5)
 
 
+QUEUE_SOURCE = '''
+from myrmidon.execution.backend import BackendKind
+from myrmidon.execution.slurm import SlurmBackend
+
+
+class QueueBackend(SlurmBackend):
+    name = "queue"
+
+
+QUEUE = BackendKind("slurm", lambda config: QueueBackend(config.slurm))
+'''
+
+
 @pytest.mark.parametrize(("backend", "family", "project_backend", "repair"), [
     ("local", "local", "psij-local", None),
     ("slurm", "slurm", "psij-slurm", None),
@@ -167,9 +180,11 @@ def test_watch_readback_shows_a_stored_stop_request_and_its_confirmation(
     ("psij-slurm", "slurm", "slurm", None),
     ("psij-slurm", "slurm", "local", "python -m pip install 'myrmidon[psij]'"),
     ("unknown", "unknown", "local", "Set backend to one of"),
-], ids=["local", "slurm", "psij-local", "psij-slurm", "missing-extra", "unknown"])
+    ("queue", "slurm", "local", None),
+], ids=["local", "slurm", "psij-local", "psij-slurm", "missing-extra", "unknown", "installed"])
 def test_the_selected_backend_survives_setup_override_and_readback(
-        cli_env, ws_ctx, tmp_path, monkeypatch, backend, family, project_backend, repair):
+        cli_env, ws_ctx, tmp_path, monkeypatch, tmp_distribution, backend, family,
+        project_backend, repair):
     from myrmidon import config
     from myrmidon.config import MyrmidonConfig, PartitionCompute, backend_family
     from myrmidon.engines import discovery
@@ -191,6 +206,11 @@ def test_the_selected_backend_survives_setup_override_and_readback(
     # Keep the empty command path from cli_env even when building a real context.
     monkeypatch.setattr(envscript, "ensure_own_bin_on_path", lambda: None)
 
+    # a distribution registers a backend of its own, and a name the harness ships again
+    tmp_distribution(
+        {"myrmidon.backends": {"queue": "temporary_backend:QUEUE",
+                               "local": "temporary_backend:QUEUE"}},
+        {"temporary_backend.py": QUEUE_SOURCE})
     assert MyrmidonConfig.load().backend == "local"
     assert backend_family(backend) == family
     assert [backend_family(name) for name in ("simulated", "test")] == ["simulated", "test"]

@@ -21,6 +21,7 @@ from pathlib import Path
 from myrmidon.core.provenance import shquote
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import (
+    BackendKind,
     CancelResult,
     ChainDep,
     ExecutionBackend,
@@ -203,6 +204,9 @@ class LocalBackend(ExecutionBackend):
                                 native_code=getattr(exc, "errno", None),
                                 native_error=getattr(exc, "strerror", None) or type(exc).__name__)
         return CancelResult(disposition="accepted", message="Sent a termination signal to the job.")
+
+
+LOCAL = BackendKind("local", lambda config: LocalBackend(mpirun=config.mpirun_bin))
 
 
 def _exit_status(exit_file: Path) -> JobStatus | None:

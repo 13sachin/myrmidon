@@ -15,7 +15,7 @@ from difflib import get_close_matches
 
 from pydantic import BaseModel, Field
 
-from myrmidon.config import BACKEND_CHOICES
+from myrmidon.config import backend_choices
 from myrmidon.core import mandate as mandates
 from myrmidon.core import simulation
 from myrmidon.core.artifacts import ArtifactRef
@@ -82,7 +82,7 @@ def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
     from myrmidon.knowledge.methods import TemplateStore, running_adapter, templates_for
 
     booking = {spec.name: spec for spec in REGISTRY.specs() if books(spec)}
-    backends = {*BACKEND_CHOICES, str(getattr(ctx.config, "backend", ""))}
+    backends = {*backend_choices(), str(getattr(ctx.config, "backend", ""))}
     known = {"*", *backends, *booking}
     # a finding a researcher's decision accepts: its keys are the evidence it is bound to
     from myrmidon.engines.registry import adapters

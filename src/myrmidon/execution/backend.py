@@ -13,6 +13,7 @@ for a GPU, or waits on tracked jobs is submitted and priced like any job. One st
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from math import isfinite
@@ -21,7 +22,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.config import SessionEnvelope
+from myrmidon.config import MyrmidonConfig, SessionEnvelope
 from myrmidon.core.observation import JobState
 from myrmidon.errors import MyrmidonError
 
@@ -226,6 +227,20 @@ class ExecutionBackend(ABC):
         Backends without dependency support raise.
         """
         raise NotImplementedError(f"backend {self.name!r} cannot chain jobs")
+
+
+@dataclass(frozen=True)
+class BackendKind:
+    """A backend as it is registered under a name a configuration may state
+    (``config.py::BUILT_IN_BACKENDS``, or an entry point of the group ``myrmidon.backends``)."""
+
+    #: the resource family whose pricing, routing and machine-fit rules hold for its jobs:
+    #: ``local`` (the cores of this machine) or ``slurm`` (a batch allocation)
+    family: str
+    #: the backend a session of this configuration submits through
+    build: Callable[[MyrmidonConfig], ExecutionBackend]
+    #: the optional dependency group of Myrmidon the backend imports, where it needs one
+    extra: str | None = None
 
 
 @dataclass(frozen=True)

@@ -20,6 +20,7 @@ from myrmidon.core.provenance import shquote
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import (
+    BackendKind,
     CancelResult,
     ChainDep,
     ExecutionBackend,
@@ -452,6 +453,14 @@ class PsijBackend(ExecutionBackend):
     def elapsed_s(self, handle: str, spec: JobSpec) -> float | None:
         status = self.accounting(handle, spec)
         return status.execution_s if status else None
+
+
+def _build(config: MyrmidonConfig) -> PsijBackend:
+    return PsijBackend(config)
+
+
+PSIJ_LOCAL = BackendKind("local", _build, extra="psij")
+PSIJ_SLURM = BackendKind("slurm", _build, extra="psij")
 
 
 def _check_local_log(target: Path, resolved: Path) -> None:

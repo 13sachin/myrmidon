@@ -70,6 +70,11 @@ dev = [
 [project.scripts]
 myrmidon = "myrmidon.cli:app"
 
+# The workflows, engines and execution backends that ship with Myrmidon are registered in
+# code (workflows/__init__.py, engines/registry.py, config.py), so a source tree that was
+# never installed finds them. A separate distribution registers its own as entry points of
+# the groups "myrmidon.workflows", "myrmidon.engines" and "myrmidon.backends".
+
 [project.urls]
 Homepage = "https://github.com/13sachin/myrmidon"
 Repository = "https://github.com/13sachin/myrmidon"

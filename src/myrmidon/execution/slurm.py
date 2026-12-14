@@ -21,6 +21,7 @@ from myrmidon.core.provenance import shquote
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import receipt
 from myrmidon.execution.backend import (
+    BackendKind,
     CancelResult,
     ChainDep,
     ExecutionBackend,
@@ -392,6 +393,10 @@ class SlurmBackend(ExecutionBackend):
         """The exact terminal allocation's ElapsedRaw, when available."""
         status = self.accounting(handle, spec)
         return status.execution_s if status is not None else None
+
+
+SLURM = BackendKind("slurm", lambda config: SlurmBackend(
+    config.slurm, env_script=str(config.env_script) if config.env_script else None))
 
 
 def submitted_job_id(stdout: str) -> str | None:

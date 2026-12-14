@@ -24,33 +24,19 @@ from mcp.server.mcpserver import MCPServer
 from mcp.types import ImageContent, TextContent
 from pydantic import Field
 
-from myrmidon.config import MyrmidonConfig, validate_backend
+from myrmidon.config import MyrmidonConfig, backend_kind, validate_backend
 from myrmidon.core.observation import DeliveryBudget, delivered_text
 from myrmidon.core.provenance import new_event_id, session_end, session_start
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
-from myrmidon.execution.local import LocalBackend
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
 from myrmidon.tools.profiles import exposed
 
 
 def build_backend(config: MyrmidonConfig):
-    name = validate_backend(config.backend, require_extra=True)
-    match name:
-        case "local":
-            return LocalBackend(mpirun=config.mpirun_bin)
-        case "slurm":
-            from myrmidon.execution.slurm import SlurmBackend
-
-            return SlurmBackend(
-                config.slurm,
-                env_script=str(config.env_script) if config.env_script else None,
-            )
-        case "psij-local" | "psij-slurm":
-            from myrmidon.execution.psij_backend import PsijBackend
-
-            return PsijBackend(config)
+    """The backend registered under the configuration's name, built for it."""
+    return backend_kind(validate_backend(config.backend, require_extra=True)).build(config)
 
 
 def build_context(config: MyrmidonConfig | None = None) -> ToolContext:
