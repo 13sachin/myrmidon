@@ -278,9 +278,10 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
 
 
 #: what a tool sent by name states after its description
-BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call is read by them "
-                "as any call: one they accept runs; one they do not runs nothing and is "
-                "answered with the fields they take.")
+BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call with arguments "
+                "is read by them as any call: one they accept runs. One they do not "
+                "accept, and a call with no argument, run nothing and are answered with "
+                "the fields they take.")
 
 
 def named(schema: dict) -> dict:
@@ -618,7 +619,8 @@ class AgentLoop:
         once a session: every request that offers them carries the same set unchanged, and
         the transcript records it once. The tools the phase's profile sends by name
         (``by_name``) are in it as ``named`` until the session calls them. Such a call is
-        read by the tool's parameters and run as any call; the set then changes once, to
+        read by the tool's parameters and run as any call, but for one with no argument,
+        which runs nothing; the set then changes once, to
         that tool's whole definition in the same place (``_send_whole``)."""
         if self._offered is None:
             offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
@@ -1106,6 +1108,18 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
+            elif name in self._whole and not args:
+                # a call with no argument, made without the parameters in view, is
+                # answered with them whether or not they accept it: nothing runs unseen
+                self._asked.add(name)
+                self._answered_fields.add(call_id)
+                obs = failed(
+                    "INVALID_PARAMS",
+                    f"{name} was called with no argument while it was listed by name: "
+                    "nothing ran. `parameters` states the fields it takes; each later "
+                    "request that offers tools states them in full.",
+                    failure="invalid_params", record=False,
+                    parameters=fields_of(self._whole[name]))
             elif held is not None and not args.get("again"):
                 obs = Observation(
                     ok=True, record=False, held_at_model_call=held[0], sha256=held[1],

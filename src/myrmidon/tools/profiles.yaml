@@ -227,7 +227,8 @@ lead_analysis: &analysis
 lead_report: *analysis
 
 # Of a profile's tools, those a session is sent as name and description alone. A call to
-# one is read by its parameters as any call, and the requests after it carry them. The
+# one is read by its parameters as any call (one with no argument runs nothing and is
+# answered with them), and the requests after it carry them. The
 # tools here are those the phase's work seldom calls; the setup and the walk send each
 # of them whole.
 by_name:

@@ -92,42 +92,50 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
     assert [c.get("error") for c in calls] == ["unknown-tool"]
 
 
-# (a tool of the analysis its model calls twice in one reply with no argument; whether the
-# first request states its parameters; why the registry did not run the calls; whether
-# they are answered with the fields the tool takes; how many of the two results may be
-# sent in brief). A tool the phase sends by name is offered without its parameters and a
-# call to it is read by them as any call: one they accept runs, one they do not runs
-# nothing and is answered with the fields, an answer never sent in brief. The request
-# after it carries the whole definition in the same place of the set. A tool sent whole
-# is whole throughout
-@pytest.mark.parametrize("tool,whole_at_first,failure,fields,briefed", [
-    ("study_list", False, None, False, 2),
-    ("protocol_preview", False, "invalid_params", True, 0),
-    ("doctor", True, None, False, 2),
-], ids=["by_name_accepted", "by_name_not_accepted", "whole"])
+# (a tool of the analysis; the arguments its model calls it with twice in one reply; whether
+# the first request states its parameters; why the registry did not run those calls;
+# whether they are answered with the fields the tool takes; how many of the two results
+# may be sent in brief; why it did not run the call with no argument of the next reply).
+# A tool the phase sends by name is offered without its parameters and a call to it is
+# read by them as any call: one they accept runs, one they do not runs nothing and is
+# answered with the fields, an answer never sent in brief. A call with no argument is
+# answered so whether or not the parameters accept it. The request after the first reply
+# carries the whole definition in the same place of the set, and a call with no argument
+# is then read as it is for a tool sent whole throughout
+@pytest.mark.parametrize("tool,args,whole_at_first,failure,fields,briefed,later", [
+    ("study_list", {"all": True}, False, None, False, 2, None),
+    ("study_list", {}, False, "invalid_params", True, 0, None),
+    ("mandate_write", {}, False, "invalid_params", True, 0, "no_workspace"),
+    ("protocol_preview", {"nope": 1}, False, "invalid_params", True, 0, "invalid_params"),
+    ("doctor", {}, True, None, False, 2, None),
+], ids=["by_name_accepted", "by_name_no_argument", "by_name_no_argument_to_a_write",
+        "by_name_not_accepted", "whole"])
 def test_a_tool_sent_by_name_is_read_by_its_parameters_and_sent_whole_after_its_first_call(
-        ctx, tmp_path, tool, whole_at_first, failure, fields, briefed):
+        ctx, tmp_path, tool, args, whole_at_first, failure, fields, briefed, later):
     from myrmidon.server.agent.loop import fields_of, tool_schemas
 
     sent = []
+    replies = [FakeMessage(tool_calls=[FakeToolCall(tool, args, "c1"),
+                                       FakeToolCall(tool, args, "c2")]),
+               FakeMessage(tool_calls=[FakeToolCall(tool, {}, "c3")]),
+               FakeMessage(content="done")]
 
     def fn(model, messages, tools, **kw):
         sent.append(json.loads(json.dumps(tools)))
-        return FakeResponse(FakeMessage(content="done") if len(sent) == 2 else FakeMessage(
-            tool_calls=[FakeToolCall(tool, {}, "c1"), FakeToolCall(tool, {}, "c2")]))
+        return FakeResponse(replies[len(sent) - 1])
 
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
     loop.phase = "analysis"
     events = _events(loop.run("What went through the harness?"))
     full = {s["function"]["name"]: s for s in tool_schemas(loop.registry, ctx.engines, "study")}
     names = [[s["function"]["name"] for s in tools] for tools in sent]
-    assert names[0] == names[1]
+    assert names[0] == names[1] == names[2]
     assert [tools[names[0].index(tool)] == full[tool] for tools in sent] == [
-        whole_at_first, True]
+        whole_at_first, True, True]
     assert [(e["failure"], e["obs"].get("parameters")) for e in events
             if e["kind"] == "tool_result"] == [
-        (failure, fields_of(full[tool]) if fields else None)] * 2
-    assert len(loop._briefs) == briefed
+        (failure, fields_of(full[tool]) if fields else None)] * 2 + [(later, None)]
+    assert len([i for i in loop._briefs if i < 5]) == briefed
     assert [e.get("whole") for e in events if e["kind"] == "tools"] == [
         None] + [[tool]] * (not whole_at_first)
 
