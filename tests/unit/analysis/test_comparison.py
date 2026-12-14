@@ -133,6 +133,16 @@ PAIRED = [
      {"a": {"parent": (170.0,), "fitted": (-170.0,)}, "b": {"parent": (175.0,),
                                                             "fitted": (-175.0,)}},
      ("within_bound", 2, 15.0, "between_starts", [])),
+    # a change of exactly the bound, at angles whose sum and difference do not round-trip
+    ("dihedral", None, (30.0, "either"),
+     {"a": {"parent": (-126.8,), "fitted": (-156.8,)},
+      "b": {"parent": (-126.8,), "fitted": (-156.8,)}},
+     ("within_bound", 2, -30.0, "between_starts", [])),
+    # an arm whose mean is not a number pairs with nothing
+    ("pair_distance", None, (0.2, "either"),
+     {"a": {"parent": (float("nan"),), "fitted": (2.0,)},
+      "b": {"parent": (2.0,), "fitted": (2.1,)}},
+     ("incomplete", 1, 0.1, "unavailable", ["a"])),
     # the reference holds atoms 5, 9, 13 fixed; the fitted arm keeps the count with
     # another coordinator in place of 13 at one start, which the parent keeps
     ("coordination_number", _shell(5, 9, 13), (1.0, "either"),

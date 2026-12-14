@@ -200,7 +200,8 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
 
     Each record states the reference's pooled mean where a coupled stage is measured, each
     start's parent and fitted values and their ``change`` (fitted minus parent, on the
-    circle for a periodic angle), the starts that lack an arm or run unlike (``unpaired``),
+    circle for a periodic angle), the starts that lack an arm, hold a mean that is not
+    finite or run unlike (``unpaired``),
     the mean change, its spread across starts (``between_start_sd``; ``uncertainty``
     ``unavailable`` below two starts), all three as ``myrmidon_study.metrics.paired_contrasts``
     reduces the starts, and, for a shell the reference holds fixed
@@ -236,17 +237,17 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
                     getattr(held[0][0][1], k) != getattr(held[1][0][1], k) for k in MATCHED)):
                 rows.append({"start": start})
                 continue
-            # a periodic angle's fitted value on the parent's branch of the circle, so that
-            # the contrast of the two is the change on the circle
-            fitted_value = (values[0] + _wrapped(values[1] - values[0]) if periodic
-                            else values[1])
-            rows.append({"start": start, PARENT: values[0], FITTED: fitted_value})
-            held_at[start] = (values[1], held)
+            # the reducer is handed each start's change as its contrast against zero, so a
+            # periodic angle's is the one taken on the circle
+            change = values[1] - values[0]
+            rows.append({"start": start, PARENT: 0.0,
+                         FITTED: _wrapped(change) if periodic else change})
+            held_at[start] = (values, held)
         reduced = paired_contrasts(rows, FITTED, PARENT)
         paired, unpaired = [], reduced["incomplete_starts"]
         for contrast in reduced["per_start"]:
-            value, held = held_at[contrast["start"]]
-            row = {"start": contrast["start"], PARENT: contrast[PARENT], FITTED: value,
+            values, held = held_at[contrast["start"]]
+            row = {"start": contrast["start"], PARENT: values[0], FITTED: values[1],
                    "change": contrast["contrast"]}
             if shell:
                 row["retention"] = {arm: _retained(h[0][0], shell)
