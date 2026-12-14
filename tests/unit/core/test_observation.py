@@ -124,6 +124,45 @@ def test_delivery_abbreviates_a_large_error_without_losing_its_code(obs, limit, 
     assert view['ok'] is False
 
 
+def _many(kind: str) -> Observation:
+    """A refusal of many findings under one id and reason: forty that each name five files,
+    or two hundred claims that each name a state and a stage."""
+    from myrmidon.core.observation import refused
+
+    if kind == 'files':
+        return refused([Precondition(
+            id='INPUT_FILE_MISSING', message=f'the files of replica {n} are missing',
+            details={k: f'inputs/replica_{n}/production/segment_{n}/trajectory_{k}_{n}.dat'
+                     for k in 'abcde'}) for n in range(40)])
+    return refused([Precondition(
+        id='CLAIM_UNKNOWN_DELIVERABLE', message=f'claim {n + 1} observes another state',
+        details={'claim': n, 'reason': 'state_unbound', 'state': f'state_{n}',
+                 'stage': f'stage_{n}'}) for n in range(200)])
+
+
+# (the findings, the budget in characters, the members the one group lists): a group lists
+# every member the budget holds, then as many as its allowance, then none; the result stays
+# within the budget and counts each finding it neither shows nor lists
+@pytest.mark.parametrize('kind, limit, listed', [
+    ('files', 12_000, 32), ('claims', 12_000, 200), ('claims', 4000, 32),
+    ('files', 3000, 4), ('claims', 800, 0),
+])
+def test_a_group_of_findings_is_listed_as_far_as_the_budget_holds(kind, limit, listed):
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    obs = _many(kind)
+    budget = DeliveryBudget(limit=limit, unit='characters')
+    view = delivery_view(obs, budget=budget,
+                         detail={'path': 'observations/error.json', 'sha256': 'b' * 64})
+    (group,) = view['findings']
+    assert budget.size(model_view(obs)) > limit >= budget.size(view)
+    assert len(group.get('members', [])) == listed
+    assert group['count'] == view['finding_count'] == len(obs.findings)
+    assert group.get('omitted_member_count', group['count'] - 1) == group['count'] - max(
+        listed, 1)
+    assert view['omitted_finding_count'] == group['count'] - max(listed, 1)
+
+
 def test_impossible_delivery_budget_does_not_fabricate_a_valid_payload():
     from myrmidon.core.observation import DeliveryBudget, delivery_view
 

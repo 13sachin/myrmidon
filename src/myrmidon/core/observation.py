@@ -380,7 +380,8 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     where that cannot fit are they grouped by severity, id
     and the reason their details state, one example of each group beside the details of
     every finding of the group (``members``), so each finding is still told apart. Where
-    the allowance holds fewer groups than there are, the findings of the groups left out are
+    the allowance holds fewer members or groups than there are, a group counts the members
+    it leaves out (``omitted_member_count``), the findings neither shown nor listed are
     counted (``omitted_finding_count``) and the notice states them beside the file that
     holds them.
     """
@@ -439,8 +440,12 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                 'id': finding['id'], 'severity': finding['severity']}
 
     tiers = [(512, 8), (256, 4), (128, 2), (64, 1)]
-    for whole, scalars, (width, items) in [
-            (whole, every, tier) for whole in ((True, False) if 'error' in full else (False,))
+    # each finding alone at the widest allowance that fits, then one example a group beside
+    # its members: all of them, then as many as the allowance holds, then none
+    for whole, listing, scalars, (width, items) in [
+            (whole, listing, every, tier)
+            for whole in ((True, False) if 'error' in full else (False,))
+            for listing in (('each', 'all', 'some', 'none') if ordered else ('none',))
             for every in (True, False) for tier in tiers]:
         rest = {key: compact(value, width, items, tables=key == 'data',
                              scalars=scalars and key == 'data')
@@ -450,8 +455,8 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                                                          'code': full['error']['code']}
         if full.get('freshness', {}).get('jobs'):
             rest['job_count'] = len(full['freshness']['jobs'])
-        # each finding alone at the widest allowance that fits, then one example a group
-        for each in ([w for w, _ in tiers if w <= width] + [0]) if ordered else [0]:
+        listed = {'all': len(full.get('findings', [])), 'some': items * 4}.get(listing, 0)
+        for each in [w for w, _ in tiers if w <= width] if listing == 'each' else [0]:
             view = dict(rest)
             if each:
                 view['findings'] = [
@@ -459,16 +464,21 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                     for f, n in distinct.items()]
                 view['finding_count'] = len(full['findings'])
             elif ordered:
-                view['findings'] = [
-                    {**shown(f, width, items), 'count': f['count'],
-                     **({'members': [compact(m, width, items, tables=True)
-                                     for m in f['members']]}
-                        if f['count'] > 1 and any(f['members']) else {})}
-                    for f in ordered[:items]]
+                view['findings'] = []
+                for f in ordered[:items]:
+                    members = [compact(m, width, items, tables=True)
+                               for m in f['members'][:listed]] if (
+                                   f['count'] > 1 and any(f['members'])) else []
+                    view['findings'].append({
+                        **shown(f, width, items), 'count': f['count'],
+                        **({'members': members,
+                            'omitted_member_count': f['count'] - len(members)}
+                           if members else {})})
                 view['finding_count'] = len(full['findings'])
                 view['finding_group_count'] = len(ordered)
                 view['omitted_finding_groups'] = max(0, len(ordered) - items)
-                view['omitted_finding_count'] = sum(f['count'] for f in ordered[items:])
+                view['omitted_finding_count'] = len(full['findings']) - sum(
+                    len(f.get('members', [f])) for f in view['findings'])
             omitted = sorted(key for key in full if view.get(key) != full[key])
             unshown = view.get('omitted_finding_count')
             if detail:
