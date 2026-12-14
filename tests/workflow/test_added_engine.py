@@ -1,15 +1,12 @@
-"""A temporary adapter and its data exercise the ordinary stage path."""
+"""An adapter of another distribution and its data exercise the ordinary stage path."""
 
-import importlib
 import json
-import sys
 
 import yaml
 
 from myrmidon.core.mandate import Mandate, record_approval, write_mandate
 from myrmidon.core.simulation import SimulationSpec, write_protocol
 from myrmidon.core.tool import REGISTRY
-from myrmidon.engines import registry
 from myrmidon.execution.pace import price_stage
 from myrmidon.knowledge import catalog
 from myrmidon.knowledge.methods import Methods, TemplateStore
@@ -60,16 +57,16 @@ ADAPTER = EngineAdapter(
 
 
 def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run(
-        ws_ctx, tmp_path, monkeypatch):
+        ws_ctx, tmp_path, monkeypatch, tmp_distribution):
     from tests.conftest import wait_for
 
     from myrmidon.core.lineage import COLLECTS
+    from myrmidon.engines.registry import adapters
     from myrmidon.execution import collect
     from myrmidon.execution.simulated import SimulatedBackend
 
     module_dir = tmp_path / "engine"
     module_dir.mkdir()
-    (module_dir / "temporary_adapter.py").write_text(ADAPTER_SOURCE)
     catalogs = module_dir / "catalog"
     catalogs.mkdir()
     (catalogs / "new_engine-1.yaml").write_text(yaml.safe_dump({
@@ -84,15 +81,15 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
         "parameters": {"steps": {"from_stage": "steps"}}, "pricing": {"walltime_min": 5},
         "sources": [{"kind": "in_house", "text": "adapter contract", "evidence": ["test"]}],
     }))
-    monkeypatch.syspath_prepend(str(module_dir))
     monkeypatch.setattr(collect, "_COLLECTORS", dict(collect._COLLECTORS))
-    monkeypatch.setitem(registry._ADAPTERS, "new_engine", "temporary_adapter")
+    tmp_distribution({"myrmidon.engines": {"new_engine": "temporary_adapter:ADAPTER"}},
+                     {"temporary_adapter.py": ADAPTER_SOURCE})
     monkeypatch.setattr(catalog, "CATALOG_DIR", catalogs)
     monkeypatch.setattr(TemplateStore, "builtin_dir", classmethod(lambda cls: templates))
     catalog.load.cache_clear()
-    registry.adapters.cache_clear()
     try:
-        importlib.import_module("temporary_adapter")
+        # the engines the harness ships keep their order, a main program before its partner
+        assert [a.name for a in adapters()] == ["cpmd", "gromacs", "new_engine"]
         spec = write_protocol(ws_ctx.workspace, SimulationSpec.model_validate({
             "stages": [{"name": "evaluate", "kind": "single_point_calculation", "steps": 7}]}))
         mandate = write_mandate(ws_ctx.workspace, Mandate(
@@ -119,5 +116,3 @@ def test_an_engine_added_as_an_adapter_and_data_takes_a_stage_to_a_collected_run
                    and any(a.sha256 == result.sha256 for a in event.outputs) for event in events)
     finally:
         catalog.load.cache_clear()
-        registry.adapters.cache_clear()
-        sys.modules.pop("temporary_adapter", None)

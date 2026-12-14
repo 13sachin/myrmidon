@@ -10,7 +10,7 @@ is built, run or measured (``scientific_digest``)."""
 from __future__ import annotations
 
 import hashlib
-import importlib
+import importlib.util
 import json
 import re
 from collections.abc import Callable
@@ -22,10 +22,13 @@ from typing import TYPE_CHECKING, Annotated, Any, Literal
 import yaml
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from myrmidon import registered
 from myrmidon.errors import MyrmidonError
 from myrmidon.text import YAML_LOADER
 
 if TYPE_CHECKING:
+    from importlib.metadata import EntryPoint
+
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
@@ -488,48 +491,39 @@ class Workflow:
     evaluate: Callable[[ToolContext], Observation | None] | None = None
 
 
-#: the package whose subpackages are the workflows, each named by the design kind it answers
+#: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
+#: (an older name of a kind is a row of its own to the same record); the package holding the
+#: workflows that ship with the framework states theirs the same way, as its ``BUILT_IN``
 WORKFLOWS = "myrmidon.workflows"
 
 
-def _package(kind: str):
-    """The package that answers a design kind (``myrmidon.workflows.<kind>``, or the package
-    an older kind name is read by, ``myrmidon.workflows.KINDS``), loaded by its name as the
-    engine registry loads an engine, so no framework module imports a workflow; None for a
-    kind no package answers."""
-    if not re.fullmatch(r"[a-z][a-z0-9_]*", kind):
-        return None
-    kind = getattr(importlib.import_module(WORKFLOWS), "KINDS", {}).get(kind, kind)
-    name = f"{WORKFLOWS}.{kind}"
-    try:
-        return importlib.import_module(name)
-    except ModuleNotFoundError as exc:
-        if exc.name != name:
-            raise
-        return None
+def _workflows() -> dict[str, EntryPoint]:
+    """Each registered workflow by the design kind it answers. The built-in table is read by
+    the package's name, so no framework module imports a workflow."""
+    return registered(WORKFLOWS, importlib.import_module(WORKFLOWS).BUILT_IN)
 
 
 @cache
 def workflow(kind: str) -> Workflow | None:
-    """The workflow that answers a design kind: its package's ``WORKFLOW``; None for a kind
-    no package answers."""
-    package = _package(kind)
-    return package.WORKFLOW if package is not None else None
+    """The workflow that answers a design kind: the ``WORKFLOW`` registered under it, loaded
+    as the engine registry loads an engine; None for a kind none answers."""
+    entry = _workflows().get(kind)
+    return entry.load() if entry is not None else None
 
 
 def workflow_root(kind: str) -> Path | None:
     """The directory of the package that answers a design kind, where its data ships beside
-    its code; None for a kind no package answers."""
-    package = _package(kind)
-    return Path(package.__file__).parent if package is not None else None
+    its code, found without importing the package; None for a kind none answers."""
+    entry = _workflows().get(kind)
+    return Path(importlib.util.find_spec(entry.module).origin).parent if entry else None
 
 
 def workflow_data(folder: str, pattern: str) -> list[Path]:
-    """The data files the workflow packages ship in ``<package>/<folder>/`` that match
-    ``pattern`` (starting specs, criteria sets, skill topics), found by their path, so no
-    package is imported."""
-    root = Path(__file__).resolve().parents[1] / "workflows"
-    return sorted(root.glob(f"*/{folder}/{pattern}"))
+    """The data files the registered workflow packages ship in ``<package>/<folder>/`` that
+    match ``pattern`` (starting specs, criteria sets, skill topics), found by their path, so
+    no package is imported."""
+    roots = {workflow_root(kind) for kind in _workflows()}
+    return sorted(path for root in roots for path in (root / folder).glob(pattern))
 
 
 def spec_model(data: Any) -> type[StudySpec]:

@@ -49,7 +49,7 @@ def _engine_names():
     tree = ast.parse((SRC / 'engines/registry.py').read_text())
     return set(next(ast.literal_eval(node.value) for node in tree.body
                     if isinstance(node, ast.Assign)
-                    and any(isinstance(t, ast.Name) and t.id == '_ADAPTERS' for t in node.targets)))
+                    and any(isinstance(t, ast.Name) and t.id == 'BUILT_IN' for t in node.targets)))
 
 
 def _tool_names():

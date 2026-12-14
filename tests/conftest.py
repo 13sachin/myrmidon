@@ -954,3 +954,42 @@ def planted_measurement(ws, deliverable: str, *, mean: float, unit: str,
     return ws.ledger.append(ProvenanceEvent(
         tool="observable_measure", kind="call", ok=True, result=measurement,
         mandate=mandates.read_mandate(ws).digest))
+
+
+@pytest.fixture
+def tmp_distribution(tmp_path, monkeypatch):
+    """Installs a distribution for the test: (its entry points as {group: {name: value}},
+    its files as {path: text}) are written with the metadata an installer writes, on the
+    import path, and what was read of the registered workflows and engines is read anew."""
+    import sys
+
+    import myrmidon
+    from myrmidon.core.study_spec import workflow
+    from myrmidon.engines.registry import adapters
+
+    def reread():
+        for cached in (myrmidon.installed, workflow, adapters):
+            cached.cache_clear()
+
+    before = set(sys.modules)
+
+    def install(entry_points: dict[str, dict[str, str]], files: dict[str, str]) -> Path:
+        site = tmp_path / "site"
+        info = site / "added-1.dist-info"
+        info.mkdir(parents=True)
+        (info / "METADATA").write_text("Metadata-Version: 2.1\nName: added\nVersion: 1\n")
+        (info / "entry_points.txt").write_text("".join(
+            f"[{group}]\n" + "".join(f"{name} = {value}\n" for name, value in rows.items())
+            for group, rows in entry_points.items()))
+        for name, text in files.items():
+            (site / name).parent.mkdir(parents=True, exist_ok=True)
+            (site / name).write_text(text)
+        monkeypatch.syspath_prepend(str(site))
+        reread()
+        return site
+
+    yield install
+    for name in set(sys.modules) - before:
+        if str(tmp_path) in (getattr(sys.modules[name], "__file__", None) or ""):
+            del sys.modules[name]
+    reread()

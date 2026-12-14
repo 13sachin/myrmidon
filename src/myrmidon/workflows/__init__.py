@@ -1,13 +1,21 @@
-"""Workflows built on the framework, each a package named by the design kind it answers
-(``design.kind`` of a study spec, or an older name ``KINDS`` maps to it). No framework
-module imports one: the framework loads the package of a spec's kind by its name
-(``core/study_spec.py::workflow``), and the package provides its ``WORKFLOW``, a
-``core/study_spec.py::Workflow`` whose fields are the hooks the framework calls,
+"""Workflows built on the framework, each a package that answers a design kind
+(``design.kind`` of a study spec). No framework module imports one: the framework loads the
+workflow registered under a spec's kind (``core/study_spec.py::workflow``), which is the
+package's ``WORKFLOW``, a ``core/study_spec.py::Workflow`` whose fields are the hooks the
+framework calls. A package of another distribution registers its own under the entry-point
+group ``myrmidon.workflows``.
 
-and ships its data beside its code, found by path before the framework's own: starting specs
-in ``specs/<name>.yaml`` (``myrmidon spec new <name>``), criteria sets in
+A package ships its data beside its code, found by path before the framework's own: starting
+specs in ``specs/<name>.yaml`` (``myrmidon spec new <name>``), criteria sets in
 ``criteria/<name>@<version>.yaml``, skill topics in ``topics/<name>.md`` (``skill_lookup``).
 """
 
-#: older kind names a spec on disk may state, and the package that answers each
-KINDS = {"site": "qmmm", "comparison": "qmmm"}
+#: the workflows that ship with the framework, each registered as an entry point of the
+#: group states it: the design kind, and where its record is; an older kind name a spec on
+#: disk may state is a row of its own
+BUILT_IN = {
+    "qmmm": "myrmidon.workflows.qmmm:WORKFLOW",
+    "site": "myrmidon.workflows.qmmm:WORKFLOW",
+    "comparison": "myrmidon.workflows.qmmm:WORKFLOW",
+    "ligand_placement": "myrmidon.workflows.ligand_placement:WORKFLOW",
+}

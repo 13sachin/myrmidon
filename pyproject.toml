@@ -154,9 +154,10 @@ layers = [
     "myrmidon.config : myrmidon.errors : myrmidon.text : myrmidon.client_registry : myrmidon.client_entries",
 ]
 
-# A workflow is reached only by its spec kind's name: core/study_spec.py::workflow loads
-# myrmidon.workflows.<kind> as the engine registry loads an engine, so no module of the
-# framework imports a workflow, and a workflow can be added or removed without changing one.
+# A workflow is reached only by its spec kind's name: core/study_spec.py::workflow loads the
+# record registered under the kind as the engine registry loads an engine, so no module of
+# the framework imports a workflow, and a workflow can be added or removed without changing
+# one.
 [[tool.importlinter.contracts]]
 name = "Nothing in the framework imports a workflow"
 type = "forbidden"

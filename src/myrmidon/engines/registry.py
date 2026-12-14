@@ -3,13 +3,13 @@
 An adapter is everything engine-blind code asks of an engine: what a system's files of its
 kinds hold, how many ranks and threads a run of it takes, what its log states, how a stage
 becomes a job and what a finished run wrote. A new engine brings its own package under
-``engines/``, its data under ``knowledge/``, and one row in :data:`_ADAPTERS`; nothing above
-this layer names it.
+``engines/``, its data under ``knowledge/``, and one row in :data:`BUILT_IN`, or as a
+distribution of its own one entry point of the group :data:`ENGINES`; nothing above this
+layer names it.
 """
 
 from __future__ import annotations
 
-import importlib
 import re
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
@@ -17,6 +17,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Protocol
 
+from myrmidon import registered
 from myrmidon.core.artifacts import Splice
 from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.observation import RunProgress
@@ -39,11 +40,15 @@ declare_role("structure", "outputs", ("structure",))
 declare_role("run_input", "inputs", ("tpr",))
 declare_role("topology", "inputs", ("topology",))
 
-#: an engine -> the module holding its ``ADAPTER``; a coupled run's main program comes before
-#: its partner, so the run's account is read from the main program's log
-_ADAPTERS = {
-    "cpmd": "myrmidon.engines.mimic.adapter",
-    "gromacs": "myrmidon.engines.gromacs.adapter",
+#: the entry-point group an engine's adapter is registered under, each
+#: ``<engine> = "<module>:ADAPTER"``
+ENGINES = "myrmidon.engines"
+#: the engines that ship with the harness, each registered as an entry point of the group
+#: states it; a coupled run's main program comes before its partner, so the run's account is
+#: read from the main program's log
+BUILT_IN = {
+    "cpmd": "myrmidon.engines.mimic.adapter:ADAPTER",
+    "gromacs": "myrmidon.engines.gromacs.adapter:ADAPTER",
 }
 
 
@@ -470,15 +475,14 @@ class EngineAdapter:
 
 @cache
 def adapters() -> tuple[EngineAdapter, ...]:
-    """Every engine's adapter, in the table's order."""
-    return tuple(importlib.import_module(module).ADAPTER for module in _ADAPTERS.values())
+    """Every registered engine's adapter: those that ship with the harness in the table's
+    order, then each an installed distribution registers, in name order."""
+    return tuple(entry.load() for entry in registered(ENGINES, BUILT_IN).values())
 
 
 def adapter(engine: str) -> EngineAdapter:
     """The adapter of the engine named; KeyError for one this harness does not drive."""
-    if engine not in _ADAPTERS:
-        raise KeyError(engine)
-    return importlib.import_module(_ADAPTERS[engine]).ADAPTER
+    return registered(ENGINES, BUILT_IN)[engine].load()
 
 
 def rendered_files() -> dict[str, tuple[str, str]]:
