@@ -929,9 +929,10 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
 
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
     monkeypatch.setattr(WorkflowRunner, "_digest", lambda self: large_digest())
-    WorkflowRunner("fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=lead,
-                   critic_completion_fn=scripted(says("revise", "the window is unstated"),
-                                                 says("approve"))).run(QUESTION, resume=True)
+    resumed = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=eps, images=True, lead_completion_fn=lead,
+        critic_completion_fn=scripted(says("revise", "the window is unstated"),
+                                      says("approve"))).run(QUESTION, resume=True)
     events = Transcript(eps, episode_id="lead").events()
     sessions = [e["phase"] for e in events if e["kind"] == "session"]
     restarted = [e["replace"] for e in events if e["kind"] == "resumed" and "replace" in e]
@@ -958,6 +959,11 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert revision.startswith(handoff(ws_ctx)) and revision.count(asked[0]) == 1
     assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
     assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS
+    # the referee reads the same digest in brief, within the same bound
+    refereed = [_text(model_calls(_events(eps, v.episode_id))[0]["messages"][1])
+                for v in resumed.critic_verdicts]
+    assert [(text.count('"section_chars"'), len(text) < SYNTHESIS_CHARS)
+            for text in refereed] == [(1, True)] * 2
 
 
 @pytest.mark.parametrize("runs", [(3,), (2, 1), (1, 1, 1)],

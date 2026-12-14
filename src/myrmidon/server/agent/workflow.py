@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
-from myrmidon.core.simulation import CriteriaSet, read_protocol
+from myrmidon.core.simulation import CriteriaSet, comparison_facts, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
@@ -192,9 +192,12 @@ _SYNTHESIZE = """Use the recorded execution digest and the applicable guides bel
 If a declared follow-up is needed, record its trigger evidence and protocol and end this turn
 so approved work can run.
 {guide}
-The execution digest in brief; study_ledger(what="digest", section=NAME) returns one section
+{brief}{digest}"""
+#: what heads the execution digest in brief wherever a request carries it
+_DIGEST_IN_BRIEF = """The execution digest in brief; study_ledger(what="digest", \
+section=NAME) returns one section
 whole, its size in characters given under section_chars:
-{digest}"""
+"""
 #: the first instruction of a synthesis whose deliverables are not all measured yet
 _OUTSTANDING = """Complete the outstanding scripted measurements and figures, preserve
 sampling limits and draft the report."""
@@ -485,13 +488,16 @@ def _proposal(ctx: ToolContext, room: int) -> str:
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                prompt: str = "", completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
-               images: bool | None = None, token_budget: int | None = None) -> CriticVerdict:
+               images: bool | None = None, token_budget: int | None = None,
+               digest: dict | None = None) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
     named. Its first turn is its own: no skill is chosen for a review. Its request states
     the question (``prompt``; unset, the mandate's), the section of the review topic it
-    reviews by and, before spend, the proposal (``_proposal``).
+    reviews by and, before spend, the proposal (``_proposal``); after analysis, each
+    comparison as planned and the execution digest in brief (``digest``, read here where
+    none is given), each section of which ``study_ledger`` returns whole.
 
     The review is of the study as ``snapshot`` states it (``review_snapshot``, read here
     where none is given), and its verdict carries that ``digest``. Where the critic's model
@@ -516,7 +522,13 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     if checkpoint == "pre_spend":
         prompt += _proposal(ctx, CRITIC_OPENING_CHARS - len(prompt))
     if checkpoint == "post_analysis":
-        prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
+        spec = read_protocol(ctx.workspace)
+        planned = [f"- {facts['comparison']}: " + "; ".join(mandates.design_words(facts))
+                   for facts in (comparison_facts(spec) if spec is not None else [])]
+        if planned:
+            prompt += "\n\nEach comparison as planned before the runs:\n" + "\n".join(planned)
+        prompt += "\n\n" + _DIGEST_IN_BRIEF + json.dumps(digest_summary(
+            digest if digest is not None else execution_digest(ctx)), default=str)
     shown = []
     for figure in snapshot["figures"] if loop.images else ():
         part = image_part(figure["path"], figure["type"], figure["sha256"])
@@ -1091,7 +1103,7 @@ class WorkflowRunner:
             return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
-                        guide=result.guide, digest=digest()))
+                        guide=result.guide, brief=_DIGEST_IN_BRIEF, digest=digest()))
 
         def until_answered(request: Callable[[], str], part: str, revision: bool = False
                            ) -> bool:
@@ -1198,9 +1210,8 @@ class WorkflowRunner:
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
                     token_budget=self._episode_budget(),
-                    prompt=((QUESTION_HEAD + question if question else "") +
-                            ("\n" + json.dumps(self._digest(), default=str)
-                             if checkpoint == "post_analysis" else "")),
+                    prompt=QUESTION_HEAD + question if question else "",
+                    digest=self._digest() if checkpoint == "post_analysis" else None,
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
                     images=self.images)
