@@ -33,6 +33,9 @@ from myrmidon_study import metrics
 
 #: the environment variable that names the context file
 CONTEXT_ENV = "MYRMIDON_STUDY_CONTEXT"
+#: the layout of the context file this module reads, which the file states (``schema``); a
+#: file that states none was written before files stated one
+CONTEXT_SCHEMA = 1
 #: what the script leaves for the harness to read back, beside the context
 RESULTS = "_myrmidon_results.json"
 FIGURES = "_myrmidon_figures.json"
@@ -65,7 +68,13 @@ def open(path: str | os.PathLike | None = None) -> StudyView:  # noqa: A001 — 
         raise StudyError(f"no study context: ${CONTEXT_ENV} is unset; a script reads the study "
                          "when script_run runs it")
     where = Path(path or os.environ[CONTEXT_ENV])
-    return StudyView(json.loads(where.read_text()), Path.cwd(), where.parent)
+    context = json.loads(where.read_text())
+    stated = context.get("schema", 0)
+    if stated > CONTEXT_SCHEMA:
+        raise StudyError(f"{where.name} states schema {stated}, and this version of "
+                         f"myrmidon_study reads a study context up to schema {CONTEXT_SCHEMA}: "
+                         "a later version of myrmidon wrote it")
+    return StudyView(context, Path.cwd(), where.parent)
 
 
 def _confined_transformations() -> None:

@@ -1,6 +1,7 @@
 """Which backend holds a job, what an ended job was billed, and what a study's jobs hold
 against its ceiling."""
 
+import json
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -8,6 +9,7 @@ import pytest
 
 from myrmidon.config import ComputeDefaults
 from myrmidon.core.observation import JobState
+from myrmidon.errors import WorkspaceError
 from myrmidon.execution.accounting import spec_core_h
 from myrmidon.execution.backend import JobSpec, Resources
 from myrmidon.execution.jobs import Spend, billed_core_h, booked_on, spent_under_mandates
@@ -678,6 +680,75 @@ def test_a_legacy_job_can_be_read_before_and_after_store_upgrade(tmp_path):
     assert JobStore(path).get(legacy.job_id) == finished
     assert JobStore(path, read_only=True).get(legacy.job_id) == finished
     assert finished.meta == retained
+
+
+def _event_line(tmp_path, stated):
+    from myrmidon.core.provenance import ProvenanceEvent, ProvenanceLedger
+
+    path = tmp_path / "myrmidon.ledger.jsonl"
+    path.write_text(json.dumps({**ProvenanceEvent(tool="stage_run").model_dump(mode="json"),
+                                **_stating(stated)}) + "\n")
+    return path, lambda: [event.tool for event in ProvenanceLedger(path).events()]
+
+
+def _store(tmp_path, stated, read_only):
+    import sqlite3
+    from contextlib import closing
+
+    from myrmidon.execution.jobstore import JobStore
+
+    path = tmp_path / "jobs.sqlite"
+    JobStore(path).add("fake", "42", JobSpec(argv=["engine"], cwd=tmp_path))
+    with closing(sqlite3.connect(path)) as conn, conn:
+        conn.execute(f"PRAGMA user_version = {stated or 0}")
+    return path, lambda: [job.handle for job in JobStore(path, read_only=read_only).list()]
+
+
+def _store_read(tmp_path, stated):
+    return _store(tmp_path, stated, read_only=True)
+
+
+def _store_opened_to_write(tmp_path, stated):
+    return _store(tmp_path, stated, read_only=False)
+
+
+def _script_context(tmp_path, stated):
+    import myrmidon_study
+
+    path = tmp_path / "_myrmidon_study.json"
+    path.write_text(json.dumps({"root": str(tmp_path), "study": "s", **_stating(stated)}))
+    return path, lambda: myrmidon_study.open(path).name
+
+
+def _stating(stated):
+    return {} if stated is None else {"schema": stated}
+
+
+# (a record on disk, the schema it states: none as one written before records stated one, the
+# number this code writes, a later one; whether reading it is refused; whether the read leaves
+# the file's bytes as they were: only a store opened to write is stamped, once)
+STATED_SCHEMAS = [
+    (_event_line, None, None, True), (_event_line, 1, None, True),
+    (_event_line, 2, WorkspaceError, True),
+    (_store_read, None, None, True), (_store_read, 1, None, True),
+    (_store_read, 2, WorkspaceError, True),
+    (_store_opened_to_write, None, None, False), (_store_opened_to_write, 1, None, True),
+    (_store_opened_to_write, 2, WorkspaceError, True),
+    (_script_context, None, None, True), (_script_context, 1, None, True),
+    (_script_context, 2, LookupError, True),
+]
+
+
+@pytest.mark.parametrize("record,stated,refusal,left", STATED_SCHEMAS)
+def test_a_record_of_a_later_schema_is_refused_by_number(tmp_path, record, stated, refusal,
+                                                         left):
+    from contextlib import nullcontext
+
+    path, read = record(tmp_path, stated)
+    before = path.read_bytes()
+    with pytest.raises(refusal) if refusal else nullcontext():
+        assert read()
+    assert (path.read_bytes() == before) == left
 
 
 def test_automatic_cancellation_rechecks_approval_and_needs_an_explicit_retry(

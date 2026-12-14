@@ -25,6 +25,7 @@ from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observable import Measurement  # noqa: F401 — a result type events carry
 from myrmidon.core.observation import Result, ToolError, read_result
 from myrmidon.core.validation import Finding
+from myrmidon.errors import WorkspaceError
 
 LEDGER_FILENAME = "myrmidon.ledger.jsonl"
 
@@ -145,6 +146,11 @@ def said_synthetic(path: Path) -> bool:
         return False
 
 
+#: the layout of a ledger line as this code writes it, stated on the line (``schema``)
+#: beside the event's fields; a line that states none was written before lines stated one
+EVENT_SCHEMA = 1
+
+
 class ProvenanceLedger:
     def __init__(self, path: Path):
         self.path = path
@@ -164,7 +170,8 @@ class ProvenanceLedger:
                 event = event.model_copy(update={
                     "knowledge_refs": [*event.knowledge_refs, f"{COLLECTS}{event.event_id}"],
                     "event_id": collection})
-            fh.write(json.dumps(event.model_dump(mode="json"), sort_keys=True) + "\n")
+            fh.write(json.dumps({**event.model_dump(mode="json"), "schema": EVENT_SCHEMA},
+                                sort_keys=True) + "\n")
         return event.event_id
 
     def events(self) -> Iterator[ProvenanceEvent]:
@@ -173,8 +180,16 @@ class ProvenanceLedger:
         with self.path.open() as fh:
             for line in fh:
                 line = line.strip()
-                if line:
-                    yield ProvenanceEvent.model_validate_json(line)
+                if not line:
+                    continue
+                held = json.loads(line)
+                stated = held.get("schema", 0)
+                if stated > EVENT_SCHEMA:
+                    raise WorkspaceError(
+                        f"{self.path.name} holds an event of schema {stated}, and this "
+                        f"version of myrmidon reads events up to schema {EVENT_SCHEMA}: a "
+                        "later version wrote it")
+                yield ProvenanceEvent.model_validate(held)
 
     def synthetic(self, inputs, outputs=()) -> bool:
         """Whether a call that read ``inputs`` and wrote ``outputs`` stands on a simulated run:

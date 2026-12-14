@@ -44,7 +44,7 @@ from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.file_origin import file_origin, read_sidecar
 from myrmidon.engines.registry import adapter_of_file, topology_format
-from myrmidon_study import READS, VECTORS
+from myrmidon_study import CONTEXT_SCHEMA, READS, VECTORS
 
 #: the files a script's directory is given, beside the script
 CONTEXT = "_myrmidon_study.json"
@@ -561,7 +561,7 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
             handed.append(_ref(root, series, "study_series"))
         stages[name] = entry
     context = {
-        "root": str(root), "study": root.name,
+        "schema": CONTEXT_SCHEMA, "root": str(root), "study": root.name,
         "question": spec.question if spec is not None else "",
         "stages": stages, "selections": selections, "selections_manifest": resolved_in,
         "run_selections": run_selections, "residues": residues,

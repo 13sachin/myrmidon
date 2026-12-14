@@ -20,7 +20,7 @@ from pydantic import BaseModel, Field
 from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition, Theirs
-from myrmidon.errors import JobNotFoundError
+from myrmidon.errors import JobNotFoundError, WorkspaceError
 from myrmidon.execution.backend import CancelResult, JobSpec, JobState
 
 _SCHEMA = """
@@ -95,6 +95,9 @@ class CancelRequest(CancelIntent):
 
 
 JOBSTORE_FILENAME = "jobs.sqlite"
+#: the layout of the store as this code leaves it, stated in the file (sqlite's
+#: ``user_version``); a store that states none was written before stores stated one
+STORE_SCHEMA = 1
 #: consecutive polls a scheduler answers without knowing a job before it is ended as unknown
 UNKNOWN_POLL_LIMIT = 10
 #: the same once a stop was accepted: a few, since accounting can lag the scheduler's queue
@@ -114,14 +117,21 @@ def open_jobstore(workspace) -> JobStore:
 
 class JobStore:
     def __init__(self, path: Path, *, read_only: bool = False):
-        """The store at ``path``: made, or brought to the current columns, when opened to
-        write; ``read_only`` opens an existing one as it stands, and every read of it
-        leaves its file, schema and rows as they were."""
+        """The store at ``path``: made, or brought to the current columns and stamped with
+        their number, when opened to write; ``read_only`` opens an existing one as it
+        stands, and every read of it leaves its file, schema and rows as they were. A store
+        a later layout was written to is refused either way."""
         self.path = path
         self.read_only = read_only
-        if read_only:
-            return
         with closing(self._conn()) as conn, conn:
+            stated = conn.execute("PRAGMA user_version").fetchone()[0]
+            if stated > STORE_SCHEMA:
+                raise WorkspaceError(
+                    f"{self.path.name} states schema {stated}, and this version of myrmidon "
+                    f"reads a job store up to schema {STORE_SCHEMA}: a later version wrote "
+                    "it")
+            if read_only:
+                return
             conn.executescript("BEGIN IMMEDIATE;\n" + _SCHEMA)
             columns = {row[1] for row in conn.execute("PRAGMA table_info(jobs)")}
             if "meta" not in columns:  # stores created before the column existed
@@ -131,6 +141,8 @@ class JobStore:
             if "revision" not in columns:
                 conn.execute("ALTER TABLE jobs ADD COLUMN revision INTEGER NOT NULL DEFAULT 0")
             conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS job_attempt ON jobs(attempt_key)")
+            if stated != STORE_SCHEMA:
+                conn.execute(f"PRAGMA user_version = {STORE_SCHEMA}")
 
     def _conn(self) -> sqlite3.Connection:
         if self.read_only:
