@@ -2364,7 +2364,7 @@ def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, mon
 @pytest.mark.parametrize("scenario", [
     "accepted", "refused", "unknown",
     "interrupted_dispatch", "further_progress", "sparse_log",
-    "approval_changed", "readerless",
+    "approval_changed", "readerless", "default_terms",
 ])
 def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_passive(
     ws_ctx, monkeypatch, scenario,
@@ -2382,8 +2382,10 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     class Interrupted(BaseException):
         pass
 
-    mandate, pinned = structure_mandate(
-        ws_ctx, watch={"wake_no_step_share": 0.1, "cancel_no_step_share": 0.25})
+    # A mandate that states no watch terms is watched under the defaults.
+    stated = {} if scenario == "default_terms" else {
+        "watch": {"wake_no_step_share": 0.1, "cancel_no_step_share": 0.25}}
+    mandate, pinned = structure_mandate(ws_ctx, **stated)
     sign(ws_ctx)
     store = open_jobstore(ws_ctx.workspace)
     spec = JobSpec(argv=["engine"], cwd=ws_ctx.workspace.root)
@@ -2485,7 +2487,9 @@ def test_a_long_active_wait_checks_terms_before_its_deadline_and_inspection_is_p
     assert "cancel_no_step_share" not in active.watch["unavailable"]
     notification, = jobs.watch_records(ws_ctx.workspace, job_id=job)
     assert notification["evidence"]["progress"] == wake["evidence"]["progress"]
-    assert wake["evidence"]["rules_source"] == "mandate"
+    assert wake["evidence"]["rules_source"] == ("mandate" if stated else "defaults")
+    if not stated:
+        return
     assert wake["evidence"]["progress"]["steps_completed"] == 0
     ws_ctx.workspace = Workspace.open(ws_ctx.workspace.root)
     assert open_jobstore(ws_ctx.workspace).pending_watch(job) == wake
