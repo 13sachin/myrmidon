@@ -552,10 +552,14 @@ def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(tmp_path):
 
     (tmp_path / "s.out").write_text("done\n")
     (tmp_path / "s.err").write_text("")
+    (tmp_path / "out").mkdir()
+    (tmp_path / "out" / "results.csv").write_text("1\n")
     collected = collect_outputs(tmp_path, ["result.csv"], "s.out", "s.err", 0, tmp_path)
     obs = script_observation("script:s", JobState.COMPLETED, 0, collected, "")
-    assert (obs.ok, obs.error.code, obs.outputs_missing) == (
-        False, "SCRIPT_OUTPUTS_MISSING", ["result.csv"])
+    # the refusal names the files the run did leave, where the declared one is not
+    assert (obs.ok, obs.error.code, obs.outputs_missing, obs.wrote, obs.wrote_total) == (
+        False, "SCRIPT_OUTPUTS_MISSING", ["result.csv"],
+        ["out/results.csv", "s.err", "s.out"], 3)
 
 
 def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):

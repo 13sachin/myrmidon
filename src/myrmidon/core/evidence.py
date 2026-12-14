@@ -31,8 +31,9 @@ class Reference(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["event", "file", "source", "researcher", "knowledge"] = Field(
-        description="'event': a call of this study's ledger, by its event id; 'file': a file "
-        "of the study, by its path; 'source': a paper, database entry or URL, as cited; "
+        description="'event': a call of this study's ledger, by its event id or the run id "
+        "<stage>@<event id> it started; 'file': a file of the study, by its path; 'source': "
+        "a paper, database entry, URL, skill or topic, as cited; "
         "'researcher': what the person said, in their words; 'knowledge': a versioned "
         "method, protocol or template, optionally naming its parameter")
     ref: str = Field(description="the event id, the study path, or the citation as stated; "
@@ -41,12 +42,27 @@ class Reference(BaseModel):
         "#<parameter> from that loaded item")
     claim: str = Field(description="what this supports, one sentence")
 
+    @model_validator(mode="after")
+    def _event_of_a_run(self):
+        """An event cited by the run it started (``<stage>@<event id>``, as a run is
+        named wherever one is shown) is the event after the ``@``."""
+        if self.kind == "event" and "@" in self.ref:
+            self.ref = self.ref.rpartition("@")[2]
+        return self
+
 
 #: how a call spells a basis
 BASIS_FORMS = ("what the choice rests on, always a quoted string: one sentence, or to cite "
                "references a JSON object in that string, {\"says\": one sentence, "
-               "\"references\": [{\"kind\", \"ref\", \"claim\"}]}; the researcher's "
-               "verbatim words belong in said, never inside a reference")
+               "\"references\": [{\"kind\", \"ref\", \"claim\"}]}. kind is one of event "
+               "(an event id of this study's ledger, or a run id <stage>@<event id>), file "
+               "(a path in the study), source (a paper, URL, skill or topic, as cited), "
+               "researcher (what they said), knowledge (method:<id>@v<version>, "
+               "protocol:<id>@v<version> or template:<id>@v<version>); for example "
+               "{\"says\": \"the box density is level\", \"references\": [{\"kind\": "
+               "\"event\", \"ref\": \"npt@ev-0a1b2c3d4e5f\", \"claim\": \"the density "
+               "over the last half\"}]}. The researcher's verbatim words belong in said, "
+               "never inside a reference")
 
 
 class Basis(BaseModel):
@@ -298,7 +314,8 @@ def unresolved(basis: Basis | None, workspace: Workspace, *,
         message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
         suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
                     "template:<id>@v<version> (or inputset:<id>@v<version>); append #<parameter> "
-                    "only for a parameter of that exact loaded version"
+                    "only for a parameter of that exact loaded version; a skill or a topic "
+                    "is cited as kind 'source'"
                     if r.kind == "knowledge" else
                     "cite an event id of this study's ledger or a path of one of its files, "
                     "or give it as kind 'source' when it is outside the study"), needs=["basis"])

@@ -82,6 +82,10 @@ _DIAGNOSES: list[tuple[str, str, str]] = [
 ]
 
 
+#: the most files of a run directory a missing declared output is answered with
+WROTE_LISTED = 40
+
+
 @dataclass
 class ScriptCollection:
     artifacts: list[ArtifactRef] = field(default_factory=list)
@@ -92,6 +96,10 @@ class ScriptCollection:
     hint: str = ""  # the one move that changes a failed script's outcome, where it is known
     timed_out: bool = False  # stopped at the session envelope's minutes
     looked_in: list[str] = field(default_factory=list)  # where the outputs were looked for
+    #: where a declared output is missing: the files the run directory holds, by their paths
+    #: in it, the first ``WROTE_LISTED`` in name order, and how many it holds in all
+    wrote: list[str] = field(default_factory=list)
+    wrote_total: int = 0
     stdout_tail: str | None = None  # the last lines a script that read the study printed
     #: the files a script that read the study says it opened, of those it was handed
     opened: list[str] | None = None
@@ -214,6 +222,9 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         if not matches:
             out.missing.append(pattern)
         out.artifacts += [ArtifactRef.from_path(p, "output", root=root) for p in matches]
+    if out.missing:
+        held = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
+        out.wrote, out.wrote_total = held[:WROTE_LISTED], len(held)
     if results:
         _read_results(cwd, results, out, root)
     if study:
@@ -596,6 +607,8 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     return failed(
         code, f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else ""),
         hint, artifacts=collected.artifacts, outputs_missing=collected.missing,
+        **({"wrote": collected.wrote, "wrote_total": collected.wrote_total}
+           if collected.missing else {}),
         results=collected.results, diagnosis=collected.diagnosis, log_tail=collected.log_tail,
         **said, **fields,
     )
