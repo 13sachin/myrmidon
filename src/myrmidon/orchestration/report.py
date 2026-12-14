@@ -1610,7 +1610,8 @@ def stage_end(ws, view: LedgerView, stage, run: StageRun | None) -> dict:
                 at = event.event_id
             continue
         values = [{"label": labels.get(key, (key, ""))[0], "value": held[key],
-                   "unit": labels.get(key, (key, ""))[1]} for key in keys if key in held]
+                   "unit": labels.get(key, (key, ""))[1]}
+                  for key in keys if held.get(key) is not None]
         window = [{k: v for k, v in m.items() if k != "run"}
                   for m in held.get("over_requested_window") or []
                   if m.get("run") == run.run_id]

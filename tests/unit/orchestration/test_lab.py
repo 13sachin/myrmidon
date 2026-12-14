@@ -323,7 +323,10 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
         Theirs(id="DRIFT_UNEXPLAINED", message="energy drifts")])
     planted_measurement(ws, "rmsd", mean=1.2, unit="Å", start_ps=100.0, end_ps=200.0)
     _inspected(ws, "production", {"mean_temperature_k": 299.7})
+    _inspected(ws, "equilibrate", {"mean_temperature_k": None})
     board, ctx = _board(ws, root)
+    # a value the inspection recorded as null is no end value of the row
+    assert (board.stages[0].values, board.stages[0].values_reason) == ([], "")
 
     def asked(what, **more):
         return query_ledger(ctx, LedgerQueryRequest(what=what, **more)).summary
