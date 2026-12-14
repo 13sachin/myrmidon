@@ -791,6 +791,11 @@ class WorkflowSection(_Strict):
         return self
 
 
+def _designs_stated(data: dict) -> list[str]:
+    """The keys a protocol's mapping states a workflow's design under: one, where it holds."""
+    return [name for name in (*LEGACY_DESIGNS, "workflow") if data.get(name) is not None]
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
@@ -831,10 +836,9 @@ class SimulationSpec(_Strict):
             return data
         rest = {k: v for k, v in data.items() if k not in LEGACY_DESIGNS}
         stated = {name: data[name] for name in LEGACY_DESIGNS if data.get(name) is not None}
-        if len(stated) + (rest.get("workflow") is not None) > 1:
+        if len(_designs_stated(data)) > 1:
             raise ValueError("a protocol states the design of one workflow, not "
-                             + " and ".join([*stated, *(["workflow"] if rest.get("workflow")
-                                                        is not None else [])]))
+                             + " and ".join(_designs_stated(data)))
         for name, design in stated.items():
             rest["workflow"] = {"kind": LEGACY_DESIGNS[name][0], "design": design}
         return rest
@@ -1393,20 +1397,29 @@ def protocol_digest(ws) -> str:
 def read_protocol(ws) -> SimulationSpec | None:
     """The study's protocol: ``protocol.yaml``, or where a study written before it had a file
     of its own, what its schema 2 or 3 ``mandate.yaml`` states; None when it has neither or
-    it does not parse. A file that states a later schema than ``PROTOCOL_SCHEMA`` is refused
-    (WorkspaceError): read as no protocol, it would be written over."""
+    it does not parse. A file that states a later schema than ``PROTOCOL_SCHEMA``, or the
+    designs of two workflows, is refused (WorkspaceError): read as no protocol, it would be
+    written over."""
     if ws is None:
         return None
     own = ws.root / PROTOCOL_FILE
     try:
         if own.is_file():
             data = _loaded(own)
-            stated = data.get("schema") if data is not None else None
-            if isinstance(stated, int) and stated > PROTOCOL_SCHEMA:
+            held = data or {}
+            try:  # the number, however the file spells it
+                stated = int(held.get("schema") or 0)
+            except (TypeError, ValueError):
+                stated = 0
+            if stated > PROTOCOL_SCHEMA:
                 raise WorkspaceError(
                     f"{PROTOCOL_FILE} states schema {stated}, and this version of myrmidon "
                     f"reads a protocol up to schema {PROTOCOL_SCHEMA}: a later version "
                     "wrote it")
+            if len(_designs_stated(held)) > 1:
+                raise WorkspaceError(
+                    f"{PROTOCOL_FILE} states {' and '.join(_designs_stated(held))}: a "
+                    "protocol states the design of one workflow")
             return SimulationSpec.model_validate(data) if data is not None else None
         data = _loaded(ws.root / MANDATE_FILE)
         if data is None or not isinstance(data.get("schema"), int) or data["schema"] < 2 \

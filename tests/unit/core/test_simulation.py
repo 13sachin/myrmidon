@@ -540,16 +540,21 @@ def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
     assert (ws.root / PROTOCOL_FILE).read_bytes() == written
 
 
-# (the schema a protocol file states, the key its workflow's design is under, whether it is
-# read): a file that states none names the design by the field of its kind, one written
-# with the schema names it under its workflow section, and both give an approval the same
-# design; a file of a later schema is refused and left as it is
-@pytest.mark.parametrize("schema,field,read", [
-    (None, "active_site", True),
-    (2, "workflow", True),
-    (3, "workflow", False),
+# (the schema a protocol is written with, the key its workflow's design is then under, what
+# the file is edited to state besides, whether it is read): a file that states no schema
+# names the design by the field of its kind, one written with the schema names it under its
+# workflow section, and both give an approval the same design; a file of a later schema,
+# however the number is spelled, or one stating the designs of two workflows, is refused
+# and left as it is
+@pytest.mark.parametrize("schema,field,edit,read", [
+    (None, "active_site", {}, True),
+    (2, "workflow", {}, True),
+    (2, "workflow", {"schema": 3}, False),
+    (2, "workflow", {"schema": "3"}, False),
+    (None, "active_site", {"cryoem_pose": _ligand_placement()}, False),
 ])
-def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, field, read):
+def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, field, edit,
+                                                              read):
     from contextlib import nullcontext
 
     import yaml
@@ -562,11 +567,10 @@ def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, fi
     path = ws.root / PROTOCOL_FILE
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": [{"name": "sampled", "kind": "energy_minimization"}],
-        "active_site": ONE_STATE, **({"schema": 2} if schema else {})}))
+        "active_site": ONE_STATE, **({"schema": schema} if schema else {})}))
     on_file = yaml.safe_load(path.read_text())
-    assert (on_file.get("schema"), on_file.get(field) is not None) == (schema and 2, True)
-    path.write_text(yaml.safe_dump({**on_file, **({"schema": schema} if schema else {})},
-                                   sort_keys=False))
+    assert (on_file.get("schema"), on_file.get(field) is not None) == (schema, True)
+    path.write_text(yaml.safe_dump({**on_file, **edit}, sort_keys=False))
     written = path.read_bytes()
 
     with nullcontext() if read else pytest.raises(WorkspaceError):
