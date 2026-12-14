@@ -145,8 +145,13 @@ def _unreadable(ws):
     (ws.root / "myrmidon.workspace.json").write_text(json.dumps({"format": 1}))
 
 
+def _later_protocol(ws):
+    (ws.root / "protocol.yaml").write_text("schema: 99\nstages: []\n")
+
+
 EXTRAS = {"question": _ask, "stop": _stopped, "report": _reported, "measured": _measured,
-          "pin_changed": _pin_changed, "unreadable": _unreadable}
+          "pin_changed": _pin_changed, "unreadable": _unreadable,
+          "later_protocol": _later_protocol}
 RUNNING, ENDED = JobState.RUNNING, JobState.COMPLETED
 
 
@@ -166,6 +171,7 @@ RUNNING, ENDED = JobState.RUNNING, JobState.COMPLETED
     ("approved", [], (), "idle"),
     ("none", [], (), "draft"),
     ("approved", [], ("unreadable",), "unknown"),
+    ("approved", [], ("later_protocol",), "unknown"),
 ])
 def test_every_state_and_precedence(tmp_path, project, mandate, runs, extras, state,
                                     no_backend_or_digest):

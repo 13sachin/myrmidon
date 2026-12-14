@@ -171,11 +171,11 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
     try:
         ws = Workspace.open(root)
         view = LedgerView.read(ws)
+        mandate, spec = read_mandate(ws), read_protocol(ws)
     except (WorkspaceError, OSError, ValueError, ValidationError) as exc:
         card.wait = f"the study cannot be read: {exc}"
         return card
     meta = ws.meta
-    mandate, spec = read_mandate(ws), read_protocol(ws)
     card.name = str(meta.get("name") or root.name)
     card.origin = ws.origin
     card.question = mandate.question if mandate is not None else str(meta.get("description", ""))
