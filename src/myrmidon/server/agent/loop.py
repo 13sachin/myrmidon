@@ -63,9 +63,11 @@ RESULT_BUDGET = DeliveryBudget(limit=12_000, unit="characters")
 BRIEF_CHARS = 300
 #: tool results this many model calls old are sent as their outcome and summary line: the
 #: whole stays in the history and the transcript, and the ledger has every number. The
-#: boundary moves in steps of this many calls, so the history a provider caches as a
-#: prefix changes once a step rather than on every call
-STUB_AFTER_CALLS = 10
+#: calls are the session's own, the replies its history holds, so a session's first results
+#: are whole whatever its transcript recorded before it. The boundary moves in steps of
+#: this many calls, so the history a provider caches as a prefix changes once a step
+#: rather than on every call
+STUB_AFTER_CALLS = 6
 #: the tools whose results stay whole in a session's history however old: the guidance a
 #: session works by, which no call of it changes. A session is one phase of a study, which
 #: bounds the text kept. The same call made again in the session is answered with the
@@ -75,9 +77,10 @@ HELD_WHOLE = frozenset({"skill_lookup"})
 
 def brief(content) -> str:
     """A tool result as it is sent once it is old: its outcome, its summary, an error's code
-    and repair, the ledger event of the call and, where the study kept one, the file that
-    holds the result whole. A result that is not a JSON object (one cut at a size cap by an
-    earlier version) keeps its first characters."""
+    and repair, the ledger event of the call, and what reads it again: the file the study
+    kept it whole in, else the ledger event that records the call, else (a call that
+    recorded nothing: a read, a look) the same call. A result that is not a JSON object
+    (one cut at a size cap by an earlier version) keeps its first characters."""
     try:
         view = json.loads(content or "{}")
     except ValueError:
@@ -93,9 +96,11 @@ def brief(content) -> str:
         out["provenance_id"] = view["provenance_id"]
     detail = view.get("detail")
     path = detail.get("path") if isinstance(detail, dict) else None
-    out["stubbed"] = (f"an earlier result in brief; file_read path={path} reads it whole"
-                      if path else "an earlier result in brief; the ledger and the study's "
-                      "files have the rest")
+    event = view.get("provenance_id")
+    out["stubbed"] = "an earlier result in brief; " + (
+        f"file_read path={path} reads it whole" if path
+        else f"the study's ledger records the call as event {event}" if event
+        else "the same call returns it again")
     return delivered_text(out)
 
 
@@ -409,9 +414,11 @@ class AgentLoop:
         # call (never written): what a terminal renders. Presentation only.
         self.on_event = on_event
         self.messages: list[dict] = []
-        # index in self.messages of each tool result -> the model call it answered, and
-        # the result in brief
+        # index in self.messages of each tool result -> the reply of the session it
+        # answered (the first is 1), and the result in brief
         self._briefs: dict[int, tuple[int, str]] = {}
+        # the replies the session's history holds
+        self._replies = 0
         # each call of a tool held whole made in this session (its name and arguments) ->
         # the model call its result answered and the hash that result states
         self._held: dict[tuple[str, str], tuple[int, str | None]] = {}
@@ -453,18 +460,20 @@ class AgentLoop:
                                    if e.get("kind") == "tool_schemas"}
             self._acted = any(e["kind"] == "operator_action" for e in events)
             self._calls = sum(1 for e in events if e.get("kind") == "model_call")
-            # a resumed session's results age from here
+            # a resumed session's results are as old as the replies its history holds
             named = {call["id"]: call["function"]["name"] for m in self.messages
                      for call in m.get("tool_calls") or ()}
-            self._briefs = {i: (self._calls, brief(m["content"]))
-                            for i, m in enumerate(self.messages) if m.get("role") == "tool"
-                            and named.get(m.get("tool_call_id")) not in HELD_WHOLE}
-            self._held = {}
+            self._replies, self._briefs, self._held = 0, {}, {}
+            for i, m in enumerate(self.messages):
+                self._replies += m.get("role") == "assistant"
+                if m.get("role") == "tool" and named.get(
+                        m.get("tool_call_id")) not in HELD_WHOLE:
+                    self._briefs[i] = (self._replies, brief(m["content"]))
             self._emit_trace(resumed=True)
             self._record_resumed(events)
             return
         self._sent, self._schema_hashes, self._calls, self._briefs = 0, set(), 0, {}
-        self._held = {}
+        self._held, self._replies = {}, 0
         self._emit_trace(resumed=False)
         system = system_prompt or default_system_prompt()
         self.messages = [{"role": "system", "content": system}]
@@ -756,7 +765,7 @@ class AgentLoop:
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
-            sent, n_stubbed = stubbed(messages, self._briefs, self._calls + 1)
+            sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
             if n_stubbed:
                 request["stubbed"] = n_stubbed
             # an image a message refers to is read from the study by the model's adapter
@@ -812,6 +821,7 @@ class AgentLoop:
             self._record_call(request, episode.n_turns + 1, model_s, response=response,
                               held_jobs=held_jobs)
             episode.n_turns += 1
+            self._replies += 1
             turn = episode.n_turns
             usage = getattr(response, "usage", None)
             call_prompt = call_completion = call_cached = None
@@ -941,7 +951,7 @@ class AgentLoop:
                         if lock:
                             lock.close()
                     if name not in HELD_WHOLE:
-                        self._briefs[len(messages)] = (self._calls, brief(result_text))
+                        self._briefs[len(messages)] = (self._replies, brief(result_text))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )

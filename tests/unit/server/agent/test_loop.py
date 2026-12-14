@@ -596,26 +596,37 @@ BRIEFS = [
     # a result an earlier version cut mid-JSON
     ('{"ok": true, "summary": "Wrote nvt.mdp", "data": "xx',
      {"ok": None, "summary": '{"ok": true, "summary": "Wrote nvt.mdp", "data": "xx'}, None),
+    # a recorded result no file holds: the ledger event of its call
+    ({"ok": True, "summary": "Recorded the choice", "provenance_id": "ev-2"},
+     {"ok": True, "summary": "Recorded the choice", "provenance_id": "ev-2"}, "ev-2"),
 ]
+# (the reply of the session a result answered; the call the history is sent at; whether the
+# result is then in brief). The boundary moves once in six calls: the results of the
+# session's first five replies are whole to its eleventh call and brief from its twelfth,
+# those of the next six from its eighteenth
+STEPS = [(1, 11, False), (1, 12, True), (5, 12, True), (6, 12, False), (6, 17, False),
+         (6, 18, True), (11, 18, True), (12, 18, False)]
 
 
-@pytest.mark.parametrize("call,stubbed_now", [(19, False), (20, True)])
-@pytest.mark.parametrize("result,kept,path", BRIEFS)
-def test_an_old_tool_result_is_sent_in_brief(call, stubbed_now, result, kept, path):
+@pytest.mark.parametrize("made,call,stubbed_now", STEPS)
+@pytest.mark.parametrize("result,kept,reference", BRIEFS)
+def test_an_old_tool_result_is_sent_in_brief(made, call, stubbed_now, result, kept,
+                                             reference):
     """The history keeps every result whole; what is sent replaces one from before the
-    current ten-call step by its outcome, summary, error repair, ledger event and the file
-    that reads it whole."""
+    current step by its outcome, summary, error repair, ledger event and what reads it
+    again: the file that holds it whole, or the ledger event of its call."""
     from myrmidon.server.agent.loop import brief, stubbed
 
     whole = result if isinstance(result, str) else json.dumps(result)
     messages = [{"role": "user", "content": "q"},
                 {"role": "tool", "tool_call_id": "t1", "content": whole}]
-    sent, n = stubbed(messages, {1: (1, brief(whole))}, call)
+    sent, n = stubbed(messages, {1: (made, brief(whole))}, call)
     assert (n == 1) is stubbed_now and messages[1]["content"] == whole
     if stubbed_now:
         shown = json.loads(sent[1]["content"])
         assert {k: shown[k] for k in kept} == kept
-        assert (path is not None and path in shown["stubbed"]) == (path is not None)
+        assert (reference is not None and reference in shown["stubbed"]) == (
+            reference is not None)
     assert sent[0] == messages[0] and sent[1]["tool_call_id"] == "t1"
 
 
@@ -641,8 +652,8 @@ def paging(path, pages, max_chars=100_000):
 def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
     """A result over the budget reaches the model as valid JSON within it, naming the study
     file that holds it whole; once old, and after a resume, its brief still names that file,
-    and a session reading that file page by page is sent the result the model would have
-    been shown."""
+    its age counted on the session's own replies; and a session reading that file page by
+    page is sent the result the model would have been shown."""
     from myrmidon.server.agent.loop import RESULT_BUDGET, brief
     from myrmidon.server.agent.transcript import Transcript
 
@@ -662,6 +673,8 @@ def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
     resumed = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
     resumed.start(transcript=Transcript(tmp_path / "eps", episode_id=episode.episode_id),
                   messages=loop.messages)
+    # the resumed session ages the result from the reply of its history that it answered
+    assert [made for made, _ in resumed._briefs.values()] == [1]
     for stub in (brief(delivered), *(b for _, b in resumed._briefs.values())):
         assert path in json.loads(stub)["stubbed"]
     pages = []
