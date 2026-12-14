@@ -316,6 +316,41 @@ def check_rows(ctx: ToolContext, stage: str) -> list:
     return [rows[annealing.name], rows[stage]]
 
 
+def decided_checks(ctx: ToolContext, stage: str) -> list[dict]:
+    """What the study decided at its other NVE checks of an annealing, oldest first: for
+    each check but ``stage`` whose collected run a decision stands on (the latest whose
+    subject is that check, recorded after its latest collection), the ``check`` and its
+    ``annealing``, the decision's ``event``, ``choice``, ``by`` and ``basis`` sentence,
+    and the board's ``rows`` of that annealing and check with their end values. A decision
+    a later one on the same check replaced, one made before the check ran again and one on
+    any other subject are not listed."""
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.core.studies import studies_dir
+    from myrmidon.orchestration.lab import study_board
+
+    ws = ctx.workspace
+    spec, view = read_protocol(ws), LedgerView.read(ws)
+    present = {s.name: s.present for s in position(ws, view).stages}
+    decisions = study_decisions(view.events, forms=False)
+    found = []
+    for other in spec.stages if spec is not None else []:
+        annealing, run = spec.checks_annealing(other), present.get(other.name)
+        collection = view.collections.get(run.submission) if run is not None else None
+        if annealing is None or other.name == stage or collection is None:
+            continue
+        since = view.order[collection.event_id]
+        standing = [(event, d) for event, d in decisions
+                    if d.subject == other.name and view.order[event] > since]
+        if standing:
+            found.append((annealing.name, other.name, *standing[-1]))
+    if not found:
+        return []
+    rows = {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}
+    return [{"check": check, "annealing": annealing, "event": event, "choice": d.choice,
+             "by": d.by, "basis": d.basis.says, "rows": [rows[annealing], rows[check]]}
+            for annealing, check, event, d in sorted(found, key=lambda f: view.order[f[2]])]
+
+
 def live_jobs(ws) -> tuple[str, ...]:
     """The study's jobs not yet ended, of any kind: a stage's run, a script, a build."""
     store = existing_jobstore(ws)

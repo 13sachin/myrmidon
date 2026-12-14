@@ -1349,6 +1349,10 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
         critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
     assert result.status == "completed", result.blocker
     assert "Your previous request at this check" not in asked[0]
+    # each request states what was recorded of the annealing and its check; a study with
+    # one check of an annealing has no other check's decision to state
+    assert all("\nRecorded of anneal (" in request and "\nRecorded of nve_check (" in request
+               and "Recorded at the other checks" not in request for request in asked)
     previous = asked[1].split("Your previous request at this check")[1].splitlines()
     assert previous[1:3] == ["- you said: Measured the drift.", "- tool calls: 2"]
     assert previous[3].startswith("- study_status: ok")

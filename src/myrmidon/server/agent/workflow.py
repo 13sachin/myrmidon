@@ -440,10 +440,20 @@ def workflow_guide(snapshot: dict) -> str:
 def check_values(ctx: ToolContext, stage: str) -> str:
     """What the latest inspection of the annealing and of its check ``stage`` states of each
     run's end, one line each, as the lead reads them at the check (``pipeline.check_rows``,
-    the board's rows); "" for a stage that checks no annealing."""
-    return "".join(f"\nRecorded of {row.name} ({row.reached}): "
-                   f"{stage_end_text(row) or 'no run of it stands'}"
-                   for row in pipeline.check_rows(ctx, stage))
+    the board's rows), then what the study decided at its other checks of an annealing with
+    the same values of each (``pipeline.decided_checks``); "" for a stage that checks no
+    annealing."""
+    def recorded(rows) -> str:
+        return "".join(f"\nRecorded of {row.name} ({row.reached}): "
+                       f"{stage_end_text(row) or 'no run of it stands'}" for row in rows)
+
+    others = "".join(
+        f"\nAt {made['check']} of annealing {made['annealing']}: {made['choice']} "
+        f"({made['by']}, {made['event']}), basis: {made['basis']}" + recorded(made["rows"])
+        for made in pipeline.decided_checks(ctx, stage))
+    return recorded(pipeline.check_rows(ctx, stage)) + (
+        "\nRecorded at the other checks of an annealing in this study:" + others
+        if others else "")
 
 
 def stage_criteria(ctx: ToolContext, stage: str) -> str:

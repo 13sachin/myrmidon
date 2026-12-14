@@ -843,3 +843,47 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
     # exactly while a candidate can still change
     assert all(sealed == running == rigid for sealed, running, rigid in seen)
     assert seen[-1] == (False, False, False)
+
+
+# (the decisions recorded once both checks are collected, as (subject, choice), then whether
+# the first check runs again; the choices listed at the second check for the first): the
+# latest decision on a check's standing run, never one a later one replaced, one on another
+# subject or one made before the check ran again
+DECIDED = [
+    ([], False, []),
+    ([("check_a", "heat")], False, ["heat"]),
+    ([("check_a", "anneal again"), ("check_a", "heat")], False, ["heat"]),
+    ([("anneal_a", "heat")], False, []),
+    ([("check_a", "heat")], True, []),
+]
+
+
+@pytest.mark.parametrize("decided,rerun,listed", DECIDED, ids=[
+    "undecided", "decided", "replaced", "another-subject", "run-again-since"])
+def test_a_check_lists_the_standing_decisions_of_the_other_checks_of_an_annealing(
+        ws_ctx, decided, rerun, listed):
+    from tests.conftest import planted_segments
+
+    from myrmidon.core.evidence import DecisionRequest
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.studies import record_decision
+
+    md = {"kind": "molecular_dynamics", "steps": 10}
+    write_protocol(ws_ctx.workspace, SimulationSpec.model_validate({"stages": [
+        stage for start in "ab" for stage in (
+            {**md, "name": f"anneal_{start}", "annealing_factor": 0.9},
+            {**md, "name": f"check_{start}", "ensemble": "NVE",
+             "starts_from": f"anneal_{start}"})]}))
+    for stage in ("anneal_a", "check_a", "anneal_b", "check_b"):
+        planted_segments(ws_ctx, stage, [{"log": (f"{stage}/md.log", "ran\n")}])
+    made = [record_decision(ws_ctx, DecisionRequest(
+        category="protocol", subject=subject, choice=choice, by="model",
+        basis="the drift per atom")).provenance_id for subject, choice in decided]
+    if rerun:
+        planted_segments(ws_ctx, "check_a", [{"log": ("check_a/2/md.log", "ran\n")}])
+    found = pipeline.decided_checks(ws_ctx, "check_b")
+    assert [(d["check"], d["annealing"], d["choice"], d["by"], d["basis"], d["event"],
+             [row.name for row in d["rows"]]) for d in found] == [
+        ("check_a", "anneal_a", choice, "model", "the drift per atom", made[-1],
+         ["anneal_a", "check_a"]) for choice in listed]
+    assert pipeline.decided_checks(ws_ctx, "check_a") == []
