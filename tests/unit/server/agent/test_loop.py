@@ -404,21 +404,23 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
 SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
 # (the turns and tokens the episode allows; the reply to a turn that offers tools; the reply
-# to one that offers none; how the episode ends; its answer). The last call allowed, by the
-# turns or by the tokens at a call's 150, offers no tool, so a model that would call tools
-# to the limit answers on it; a call made there anyway runs nothing. The call before it
-# states once the calls and tokens left
+# to one that offers none; how the episode ends; its answer; what its second call is told is
+# left). The last call allowed, by the turns or by the tokens (the fake model's first call
+# adds 150, each later one its answer's 50), offers no tool, so a model that would call
+# tools to the limit answers on it; a call made there anyway runs nothing. A call within a
+# few of the last states once the calls and tokens left
+LEFT = {"calls": 2, "tokens": 9_850}
 LIMITS = [
-    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content),
-    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None),
-    (40, 450, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content),
-    (40, 450, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None),
+    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content, LEFT),
+    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None, LEFT),
+    (40, 250, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, None),
+    (40, 250, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, None),
 ]
 
 
-@pytest.mark.parametrize("turns,tokens,working,closing,stop,answer", LIMITS)
+@pytest.mark.parametrize("turns,tokens,working,closing,stop,answer,stated", LIMITS)
 def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer(
-        ctx, tmp_path, turns, tokens, working, closing, stop, answer):
+        ctx, tmp_path, turns, tokens, working, closing, stop, answer, stated):
     from myrmidon.server.agent.transcript import model_calls
 
     offered = []
@@ -436,8 +438,37 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
     assert (last["tools"], last["messages"]) == ([], loop.messages[:len(last["messages"])])
     recorded = [e for e in _events(episode) if e["kind"] == "turn"]
     assert [e.get("closing", False) for e in recorded] == [False, False, True]
-    assert [e.get("allowance_stated") for e in recorded] == [
-        None, {"calls": 2, "tokens": tokens - 150}, None]
+    assert [e.get("allowance_stated") for e in recorded] == [None, stated, None]
+
+
+# (what the study may still spend; how the episode ends, after how many calls, its tokens
+# counted once and its prompts summed). Ten calls at a prompt of 50,000 tokens that grows
+# 1,000 a call are the first prompt and each call's growth counted once, within the
+# episode's allowance, and every prompt against the spend its caller allows
+COUNTS = [
+    (None, StopReason.MAX_TURNS, 10, 59_500, 545_000),
+    (20_000, StopReason.TOKEN_CEILING, 1, 50_500, 50_000),
+]
+
+
+@pytest.mark.parametrize("spend,stop,calls,once,summed", COUNTS)
+def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every_token(
+        ctx, tmp_path, spend, stop, calls, once, summed):
+    asked = []
+
+    def fn(model, messages, tools, **kw):
+        response = FakeResponse(LOOKS if tools else SAYS)
+        response.usage = FakeUsage()
+        response.usage.prompt_tokens = 50_000 + 1_000 * len(asked)
+        response.usage.completion_tokens = 500
+        asked.append(len(tools))
+        return response
+
+    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
+                     max_turns=10, token_budget=70_000, spend_limit=spend)
+    episode = loop.run("Which engines are there?")
+    assert (episode.stop_reason, episode.n_turns, episode.new_tokens,
+            episode.prompt_tokens) == (stop, calls, once, summed)
 
 
 def _events(episode):

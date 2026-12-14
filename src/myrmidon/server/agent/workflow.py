@@ -510,7 +510,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                prompt: str = "", completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
                images: bool | None = None, token_budget: int | None = None,
-               digest: dict | None = None) -> CriticVerdict:
+               digest: dict | None = None, spend_limit: int | None = None) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
@@ -530,7 +530,8 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
                       transcript_dir=transcript_dir,
                       **({} if images is None else {"images": images}),
-                      **({} if token_budget is None else {"token_budget": token_budget}))
+                      **({} if token_budget is None else {"token_budget": token_budget}),
+                      spend_limit=spend_limit)
     if not prompt:
         mandate = mandates.read_mandate(ctx.workspace) if ctx.workspace is not None else None
         prompt = (QUESTION_HEAD + mandate.question if mandate is not None and mandate.question
@@ -706,7 +707,9 @@ class WorkflowRunner:
             "workflow --resume` carries the study on from where it stopped")
 
     def _episode_budget(self) -> int:
-        return min(self.ctx.config.session.max_episode_tokens, self._allowance()[0])
+        """The tokens one episode may take, each counted once; what its calls are billed
+        is held to what the study may still spend (``_allowance``)."""
+        return self.ctx.config.session.max_episode_tokens
 
     def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
@@ -755,10 +758,12 @@ class WorkflowRunner:
             blocked(f"the lead's last {len(spent)} requests each ended on what its episode "
                     "allows, each in a new session: " + "; ".join(
                         f"{e['stop_reason'].lower()} after {e['n_turns']} turns and "
-                        f"{e['tokens']} tokens" for e in spent)
+                        + (f"{e['new_tokens']} tokens counted once, " if "new_tokens" in e
+                           else "") + f"{e['tokens']} tokens summed over its calls"
+                        for e in spent)
                     + f" (an episode allows {lead.max_turns} turns and "
-                    f"{self.ctx.config.session.max_episode_tokens} tokens: [session] "
-                    "max_episode_tokens)")
+                    f"{self.ctx.config.session.max_episode_tokens} tokens counted once: "
+                    "[session] max_episode_tokens)")
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
@@ -790,16 +795,20 @@ class WorkflowRunner:
                 prompt = (handoff(self.ctx, None if revision else last_review(recorded))
                           + (previous + "\n\n" if previous else "") + prompt)
             session["wake"] = False
-            lead.token_budget = self._episode_budget()
+            lead.token_budget, lead.spend_limit = self._episode_budget(), left
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:
                 result.blocker = episode.error or ""
+            if episode.stop_reason is StopReason.TOKEN_CEILING:
+                blocked(self._allowance()[1])
+                return False
             if episode.stop_reason in BUDGET_STOPS:
                 # what was done stays in the study: the next request starts a new session
                 transcript.emit(ALLOWANCE_EVENT, phase=phase,
                                 stop_reason=episode.stop_reason.value, n_turns=episode.n_turns,
                                 tokens=episode.prompt_tokens + episode.completion_tokens,
+                                new_tokens=episode.new_tokens,
                                 said=(episode.final_answer or "").strip())
                 session["wake"] = True
             return (episode.stop_reason is StopReason.COMPLETED
@@ -1124,6 +1133,7 @@ class WorkflowRunner:
                 loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
                                   completion_fn=self.operator_completion_fn,
                                   tool_profile="operator", token_budget=token_budget,
+                                  spend_limit=left,
                                   max_turns=turns_left, assigned_stage=work.stage,
                                   assigned_submission=submission, mandate_digest=approval,
                                   transcript_dir=self.transcript_dir)
@@ -1302,7 +1312,7 @@ class WorkflowRunner:
                     return False
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
-                    token_budget=self._episode_budget(),
+                    token_budget=self._episode_budget(), spend_limit=self._allowance()[0],
                     prompt=QUESTION_HEAD + question if question else "",
                     digest=self._digest() if checkpoint == "post_analysis" else None,
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,

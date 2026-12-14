@@ -188,6 +188,9 @@ class StopReason(StrEnum):
     # episode ends there, the job named in ``Episode.waiting_on``, for its caller to wait on
     WAITING = "WAITING"
     JOB_STOPPED = "JOB_STOPPED"
+    # the tokens every call of the episode was billed reached what its caller may still
+    # spend (``AgentLoop.spend_limit``): the caller's ceiling, not the episode's work
+    TOKEN_CEILING = "TOKEN_CEILING"
 
 
 class Episode(BaseModel):
@@ -215,6 +218,10 @@ class Episode(BaseModel):
     n_tool_calls: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
+    #: the tokens of the episode counted once: of each call, the part of its prompt the
+    #: call before it neither sent nor answered, and its completion. ``prompt_tokens`` sums
+    #: every call's whole prompt, which is what the calls are billed
+    new_tokens: int = 0
     transcript_path: str | None = None
     workspace: str | None = None
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
@@ -306,6 +313,7 @@ class AgentLoop:
         registry: ToolRegistry = REGISTRY,
         max_turns: int = 40,
         token_budget: int = 1_500_000,
+        spend_limit: int | None = None,
         wall_clock_s: float = 3600.0,
         transcript_dir: Path = Path("episodes"),
         completion_fn=None,
@@ -366,7 +374,10 @@ class AgentLoop:
         ctx.page_chars = PAGE_CHARS
         self.registry = registry
         self.max_turns = max_turns
+        # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
+        # the spend its caller still allows: every call's prompt and completion summed
+        self.spend_limit = spend_limit
         self.wall_clock_s = wall_clock_s
         self.transcript_dir = transcript_dir
         if completion_fn is None:
@@ -644,7 +655,9 @@ class AgentLoop:
 
     def _work(self, episode: Episode, started: float) -> None:
         transcript, messages = self.transcript, self.messages
-        last_call, told = 0, False  # the tokens of the latest call; the allowance stated
+        # the prompt and completion of the latest call, what of them it added to the
+        # episode, and whether the allowance left has been stated
+        last_call, last_new, told = 0, 0, False
 
         while True:
             if self.tool_profile == "operator" and self._acted:
@@ -653,8 +666,8 @@ class AgentLoop:
             if episode.n_turns >= self.max_turns:
                 episode.stop_reason = StopReason.MAX_TURNS
                 break
-            if episode.prompt_tokens + episode.completion_tokens >= self.token_budget:
-                episode.stop_reason = StopReason.TOKEN_BUDGET
+            if self._tokens_spent(episode):
+                episode.stop_reason = self._tokens_spent(episode)
                 break
             if time.monotonic() - started >= self.wall_clock_s:
                 episode.stop_reason = StopReason.WALL_CLOCK
@@ -670,20 +683,22 @@ class AgentLoop:
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
             opening, self._opening_due = self._opening_due, False
-            # the last call the episode allows, by its turns or by its tokens at the size
-            # of the latest call, is the model's to answer on: a tool called on it would
-            # return to nobody
-            used = episode.prompt_tokens + episode.completion_tokens
+            # the last call the episode allows, by its turns or by its tokens at what the
+            # latest call added (known from the second call on: the first adds its whole
+            # prompt), is the model's to answer on: a tool called on it would return to
+            # nobody
+            used = episode.new_tokens
             calls_left = self.max_turns - episode.n_turns
-            if last_call:
-                calls_left = min(calls_left, -(-(self.token_budget - used) // last_call))
+            if last_new:
+                calls_left = min(calls_left, -(-(self.token_budget - used) // last_new))
             closing = not opening and calls_left <= 1
             closing_stop = (StopReason.MAX_TURNS if episode.n_turns == self.max_turns - 1
                             else StopReason.TOKEN_BUDGET)
             stated = None
             if closing:
                 messages.append({"role": "user", "content": CLOSING_NOTE})
-            elif last_call and not opening and not told and calls_left <= ALLOWANCE_NOTE_CALLS:
+            elif (episode.n_turns and not opening and not told
+                  and calls_left <= ALLOWANCE_NOTE_CALLS):
                 told, stated = True, {"calls": calls_left, "tokens": self.token_budget - used}
                 messages.append({"role": "user", "content": ALLOWANCE_NOTE.format(**stated)})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
@@ -754,19 +769,23 @@ class AgentLoop:
                 call_completion = getattr(usage, "completion_tokens", 0) or 0
                 episode.prompt_tokens += call_prompt
                 episode.completion_tokens += call_completion
+                added = max(0, call_prompt - last_call) + call_completion
+                episode.new_tokens += added
+                last_new = added if last_call else 0
                 last_call = call_prompt + call_completion
                 transcript.emit(
                     "usage",
                     prompt_tokens=episode.prompt_tokens,
                     completion_tokens=episode.completion_tokens,
+                    new_tokens=episode.new_tokens,
                 )
 
             if held_jobs:
                 episode.stop_reason = StopReason.JOB_STOPPED
                 break
             if self._watch_event:
-                if episode.prompt_tokens + episode.completion_tokens >= self.token_budget:
-                    episode.stop_reason = StopReason.TOKEN_BUDGET
+                if self._tokens_spent(episode):
+                    episode.stop_reason = self._tokens_spent(episode)
                     break
                 if time.monotonic() - started >= self.wall_clock_s:
                     episode.stop_reason = StopReason.WALL_CLOCK
@@ -887,6 +906,15 @@ class AgentLoop:
             episode.stop_reason = closing_stop if closing else StopReason.COMPLETED
             break
 
+    def _tokens_spent(self, episode: Episode) -> StopReason | None:
+        """How the episode ends on its tokens, None while both limits hold: its caller's
+        spend (``spend_limit``, every call's prompt and completion) before its own work
+        (``token_budget``, each token once)."""
+        if (self.spend_limit is not None
+                and episode.prompt_tokens + episode.completion_tokens >= self.spend_limit):
+            return StopReason.TOKEN_CEILING
+        return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
+
     def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
         if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):
             return None
@@ -912,8 +940,7 @@ class AgentLoop:
     def _operator_refusal(self, name, args, assignment, episode, started):
         if self._acted:
             return "the assigned recovery action has already been attempted"
-        if (time.monotonic() - started >= self.wall_clock_s
-                or episode.prompt_tokens + episode.completion_tokens >= self.token_budget):
+        if time.monotonic() - started >= self.wall_clock_s or self._tokens_spent(episode):
             return "the operator episode has reached its limit"
         if not isinstance(args, dict):
             return "tool arguments must be an object"

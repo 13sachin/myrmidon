@@ -1007,8 +1007,9 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
              for offset in (0, 8000)]
     account = "Read the draft to its results; no claim is written yet."
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
-    # an episode of three calls at the fake model's 150 tokens: two reads, then its account
-    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 450)
+    # an episode of three calls: the fake model's first adds 150 tokens, each later one its
+    # answer's 50, so the third is the last 250 allow: two reads, then its account
+    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 250)
     allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []
     monkeypatch.setattr(WorkflowRunner, "_allowance", lambda self: allowance(self) if left[
         "asks"] > 0 else (0, "the study's ceiling"))
@@ -1040,8 +1041,9 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     assert [e["phase"] for e in events if e["kind"] == "session"] == [
         "analysis"] * MAX_ALLOWANCE_STOPS
     waits = [n for n, e in enumerate(events) if e["kind"] == "allowance_wait"]
-    assert [(events[n]["stop_reason"], events[n]["said"]) for n in waits] == [
-        (stop, account) for stop in stopped]
+    assert [(events[n]["stop_reason"], events[n]["said"], events[n]["new_tokens"],
+             events[n]["tokens"]) for n in waits] == [
+        (stop, account, 250, 450) for stop in stopped]
     # each session after the first starts from what the one before it left: its account
     # and both its reads; the first, which follows none, states no such session
     left_by = [previous_session(events[:n + 1], "analysis") for n in waits]
