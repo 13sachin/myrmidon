@@ -450,8 +450,9 @@ class AgentLoop:
     def ask(self, prompt: str, attachments: Sequence[dict] = (), *,
             watch_event: dict | None = None) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last call
-        the episode allows (the last turn of ``max_turns``, or the call that reaches
-        ``token_budget`` at the size of the one before it) offers no tool and says so, so
+        the episode allows (the last turn of ``max_turns``, the call that reaches
+        ``token_budget`` at the size of the one before it, or the one call after a call
+        that passed ``token_budget``) offers no tool and says so, so
         an episode at its limit ends ``MAX_TURNS`` or ``TOKEN_BUDGET`` with the model's
         account of where it stands as its answer, not on a call whose result nobody
         reads. ``ALLOWANCE_NOTE_CALLS`` calls before that it is told, once, the calls and
@@ -666,8 +667,11 @@ class AgentLoop:
             if episode.n_turns >= self.max_turns:
                 episode.stop_reason = StopReason.MAX_TURNS
                 break
-            if self._tokens_spent(episode):
-                episode.stop_reason = self._tokens_spent(episode)
+            # a call that added more than the allowance had left is followed by the closing
+            # call all the same; the caller's ceiling, and an allowance no call fits, end it
+            spent = self._tokens_spent(episode)
+            if spent is StopReason.TOKEN_CEILING or (spent and not episode.n_turns):
+                episode.stop_reason = spent
                 break
             if time.monotonic() - started >= self.wall_clock_s:
                 episode.stop_reason = StopReason.WALL_CLOCK
@@ -686,12 +690,12 @@ class AgentLoop:
             # the last call the episode allows, by its turns or by its tokens at what the
             # latest call added (known from the second call on: the first adds its whole
             # prompt), is the model's to answer on: a tool called on it would return to
-            # nobody
+            # nobody. So is the one call after the tokens are spent
             used = episode.new_tokens
             calls_left = self.max_turns - episode.n_turns
             if last_new:
                 calls_left = min(calls_left, -(-(self.token_budget - used) // last_new))
-            closing = not opening and calls_left <= 1
+            closing = not opening and (calls_left <= 1 or spent is not None)
             closing_stop = (StopReason.MAX_TURNS if episode.n_turns == self.max_turns - 1
                             else StopReason.TOKEN_BUDGET)
             stated = None

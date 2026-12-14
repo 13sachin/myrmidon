@@ -1268,6 +1268,7 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
         ok=True, summary="running", job_id=args["job_id"], state="RUNNING")
         if name == "job_status" else call(name, ctx, args))
     # a turn that spends its budget is given one token: its first call's usage passes it
+    # and the call after it, which offers no tool, is its closing account
     budgets = iter([1 if answer in ("spends", "idles") else 0 for answer in answers])
     budget = WorkflowRunner._episode_budget
     monkeypatch.setattr(WorkflowRunner, "_episode_budget",
@@ -1313,8 +1314,8 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
              "inspects": [lambda _: (ctx.workspace.ledger.append(ProvenanceEvent(
                  tool="stage_inspect", params={"stage": "nve_check"}, kind="observe")),
                  FakeMessage(content="Inspected."))[1]],
-             "spends": [lambda _: (measure(), look)[1]],
-             "idles": [look],
+             "spends": [lambda _: (measure(), look)[1], FakeMessage(content="Measured.")],
+             "idles": [look, FakeMessage(content="Looked.")],
              "leaves": [FakeMessage(content=left)]}
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
         *[step for answer in answers for step in steps[answer]], CLAIMS,

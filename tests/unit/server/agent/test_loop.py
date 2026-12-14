@@ -405,17 +405,20 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
 SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
 # (the turns and tokens the episode allows; the reply to a turn that offers tools; the reply
-# to one that offers none; how the episode ends; its answer; what its second call is told is
-# left). The last call allowed, by the turns or by the tokens (the fake model's first call
-# adds 150, each later one its answer's 50), offers no tool, so a model that would call
-# tools to the limit answers on it; a call made there anyway runs nothing. A call within a
-# few of the last states once the calls and tokens left
+# to one that offers none; how the episode ends; its answer; what each call is told is
+# left, the last of them the one that offers no tool). The last call allowed, by the turns
+# or by the tokens (the fake model's first call adds 150, each later one its answer's 50),
+# offers no tool, so a model that would call tools to the limit answers on it; a call made
+# there anyway runs nothing. A call within a few of the last states once the calls and
+# tokens left. A call that adds more than the tokens allow is followed by that last call
 LEFT = {"calls": 2, "tokens": 9_850}
 LIMITS = [
-    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content, LEFT),
-    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None, LEFT),
-    (40, 250, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, None),
-    (40, 250, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, None),
+    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content, [None, LEFT, None]),
+    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None, [None, LEFT, None]),
+    (40, 250, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None, None]),
+    (40, 250, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None, None]),
+    (40, 100, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None]),
+    (40, 100, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None]),
 ]
 
 
@@ -433,13 +436,14 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
                      max_turns=turns, token_budget=tokens)
     episode = loop.run("Which engines are there?")
+    worked = len(stated) - 1
     assert (episode.stop_reason, episode.final_answer, episode.n_tool_calls,
-            [bool(n) for n in offered]) == (stop, answer, 2, [True, True, False])
+            [bool(n) for n in offered]) == (stop, answer, worked, [True] * worked + [False])
     last = model_calls(_events(episode))[-1]
     assert (last["tools"], last["messages"]) == ([], loop.messages[:len(last["messages"])])
     recorded = [e for e in _events(episode) if e["kind"] == "turn"]
-    assert [e.get("closing", False) for e in recorded] == [False, False, True]
-    assert [e.get("allowance_stated") for e in recorded] == [None, stated, None]
+    assert [e.get("closing", False) for e in recorded] == [False] * worked + [True]
+    assert [e.get("allowance_stated") for e in recorded] == stated
 
 
 # (what the study may still spend; how the episode ends, after how many calls, its tokens
