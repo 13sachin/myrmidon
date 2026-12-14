@@ -716,9 +716,10 @@ def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
         return Observation.model_validate_json(written.read_text())
     err = directory / "fit.err"
     plan = json.loads((directory / PLAN).read_text()) if (directory / PLAN).is_file() else {}
-    return Observation(ok=False, summary=f"fit job {record.job_id} {state.value.lower()} and "
-                       "wrote no fit record", error=ToolError(
-                           code="FM_FIT_FAILED", message="the fit job wrote no fit record"),
+    what = ("dataset" if "assemble" in plan else "evaluation" if "frozen" in plan else "fit")
+    return Observation(ok=False, summary=f"{what} job {record.job_id} {state.value.lower()} "
+                       "and wrote no record", error=ToolError(
+                           code="FM_FIT_FAILED", message=f"the {what} job wrote no record"),
                        result=FrozenEvaluationSummary.model_validate(plan["frozen"])
                        if "frozen" in plan else None,
                        log_tail=tail(err.read_text(errors="replace"), 40) if err.is_file()
