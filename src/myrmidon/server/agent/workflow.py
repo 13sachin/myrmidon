@@ -858,6 +858,7 @@ class WorkflowRunner:
                 transcript.emit(ALLOWANCE_EVENT, phase=phase,
                                 stop_reason=episode.stop_reason.value, n_turns=episode.n_turns,
                                 tokens=episode.prompt_tokens + episode.completion_tokens,
+                                billed=episode.prompt_tokens + episode.completion_tokens,
                                 new_tokens=episode.new_tokens,
                                 said=(episode.final_answer or "").strip())
                 session["wake"] = True

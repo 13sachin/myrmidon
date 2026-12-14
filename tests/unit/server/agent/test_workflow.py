@@ -1061,8 +1061,8 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
         "analysis"] * MAX_ALLOWANCE_STOPS
     waits = [n for n, e in enumerate(events) if e["kind"] == "allowance_wait"]
     assert [(events[n]["stop_reason"], events[n]["said"], events[n]["new_tokens"],
-             events[n]["tokens"]) for n in waits] == [
-        (stop, account, 250, 450) for stop in stopped]
+             events[n]["tokens"], events[n]["billed"]) for n in waits] == [
+        (stop, account, 250, 450, 450) for stop in stopped]
     # each session after the first starts from what the one before it left: its account
     # and both its reads; the first, which follows none, states no such session
     left_by = [previous_session(events[:n + 1], "analysis") for n in waits]
