@@ -179,8 +179,9 @@ ALLOWANCE_NOTE_CALLS = 5
 ALLOWANCE_NOTE = ("This session allows {calls} more model calls and {tokens} more tokens; "
                   "the last call offers no tool.")
 #: and, where the episode is held to what its calls are billed, what that leaves
-BILLED_NOTE = (" Each call is billed its whole prompt and its answer: the session's calls "
-               "may sum to {billed} more tokens.")
+BILLED_NOTE = (" That figure counts each token of the session once. A call is billed its "
+               "whole prompt and its answer: counted so, call by call, the session allows "
+               "{billed} more tokens.")
 
 OPERATOR_TOKEN_LIMIT = 250_000
 
