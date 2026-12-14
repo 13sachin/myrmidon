@@ -178,6 +178,9 @@ def test_a_whole_region_is_prepared_from_the_frame_as_given(
     # a run of the inputs prepared before is held to the same check
     _, found = stage_inputs(ws_ctx, spec, spec.stage("a"), stage_files(ws, "a"), False)
     assert [f.id for f in found] == without_record
+    # a continuation reads its coordinates from the restart, whatever the input's region
+    _, found = stage_inputs(ws_ctx, spec, spec.stage("a"), stage_files(ws, "a"), True)
+    assert not found
 
 
 def test_a_region_that_stays_split_is_refused_with_its_atoms_and_distances(
