@@ -26,6 +26,7 @@ from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import (
     ACTIVE_SITE_GUIDE,
@@ -248,6 +249,16 @@ def test_review_limit_survives_resume_on_unchanged_evidence(
     assert resumed.status == "needs_researcher"
     assert resumed.lead_episodes == resumed.critic_verdicts == []
     assert review_snapshot(ws_ctx, checkpoint)["digest"] == original
+    # a reply answers a review of the report alone: a proposal's stop stands, with no
+    # model call and nothing recorded
+    if checkpoint == "pre_spend":
+        recorded = len(list(ws_ctx.workspace.ledger.events()))
+        with pytest.raises(MyrmidonError):
+            WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=unexpected,
+                           critic_completion_fn=unexpected).run(
+                QUESTION, resume=True, reply="proceed as proposed")
+        assert len(list(ws_ctx.workspace.ledger.events())) == recorded
+        assert review_snapshot(ws_ctx, checkpoint)["digest"] == original
 
 
 def test_an_interrupted_revision_is_finished_and_reviewed_when_the_workflow_runs_again(
@@ -470,6 +481,8 @@ def test_resume_routes_by_current_approval_and_evidence(
     assert (completed.status, completed.report_status) == ("completed", "current")
     assert completed.lead_episodes == completed.critic_verdicts == []
     assert completed.execution_digest == resumed.execution_digest
+    with pytest.raises(MyrmidonError):  # no review stopped the study: nothing to reply to
+        idle.run(QUESTION, resume=True, reply="the report stands")
 
     _mandate_revised(ws_ctx)
     blocked = idle.run(QUESTION, resume=True)

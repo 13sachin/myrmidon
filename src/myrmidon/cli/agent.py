@@ -251,6 +251,10 @@ def agent_workflow(
                              "approval; a study is made when none is open"),
     resume: bool = typer.Option(False, "--resume", help="carry on the study's workflow from "
                                 "the researcher's approval of its mandate"),
+    reply: str = typer.Option("", "--reply", help="with --resume, your reply to the review "
+                              "of the report that stopped the study: recorded as your "
+                              "decision, then the lead revises once and the report is "
+                              "reviewed once more"),
     model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
     endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
     critic_model: str = typer.Option("", help="model for both independent reviews"),
@@ -288,6 +292,16 @@ def agent_workflow(
     if not (question or spec or resume):
         typer.echo("error: give the study's question, or its spec (--spec)")
         raise typer.Exit(2)
+    if reply:
+        from myrmidon.cli.loop import inside_agent
+
+        if not resume:
+            typer.echo("error: --reply answers a review of a study carried on with --resume")
+            raise typer.Exit(2)
+        if client := inside_agent():
+            typer.echo(f"refused: this shell is inside {client}. A reply to a review is the "
+                       "researcher's own, given at a terminal")
+            raise typer.Exit(2)
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
     try:
@@ -304,7 +318,7 @@ def agent_workflow(
             critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
             operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
             spec=Path(spec) if spec and not resume else None)
-        result = runner.run(question, resume=resume)
+        result = runner.run(question, resume=resume, reply=reply)
     except MyrmidonError as exc:
         typer.echo(f"error: {exc}")
         raise typer.Exit(2) from None

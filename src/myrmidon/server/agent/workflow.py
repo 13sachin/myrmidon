@@ -295,6 +295,11 @@ An independent review of the study has these issues:
 {issues}
 
 Correct them in the study, once, then say what you changed."""
+#: what a revision and the review after it are told the researcher replied to the review
+#: that stopped the study, in the researcher's words
+_REPLIED = """
+
+The researcher replied to the review that stopped the study: "{reply}\""""
 
 #: what the lead is told where its proposal states no design a critic could review
 _NO_DESIGN = "the protocol states no guided design: discover its guidance and record the design"
@@ -512,7 +517,8 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                prompt: str = "", completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
                images: bool | None = None, token_budget: int | None = None,
-               digest: dict | None = None, spend_limit: int | None = None) -> CriticVerdict:
+               digest: dict | None = None, spend_limit: int | None = None,
+               replied: str = "") -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
@@ -526,7 +532,8 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     where none is given), and its verdict carries that ``digest``. Where the critic's model
     reads images (``images``; unset, what the endpoint states) its request shows each
     figure of the snapshot the session may attach; ``visual_inspection`` is ``inspected``
-    only where that is every one of them."""
+    only where that is every one of them. ``replied``: what the researcher replied to the
+    review before this one, stated after the question."""
     snapshot = snapshot or review_snapshot(ctx, checkpoint)
     loop = build_loop(ctx, model, endpoint=endpoint, tool_profile=CRITIC_PROFILE,
                       completion_fn=completion_fn, opening=None, max_turns=max_turns,
@@ -538,7 +545,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
         mandate = mandates.read_mandate(ctx.workspace) if ctx.workspace is not None else None
         prompt = (QUESTION_HEAD + mandate.question if mandate is not None and mandate.question
                   else RECORDED_QUESTION)
-    prompt += "\nApplicable guidance:\n" + workflow_guide(snapshot)
+    prompt += replied + "\nApplicable guidance:\n" + workflow_guide(snapshot)
     if checkpoint == "pre_spend" and snapshot.get("criteria"):
         prompt += "\n" + "\n".join(criteria_lines(CriteriaSet.model_validate(
             snapshot["criteria"])))
@@ -713,9 +720,12 @@ class WorkflowRunner:
         is held to what the study may still spend (``_allowance``)."""
         return self.ctx.config.session.max_episode_tokens
 
-    def run(self, question: str, *, resume: bool = False) -> WorkflowResult:
+    def run(self, question: str, *, resume: bool = False, reply: str = "") -> WorkflowResult:
         """The workflow from its start, or — ``resume`` — from the researcher's approval on,
-        the lead's session restored from its transcript. A workflow run again on a study
+        the lead's session restored from its transcript. ``reply``: the researcher's answer
+        to the review of the report that stopped the study as it stands (``_replied``),
+        refused where no such review stands; it answers no review of a proposal and
+        approves nothing. A workflow run again on a study
         whose lead session is recorded carries that session on, each phase done left done: a
         spec it was built from is built again only where its revision changed. A resumed
         workflow whose proposal is not the one its review passed, and that has not begun to
@@ -888,6 +898,7 @@ class WorkflowRunner:
                         record["job_id"], record["event_id"],
                         decision=entry.get("watch_decision") or entry["watch_intent"])
         revising = set()  # the checkpoints whose revision was interrupted, carried on below
+        stops = {}  # the review of each checkpoint that stopped the study as it stands
         for current in (proposal, post):
             marker = next((e for e in reversed(events)
                            if e.get("checkpoint") == current["checkpoint"]
@@ -897,7 +908,15 @@ class WorkflowRunner:
                 revising.add(current["checkpoint"])
             if (marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]
                     and not (current is proposal and self._waived(proposal))):
-                return blocked(marker["reason"])
+                stops[current["checkpoint"]] = marker
+        if reply and list(stops) != ["post_analysis"]:
+            raise MyrmidonError("a reply answers the review of the report that stopped the "
+                                "study as it stands, and no such review stands")
+        if reply:  # the stop's one revision, carried on below as an interrupted one is
+            self._replied(transcript, stops.pop("post_analysis"), reply)
+            revising.add("post_analysis")
+        for marker in stops.values():
+            return blocked(marker["reason"])
         if (post["approval"] and post["report"]["status"] == "current"
                 and not post["work_outstanding"] and passed("post_analysis", post)):
             result.status, result.report_status = "completed", "current"
@@ -1295,9 +1314,12 @@ class WorkflowRunner:
         same = previous.get("digest") == snapshot["digest"]
         start = int(same and previous.get("kind") in ("revision_complete", "review_retry"))
         issues = []
+        # what the researcher replied to the review this revision answers, if they did
+        replied = (_REPLIED.format(reply=previous["said"])
+                   if previous.get("kind") == "review_revision" and previous.get("said") else "")
         if previous.get("kind") == "review_revision":  # the lead's revision, interrupted
             issue_list = "\n".join(f"- {issue}" for issue in previous.get("issues", []))
-            if not revise(_REVISE.format(issues=issue_list)):
+            if not revise(_REVISE.format(issues=issue_list) + replied):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
                             digest=review_snapshot(self.ctx, checkpoint)["digest"])
@@ -1316,7 +1338,7 @@ class WorkflowRunner:
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
                     token_budget=self._episode_budget(), spend_limit=self._allowance()[0],
-                    prompt=QUESTION_HEAD + question if question else "",
+                    prompt=QUESTION_HEAD + question if question else "", replied=replied,
                     digest=self._digest() if checkpoint == "post_analysis" else None,
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
@@ -1372,6 +1394,23 @@ class WorkflowRunner:
         transcript.emit("review_stop", checkpoint=checkpoint, digest=snapshot["digest"],
                         reason=result.blocker)
         return False
+
+    def _replied(self, transcript: Transcript, stop: dict, reply: str) -> None:
+        """The researcher's reply to the review of the report that stopped the study
+        (``stop``): recorded on the ledger as their decision, in their words, and in the
+        lead's transcript as the one revision that review is owed, which states the
+        review's reason and the reply. The words are given no meaning here: the lead reads
+        them in its revision and the referee in the review after it."""
+        from myrmidon.core.evidence import DecisionRequest
+        from myrmidon.core.studies import record_decision
+
+        recorded = record_decision(self.ctx, DecisionRequest(
+            category="analysis", subject="post-analysis review",
+            choice="replied to the review that stopped the study", by="researcher", said=reply,
+            basis="The review of the report stopped the study and the researcher answered it."))
+        transcript.emit("review_revision", checkpoint="post_analysis",
+                        digest=review_snapshot(self.ctx, "post_analysis")["digest"],
+                        issues=[stop["reason"]], said=reply, decision=recorded.provenance_id)
 
     def _waived(self, proposal: dict) -> bool:
         """Whether the researcher accepted the findings of a review of the proposal as it

@@ -1365,6 +1365,54 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
     assert previous[4].startswith("- fetch_pdb: refused: fetch_pdb is offered in the setup")
 
 
+def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_referee_once(
+        ws_ctx, tmp_path, monkeypatch):
+    """A referee's review stops the study after its one revision. Resumed, the stop stands
+    with no model call. Resumed with the researcher's reply, the ledger records the reply
+    as the researcher's decision, the lead gets one revision request that states the
+    review's issue and the reply, and the referee, told the reply, reviews once; its
+    approval completes the study."""
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.server.agent.transcript import model_calls
+
+    ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
+    issue, reply = "the claim rests on one start", "One start is this study's stated limit."
+
+    def run(lead, critic, **how):
+        return WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=lead,
+                              critic_completion_fn=critic).run(aim, resume=True, **how)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("a review's stop stands until the researcher replies to it")
+
+    stopped = run(led(PROCEEDS, FakeMessage(content="Heating."), CLAIMS,
+                      FakeMessage(content="Done."), FakeMessage(content="Unchanged.")),
+                  scripted(says("revise", issue), says("revise", issue)))
+    assert (stopped.status, len(stopped.critic_verdicts)) == ("needs_researcher", 2)
+    waiting = run(unexpected, unexpected)
+    assert (waiting.status, waiting.blocker) == ("needs_researcher", stopped.blocker)
+    asked, reviewed = [], []
+
+    def lead(model, messages, tools, **kwargs):
+        asked.append(messages[-1]["content"])
+        return FakeResponse(FakeMessage(content="Stated as the study's limit."))
+
+    def referee(model, messages, tools, **kwargs):
+        sent = messages[-1]["content"]  # its text, where figures are shown with it
+        reviewed.append(sent if isinstance(sent, str) else sent[0]["text"])
+        return FakeResponse(says("approve"))
+
+    answered = run(lead, referee, reply=reply)
+    assert (answered.status, len(asked), len(reviewed)) == ("completed", 1, 1), answered.blocker
+    assert issue in asked[0] and reply in asked[0] and reply in reviewed[0]
+    decisions = [d for _, d in study_decisions(ctx.workspace.ledger.events())
+                 if d.by == "researcher" and d.said == reply]
+    assert [(d.category, d.subject) for d in decisions] == [("analysis", "post-analysis review")]
+    calls_made = len(model_calls(Transcript(eps, episode_id=LEAD_EPISODE).events()))
+    assert run(unexpected, unexpected).status == "completed"
+    assert len(model_calls(Transcript(eps, episode_id=LEAD_EPISODE).events())) == calls_made
+
+
 def test_one_states_shell_is_reported_from_the_coupled_frames_measured(site_ctx):
     """One state characterized, with no comparison and no classical production. The report
     is held while its primary deliverable is unmeasured, then while no figure is saved, and
