@@ -228,13 +228,14 @@ lead_report: *analysis
 
 # Of a profile's tools, those a session is sent as name and description alone. A call to
 # one is read by its parameters as any call, and the requests after it carry them. The
-# tools here are those the phase's work seldom calls; a follow-up proposed in the analysis
-# or the revision writes the protocol, which is sent whole.
+# tools here are those the phase's work seldom calls; the setup and the walk send each
+# of them whole.
 by_name:
   lead_analysis: &seldom
     - study_list
     - study_attention
     - protocol_preview
+    - protocol_write
     - mandate_write
     - viz_open
     - viz_command

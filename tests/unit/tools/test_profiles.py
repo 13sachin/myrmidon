@@ -148,7 +148,7 @@ WRITING = {"analysis", "report"}
     ("snapshot_select", EVERY, WRITING),
     ("qm_region", EVERY, WRITING),
     ("mandate_write", EVERY, WRITING),
-    ("protocol_write", EVERY, set()),
+    ("protocol_write", EVERY, WRITING),
     ("study_attention", EVERY, WRITING),
     ("study_list", EVERY, WRITING),
     ("observable_measure", EVERY, set()),
