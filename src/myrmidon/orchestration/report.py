@@ -2544,12 +2544,13 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
                 results: list[dict] = ()) -> tuple[list[str], list]:
     """(the Answer lines, their values): each claim as a block of a few lines, the primary
     ones first — the claim and its status, what its comparison's evidence bears out
-    (``comparison_rows``, the values of a comparison stated once) or its observation's
+    (``comparison_rows``; a comparison's rows, values and upstream evidence are stated once,
+    under the first claim that cites it, which each later one names) or its observation's
     sentence (``results``, of ``claim_results``), the approved criteria that govern its
     evidence and the measured facts beside them, each arm's or state's upstream evidence
     (``control_words``), the deliverables it rests on, then its
     scope, competing explanation, next test and caveats where given."""
-    lines, values, seen = [], [], set()
+    lines, values, seen = [], [], {}
     observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
     judged = {r["claim"]: "; ".join(f"{name} = {criterion_value(value)}" for name, value in
                                     r["criteria"].items()) or "no approved criterion"
@@ -2572,14 +2573,18 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
         cid = c.comparison or getattr(c.evidence, "comparison", "")
-        if cid in evidence:
+        first = seen.get(cid)
+        if first is not None:
+            lines.append(f"- evidence: as stated under \"{' '.join(first.claim.split())}\"")
+        elif cid in evidence:
             rows, stated = comparison_rows(cid, evidence[cid])
             lines += rows
-            values += stated if cid not in seen else []
-            seen.add(cid)
+            values += stated
+            seen[cid] = c
         lines += [f"- {label}: {' '.join(text.split())}" for label, text in (
             ("observed", observed.get(at, "")), ("approved criteria", judged.get(at, "")),
-            ("measured", measured.get(at, "")), ("upstream", upstream.get(at, "")),
+            ("measured", measured.get(at, "")),
+            ("upstream", "" if first is not None else upstream.get(at, "")),
             ("reading", "the spread across the starts as they were made, not a variation "
              "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
              else ""),

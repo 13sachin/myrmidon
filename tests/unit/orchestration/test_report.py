@@ -1057,13 +1057,23 @@ ANSWERED = [
 def test_each_number_the_answer_states_of_a_comparison_is_its_evidences(
         ws_ctx, starts, per_start):
     """Each arm's value under its own arm and start, in its measurement's unit and from its
-    measuring event; no number that no measurement recorded."""
+    measuring event; no number that no measurement recorded. A second claim on the same
+    comparison names the first and repeats none of its rows or values."""
+    from myrmidon.orchestration.report import comparison_rows
+
     ws = ws_ctx.workspace
     measured = _compared_study(ws, starts, 42.0)
-    obs = REGISTRY.call("study_report", ws_ctx, {"claims": [{
-        "claim": "protonation favours the near-attack geometry", "comparison": "state",
-        "status": "under_sampled"}]})
+    obs = REGISTRY.call("study_report", ws_ctx, {"claims": [
+        {"claim": "protonation favours the near-attack geometry", "comparison": "state",
+         "status": "under_sampled"},
+        {"claim": "the two states differ at each start", "comparison": "state",
+         "status": "under_sampled", "kind": "exploratory"}]})
     assert obs.ok, obs.summary
+    record = json.loads((ws.root / "report.json").read_text())
+    written = (ws.root / "report.md").read_text()
+    head = comparison_rows("state", record["claim_evidence"]["state"])[0][0]
+    assert written.count(head) == 1
+    assert [c["comparison"] for c in record["claims"]] == ["state", "state"]
     answered = [v for v in obs.values if v.step == "comparison:state"]
     assert ({v.unit for v in answered},
             sorted((v.quantity, v.label, v.value, v.event) for v in answered)) == (
