@@ -1465,7 +1465,8 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
 
 # (how the study's primary measurement differs from a current one of thirty uncorrelated
 # samples, the observation a supported claim rests on beyond OBSERVED, what refuses the
-# claim: (id, reason); what the harness states of it: the estimate, its uncertainty, the
+# claim: (id, reason, and the state and stage observed where they are what refuses it); what
+# the harness states of it: the estimate, its uncertainty, the
 # window and frames sampled, why it states no result, the findings it carries). The numbers
 # are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
 # evidence of the state, nor is another state's label, a deliverable nothing measured, a
@@ -1477,9 +1478,10 @@ WITHIN = [
     ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
      (5.6, 0.2, (0.0, 4.0), 5, "", [])),
     ({}, {"stage": "settle", "deliverable": "settling"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "not_production")],
+     [("CLAIM_UNKNOWN_DELIVERABLE", "not_production", "resting", "settle")],
      (None, None, (0.0, 4.0), 5, "not_production", [])),
-    ({}, {"state": "oxidised"}, [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound")],
+    ({}, {"state": "oxidised"},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound", "oxidised", "sample")],
      (None, None, (0.0, 4.0), 5, "state_unbound", [])),
     ({}, {"deliverable": "never"}, [(INCOMPLETE, "unmeasured")],
      (None, None, None, None, "unmeasured", [])),
@@ -1527,7 +1529,9 @@ def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
     found = claim_findings(ws, claims)
     (result,) = claim_results(ws, claims, {})
     window = result["window"]
-    assert ([(f.id, f.details["reason"]) for f in found],
+    assert ([(f.id, f.details["reason"],
+              *(f.details[k] for k in ("state", "stage") if "state" in f.details))
+             for f in found],
             (result["estimate"], result["uncertainty"],
              window and (window["start_ps"], window["end_ps"]), result["frames"],
              result["reason"], [(f["id"], f["stage"], f["source"])

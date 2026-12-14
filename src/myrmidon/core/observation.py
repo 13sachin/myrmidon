@@ -10,6 +10,7 @@ composes interpretation around them but is never their source.
 from __future__ import annotations
 
 import json
+from collections import Counter
 from enum import StrEnum
 from typing import Any, Literal
 
@@ -374,8 +375,11 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     held to the allowance too. Where one text is what exceeds the limit, that text alone is
     cut, to the room the rest leaves, and everything else is delivered as it is. An error
     is shortened last: its code, message and hint stay whole wherever the rest can be held
-    to an allowance beside them. Findings are grouped by severity, id and the reason their
-    details state, one example of each group.
+    to an allowance beside them. Findings stay one entry each (one for those that repeat
+    word for word, counted), their texts held to the widest allowance that fits; only
+    where that cannot fit are they grouped by severity, id
+    and the reason their details state, one example of each group beside the details of
+    every finding of the group (``members``), so each finding is still told apart.
     """
     full = model_view(obs)
     if budget is None:
@@ -396,10 +400,13 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
         key = (finding['severity'], finding['id'],
                str((finding.get('details') or {}).get('reason', '')))
         if key not in groups:
-            groups[key] = {**finding, 'count': 0}
+            groups[key] = {**finding, 'count': 0, 'members': []}
         groups[key]['count'] += 1
+        groups[key]['members'].append({k: v for k, v in (finding.get('details') or {}).items()
+                                       if k != 'reason'})
     ordered = sorted(groups.values(), key=lambda f: (
         {'block': 0, 'warn': 1, 'info': 2}[f['severity']], f['id']))
+    distinct = Counter(delivered_text(f) for f in full.get('findings', []))
 
     def compact(value, width, items, *, tables=False, depth=0, scalars=False):
         if isinstance(value, str):
@@ -423,34 +430,51 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
             return out
         return value
 
+    def shown(finding, width, items):
+        return {**compact({k: v for k, v in finding.items() if k not in ('count', 'members')},
+                          width, items, tables=True),
+                'id': finding['id'], 'severity': finding['severity']}
+
+    tiers = [(512, 8), (256, 4), (128, 2), (64, 1)]
     for whole, scalars, (width, items) in [
             (whole, every, tier) for whole in ((True, False) if 'error' in full else (False,))
-            for every in (True, False) for tier in [(512, 8), (256, 4), (128, 2), (64, 1)]]:
-        view = {key: compact(value, width, items, tables=key == 'data',
+            for every in (True, False) for tier in tiers]:
+        rest = {key: compact(value, width, items, tables=key == 'data',
                              scalars=scalars and key == 'data')
                 for key, value in full.items() if key != 'findings'}
         if 'error' in full:
-            view['error'] = full['error'] if whole else {**view['error'],
+            rest['error'] = full['error'] if whole else {**rest['error'],
                                                          'code': full['error']['code']}
-        if ordered:
-            view['findings'] = [{**compact(f, width, items, tables=True),
-                                 'id': f['id'], 'severity': f['severity'], 'count': f['count']}
-                                for f in ordered[:items]]
-            view['finding_count'] = len(full['findings'])
-            view['finding_group_count'] = len(ordered)
-            view['omitted_finding_groups'] = max(0, len(ordered) - items)
         if full.get('freshness', {}).get('jobs'):
-            view['job_count'] = len(full['freshness']['jobs'])
-        omitted = sorted(key for key in full if view.get(key) != full[key])
-        if detail:
-            view['detail'] = {**detail, 'omitted_fields': omitted}
-            view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} reads "
-                                       'the whole result.')
-        else:
-            view['omitted_fields'] = omitted
-            view['delivery_notice'] = unkept
-        if budget.size(view) <= budget.limit:
-            return view
+            rest['job_count'] = len(full['freshness']['jobs'])
+        # each finding alone at the widest allowance that fits, then one example a group
+        for each in ([w for w, _ in tiers if w <= width] + [0]) if ordered else [0]:
+            view = dict(rest)
+            if each:
+                view['findings'] = [
+                    {**shown(json.loads(f), each, items), **({'count': n} if n > 1 else {})}
+                    for f, n in distinct.items()]
+                view['finding_count'] = len(full['findings'])
+            elif ordered:
+                view['findings'] = [
+                    {**shown(f, width, items), 'count': f['count'],
+                     **({'members': [compact(m, width, items, tables=True)
+                                     for m in f['members']]}
+                        if f['count'] > 1 and any(f['members']) else {})}
+                    for f in ordered[:items]]
+                view['finding_count'] = len(full['findings'])
+                view['finding_group_count'] = len(ordered)
+                view['omitted_finding_groups'] = max(0, len(ordered) - items)
+            omitted = sorted(key for key in full if view.get(key) != full[key])
+            if detail:
+                view['detail'] = {**detail, 'omitted_fields': omitted}
+                view['delivery_notice'] = (f"Abbreviated; file_read path={detail['path']} "
+                                           'reads the whole result.')
+            else:
+                view['omitted_fields'] = omitted
+                view['delivery_notice'] = unkept
+            if budget.size(view) <= budget.limit:
+                return view
     raise ValueError('delivery budget cannot hold the critical evidence and detail reference')
 
 

@@ -2111,11 +2111,12 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             c.claim[:CLAIM_WORDS].rsplit(" ", 1)[0] + " …")
         return f"claim {at + 1} ({words!r})"
 
-    def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str):
+    def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str,
+                **stated):
         out.append(Precondition(
             id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
             message=f"{brief(at, c)} {why}", suggestion=suggestion,
-            details={"claim": at, "deliverable": name, "reason": reason}))
+            details={"claim": at, "deliverable": name, "reason": reason, **stated}))
 
     def incomplete(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
                    stage: str = "", comparison: str = "", **stated):
@@ -2186,7 +2187,8 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                     + ("which samples another state" if observed["reason"] == "state_unbound"
                        else "which is none of the design's production stages"),
                     "bind the observation to the state and the production stage the "
-                    "protocol's design or comparison names for it")
+                    "protocol's design or comparison names for it",
+                    state=observed["state"], stage=observed["stage"])
         if c.status not in ("supported", "refuted"):
             continue
         drawn = evidence.get(cid)
