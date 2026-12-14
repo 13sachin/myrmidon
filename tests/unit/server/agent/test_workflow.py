@@ -996,15 +996,17 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
             for text in refereed] == [(1, True)] * 2
 
 
-@pytest.mark.parametrize("runs", [(3,), (2, 1), (1, 1, 1)],
-                         ids=["in-one-run", "resumed-after-two", "resumed-after-each"])
+@pytest.mark.parametrize(("runs", "bound"), [
+    ((3,), "once"), ((2, 1), "once"), ((1, 1, 1), "once"), ((3,), "billed")],
+    ids=["in-one-run", "resumed-after-two", "resumed-after-each", "billed-in-one-run"])
 def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_to_a_cap(
-        ws_ctx, tmp_path, monkeypatch, runs):
+        ws_ctx, tmp_path, monkeypatch, runs, bound):
     """An analysis request that ends on what its episode allows is recorded as a wait and
     asked again in a new session from the study's record; the last of ``MAX_ALLOWANCE_STOPS``
     in a row stops the study for the researcher, the count carried over the resumes between
     them (``runs``: the requests of each run, each run but the last stopped at the study's
-    ceiling), each resume starting a new session too. No referee reads a report the lead did
+    ceiling), each resume starting a new session too. The episode ends so on its tokens
+    counted once or on what its calls are billed (``bound``). No referee reads a report the lead did
     not write. The cap ends the count: what follows it is counted afresh."""
     from myrmidon.server.agent.loop import StopReason
     from myrmidon.server.agent.workflow import MAX_ALLOWANCE_STOPS, allowance_stops
@@ -1021,8 +1023,12 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     account = "Read the draft to its results; no claim is written yet."
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
     # an episode of three calls: the fake model's first adds 150 tokens, each later one its
-    # answer's 50, so the third is the last 250 allow: two reads, then its account
-    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 250)
+    # answer's 50, so the third is the last 250 allow: two reads, then its account. Each
+    # call is billed 150, so the third is also the last that 500 billed tokens allow
+    if bound == "once":
+        monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 250)
+    else:
+        ws_ctx.config.session.max_episode_billed = 500
     allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []
     monkeypatch.setattr(WorkflowRunner, "_allowance", lambda self: allowance(self) if left[
         "asks"] > 0 else (0, "the study's ceiling"))

@@ -435,27 +435,34 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 
 LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
 SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
-# (the turns and tokens the episode allows; the reply to a turn that offers tools; the reply
-# to one that offers none; how the episode ends; its answer; what each call is told is
-# left, the last of them the one that offers no tool). The last call allowed, by the turns
-# or by the tokens (the fake model's first call adds 150, each later one its answer's 50),
-# offers no tool, so a model that would call tools to the limit answers on it; a call made
-# there anyway runs nothing. A call within a few of the last states once the calls and
-# tokens left. A call that adds more than the tokens allow is followed by that last call
+# (the turns, the tokens counted once and the billed tokens the episode allows; the reply
+# to a turn that offers tools; the reply to one that offers none; how the episode ends; its
+# answer; what each call is told is left, the last of them the one that offers no tool).
+# The last call allowed, by the turns, by the tokens counted once (the fake model's first
+# call adds 150, each later one its answer's 50) or by the billed tokens (150 a call: the
+# last call is the one after which no second of that size fits), offers no tool, so a model
+# that would call tools to the limit answers on it; a call made there anyway runs nothing.
+# A call within a few of the last states once the calls and tokens left. A call that adds
+# more than the tokens allow is followed by that last call
 LEFT = {"calls": 2, "tokens": 9_850}
+BILLED = {**LEFT, "billed": 350}
 LIMITS = [
-    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content, [None, LEFT, None]),
-    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None, [None, LEFT, None]),
-    (40, 250, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None, None]),
-    (40, 250, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None, None]),
-    (40, 100, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None]),
-    (40, 100, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None]),
+    (3, 10_000, None, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content, [None, LEFT, None]),
+    (3, 10_000, None, LOOKS, LOOKS, StopReason.MAX_TURNS, None, [None, LEFT, None]),
+    (40, 250, None, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None, None]),
+    (40, 250, None, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None, None]),
+    (40, 100, None, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None]),
+    (40, 100, None, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, None]),
+    (40, 10_000, 500, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content,
+     [None, BILLED, None]),
+    (40, 10_000, 500, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None, [None, BILLED, None]),
+    (40, 10_000, 100, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content, [None, None]),
 ]
 
 
-@pytest.mark.parametrize("turns,tokens,working,closing,stop,answer,stated", LIMITS)
+@pytest.mark.parametrize("turns,tokens,billed,working,closing,stop,answer,stated", LIMITS)
 def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer(
-        ctx, tmp_path, turns, tokens, working, closing, stop, answer, stated):
+        ctx, tmp_path, turns, tokens, billed, working, closing, stop, answer, stated):
     from myrmidon.server.agent.transcript import model_calls
 
     offered = []
@@ -465,7 +472,7 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
         return FakeResponse(working if tools else closing)
 
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
-                     max_turns=turns, token_budget=tokens)
+                     max_turns=turns, token_budget=tokens, billed_budget=billed)
     episode = loop.run("Which engines are there?")
     worked = len(stated) - 1
     assert (episode.stop_reason, episode.final_answer, episode.n_tool_calls,
@@ -477,22 +484,27 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
     assert [e.get("allowance_stated") for e in recorded] == stated
 
 
-# (what the study may still spend; the reasoning tokens among each completion's 500; how
-# the episode ends, after how many calls, its tokens counted once and its prompts summed).
-# Ten calls at a prompt of 50,000 tokens that grows 1,000 a call are the first prompt and
-# each call's growth counted once, within the episode's allowance, and every prompt against
-# the spend its caller allows. Reasoning is not sent back, so a prompt grows from the
-# completion before it less its reasoning: 300 more of each later prompt are new
+# (what the study may still spend; what the episode's calls may be billed; the reasoning
+# tokens among each completion's 500; how the episode ends, after how many calls, its
+# tokens counted once and its prompts summed). Ten calls at a prompt of 50,000 tokens that
+# grows 1,000 a call are the first prompt and each call's growth counted once, within the
+# episode's allowance, and every prompt against the spend its caller allows and against
+# what the episode may be billed: 220,000 billed tokens end it on its fourth call, the last
+# after which no second call fits, and 1,500,000 leave the turns to end it. Reasoning is
+# not sent back, so a prompt grows from the completion before it less its reasoning: 300
+# more of each later prompt are new
 COUNTS = [
-    (None, 0, StopReason.MAX_TURNS, 10, 59_500, 545_000),
-    (None, 300, StopReason.MAX_TURNS, 10, 62_200, 545_000),
-    (20_000, 0, StopReason.TOKEN_CEILING, 1, 50_500, 50_000),
+    (None, None, 0, StopReason.MAX_TURNS, 10, 59_500, 545_000),
+    (None, None, 300, StopReason.MAX_TURNS, 10, 62_200, 545_000),
+    (20_000, None, 0, StopReason.TOKEN_CEILING, 1, 50_500, 50_000),
+    (None, 220_000, 0, StopReason.TOKEN_BUDGET, 4, 53_500, 206_000),
+    (None, 1_500_000, 0, StopReason.MAX_TURNS, 10, 59_500, 545_000),
 ]
 
 
-@pytest.mark.parametrize("spend,reasoning,stop,calls,once,summed", COUNTS)
+@pytest.mark.parametrize("spend,billed,reasoning,stop,calls,once,summed", COUNTS)
 def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every_token(
-        ctx, tmp_path, spend, reasoning, stop, calls, once, summed):
+        ctx, tmp_path, spend, billed, reasoning, stop, calls, once, summed):
     asked = []
 
     def fn(model, messages, tools, **kw):
@@ -506,11 +518,13 @@ def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every
         return response
 
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
-                     max_turns=10, token_budget=70_000, spend_limit=spend)
+                     max_turns=10, token_budget=70_000, spend_limit=spend,
+                     billed_budget=billed)
     episode = loop.run("Which engines are there?")
     assert (episode.stop_reason, episode.n_turns, episode.new_tokens,
             episode.prompt_tokens) == (stop, calls, once, summed)
     assert episode.cached_tokens == 30_000 * calls
+    assert (episode.final_answer == SAYS.content) is (stop is not StopReason.TOKEN_CEILING)
     # a later episode of the same work reads the once-counted tokens from the transcript
     assert _tokens_once(loop.transcript) == once
 

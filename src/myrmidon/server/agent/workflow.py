@@ -750,7 +750,8 @@ class WorkflowRunner:
 
     def _episode_budget(self) -> int:
         """The tokens one episode may take, each counted once; what its calls are billed
-        is held to what the study may still spend (``_allowance``)."""
+        is held to the session's ``max_episode_billed`` for the lead, and for every role to
+        what the study may still spend (``_allowance``)."""
         return self.ctx.config.session.max_episode_tokens
 
     def run(self, question: str, *, resume: bool = False, reply: str = "") -> WorkflowResult:
@@ -808,9 +809,10 @@ class WorkflowRunner:
                         + (f"{e['new_tokens']} tokens counted once, " if "new_tokens" in e
                            else "") + f"{e['tokens']} tokens summed over its calls"
                         for e in spent)
-                    + f" (an episode allows {lead.max_turns} turns and "
-                    f"{self.ctx.config.session.max_episode_tokens} tokens counted once: "
-                    "[session] max_episode_tokens)")
+                    + f" (an episode allows {lead.max_turns} turns, "
+                    f"{self.ctx.config.session.max_episode_tokens} tokens counted once and "
+                    f"{self.ctx.config.session.max_episode_billed} summed over its calls: "
+                    "[session] max_episode_tokens, max_episode_billed)")
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
@@ -843,6 +845,7 @@ class WorkflowRunner:
                           + (previous + "\n\n" if previous else "") + prompt)
             session["wake"] = False
             lead.token_budget, lead.spend_limit = self._episode_budget(), left
+            lead.billed_budget = self.ctx.config.session.max_episode_billed
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:

@@ -198,6 +198,10 @@ class SessionEnvelope(BaseModel):
     #: the call before it, and its answer. What the calls are billed, each whole prompt
     #: summed, counts toward the workflow's own total, ``max_tokens``
     max_episode_tokens: int = Field(default=400_000, ge=1)
+    #: the model tokens one episode of a native workflow's lead may be billed: every call's
+    #: whole prompt and its answer, summed. The episode's last call is the one this leaves
+    #: room for, which offers no tool; the lead's next request starts a new session
+    max_episode_billed: int = Field(default=1_500_000, ge=1)
     #: the uncached model tokens (input not read from prompt cache plus output) a session
     #: may spend before the relay pauses for the person
     max_uncached_tokens: int = Field(default=4_000_000, ge=1)

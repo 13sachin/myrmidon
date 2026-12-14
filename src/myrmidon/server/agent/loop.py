@@ -176,6 +176,9 @@ CLOSING_NOTE = ("This is your last turn and no tool can be called. Answer now fr
 ALLOWANCE_NOTE_CALLS = 5
 ALLOWANCE_NOTE = ("This session allows {calls} more model calls and {tokens} more tokens; "
                   "the last call offers no tool.")
+#: and, where the episode is held to what its calls are billed, what that leaves
+BILLED_NOTE = (" Each call is billed its whole prompt and its answer: the session's calls "
+               "may sum to {billed} more tokens.")
 
 OPERATOR_TOKEN_LIMIT = 250_000
 
@@ -338,6 +341,7 @@ class AgentLoop:
         registry: ToolRegistry = REGISTRY,
         max_turns: int = 40,
         token_budget: int = 1_500_000,
+        billed_budget: int | None = None,
         spend_limit: int | None = None,
         wall_clock_s: float = 3600.0,
         transcript_dir: Path = Path("episodes"),
@@ -401,6 +405,9 @@ class AgentLoop:
         self.max_turns = max_turns
         # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
+        # what the episode's calls may be billed, every prompt and completion summed; None:
+        # held to ``token_budget`` and the turns alone
+        self.billed_budget = billed_budget
         # the spend its caller still allows: every call's prompt and completion summed
         self.spend_limit = spend_limit
         self.wall_clock_s = wall_clock_s
@@ -484,8 +491,9 @@ class AgentLoop:
             watch_event: dict | None = None) -> Episode:
         """The researcher's next message, worked until an answer or a stop. The last call
         the episode allows (the last turn of ``max_turns``, the call that reaches
-        ``token_budget`` at the size of the one before it, or the one call after a call
-        that passed ``token_budget``) offers no tool and says so, so
+        ``token_budget`` at the size of the one before it, the last that ``billed_budget``
+        has room for after one more of the latest call's size, or the one call after a call
+        that passed either) offers no tool and says so, so
         an episode at its limit ends ``MAX_TURNS`` or ``TOKEN_BUDGET`` with the model's
         account of where it stands as its answer, not on a call whose result nobody
         reads. ``ALLOWANCE_NOTE_CALLS`` calls before that it is told, once, the calls and
@@ -713,8 +721,8 @@ class AgentLoop:
     def _work(self, episode: Episode, started: float) -> None:
         transcript, messages = self.transcript, self.messages
         # the prompt and completion of the latest call, what of them it added to the
-        # episode, and whether the allowance left has been stated
-        last_call, last_new, told = 0, 0, False
+        # episode, what it was billed, and whether the allowance left has been stated
+        last_call, last_new, last_billed, told = 0, 0, 0, False
 
         while True:
             if self.tool_profile == "operator" and self._acted:
@@ -751,6 +759,12 @@ class AgentLoop:
             calls_left = self.max_turns - episode.n_turns
             if last_new:
                 calls_left = min(calls_left, -(-(self.token_budget - used) // last_new))
+            # what the calls are billed grows by a whole prompt a call: the calls of the
+            # latest one's size that still fit, the last of them the closing one
+            billed_left = None if self.billed_budget is None else self.billed_budget - (
+                episode.prompt_tokens + episode.completion_tokens)
+            if billed_left is not None and last_billed:
+                calls_left = min(calls_left, billed_left // last_billed)
             closing = not opening and (calls_left <= 1 or spent is not None)
             closing_stop = (StopReason.MAX_TURNS if episode.n_turns == self.max_turns - 1
                             else StopReason.TOKEN_BUDGET)
@@ -760,7 +774,10 @@ class AgentLoop:
             elif (episode.n_turns and not opening and not told
                   and calls_left <= ALLOWANCE_NOTE_CALLS):
                 told, stated = True, {"calls": calls_left, "tokens": self.token_budget - used}
-                messages.append({"role": "user", "content": ALLOWANCE_NOTE.format(**stated)})
+                note = ALLOWANCE_NOTE
+                if billed_left is not None:
+                    stated["billed"], note = billed_left, note + BILLED_NOTE
+                messages.append({"role": "user", "content": note.format(**stated)})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
@@ -837,8 +854,8 @@ class AgentLoop:
                 last_new = added if last_call else 0
                 # the reasoning in a completion is never sent back: the next prompt holds
                 # the completion less it, where the provider states how much it was
-                last_call = call_prompt + call_completion - (
-                    getattr(usage, "reasoning_tokens", 0) or 0)
+                last_billed = call_prompt + call_completion
+                last_call = last_billed - (getattr(usage, "reasoning_tokens", 0) or 0)
                 transcript.emit(
                     "usage",
                     prompt_tokens=episode.prompt_tokens,
@@ -976,12 +993,14 @@ class AgentLoop:
             break
 
     def _tokens_spent(self, episode: Episode) -> StopReason | None:
-        """How the episode ends on its tokens, None while both limits hold: its caller's
+        """How the episode ends on its tokens, None while every limit holds: its caller's
         spend (``spend_limit``, every call's prompt and completion) before its own work
-        (``token_budget``, each token once)."""
-        if (self.spend_limit is not None
-                and episode.prompt_tokens + episode.completion_tokens >= self.spend_limit):
+        (``token_budget``, each token once; ``billed_budget``, what its calls are billed)."""
+        billed = episode.prompt_tokens + episode.completion_tokens
+        if self.spend_limit is not None and billed >= self.spend_limit:
             return StopReason.TOKEN_CEILING
+        if self.billed_budget is not None and billed >= self.billed_budget:
+            return StopReason.TOKEN_BUDGET
         return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
 
     def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
