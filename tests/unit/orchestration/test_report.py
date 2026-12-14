@@ -2027,6 +2027,17 @@ def _decided(ws):
         basis=Basis(says="the contact lengthens in both paired starts"))))
 
 
+def _decided_then_scored_again(ws):
+    """A decision recorded on a candidate, then an evaluation recorded after it."""
+    from myrmidon.core.fitting import FrozenEvaluationSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    _decided(ws)
+    scored = next(ev for ev in ws.ledger.events()
+                  if isinstance(ev.result, FrozenEvaluationSummary))
+    ws.ledger.append(ProvenanceEvent(tool=scored.tool, result=scored.result))
+
+
 ENDPOINT = "force_rmse over target_heavy"
 ON_SELECTION = ("endpoint_reduction", f"selection groups, {ENDPOINT}", 0.15, 0.1, 0.05, None)
 ON_FINAL = ("endpoint_reduction", f"sealed final groups, {ENDPOINT}", 0.2, 0.1, 0.1, None)
@@ -2041,6 +2052,9 @@ SCORED = [
     ({"fitted": (2.6, 2.75)}, _decided,
      [ON_SELECTION, ON_FINAL, ("paired_change", "contact", 0.625, 0.2, 0.425, 0.025)], [],
      ["fit_001.r0"], "keep the parent topology"),
+    # a decision recorded before the evaluation that stands is not this candidate's
+    ({}, _decided_then_scored_again, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], [],
+     ["fit_001.r0"], None),
     ({"candidate": 9.5}, None,
      [ON_SELECTION, (*ON_FINAL[:2], 0.05, 0.1, -0.05, None), CONTACT_KEPT], [],
      ["fit_001.r0"], None),

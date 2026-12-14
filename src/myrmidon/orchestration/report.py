@@ -755,8 +755,9 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
       and, for a shell the reference holds fixed, the share of its coordinators the fitted
       arm keeps minus the parent's, at the start where that is lowest, which has no declared
       bound. A row whose value cannot be given says why (``missing``).
-    - ``decision``: the latest recorded decision of ``RECOMMENDATION_DECISION``, as
-      ``decision_rows`` states it; None where none is recorded."""
+    - ``decision``: the latest decision of ``RECOMMENDATION_DECISION`` recorded after the
+      evaluation that scored this candidate, as ``decision_rows`` states it; None where
+      none is, as for one recorded before it or for an earlier candidate."""
     design = spec.force_matching
     if design is None:
         return None
@@ -900,7 +901,9 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                          "starts": [{"start": r["start"], **r["retention"]}
                                     for r in row["starts"] if "retention" in r]},
                         unit="fraction"))
-    decided = [row for row in decision_rows(events)[1] if not row.get("superseded")
+    # a decision is this candidate's only where it was recorded after the evaluation scored
+    since_scored = (events[events.index(evaluated) + 1:] if evaluated is not None else [])
+    decided = [row for row in decision_rows(since_scored)[1] if not row.get("superseded")
                and (row["category"], row["subject"]) == RECOMMENDATION_DECISION]
     return {"candidate": {"topology": frozen.topology if frozen is not None else ""},
             "selection_evidence": selection, "final_force_evaluation": final,
