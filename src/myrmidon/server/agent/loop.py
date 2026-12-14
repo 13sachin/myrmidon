@@ -168,7 +168,7 @@ CLOSING_NOTE = ("This is your last turn and no tool can be called. Answer now fr
 
 #: the model calls an episode still allows at which it is told, once, what is left
 ALLOWANCE_NOTE_CALLS = 5
-ALLOWANCE_NOTE = ("This episode allows {calls} more model calls and {tokens} more tokens; "
+ALLOWANCE_NOTE = ("This session allows {calls} more model calls and {tokens} more tokens; "
                   "the last call offers no tool.")
 
 OPERATOR_TOKEN_LIMIT = 250_000

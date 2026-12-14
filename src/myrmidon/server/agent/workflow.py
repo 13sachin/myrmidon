@@ -611,8 +611,8 @@ LAST_CALLS, CALL_CHARS = 12, 160
 #: the most of the lead's closing account
 SESSION_CALLS, ARGS_CHARS, ACCOUNT_CHARS = 40, 120, 4000
 _AT_CHECK = "Your previous request at this check (its session is not part of this one):"
-_IN_PHASE = ("Your previous session in this phase (it ended on what its episode allows; "
-             "its messages are not part of this one):")
+_IN_PHASE = ("Your previous session in this phase (it ended at the model calls or tokens a "
+             "session allows; its messages are not part of this one):")
 
 
 def _last_request(said: str, calls: list[dict], ended: dict[tuple, dict], *,
@@ -1429,7 +1429,7 @@ class WorkflowRunner:
         from myrmidon.core.studies import record_decision
 
         recorded = record_decision(self.ctx, DecisionRequest(
-            category="analysis", subject="post-analysis review",
+            category="analysis", subject="review of the report",
             choice="replied to the review that stopped the study", by="researcher", said=reply,
             basis="The review of the report stopped the study and the researcher answered it."))
         transcript.emit("review_revision", checkpoint="post_analysis",

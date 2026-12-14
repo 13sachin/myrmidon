@@ -1473,7 +1473,7 @@ def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_ref
     assert issue in asked[0] and reply in asked[0] and reply in reviewed[0]
     decisions = [d for _, d in study_decisions(ctx.workspace.ledger.events())
                  if d.by == "researcher" and d.said == reply]
-    assert [(d.category, d.subject) for d in decisions] == [("analysis", "post-analysis review")]
+    assert [(d.category, d.subject) for d in decisions] == [("analysis", "review of the report")]
     calls_made = len(model_calls(Transcript(eps, episode_id=LEAD_EPISODE).events()))
     assert run(unexpected, unexpected).status == "completed"
     assert len(model_calls(Transcript(eps, episode_id=LEAD_EPISODE).events())) == calls_made
