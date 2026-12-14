@@ -52,7 +52,6 @@ from myrmidon.orchestration.lab import (
     stage_end_text,
 )
 from myrmidon.orchestration.report import (
-    REPORT_STATES,
     criteria_lines,
     criterion_value,
     digest_summary,
@@ -222,9 +221,8 @@ writes both into the report."""
 #: the most characters of a report's text a request holds; a longer one is sent as its first
 #: page and the offset of each section (``report_for_request``)
 DRAFT_CHARS = 60_000
-#: what heads a report's text in a request: whole, or the part shown, its other sections
-#: listed after it
-_REPORT_WHOLE = "\n\nThe report as it stands ({path}, {chars} characters), whole:\n"
+#: what heads a report's text in a request: the part shown, its other sections listed
+#: after it
 _REPORT_HEAD = """
 
 The report as it stands ({path}, {chars} characters), {head} characters of it:
@@ -239,17 +237,15 @@ _SECTIONS = ("\n\nIts sections{rest}; file_read path={path} offset=N reads on fr
              "section's heading:\n")
 
 
-def standing_report(ctx: ToolContext, path: str, *, written: bool = False
-                    ) -> tuple[str, bool]:
-    """(the report at ``path`` as a request carries it, whether that is its whole text);
-    ("", False) for no report. ``written``: the request is of a report the lead wrote, and
-    carries the claims and narrative its report call gave (``standing_request``) within
-    ``DRAFT_CHARS``, then each section's heading, offset and size. Any other report, and
-    one no report call states, is the part of its text ``report_for_request`` shows, then
-    the sections not shown whole."""
+def standing_report(ctx: ToolContext, path: str, *, written: bool = False) -> str:
+    """The report at ``path`` as a request carries it; "" for no report. ``written``: the
+    request is of a report the lead wrote, and carries the claims and narrative its report
+    call gave (``standing_request``) within ``DRAFT_CHARS``, then each section's heading,
+    offset and size. Any other report, and one no report call states, is the part of its
+    text ``report_for_request`` shows, then the sections not shown whole."""
     file = ctx.workspace.root / path if path else None
     if file is None or not file.is_file():
-        return "", False
+        return ""
     text = file.read_text(errors="replace")
 
     def listed(sections: list[dict], rest: str = "") -> str:
@@ -260,12 +256,10 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False
     stated = json.dumps(given, ensure_ascii=False) if given else ""
     if stated and len(stated) <= DRAFT_CHARS:
         return (_REPORT_WRITTEN.format(path=path, chars=len(text)) + stated
-                + listed(report_sections(text))), False
+                + listed(report_sections(text)))
     shown, sections = report_for_request(text, DRAFT_CHARS)
-    if not sections:
-        return _REPORT_WHOLE.format(path=path, chars=len(text)) + shown, True
     return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
-            + listed(sections, " not shown whole")), False
+            + (listed(sections, " not shown whole") if sections else ""))
 
 
 #: what the lead is told at a check the walk stops at for its decision; what the check is
@@ -636,7 +630,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
             prompt += "\n\nEach comparison as planned before the runs:\n" + "\n".join(planned)
         prompt += "\n\n" + _DIGEST_IN_BRIEF + json.dumps(digest_summary(
             digest if digest is not None else execution_digest(ctx)), default=str)
-        prompt += standing_report(ctx, snapshot["report"]["path"], written=True)[0]
+        prompt += standing_report(ctx, snapshot["report"]["path"], written=True)
     shown = []
     for figure in snapshot["figures"] if loop.images else ():
         part = image_part(figure["path"], figure["type"], figure["sha256"])
@@ -926,9 +920,9 @@ class WorkflowRunner:
             return any(e.get("kind") == REVIEW_EVENT and e["checkpoint"] == checkpoint
                        and e["digest"] == snap["digest"] for e in events)
 
-        def digest(stated: tuple[str, ...] = ()):
+        def digest():
             result.execution_digest = self._digest()
-            return json.dumps(digest_summary(result.execution_digest, stated), default=str)
+            return json.dumps(digest_summary(result.execution_digest), default=str)
 
         def blocked(reason):
             result.status, result.blocker = "needs_researcher", reason
@@ -1290,18 +1284,17 @@ class WorkflowRunner:
             report as it stands (``standing_report``: the harness's draft, or the one a
             revision corrects, by what its report call gave); its
             first instruction is the draft's where the harness drafted the report, else the
-            measurements outstanding. Where the report is given whole, the digest in brief
-            leaves out the sections the report states (``REPORT_STATES``)."""
+            measurements outstanding."""
             path = drafted()
             purpose = "revise" if revision else "drafted" if path else "outstanding"
-            report, whole = standing_report(
+            report = standing_report(
                 self.ctx, path or (snapshot("post_analysis")["report"]["path"]
                                    if revision else ""), written=revision)
             return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
                         guide=result.guide, brief=_DIGEST_IN_BRIEF,
-                        digest=digest(REPORT_STATES if whole else ()), report=report))
+                        digest=digest(), report=report))
 
         def until_answered(request: Callable[[], str], part: str, revision: bool = False
                            ) -> bool:

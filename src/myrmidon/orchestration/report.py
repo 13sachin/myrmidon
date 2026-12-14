@@ -2884,22 +2884,15 @@ def _brief(value, depth: int, rows: int, head: bool = True):
     return kept
 
 
-#: the sections of the execution digest a report's own text states row by row (its stages
-#: and checks, its results): a request that holds the report whole leaves them out of the
-#: digest in brief
-REPORT_STATES = ("stages", "deliverables")
-
-
-def digest_summary(record: dict, stated: tuple[str, ...] = ()) -> dict:
+def digest_summary(record: dict) -> dict:
     """The execution digest (``execution_digest``) in brief, at most about
     ``DIGEST_SUMMARY_CHARS`` characters as JSON: every section by its name, kept as far as
     the bound allows (``_brief``), the largest shortened first, by its rows and then by its
     levels; and ``section_chars``, the characters each section takes whole, which
-    ``study_ledger`` (what="digest") returns. A section named in ``stated`` is given by its
-    size alone: the text it is sent with states it."""
+    ``study_ledger`` (what="digest") returns."""
     import json
 
-    kept = {name: [BRIEF_DEPTH, BRIEF_ROWS] for name in record if name not in stated}
+    kept = {name: [BRIEF_DEPTH, BRIEF_ROWS] for name in record}
     while True:
         brief = {name: _brief(record[name], *kept[name]) for name in kept}
         sizes = {name: len(json.dumps(value, default=str)) for name, value in brief.items()}

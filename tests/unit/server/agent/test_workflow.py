@@ -31,7 +31,6 @@ from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import (
     CALIBRATION_GUIDE,
     RECORD_SECTIONS,
-    REPORT_STATES,
     report_for_request,
     review_snapshot,
 )
@@ -993,16 +992,12 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
     assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS + DRAFT_CHARS
     # the request to interpret the harness's draft shows the draft without the sections
-    # that restate the record, each of which it names by its offset in the file; the digest
-    # in brief then states every section
+    # that restate the record, each of which it names by its offset in the file
     draft = (ws_ctx.workspace.root / "report.md").read_text()
-    brief = json.loads(analysis[analysis.index('{"'):analysis.index(
-        "\n\nThe report as it stands")])
     shown, aside = report_for_request(draft, DRAFT_CHARS)
     assert shown in analysis and len(aside) == len(RECORD_SECTIONS)
     assert [f"{s['heading']}: offset {s['offset']}," in analysis for s in aside] == [
         True] * len(aside)
-    assert set(REPORT_STATES) < set(brief)
     # a session that completed leaves the next one of its phase no account of it
     assert previous_session(events, sessions[-1]) == ""
     # the referee reads the same digest in brief, within the same bound
