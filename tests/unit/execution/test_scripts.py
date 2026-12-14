@@ -382,21 +382,23 @@ def _run(ctx, **call):
 
 
 # (the call's kind and resources; where the run is placed, what it books, the numbers read
-# back): the same script is a job above the session envelope (1 core × 30 min) and runs in
-# the session within it, and an analysis's results file is read back as its numbers
+# back, the lines it printed): the same script is a job above the session envelope (1 core ×
+# 30 min) and runs in the session within it, an analysis's results file is read back as
+# its numbers, and what a run printed is in its result with the file that holds it
 PLACEMENTS = [
-    ({"kind": "glue", "walltime_min": 30}, "job", 0.5, {}),
-    ({"kind": "glue", "walltime_min": 2}, "session", 0.0, {}),
+    ({"kind": "glue", "walltime_min": 30}, "job", 0.5, {}, None),
+    ({"kind": "glue", "walltime_min": 2}, "session", 0.0, {}, "sum 7"),
     ({"kind": "analysis", "walltime_min": 2, "results": "sum.json"}, "session", 0.0,
-     {"sum": 7}),
+     {"sum": 7}, "sum 7"),
 ]
 
 
-@pytest.mark.parametrize("extra,placement,core_h,results", PLACEMENTS)
+@pytest.mark.parametrize("extra,placement,core_h,results,printed", PLACEMENTS)
 def test_a_script_is_placed_by_what_it_asks_and_records_what_it_read_and_wrote(
-        ws_ctx, extra, placement, core_h, results):
-    """The summing script run on its input: in the session it writes its sum (the test
-    answers the run as the script would), and a job of it lands with its declared output."""
+        ws_ctx, extra, placement, core_h, results, printed):
+    """The summing script run on its input: in the session it writes and prints its sum (the
+    test answers the run as the script would), and a job of it lands with its declared
+    output."""
     from tests.conftest import script_writer
 
     from myrmidon.execution.simulated import SimulatedBackend
@@ -404,7 +406,8 @@ def test_a_script_is_placed_by_what_it_asks_and_records_what_it_read_and_wrote(
     ws = ws_ctx.workspace
     _write(ws, "01_data/in.txt", "3 4\n")
     script = _write(ws, "analysis/sum.py", "the summing script\n")
-    ws_ctx.process.answer("script", writes={"sum.txt": "7\n", "sum.json": '{"sum": 7}'})
+    ws_ctx.process.answer("script", stdout="sum 7\n",
+                          writes={"sum.txt": "7\n", "sum.json": '{"sum": 7}'})
     ws_ctx.backend = SimulatedBackend(writers=[script_writer(["sum.txt"])])
     obs = _run(ws_ctx, script=script, args=[str(ws.root / "01_data/in.txt")],
                inputs=["01_data/in.txt"], outputs=["sum.txt"], wait_seconds=20, **extra)
@@ -417,6 +420,8 @@ def test_a_script_is_placed_by_what_it_asks_and_records_what_it_read_and_wrote(
             (ws.root / output.path).is_file()) == (
         True, "COMPLETED", placement, core_h, placement == "job", extra["kind"], results,
         "call", True, True, True)
+    kept = ws.root / obs.stdout_file if obs.stdout_file else None
+    assert (obs.stdout_tail, kept and kept.read_text().strip()) == (printed, printed)
 
 
 @pytest.mark.parametrize("backend_name,accepted", [

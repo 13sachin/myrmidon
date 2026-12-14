@@ -31,6 +31,7 @@ from myrmidon.core.observation import (
 )
 from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
+from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import (
@@ -356,6 +357,8 @@ class AgentLoop:
         self._watch_decided = False
         # the model makes these calls; nobody sees them as they happen
         ctx.unattended = unattended
+        # a file is read a page at a time, each page whole within ``RESULT_BUDGET``
+        ctx.page_chars = PAGE_CHARS
         self.registry = registry
         self.max_turns = max_turns
         self.token_budget = token_budget

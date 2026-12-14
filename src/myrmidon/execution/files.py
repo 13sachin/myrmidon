@@ -79,13 +79,19 @@ def write_file(ctx: ToolContext, params: FileWriteRequest) -> Observation:
     )
 
 
+#: the characters of a file one page holds for a session whose results are held to a
+#: budget (``ToolContext.page_chars``): the default page, which reaches the model whole
+#: beside what a result states of the study
+PAGE_CHARS = 8000
+
+
 class FileReadRequest(BaseModel):
     path: str = Field(
         description="the path as the researcher gave it: relative to the study or to "
         "the project directory it was made from, or absolute inside either, or "
         "<study>/<path> in this or another study of the project; a directory "
         "lists what is in it, and an empty path lists the study")
-    max_chars: int = Field(default=8000, ge=1, le=100_000)
+    max_chars: int = Field(default=PAGE_CHARS, ge=1, le=100_000)
     offset: int = Field(default=0, ge=0, description='character offset for the next page of a file')
 
 
@@ -93,8 +99,11 @@ class FileReadRequest(BaseModel):
 def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     """A page of the text file ``path`` names (``Workspace.resolve``), or what a directory
     holds with the calls that parse its files, held to what the session may read: an
-    observation, never a step of the study."""
-    path, max_chars, offset = params.path, params.max_chars, params.offset
+    observation, never a step of the study. A session that states the page its results
+    hold (``ToolContext.page_chars``) is sent at most that page, and the window and the
+    header state what was sent and where the next page starts."""
+    path, offset = params.path, params.offset
+    max_chars = min(params.max_chars, ctx.page_chars or params.max_chars)
     root = ctx.workspace.root
     # what is read goes to the model's server, and the machine's secrets are files too:
     # the session's policy decides what it may read

@@ -100,7 +100,8 @@ class ScriptCollection:
     #: in it, the first ``WROTE_LISTED`` in name order, and how many it holds in all
     wrote: list[str] = field(default_factory=list)
     wrote_total: int = 0
-    stdout_tail: str | None = None  # the last lines a script that read the study printed
+    stdout_tail: str | None = None  # the last lines the script printed
+    stdout_file: str | None = None  # the file that holds all it printed, as the study names it
     #: the files a script that read the study says it opened, of those it was handed
     opened: list[str] | None = None
     #: the measurements a script that read the study recorded, kept as its word
@@ -209,8 +210,8 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     place the script was granted to write it. A script handed
     the study (``study``) also leaves in its cwd the values it recorded, the figures it
     saved, the measurements it made and the files it says it opened (the ``myrmidon_study``
-    package), each measurement and figure evidence held to ``context``, what it was handed;
-    and what it printed is kept."""
+    package), each measurement and figure evidence held to ``context``, what it was handed.
+    The last lines any script printed are kept, with the file that holds all of them."""
     for name in links:  # the inputs linked for the run are never its outputs
         link = declared_path(cwd, name)
         if link.is_symlink():
@@ -232,8 +233,8 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
 
     stdout_tail = _tail(cwd / stdout)
     stderr_tail = _tail(cwd / stderr, SCRIPT_TAIL_LINES)
-    if study:
-        out.stdout_tail = stdout_tail or None
+    if stdout_tail:
+        out.stdout_tail, out.stdout_file = stdout_tail, where(cwd / stdout, root)
     text = stdout_tail + "\n" + stderr_tail
     if exit_code not in (0, None) or out.missing:
         out.log_tail = "\n".join(s for s in (stdout_tail, stderr_tail) if s) or None
@@ -579,6 +580,7 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     declared output, else what failed — the same for a run in the session, for the
     submission that waited and for the job_status that collected it."""
     said = {k: v for k, v in (("stdout_tail", collected.stdout_tail),
+                              ("stdout_file", collected.stdout_file),
                               ("opened", collected.opened)) if v is not None}
     if collected.findings:
         fields = {**fields, "findings": [*fields.get("findings", []), *collected.findings]}

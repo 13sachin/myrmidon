@@ -538,22 +538,42 @@ def test_an_old_tool_result_is_sent_in_brief(call, stubbed_now, result, kept, pa
     assert sent[0] == messages[0] and sent[1]["tool_call_id"] == "t1"
 
 
+def paging(path, pages, max_chars=100_000):
+    """A completion_fn that reads ``path`` page by page from where each result's window says
+    the next page starts, keeps each page as it was sent (``pages``), then answers."""
+    def fn(model, messages, tools, **kw):
+        last = messages[-1] if messages[-1].get("role") == "tool" else None
+        view = json.loads(last["content"]) if last else {}
+        window = view["data"]["read_window"] if last else {"next_offset": 0, "complete": False}
+        if last:
+            pages.append((view, view["summary"][len(view["summary"])
+                                                 - window["returned_chars"]:]))
+        if window["complete"]:
+            return FakeResponse(FakeMessage(content="read"))
+        return FakeResponse(FakeMessage(tool_calls=[FakeToolCall(
+            "file_read", {"path": path, "max_chars": max_chars,
+                          "offset": window["next_offset"]},
+            call_id=f"read_{window['next_offset']}")]))
+    return fn
+
+
 def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
     """A result over the budget reaches the model as valid JSON within it, naming the study
     file that holds it whole; once old, and after a resume, its brief still names that file,
-    and reading it returns the result the model would have been shown."""
-    from myrmidon.core.tool import REGISTRY
+    and a session reading that file page by page is sent the result the model would have
+    been shown."""
     from myrmidon.server.agent.loop import RESULT_BUDGET, brief
     from myrmidon.server.agent.transcript import Transcript
 
-    lines = "".join(f"step {i} energy {-1000.0 - i:.3f}\n" for i in range(3000))
-    assert REGISTRY.call("file_write", ws_ctx, {"path": "workspace/energies.txt",
-                                                "content": lines}).ok
+    held = ws_ctx.workspace.root / "workspace" / "frames"
+    held.mkdir(parents=True)
+    for i in range(900):
+        (held / f"frame_{i:04d}.gro").write_text("")
     fn = scripted(FakeMessage(tool_calls=[FakeToolCall(
-                      "file_read", {"path": "workspace/energies.txt", "max_chars": 100_000})]),
+                      "file_read", {"path": "workspace/frames"})]),
                   FakeMessage(content="read"))
     loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
-    episode = loop.run("Read the energies.")
+    episode = loop.run("List the frames.")
     delivered = loop.messages[-2]["content"]
     view = json.loads(delivered)
     assert len(delivered) <= RESULT_BUDGET.limit and view["provenance_id"]
@@ -563,10 +583,37 @@ def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
                   messages=loop.messages)
     for stub in (brief(delivered), *(b for _, b in resumed._briefs.values())):
         assert path in json.loads(stub)["stubbed"]
-    read = REGISTRY.call("file_read", ws_ctx, {"path": path, "max_chars": 100_000})
+    pages = []
+    AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps",
+              completion_fn=paging(path, pages)).run("Read the whole result.")
+    read = json.loads("".join(text for _, text in pages))
     event = [e for e in _events(episode) if e["kind"] == "tool_result"][0]
-    assert json.loads(read.summary)["summary"] == event["obs"]["summary"]
-    assert json.loads(read.summary)["provenance_id"] == view["provenance_id"]
+    assert len(pages) > 1 and not any("delivery_notice" in sent for sent, _ in pages)
+    assert read["summary"] == event["obs"]["summary"]
+    assert read["provenance_id"] == view["provenance_id"]
+
+
+def test_a_file_page_reaches_the_model_whole_and_its_window_states_what_was_sent(
+        ws_ctx, tmp_path):
+    """A session asking for more of a file than one result holds is sent one page: no page
+    is abbreviated, each window states the characters sent, and the pages joined are the
+    file, in as many calls as the file has pages."""
+    from myrmidon.execution.files import PAGE_CHARS
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    text = "".join(f'| stage {i} | "nvt" | {300.0 + i:.2f} K |\n' for i in range(1600))
+    (ws_ctx.workspace.root / "report.md").write_text(text)
+    pages = []
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", max_turns=40,
+                     completion_fn=paging("report.md", pages, max_chars=30_000))
+    episode = loop.run("Read the report.")
+    results = [e for e in _events(episode) if e["kind"] == "tool_result"]
+    assert len(pages) == -(-len(text) // PAGE_CHARS) == len(results)
+    assert "".join(page for _, page in pages) == text
+    assert [sent["data"]["read_window"]["returned_chars"] for sent, _ in pages] == [
+        len(page) for _, page in pages]
+    assert not any(e["abbreviated"] for e in results)
+    assert max(len(e["result_text"]) for e in results) <= RESULT_BUDGET.limit
 
 
 def test_every_skill_part_reaches_the_model_whole(ctx):

@@ -179,6 +179,9 @@ class ToolContext:
     # the provenance ids of what a workflow's operator sessions did, which its execution
     # digest lists (``orchestration/report.execution_digest``); None outside a workflow
     operator_events: Callable[[], list[str]] | None = None
+    # the most characters of a file a result of this session holds as one page; None for
+    # a client that states no such page
+    page_chars: int | None = None
 
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}

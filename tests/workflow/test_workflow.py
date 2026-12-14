@@ -6,7 +6,13 @@ import json
 from pathlib import Path
 
 import pytest
-from tests.unit.server.agent.test_loop import FakeMessage, FakeResponse, FakeToolCall, scripted
+from tests.unit.server.agent.test_loop import (
+    FakeMessage,
+    FakeResponse,
+    FakeToolCall,
+    paging,
+    scripted,
+)
 
 from myrmidon.server.agent.transcript import Transcript
 from myrmidon.server.agent.workflow import LEAD_EPISODE, WorkflowRunner
@@ -2310,7 +2316,7 @@ def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_pa
     from myrmidon.orchestration.position import LedgerView
     from myrmidon.orchestration.report import review_snapshot
     from myrmidon.orchestration.spec import resolved_criteria
-    from myrmidon.server.agent.loop import RESULT_BUDGET, AgentLoop, brief
+    from myrmidon.server.agent.loop import RESULT_BUDGET, AgentLoop
 
     starts, arms = ("a", "b"), ("deprot", "prot")
     held = coupled_study(ws_ctx, [
@@ -2373,24 +2379,14 @@ def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_pa
     assert written.ok, written.summary
     first = review_snapshot(ws_ctx, "post_analysis")["digest"]
 
-    # the lead reads its report back; the result is abbreviated, its history shortened, the
-    # session resumed: the brief names the file that reads it whole
-    fn = led(calls("file_read", path="report.json", max_chars=100_000),
-             FakeMessage(content="read"))
-    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
-    episode = loop.run("What does the report state?")
-    delivered = loop.messages[-2]["content"]
-    assert len(delivered) <= RESULT_BUDGET.limit
-    path = json.loads(delivered)["detail"]["path"]
-    resumed = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
-    resumed.start(transcript=Transcript(tmp_path / "eps", episode_id=episode.episode_id),
-                  messages=loop.messages)
-    assert all(path in json.loads(b)["stubbed"] for b in (brief(delivered), *(
-        short for _, short in resumed._briefs.values())))
-    fresh = replace(ws_ctx, workspace=Workspace.open(ws.root))
-    whole = REGISTRY.call("file_read", fresh, {"path": path, "max_chars": 100_000})
-    record = json.loads(json.loads(whole.summary)["summary"])
+    # the lead reads its report back a page at a time; the pages joined are the record
+    pages = []
+    AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", max_turns=40,
+              completion_fn=paging("report.json", pages)).run("What does the report state?")
+    assert all(len(json.dumps(sent)) <= RESULT_BUDGET.limit for sent, _ in pages)
+    record = json.loads("".join(page for _, page in pages))
     assert record == json.loads((ws.root / "report.json").read_text())
+    fresh = replace(ws_ctx, workspace=Workspace.open(ws.root))
 
     (result,) = record["claim_results"]
     evidence = record["claim_evidence"][COMPARISON]
