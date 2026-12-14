@@ -104,8 +104,8 @@ class EvaluateParams(EvaluationCall):
     report_params=("dataset", "selected_fit", "prior_access", "freeze_only"),
     description="Freeze the selected revision as a portable topology bundle (freeze_only: "
     "that alone, final groups sealed) and score it once beside the parent on the sealed "
-    "final groups: force errors by group, the worst group regression, each revision's "
-    "verification. Once opened, the final groups score no other.",
+    "final groups: force errors by group and the largest rise of a group's error. "
+    "Once opened, the final groups score no other.",
     tags={"qmmm"},
 )
 def force_matching_evaluate(ctx: ToolContext, params: EvaluateParams) -> Observation:

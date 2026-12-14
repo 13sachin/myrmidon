@@ -11,9 +11,9 @@ replicas of an arm pooled, compared by the community's quantities.
 
 A candidate topology is held to its parent by paired classical runs from the same reserved
 starts (``paired_changes``): the fitted arm's value minus the parent's at each start, their
-mean and spread across the starts, against the bound the calibration design permits; and, for
-a coordination shell the reference holds fixed, whether each arm keeps the reference's own
-coordinators, not their count alone.
+mean, spread and standard error across the starts, stated beside the bound the calibration
+design declares; and, for a coordination shell the reference holds fixed, the fraction of
+the reference's own coordinators each arm keeps, not their count alone.
 
 Every number is read from the measurements' own statistics; nothing is recomputed from
 frames here.
@@ -192,7 +192,7 @@ def _retained(m: Measurement, shell: frozenset[int]) -> float:
 
 def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, fitted: str,
                    bound: NonRegressionBound) -> list[dict]:
-    """One Observable (by digest) held to its non-regression ``bound``, per quantity, over
+    """One Observable (by digest) beside its declared ``bound``, per quantity, over
     paired classical arms: each (measurement, the protocol stage it is over) in ledger order,
     the latest per stage; the parent arm runs on the system's own topology, the fitted one on
     ``fitted`` (a stage's ``parameters_from``), and the two of a reserved start both start
@@ -204,12 +204,13 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
     finite or run unlike (``unpaired``),
     the mean change, its spread across starts (``between_start_sd``; ``uncertainty``
     ``unavailable`` below two starts), all three as ``myrmidon_study.metrics.paired_contrasts``
-    reduces the starts, and, for a shell the reference holds fixed
-    (``fixed_shell``), the fraction of its coordinators each arm keeps. ``status``:
-    ``coordinator_lost`` where the fitted arm keeps fewer of them than the parent at a start;
-    ``incomplete`` where no start is paired or one is not; ``under_sampled`` on one start;
-    ``regression`` where the mean change passes the bound in its direction by more than its
-    standard error across starts, ``indistinguishable`` by less; else ``within_bound``."""
+    reduces the starts, the standard error of the mean change across starts
+    (``standard_error``, None below two starts), the bound as declared and
+    ``change_minus_bound``: the mean change taken in the bound's direction (a loss is a
+    decrease, a gain an increase, either the magnitude) minus its ``max_change``. For a
+    shell the reference holds fixed (``fixed_shell``) each start states the fraction of
+    its coordinators each arm keeps. The record states measurements and what is missing;
+    how they stand against the bound is the reader's to conclude."""
     from myrmidon.analysis.observables import OBSERVABLES
     from myrmidon_study.metrics import paired_contrasts
 
@@ -258,18 +259,12 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
         past = (None if mean is None else
                 {"loss": -mean, "gain": mean, "either": abs(mean)}[bound.direction]
                 - bound.max_change)
-        status = (
-            "coordinator_lost" if any(r["retention"][FITTED] < r["retention"][PARENT]
-                                      for r in paired if "retention" in r) else
-            "incomplete" if unpaired or not n else
-            "under_sampled" if n < 2 else
-            "regression" if past > sd / math.sqrt(n) else
-            "indistinguishable" if past > 0 else "within_bound")
         out.append({"quantity": quantity, "observable_digest": digest,
                     "reference": pooled[0] if pooled else None,
                     "starts": paired, "unpaired": unpaired, "n_starts": n,
                     "mean_change": mean, "between_start_sd": sd,
                     "uncertainty": "between_starts" if sd is not None else "unavailable",
                     "fixed_shell": sorted(shell) if shell else [],
-                    "bound": bound.model_dump(mode="json"), "status": status})
+                    "standard_error": sd / math.sqrt(n) if sd is not None and n > 1 else None,
+                    "bound": bound.model_dump(mode="json"), "change_minus_bound": past})
     return out

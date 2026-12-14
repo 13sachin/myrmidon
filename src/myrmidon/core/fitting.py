@@ -242,11 +242,11 @@ class FrozenEvaluationSummary(Result):
     bundle_manifest_sha256: str
     unit: Literal["kJ/mol/nm"] = "kJ/mol/nm"
     final_frames: int
-    #: each revision the candidate was fitted through -> how its own check left it: a
-    #: bonded revision's force closure within the method's bound, a repulsion revision's
-    #: parameters determined by the data, a charge revision's charge conserved
-    verification: dict[str, Literal["verified", "failed", "underidentified"]] = Field(
-        default_factory=dict)
+    #: the revisions the candidate was fitted through, from the parent topology on
+    revisions: list[str] = Field(default_factory=list)
+    #: read from a record written with a label per revision, whose keys are its
+    #: ``revisions``; a new record states none, and nothing restates the labels
+    verification: dict[str, str] = Field(default_factory=dict)
     #: the design's parameter stages no revision of the candidate fitted
     unassessed: list[FitStage] = Field(default_factory=list)
     #: access to the final groups' reference files before this evaluation, as declared

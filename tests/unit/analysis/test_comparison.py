@@ -101,67 +101,68 @@ def _shell(*serials):
 
 
 # (the property, the reference's shell, the bound (max change, direction), each reserved
-# start -> arm -> (mean, data, stage fields); the status, the starts paired, the mean change, the
-# uncertainty, the starts left unpaired)
+# start -> arm -> (mean, data, stage fields); the starts paired, the mean change, the
+# uncertainty, the starts left unpaired, the mean change in the bound's direction minus the
+# bound, its standard error across starts, each start's (parent, fitted) share of the
+# reference's fixed shell)
 PAIRED = [
-    # a contact lengthens by 0.6 Å at both starts, past its 0.2 Å bound by more than the
-    # spread across starts
+    # a contact lengthens by 0.6 Å at both starts, beside a 0.2 Å bound on a gain
     ("pair_distance", None, (0.2, "gain"),
      {"a": {"parent": (2.0,), "fitted": (2.6,)}, "b": {"parent": (2.1,), "fitted": (2.75,)}},
-     ("regression", 2, 0.625, "between_starts", [])),
+     (2, 0.625, "between_starts", [], 0.425, 0.025, [])),
     ("pair_distance", None, (0.2, "gain"),
      {"a": {"parent": (2.0,), "fitted": (2.05,)}, "b": {"parent": (2.1,), "fitted": (2.15,)}},
-     ("within_bound", 2, 0.05, "between_starts", [])),
-    # past the bound on average, within one standard error of it
+     (2, 0.05, "between_starts", [], -0.15, 0.0, [])),
+    # a mean change above the bound by less than its standard error
     ("pair_distance", None, (0.2, "gain"),
      {"a": {"parent": (2.0,), "fitted": (2.1,)}, "b": {"parent": (2.0,), "fitted": (2.5,)}},
-     ("indistinguishable", 2, 0.3, "between_starts", [])),
-    # a loss bound is not passed by a gain
+     (2, 0.3, "between_starts", [], 0.1, 0.2, [])),
+    # a gain beside a bound on a loss: the change is taken in the bound's direction
     ("pair_distance", None, (0.2, "loss"),
      {"a": {"parent": (2.0,), "fitted": (2.6,)}, "b": {"parent": (2.1,), "fitted": (2.75,)}},
-     ("within_bound", 2, 0.625, "between_starts", [])),
+     (2, 0.625, "between_starts", [], -0.825, 0.025, [])),
     # one start carries no spread across starts
     ("pair_distance", None, (0.2, "either"), {"a": {"parent": (2.0,), "fitted": (2.6,)}},
-     ("under_sampled", 1, 0.6, "unavailable", [])),
+     (1, 0.6, "unavailable", [], 0.4, None, [])),
     # a start lacking its fitted arm, and one whose arms ran at different temperatures
     ("pair_distance", None, (0.2, "either"),
      {"a": {"parent": (2.0,), "fitted": (2.05,)}, "b": {"parent": (2.0,)},
       "c": {"parent": (2.0,), "fitted": (2.0, {}, {"temperature_k": 310})}},
-     ("incomplete", 1, 0.05, "unavailable", ["b", "c"])),
+     (1, 0.05, "unavailable", ["b", "c"], -0.15, None, [])),
     # a dihedral changes on the circle
     ("dihedral", None, (30.0, "either"),
      {"a": {"parent": (170.0,), "fitted": (-170.0,)}, "b": {"parent": (175.0,),
                                                             "fitted": (-175.0,)}},
-     ("within_bound", 2, 15.0, "between_starts", [])),
+     (2, 15.0, "between_starts", [], -15.0, 5.0, [])),
     # a change of exactly the bound, at angles whose sum and difference do not round-trip
     ("dihedral", None, (30.0, "either"),
      {"a": {"parent": (-126.8,), "fitted": (-156.8,)},
       "b": {"parent": (-126.8,), "fitted": (-156.8,)}},
-     ("within_bound", 2, -30.0, "between_starts", [])),
+     (2, -30.0, "between_starts", [], 0.0, 0.0, [])),
     # an arm whose mean is not a number pairs with nothing
     ("pair_distance", None, (0.2, "either"),
      {"a": {"parent": (float("nan"),), "fitted": (2.0,)},
       "b": {"parent": (2.0,), "fitted": (2.1,)}},
-     ("incomplete", 1, 0.1, "unavailable", ["a"])),
+     (1, 0.1, "unavailable", ["a"], -0.1, None, [])),
     # the reference holds atoms 5, 9, 13 fixed; the fitted arm keeps the count with
     # another coordinator in place of 13 at one start, which the parent keeps
     ("coordination_number", _shell(5, 9, 13), (1.0, "either"),
      {"a": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 21))},
       "b": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 13))}},
-     ("coordinator_lost", 2, 0.0, "between_starts", [])),
+     (2, 0.0, "between_starts", [], -1.0, 0.0, [(1.0, 2 / 3), (1.0, 1.0)])),
     # an exchanging reference shell is no fixed shell: only the count is held to the bound
     ("coordination_number", _shell(5, 9, 13, 21), (1.0, "either"),
      {"a": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 21))},
       "b": {"parent": (3.0, _shell(5, 9, 13)), "fitted": (3.0, _shell(5, 9, 13))}},
-     ("within_bound", 2, 0.0, "between_starts", [])),
+     (2, 0.0, "between_starts", [], -1.0, 0.0, [])),
 ]
 
 
 @pytest.mark.parametrize("prop,reference,bound,starts,found", PAIRED)
 def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, bound, starts,
                                                               found):
-    """The fitted arm minus the parent's at each reserved start both start from, held to
-    the design's bound; a fixed shell's coordinators held by identity, not count alone."""
+    """The fitted arm minus the parent's at each reserved start both start from, stated
+    beside the design's bound; a fixed shell's coordinators counted by identity."""
     from myrmidon.analysis.comparison import paired_changes
     from myrmidon.core.simulation import NonRegressionBound
 
@@ -177,5 +178,10 @@ def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, b
     (row,) = paired_changes(measured, measured[0][0].observable_digest, "bundle/cand.top",
                             NonRegressionBound(observable="x", max_change=bound[0],
                                                direction=bound[1]))
-    assert (row["status"], row["n_starts"], row["mean_change"], row["uncertainty"],
-            row["unpaired"]) == (found[0], found[1], pytest.approx(found[2]), *found[3:])
+    assert (row["n_starts"], row["mean_change"], row["uncertainty"], row["unpaired"],
+            row["change_minus_bound"], row["standard_error"],
+            [(r["retention"]["parent"], r["retention"]["fitted"]) for r in row["starts"]
+             if "retention" in r]) == (
+        found[0], pytest.approx(found[1]), found[2], found[3],
+        pytest.approx(found[4], abs=1e-9), pytest.approx(found[5], abs=1e-9),
+        [pytest.approx(pair) for pair in found[6]])

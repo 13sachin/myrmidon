@@ -631,11 +631,11 @@ class ComparisonSpec(_Strict):
 
 
 class ForceEndpoint(_Strict):
-    """The primary force endpoint a calibration is judged by, fixed before any candidate is
+    """The primary force endpoint a calibration is read by, fixed before any candidate is
     fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
     atom), the error measured (RMS(F_QM/MM - F_MM), or that over RMS(F_QM/MM)) in kJ mol^-1
     nm^-1, its frames weighted alike, and the fractional reduction against the parent force
-    field a candidate must reach on the selection groups."""
+    field the researcher declares as the bound a candidate's is read beside."""
 
     atoms: Literal["target_heavy", "all_qm"]
     metric: Literal["force_rmse", "relative_force_rmse"]
@@ -645,8 +645,8 @@ class ForceEndpoint(_Strict):
 
 
 class NonRegressionBound(_Strict):
-    """How far a protocol observable, measured in paired classical molecular dynamics of the
-    parent and the candidate topology, may move before the candidate is a regression: by
+    """The bound the researcher declares on how far a protocol observable moves between
+    paired classical molecular dynamics of the parent and the candidate topology:
     ``max_change`` in ``unit``, as a loss (a decrease), a gain or either."""
 
     observable: str = Field(min_length=1)

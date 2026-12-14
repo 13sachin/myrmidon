@@ -1906,13 +1906,15 @@ CONTACT = {"property": "pair_distance", "pairs": {"contact": [1, 2]}}
 BUNDLE = "fm/final/bundle"
 
 
-def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verified",
-                       evaluated=True) -> str:
+def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
+                       evaluated=True, revision=None) -> str:
     """A guided calibration: a dataset, one charge revision moving one charge, frozen as a
     bundle and scored on the sealed final groups (heavy-atom force error 10.0 for the parent,
     ``candidate`` for it), and the contact measured over the coupled reference and over
     paired classical runs from reserved starts, the parent's 2.0 and 2.1 Å, the fitted arm's
-    ``fitted`` (a start each). The parent arm of the first start ran and was measured into
+    ``fitted`` (a start each). ``revision`` states the fitted revision otherwise (its stage,
+    closure, identifiability); ``labelled`` records the evaluation as one written with a
+    label per revision. The parent arm of the first start ran and was measured into
     its data file. Returns the evaluation's event ("" where ``evaluated`` is False)."""
     import numpy as np
     from tests.conftest import planted_segments
@@ -1962,9 +1964,10 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verifi
         selection="s", index="i", parameters="m", frames=6, training_frames=[0, 1],
         held_out_frames=[2, 3], held_out=errors(10.0), final_frames=2)))
     ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
-        fit="fit_001.r0", dataset="d", stage="charges", topology="fit/fit_001.r0.top",
-        held_out=errors(8.5), shifts=[ParameterShift(term="charge", atoms=["C1"],
-                                                     quantity="q", parent=-0.1, fitted=-0.2)]),
+        fit="fit_001.r0", dataset="d", topology="fit/fit_001.r0.top",
+        **{"stage": "charges", **(revision or {})}, held_out=errors(8.5),
+        shifts=[ParameterShift(term="charge", atoms=["C1"], quantity="q", parent=-0.1,
+                               fitted=-0.2)]),
         outputs=[ArtifactRef.from_path(ws.root / "fit" / "fit_001.r0.top", "topology",
                                        root=ws.root)]))
     event = ""
@@ -1974,7 +1977,8 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verifi
                 dataset="d", final_sha256=["x"], selected_fit="fit_001.r0",
                 parent_topology_sha256="p", topology=f"{BUNDLE}/cand.top", bundle=BUNDLE,
                 bundle_files={"cand.top": sha256_file(top)}, bundle_manifest_sha256="m",
-                final_frames=2, verification={"fit_001.r0": verified},
+                final_frames=2, **({"verification": {"fit_001.r0": "underidentified"}}
+                                   if labelled else {"revisions": ["fit_001.r0"]}),
                 final=[FinalComparison(group="all", parent=errors(10.0),
                                        candidate=errors(candidate))]),
             outputs=[ArtifactRef.from_path(top, "topology", root=ws.root)]))
@@ -2002,59 +2006,88 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), verified="verifi
 
 def _scored(ctx) -> dict:
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.orchestration.report import calibration_scorecard
+    from myrmidon.orchestration.report import calibration_evidence
 
     ws = ctx.workspace
-    return calibration_scorecard(ws, read_protocol(ws), list(ws.ledger.events()))
+    return calibration_evidence(ws, read_protocol(ws), list(ws.ledger.events()))
 
 
 def _bundle_edited(ws):
     (ws.root / BUNDLE / "cand.top").write_text("; edited by hand\n")
 
 
-# (the study; what is done after; the recommendation, the candidate's status, the sealed
-# final reduction, each paired contact's status, the reasons (outcome, reason)). A 20 %
-# sealed reduction is reported beside a contact that regresses past its bound in paired
-# runs, and the parent is retained
+def _decided(ws):
+    from myrmidon.core.evidence import Basis, StudyDecision
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.orchestration.report import RECOMMENDATION_DECISION
+
+    category, subject = RECOMMENDATION_DECISION
+    ws.ledger.append(ProvenanceEvent(tool="decision_record", result=StudyDecision(
+        category=category, subject=subject, choice="keep the parent topology", by="model",
+        basis=Basis(says="the contact lengthens in both paired starts"))))
+
+
+ENDPOINT = "force_rmse over target_heavy"
+ON_SELECTION = ("endpoint_reduction", f"selection groups, {ENDPOINT}", 0.15, 0.1, 0.05, None)
+ON_FINAL = ("endpoint_reduction", f"sealed final groups, {ENDPOINT}", 0.2, 0.1, 0.1, None)
+CONTACT_KEPT = ("paired_change", "contact", 0.05, 0.2, -0.15, 0.0)
+# (the study; what is done after; each criterion's row (criterion, of, value, bound, value
+# minus bound, uncertainty), the bundle files changed, the revisions fitted through, the
+# decision recorded). Each row states its numbers whichever side of its bound they lie on,
+# and nothing is concluded for the reader
 SCORED = [
-    ({"fitted": (2.6, 2.75)}, None,
-     ("retain_parent", "experimental", 0.2, ["regression"],
-      [("retain_parent", "regression")])),
-    ({}, None, ("recommend_candidate", "recommended", 0.2, ["within_bound"], [])),
+    ({}, None, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], [], ["fit_001.r0"], None),
+    # a 20 % sealed reduction beside a contact that lengthens past its bound in paired runs
+    ({"fitted": (2.6, 2.75)}, _decided,
+     [ON_SELECTION, ON_FINAL, ("paired_change", "contact", 0.625, 0.2, 0.425, 0.025)], [],
+     ["fit_001.r0"], "keep the parent topology"),
     ({"candidate": 9.5}, None,
-     ("retain_parent", "experimental", 0.05, ["within_bound"],
-      [("retain_parent", "endpoint_below_threshold")])),
-    ({"verified": "underidentified"}, None,
-     ("retain_parent", "experimental", 0.2, ["within_bound"],
-      [("retain_parent", "stage_unverified")])),
+     [ON_SELECTION, (*ON_FINAL[:2], 0.05, 0.1, -0.05, None), CONTACT_KEPT], [],
+     ["fit_001.r0"], None),
+    # an evaluation recorded with a label per revision names its revisions, not the labels
+    ({"labelled": True}, None, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], [], ["fit_001.r0"],
+     None),
+    # one paired start has no spread across starts
     ({"fitted": (2.05,)}, None,
-     ("insufficient_evidence", "experimental", 0.2, ["under_sampled"],
-      [("insufficient_evidence", "under_sampled")])),
+     [ON_SELECTION, ON_FINAL, ("paired_change", "contact", 0.05, 0.2, -0.15, None)], [],
+     ["fit_001.r0"], None),
     ({"fitted": (2.1, 2.5)}, None,
-     ("insufficient_evidence", "experimental", 0.2, ["indistinguishable"],
-      [("insufficient_evidence", "indistinguishable")])),
-    ({}, _bundle_edited,
-     ("insufficient_evidence", "experimental", 0.2, ["within_bound"],
-      [("insufficient_evidence", "bundle_changed")])),
-    ({"evaluated": False}, None,
-     ("insufficient_evidence", "experimental", None, [],
-      [("insufficient_evidence", "final_unevaluated")])),
+     [ON_SELECTION, ON_FINAL, ("paired_change", "contact", 0.25, 0.2, 0.05, 0.15)], [],
+     ["fit_001.r0"], None),
+    ({}, _bundle_edited, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], ["cand.top"], ["fit_001.r0"],
+     None),
+    # a bonded revision's closure beside the limit its method cites a source for
+    ({"revision": {"stage": "bonded", "force_closure_error": 0.02}}, None,
+     [ON_SELECTION, ON_FINAL, ("force_closure", "fit_001.r0", 0.02, 0.05, -0.03, None),
+      CONTACT_KEPT], [], ["fit_001.r0"], None),
+    # a Lennard-Jones revision's condition number has no declared bound
+    ({"revision": {"stage": "lj", "identifiability": {
+        "parameters": ["sigma", "epsilon"], "singular_values": [1.0, 0.002],
+        "condition_number": 500.0}}}, None,
+     [ON_SELECTION, ON_FINAL, ("condition_number", "fit_001.r0", 500.0, None, None, None),
+      CONTACT_KEPT], [], ["fit_001.r0"], None),
+    ({"evaluated": False}, None, [(*ON_FINAL[:2], None, 0.1, None, None)], None, None, None),
 ]
 
 
-@pytest.mark.parametrize("study,then,found", SCORED)
-def test_a_calibration_is_recommended_only_on_its_sealed_endpoint_and_paired_ensembles(
-        ws_ctx, study, then, found):
+@pytest.mark.parametrize("study,then,criteria,changed,revisions,decision", SCORED)
+def test_a_calibration_shows_each_measurement_beside_its_criterion(
+        ws_ctx, study, then, criteria, changed, revisions, decision):
     _calibration_study(ws_ctx, **study)
     if then is not None:
         then(ws_ctx.workspace)
     scored = _scored(ws_ctx)
-    assert (scored["recommendation"], scored["candidate"]["status"],
-            scored["final_force_evaluation"].get("reduction"),
-            [row["status"] for row in scored["ensemble_validation"]],
-            [(r["outcome"], r["reason"]) for r in scored["reasons"]]) == (
-        found[0], found[1], pytest.approx(found[2]), *found[3:])
-    assert scored["selection_evidence"]["candidates"][0]["reduction"] == pytest.approx(0.15)
+    final = scored["final_force_evaluation"]
+    assert [(r["criterion"], r["subject"], r["value"], r["bound"], r["value_minus_bound"],
+             r["uncertainty"]) for r in scored["criteria"]] == [
+        (*row[:2], *(pytest.approx(v, abs=1e-9) for v in row[2:])) for row in criteria]
+    assert [bool(r["missing"]) for r in scored["criteria"]] == [
+        row[2] is None for row in criteria]
+    assert (final.get("bundle_changed"), final.get("revisions"),
+            (scored["decision"] or {}).get("choice")) == (changed, revisions, decision)
+    assert not {"recommendation", "reasons"} & set(scored)
+    assert not {"verification", "meets_threshold"} & set(final)
+    assert set(scored["candidate"]) == {"topology"}
 
 
 def _calibration_figures(ws, event: str, kinds: tuple[str, ...]) -> None:
@@ -2126,8 +2159,8 @@ def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx,
     before = review_snapshot(ws_ctx, "post_analysis")
     then(ws_ctx.workspace)
     after = review_snapshot(ws_ctx, "post_analysis")
-    assert (before["calibration"]["recommendation"],
-            after["digest"] == before["digest"]) == ("recommend_candidate", stands)
+    assert (before["calibration"]["decision"],
+            after["digest"] == before["digest"]) == (None, stands)
 
 
 @pytest.mark.parametrize("designs", ["active_site", "force_matching", "combined"])
@@ -2173,7 +2206,7 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
     before = review_snapshot(ws_ctx, "post_analysis")
     assert before_spend["guides"] == before["guides"] == guides
     if calibration:
-        assert before["calibration"]["recommendation"] == "recommend_candidate"
+        assert before["calibration"]["criteria"]
         _calibration_figures(ws, evaluation, ("residuals",))
         after = review_snapshot(ws_ctx, "post_analysis")
         assert after["digest"] != before["digest"]

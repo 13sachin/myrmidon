@@ -577,22 +577,6 @@ def frozen_bundle(ctx: ToolContext, data: DatasetSummary, fit: str,
                          for p, sha in ev.result.bundle_files.items())), None)
 
 
-def _verification(chain: list[FitSummary]) -> dict[str, str]:
-    """Each revision of a chain -> how its own check left it (``FrozenEvaluationSummary``),
-    by the force-matching method's bounds."""
-    from myrmidon.engines.fitting import underidentified
-    from myrmidon.knowledge.methods import MethodStore
-
-    bound = {k: v.value for k, v in
-             MethodStore.builtin().get(force_matcher().method).parameters.items()}
-    limit = bound["max_force_closure_error"]
-    return {fit.fit: "failed" if fit.stage == "bonded" and (
-        fit.force_closure_error is None or fit.force_closure_error > limit) else
-        "underidentified" if underidentified(fit.identifiability,
-                                             bound["lj_max_condition_number"]) else "verified"
-        for fit in chain}
-
-
 @recorded("force_matching_evaluate", requires=_requires, expensive=True, gate=submission_gate,
           contract=Contract(reads=dict(READS), produces=(Produces("topology"),)))
 def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
@@ -648,7 +632,7 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
         selected_fit=fit.fit, parent_topology_sha256=fitted_parent(ws, chain),
         topology=artifacts[0].path, bundle=ws.relpath(bundle), bundle_files=files,
         bundle_manifest_sha256=manifest, final_frames=data.final_frames,
-        verification=_verification(chain),
+        revisions=[f.fit for f in chain],
         unassessed=[s for s in (design.stages if design is not None else ())
                     if s not in {f.stage for f in chain}],
         prior_access=request.prior_access)

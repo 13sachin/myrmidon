@@ -577,7 +577,8 @@ def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
     three is a table only where the study has a row of it, and a study with none has no
     force-matching lines at all. Under a calibration design the selection evidence, the
     sealed final force evaluation and the paired ensemble validation follow, each its own
-    section and record, and the recommendation they give (``calibration_scorecard``)."""
+    section and record, then the criteria table and the decision recorded on the candidate
+    (``calibration_evidence``)."""
     from myrmidon.analysis.comparison import PARENT, comparisons
     from myrmidon.core.fitting import DatasetSummary, FitSummary
     from myrmidon.core.lineage import fit_chain
@@ -636,23 +637,17 @@ def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
               "revisions": [{**ev.result.shown()["fit"], "event": ev.event_id, "kept": ev.ok,
                              "error": ev.error.code if ev.error else ""} for ev in fits],
               "ensemble_comparison": compared}
-    scored = calibration_scorecard(ws, spec, events, since)
+    scored = calibration_evidence(ws, spec, events, since)
     if scored is not None:
-        lines += scorecard_lines(scored)
+        lines += calibration_lines(scored)
         record |= scored
     return lines, record
 
 
-#: what a guided calibration recommends of its frozen candidate (``calibration_scorecard``)
-RECOMMENDATIONS = ("recommend_candidate", "retain_parent", "insufficient_evidence")
 #: the figures a guided calibration's report rests on: the parameters the candidate moved
 #: from the parent's, the parent's and the candidate's force errors on the sealed final
 #: groups, and a non-regression observable over the reference, parent and fitted runs
 CALIBRATION_FIGURE_ROLES = ("parameter_shifts", "final_force_residuals", "ensemble_retention")
-#: the paired-ensemble statuses (``analysis/comparison.py::paired_changes``) that retain the
-#: parent, and those that leave too little evidence to recommend either
-_REGRESSED = ("regression", "coordinator_lost")
-_UNSETTLED = ("incomplete", "under_sampled", "indistinguishable", "unmeasured")
 
 
 def workflow_rows(ws, spec, events, digests=frozenset(), since=None
@@ -699,39 +694,81 @@ def workflow_figure_roles(ws, spec) -> list[str]:
     return held.figure_roles(pinned[1] if stated else None)
 
 
-def calibration_scorecard(ws, spec, events, since=None) -> dict | None:
-    """The deterministic recommendation of a guided calibration (``spec.force_matching``)
-    and the three bodies of evidence it rests on, kept apart; None without a design.
+#: the decision a calibration's recommendation is recorded as (``decision_record``): its
+#: category and subject
+RECOMMENDATION_DECISION = ("method", "calibrated force field")
+
+
+def _criterion(criterion: str, subject: str, value, bound, source: str, formula: str,
+               inputs: dict, *, unit: str = "", kind: str = "", uncertainty=None,
+               uncertainty_of: str = "not estimated", missing: str = "") -> dict:
+    """One row of a calibration's criteria table: a measured ``value`` with its
+    ``uncertainty`` (and what that is of), the ``bound`` it is read beside, whether the
+    bound is a least or a greatest value (``bound_kind``), where the bound comes from
+    (``bound_source``), ``value_minus_bound``, the formula and its inputs, and why a value
+    is ``missing``. A row states no conclusion."""
+    return {"criterion": criterion, "subject": subject, "value": value, "unit": unit,
+            "uncertainty": uncertainty, "uncertainty_of": uncertainty_of, "bound": bound,
+            "bound_kind": kind if bound is not None else "", "bound_source": source,
+            "value_minus_bound": value - bound if None not in (value, bound) else None,
+            "formula": formula, "inputs": inputs, "missing": missing}
+
+
+def _method_bound(name: str) -> tuple[float | None, str]:
+    """(a bound of the force matcher's method, where it comes from): the method value
+    ``name`` and the source the method cites for it; no bound where the method cites none
+    for the value, which is then no limit of the method."""
+    from myrmidon.engines.registry import force_matcher
+    from myrmidon.knowledge.methods import MethodStore
+
+    engine = force_matcher()
+    method = MethodStore.builtin().get(engine.method) if engine is not None else None
+    held = method.parameters.get(name) if method is not None else None
+    if held is None or held.source is None:
+        return None, "not declared"
+    cited = method.sources[held.source]
+    return float(held.value), f"method limit: {method.id} {name} ({cited.locator})"
+
+
+def calibration_evidence(ws, spec, events, since=None) -> dict | None:
+    """The evidence of a guided calibration (``spec.force_matching``), its measurements
+    beside the bounds they are read against, and the decision recorded on it; None without
+    a design. Nothing here concludes: the recommendation is the decision the lead records.
 
     - ``selection_evidence``: the parent's and each candidate revision's error on the
       selection groups, by the design's endpoint (its metric over its atoms), and each one's
       reduction of the parent's.
     - ``final_force_evaluation``: the latest frozen candidate scored on its dataset's sealed
       final groups: the endpoint for the parent and the candidate over all final frames, the
-      reduction against the design's ``required_improvement``, each final group's, the worst
-      group regression, each revision's verification, the stages left unassessed and the
-      bundle files that are not the bytes frozen (``bundle_changed``).
-    - ``ensemble_validation``: each non-regression bound held over paired classical runs
-      of the parent and the frozen candidate's bundled topology
-      (``analysis/comparison.py::paired_changes``), one row per quantity; ``unmeasured``
-      where no paired run of it is measured.
-
-    ``recommendation``: ``retain_parent`` where the final reduction misses its threshold, a
-    revision is not verified, or an observable regresses past its bound or loses a fixed
-    shell's coordinator; else ``insufficient_evidence`` where no candidate is scored, its
-    bundle changed, or an observable is unmeasured, unpaired, of one start or within its
-    uncertainty of the bound; else ``recommend_candidate``. Each ``reasons`` entry names the
-    outcome it calls for. The candidate's ``status`` is ``recommended`` only then, and
-    ``experimental`` otherwise."""
+      reduction, each final group's, the largest rise of a group's error, the revisions the
+      candidate was fitted through, the stages left unassessed and the bundle files that are
+      not the bytes frozen (``bundle_changed``); empty where none is scored.
+    - ``ensemble_validation``: each non-regression bound's observable over paired classical
+      runs of the parent and the frozen candidate's bundled topology
+      (``analysis/comparison.py::paired_changes``), one row per quantity.
+    - ``criteria``: one row per criterion (``_criterion``): the endpoint's reduction on the
+      selection groups (the selected revision) and on the sealed final groups beside the
+      design's ``required_improvement``; each bonded revision's force closure beside the
+      method's limit; each Lennard-Jones revision's condition number, which has no declared
+      bound; each non-regression quantity's mean paired change, taken in its bound's
+      direction, with its standard error across starts, beside the design's ``max_change``;
+      and, for a shell the reference holds fixed, the share of its coordinators the fitted
+      arm keeps minus the parent's, at the start where that is lowest, which has no declared
+      bound. A row whose value cannot be given says why (``missing``).
+    - ``decision``: the latest recorded decision of ``RECOMMENDATION_DECISION``, as
+      ``decision_rows`` states it; None where none is recorded."""
     design = spec.force_matching
     if design is None:
         return None
-    from myrmidon.analysis.comparison import paired_changes
+    from myrmidon.analysis.comparison import FITTED, PARENT, paired_changes
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
     from myrmidon.core.observable import Measurement
 
     endpoint = design.endpoint
+    scope = f"{endpoint.metric} over {endpoint.atoms}"
+    declared = "design: endpoint.required_improvement"
+    reduced = "(parent - candidate) / parent"
 
     def value(errors) -> float | None:
         if errors is not None and endpoint.atoms == "target_heavy":
@@ -749,7 +786,8 @@ def calibration_scorecard(ws, spec, events, since=None) -> dict | None:
     data = (datasets.get(frozen.dataset) if frozen is not None
             else next(reversed(datasets.values()), None))
     parent = value(data.held_out) if data is not None else None
-    reasons: list[dict] = []
+    fits = {f.fit: f for ev in events if isinstance(f := ev.result, FitSummary)
+            and data is not None and f.dataset == data.name}
     selection = {
         "dataset": data.name if data is not None else "", "parent": parent,
         "selected_fit": frozen.selected_fit if frozen is not None else "",
@@ -757,70 +795,128 @@ def calibration_scorecard(ws, spec, events, since=None) -> dict | None:
                         "selection": value(f.held_out),
                         "reduction": reduction(parent, value(f.held_out))}
                        for ev in events if isinstance(f := ev.result, FitSummary)
-                       and data is not None and f.dataset == data.name]}
+                       and f.fit in fits]}
     final: dict = {}
     ensemble: list[dict] = []
+    criteria: list[dict] = []
     if frozen is None:
-        reasons.append({"outcome": "insufficient_evidence", "reason": "final_unevaluated"})
+        criteria.append(_criterion(
+            "endpoint_reduction", f"sealed final groups, {scope}", None,
+            endpoint.required_improvement, declared, reduced, {}, unit="fraction",
+            kind="at least", missing="no frozen candidate is scored on sealed final groups"))
     else:
         overall = next(c for c in frozen.final if c.group == "all")
         found = reduction(value(overall.parent), value(overall.candidate))
         changed = [path for path, sha in frozen.bundle_files.items()
                    if not (held := ws.root / frozen.bundle / path).is_file()
                    or sha256_file(held) != sha]
+        # a record written with a label per revision names its revisions by those labels
+        chain = frozen.revisions or list(frozen.verification)
         final = {"evaluation": evaluated.event_id, "selected_fit": frozen.selected_fit,
                  "endpoint": endpoint.model_dump(mode="json"),
                  "unit": frozen.unit if endpoint.metric == "force_rmse" else "",
                  "final_frames": frozen.final_frames, "parent": value(overall.parent),
                  "candidate": value(overall.candidate), "reduction": found,
-                 "meets_threshold": found is not None
-                 and found >= endpoint.required_improvement,
                  "groups": [{"group": c.group, "parent": value(c.parent),
                              "candidate": value(c.candidate)} for c in frozen.final],
                  "worst_group": frozen.worst_group, "worst_regression": frozen.worst_regression,
-                 "verification": frozen.verification, "unassessed": frozen.unassessed,
+                 "revisions": chain, "unassessed": frozen.unassessed,
                  "prior_access": frozen.prior_access, "topology": frozen.topology,
                  "bundle": frozen.bundle, "bundle_manifest_sha256":
                  frozen.bundle_manifest_sha256, "bundle_changed": changed}
-        if not final["meets_threshold"]:
-            reasons.append({"outcome": "retain_parent", "reason": "endpoint_below_threshold"})
-        reasons += [{"outcome": "retain_parent", "reason": "stage_unverified", "fit": fit}
-                    for fit, said in frozen.verification.items() if said != "verified"]
-        if changed:
-            reasons.append({"outcome": "insufficient_evidence", "reason": "bundle_changed"})
+        selected = fits.get(frozen.selected_fit)
+        on_selection = value(selected.held_out) if selected is not None else None
+        criteria += [
+            _criterion("endpoint_reduction", f"selection groups, {scope}",
+                       reduction(parent, on_selection), endpoint.required_improvement,
+                       declared, reduced, {"parent": parent, "candidate": on_selection,
+                                           "revision": frozen.selected_fit},
+                       unit="fraction", kind="at least",
+                       uncertainty_of="not estimated: one value over the selection frames"),
+            _criterion("endpoint_reduction", f"sealed final groups, {scope}", found,
+                       endpoint.required_improvement, declared, reduced,
+                       {"parent": final["parent"], "candidate": final["candidate"],
+                        "frames": frozen.final_frames, "evaluation": evaluated.event_id},
+                       unit="fraction", kind="at least",
+                       uncertainty_of="not estimated: one value over the final frames")]
+        closure = _method_bound("max_force_closure_error")
+        for fit in (fits[name] for name in chain if name in fits):
+            if fit.stage == "bonded":
+                criteria.append(_criterion(
+                    "force_closure", fit.fit, fit.force_closure_error, *closure,
+                    "RMS(dF_engine - dF_model) / RMS(dF_model)", {"revision": fit.fit},
+                    unit="fraction", kind="at most",
+                    missing="" if fit.force_closure_error is not None
+                    else "the fit stated no force closure"))
+            if fit.identifiability is not None:
+                held = fit.identifiability
+                criteria.append(_criterion(
+                    "condition_number", fit.fit, held.condition_number, None, "not declared",
+                    "largest / smallest singular value of the weighted Jacobian",
+                    {"revision": fit.fit, "parameters": held.parameters,
+                     "singular_values": held.singular_values}))
         measured = [(ev.result, stage) for ev in ok if isinstance(ev.result, Measurement)
                     and (since is None or ev.timestamp >= since)
                     and (stage := spec.stage(ev.result.observable.over)) is not None]
         fitted = next((s.parameters_from for s in spec.stages if s.parameters_from
                        and ws.relpath(ws.resolve(s.parameters_from)) == frozen.topology),
                       frozen.topology)
-        for bound in design.non_regression:
+        for n, bound in enumerate(design.non_regression):
+            source = f"design: non_regression[{n}].max_change"
+            change = {"loss": "-(fitted - parent)", "gain": "fitted - parent",
+                      "either": "|fitted - parent|"}[bound.direction]
             rows = paired_changes(measured, spec.observables[bound.observable].digest(),
-                                  fitted, bound) or [{"quantity": "", "status": "unmeasured",
-                                                      "bound": bound.model_dump(mode="json")}]
+                                  fitted, bound)
             ensemble += [{"observable": bound.observable, **row} for row in rows]
-        reasons += [{"outcome": "retain_parent" if row["status"] in _REGRESSED
-                     else "insufficient_evidence", "reason": row["status"],
-                     "observable": row["observable"], "quantity": row["quantity"]}
-                    for row in ensemble if row["status"] in (*_REGRESSED, *_UNSETTLED)]
-    outcome = next((o for o in RECOMMENDATIONS[1:] if o in {r["outcome"] for r in reasons}),
-                   RECOMMENDATIONS[0])
-    return {"recommendation": outcome, "reasons": reasons,
-            "candidate": {"topology": frozen.topology if frozen is not None else "",
-                          "status": "recommended" if outcome == RECOMMENDATIONS[0]
-                          else "experimental"},
+            if not rows:
+                criteria.append(_criterion(
+                    "paired_change", bound.observable, None, bound.max_change, source,
+                    f"mean over paired starts of {change}", {}, unit=bound.unit,
+                    kind="at most", missing="no paired run of the observable is measured"))
+            for row in rows:
+                subject = (bound.observable if row["quantity"] in ("", bound.observable)
+                           else f"{bound.observable}: {row['quantity']}")
+                moved = (row["change_minus_bound"] + bound.max_change
+                         if row["change_minus_bound"] is not None else None)
+                criteria.append(_criterion(
+                    "paired_change", subject, moved, bound.max_change, source,
+                    f"mean over paired starts of {change}",
+                    {"mean_change": row["mean_change"], "starts": row["n_starts"],
+                     "unpaired": row["unpaired"], "between_start_sd": row["between_start_sd"]},
+                    unit=bound.unit, kind="at most", uncertainty=row["standard_error"],
+                    uncertainty_of=(f"standard error across {row['n_starts']} paired starts"
+                                    if row["standard_error"] is not None else
+                                    "unavailable below two paired starts"),
+                    missing="" if moved is not None else "no start holds both arms"))
+                kept = [r["retention"] for r in row["starts"] if "retention" in r]
+                if kept:
+                    least = min(kept, key=lambda r: r[FITTED] - r[PARENT])
+                    criteria.append(_criterion(
+                        "fixed_shell_retention", subject, least[FITTED] - least[PARENT],
+                        None, "not declared",
+                        "fitted minus parent share of the reference's fixed coordinators "
+                        "kept, at the start where it is lowest",
+                        {"fixed_shell": row["fixed_shell"],
+                         "starts": [{"start": r["start"], **r["retention"]}
+                                    for r in row["starts"] if "retention" in r]},
+                        unit="fraction"))
+    decided = [row for row in decision_rows(events)[1] if not row.get("superseded")
+               and (row["category"], row["subject"]) == RECOMMENDATION_DECISION]
+    return {"candidate": {"topology": frozen.topology if frozen is not None else ""},
             "selection_evidence": selection, "final_force_evaluation": final,
-            "ensemble_validation": ensemble}
+            "ensemble_validation": ensemble, "criteria": criteria,
+            "decision": decided[-1] if decided else None}
 
 
 def _pct(value) -> str:
     return "—" if value is None else f"{value:.1%}"
 
 
-def scorecard_lines(scored: dict) -> list[str]:
-    """The Results lines of a guided calibration's scorecard (``calibration_scorecard``):
-    the selection evidence, the sealed final force evaluation and the paired ensemble
-    validation, each its own section, then the recommendation and what calls for it."""
+def calibration_lines(scored: dict) -> list[str]:
+    """The Results lines of a guided calibration's evidence (``calibration_evidence``):
+    the selection evidence, the sealed final force evaluation, the paired ensemble
+    validation and the criteria table, each its own section, then the decision recorded on
+    the candidate, or that none is."""
     sel, final = scored["selection_evidence"], scored["final_force_evaluation"]
     lines = ["", "### Selection evidence", "",
              f"Parent on the selection groups of {sel['dataset'] or '—'}: {_num(sel['parent'])}",
@@ -835,15 +931,12 @@ def scorecard_lines(scored: dict) -> list[str]:
         lines += [
             f"- {final['selected_fit']}: {e['metric']} over {e['atoms']} on "
             f"{final['final_frames']} sealed frames, parent {_num(final['parent'])}{unit}, "
-            f"candidate {_num(final['candidate'])}{unit}: reduction {_pct(final['reduction'])} "
-            f"against the {e['required_improvement']:.0%} required "
-            + ("(met)" if final["meets_threshold"] else "(not met)"),
+            f"candidate {_num(final['candidate'])}{unit}: reduction {_pct(final['reduction'])}",
             *(f"- group {g['group']}: parent {_num(g['parent'])}, candidate "
               f"{_num(g['candidate'])}" for g in final["groups"] if g["group"] != "all"),
-            f"- worst group regression: {final['worst_group'] or '—'} "
-            f"{_num(final['worst_regression'])} kJ/mol/nm",
-            "- verification: " + (", ".join(f"{fit} {said}" for fit, said in
-                                            final["verification"].items()) or "none")
+            f"- largest rise of a group's force error (candidate − parent): "
+            f"{final['worst_group'] or '—'} {_num(final['worst_regression'])} kJ/mol/nm",
+            "- fitted through: " + (", ".join(final["revisions"]) or "none")
             + "; unassessed stages: " + (", ".join(final["unassessed"]) or "none"),
             f"- bundle `{final['bundle']}` (manifest {final['bundle_manifest_sha256'][:12]}): "
             + ("changed since frozen: " + ", ".join(final["bundle_changed"])
@@ -851,21 +944,33 @@ def scorecard_lines(scored: dict) -> list[str]:
     else:
         lines.append("- no frozen candidate is scored on sealed final groups")
     lines += ["", "### Ensemble validation (paired classical runs)", "",
-              "| Observable | Quantity | Starts | Mean change (fitted − parent) | "
-              "Between-start sd | Bound | Status |", "|---|---|---|---|---|---|---|"]
+              "| Observable | Quantity | Starts paired | Unpaired | Mean change "
+              "(fitted − parent) | Between-start sd | Standard error |",
+              "|---|---|---|---|---|---|---|"]
     for row in scored["ensemble_validation"]:
-        b, sd = row["bound"], row.get("between_start_sd")
-        lines.append(f"| {row['observable']} | {row['quantity'] or '—'} | "
-                     f"{row.get('n_starts', 0)} | {_num(row.get('mean_change'))} | "
-                     f"{'unavailable' if sd is None else _fmt(sd)} | "
-                     f"{b['max_change']:g} {b['unit']} ({b['direction']}) | {row['status']} |")
+        lines.append(f"| {row['observable']} | {row['quantity'] or '—'} | {row['n_starts']} | "
+                     f"{', '.join(row['unpaired']) or 'none'} | {_num(row['mean_change'])} | "
+                     f"{_num(row['between_start_sd'])} | {_num(row['standard_error'])} |")
+    lines += ["", "### Criteria", "",
+              "| Criterion | Of | Value | Uncertainty | Bound | Source of the bound | "
+              "Value − bound |", "|---|---|---|---|---|---|---|"]
+    for row in scored["criteria"]:
+        unit = f" {row['unit']}" if row["unit"] and row["unit"] != "fraction" else ""
+        lines.append(
+            f"| {row['criterion']} | {row['subject']} | "
+            + (f"{_num(row['value'])}{unit}" if not row["missing"] else row["missing"])
+            + f" | {_num(row['uncertainty']) if row['uncertainty'] is not None else ''}"
+            f"{' ' if row['uncertainty'] is not None else ''}({row['uncertainty_of']}) | "
+            + (f"{row['bound_kind']} {_num(row['bound'])}{unit}" if row["bound"] is not None
+               else "none") + f" | {row['bound_source']} | {_num(row['value_minus_bound'])} |")
+    decision = scored["decision"]
+    category, subject = RECOMMENDATION_DECISION
     lines += ["", "### Recommendation", "",
-              f"- **{scored['recommendation']}**; candidate "
-              f"`{scored['candidate']['topology'] or '—'}` is {scored['candidate']['status']}",
-              *(f"- {r['outcome']}: {r['reason']}" + "".join(
-                  f" ({r[k]})" for k in ("fit", "observable", "quantity")
-                  if r.get(k) and (k != "quantity" or r[k] != r.get("observable")))
-                for r in scored["reasons"])]
+              f"- candidate `{scored['candidate']['topology'] or '—'}`: "
+              + (f"{decision['choice']} ({decision['by']})"
+                 + (f" — {decision['basis']['says']}" if decision["basis"].get("says") else "")
+                 if decision else
+                 f"pending: no decision of category {category} on \"{subject}\" is recorded")]
     return lines
 
 
@@ -2829,10 +2934,12 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       it (``SimulationSpec.criteria``), None without one; the digest binds it where the
       protocol states one, and a study without one has the digest it had before criteria
       existed.
-    - ``calibration``: under a calibration design, its scorecard as it stands
-      (``calibration_scorecard``), None without one; for ``post_analysis`` the digest also
+    - ``calibration``: under a calibration design, its evidence as it stands
+      (``calibration_evidence``: the measurements, the criteria table and the decision
+      recorded on the candidate), None without one; for ``post_analysis`` the digest also
       binds every dataset, revision and frozen evaluation the ledger records, the frozen
-      bundle's manifest and the files of it that changed, and the recommendation.
+      bundle's manifest and the files of it that changed; the decision is bound with the
+      study's decisions.
     - ``workflow_findings``: the record of the workflow of the design's kind
       (``workflow_rows``), None without one; for ``post_analysis`` the digest binds it
       whole, so the referee reviews the measurements and references the report states."""
@@ -2886,7 +2993,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                 "design": spec.guided_design()}
     if spec.criteria:  # bound only where stated, so a study without one keeps its digest
         evidence["criteria"] = spec.criteria.model_dump(mode="json")
-    scored = calibration_scorecard(ws, spec, view.events, since)
+    scored = calibration_evidence(ws, spec, view.events, since)
     if checkpoint == "post_analysis":
         evidence |= {"runs": [run.run_id for run in StageRun.all(ws, include_failed=True)],
                      "collections": [e.event_id for e in view.collections.values()],
@@ -2902,8 +3009,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "results": [ev.event_id for ev in view.events if isinstance(
                 ev.result, DatasetSummary | FitSummary | FrozenEvaluationSummary)],
             "bundle_manifest_sha256": final.get("bundle_manifest_sha256", ""),
-            "bundle_changed": final.get("bundle_changed", []),
-            "recommendation": scored["recommendation"]}
+            "bundle_changed": final.get("bundle_changed", [])}
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import collection_recorded, existing_jobstore
     from myrmidon.orchestration.protocol import workflow_design_blocker

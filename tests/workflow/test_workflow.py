@@ -1787,13 +1787,15 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]
     assert ((dataset["frames"], dataset["held_out_frames"], dataset["final_frames"]),
-            (final["selected_fit"], final["final_frames"], final["meets_threshold"],
-             final["verification"], final["bundle_changed"]),
-            [(row["status"], row["n_starts"], row["uncertainty"]) for row in paired],
-            (scored["recommendation"], scored["candidate"]["status"]),
+            (final["selected_fit"], final["final_frames"], final["revisions"],
+             final["bundle_changed"]),
+            [(row["n_starts"], row["unpaired"], row["uncertainty"]) for row in paired],
+            [(row["criterion"], row["missing"]) for row in scored["criteria"]],
+            scored["decision"],
             [f["role"] for f in record["figures"]]) == (
-        (3, 1, 1), ("fit_001.r0", 1, True, {"fit_001.r0": "verified"}, []),
-        [("within_bound", 2, "between_starts")], ("recommend_candidate", "recommended"),
+        (3, 1, 1), ("fit_001.r0", 1, ["fit_001.r0"], []),
+        [(2, [], "between_starts")],
+        [("endpoint_reduction", ""), ("endpoint_reduction", ""), ("paired_change", "")], None,
         list(CALIBRATION_FIGURE_ROLES))
 
 
