@@ -322,7 +322,15 @@ def paired_contrasts(starts, arm_a: str, arm_b: str) -> dict[str, object]:
     the mean contrast over the independent-conformer starts, ``mean -+ t(0.975, k - 1) *
     s / sqrt(k)`` with ``s`` their sample standard deviation, for any ``k`` of two or more;
     None below two, where no standard deviation exists. Starts that share a conformer
-    sample its thermal noise, not the spread between conformers, so they enter neither."""
+    sample its thermal noise, not the spread between conformers, so they enter neither.
+
+    A start may state each arm's standard error of its value under ``standard_error``
+    (arm -> error, as the series reducer estimates it from the statistical inefficiency
+    of the arm's own series). Each completed start then states
+    ``within_run_standard_error``, the two arms' errors combined in quadrature,
+    ``sqrt(se_a**2 + se_b**2)``: each run's own fluctuation over the window measured, which
+    says nothing of the spread between starts. It is None where an arm states no error,
+    and ``without_standard_error`` names those arms."""
     def value(row, arm):
         found = row.get(arm)
         return float(found) if found is not None and np.isfinite(float(found)) else None
@@ -333,9 +341,14 @@ def paired_contrasts(starts, arm_a: str, arm_b: str) -> dict[str, object]:
         if a is None or b is None:
             incomplete.append(row["start"])
             continue
+        errors = {arm: value(row.get("standard_error") or {}, arm) for arm in (arm_a, arm_b)}
+        absent = [arm for arm, error in errors.items() if error is None]
         per_start.append({"start": row["start"],
                           "independence": row.get("independence", "shared_start"),
-                          arm_a: a, arm_b: b, "contrast": a - b})
+                          arm_a: a, arm_b: b, "contrast": a - b,
+                          "within_run_standard_error": None if absent else float(
+                              np.hypot(errors[arm_a], errors[arm_b])),
+                          "without_standard_error": absent})
     contrasts = [p["contrast"] for p in per_start]
     independent = [p["contrast"] for p in per_start
                    if p["independence"] == "independent_conformer"]

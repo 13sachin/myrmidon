@@ -1710,7 +1710,10 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     completed start's two values, their signed difference and its unit (``per_start``),
     their mean (``mean_contrast``), how many starts are independent conformers, how many
     differences are positive, negative and zero, and the interval across the independent
-    starts where two or more give one. A start whose arms state different units has no
+    starts where two or more give one. Each completed start also states the standard error
+    of its difference within its two runs (``within_run_standard_error``: each arm's
+    recorded standard error, combined in quadrature), None where an arm's measurement
+    states none (``without_standard_error``). A start whose arms state different units has no
     difference and is incomplete (``mixed_unit_starts``); ``unavailable`` names, per
     incomplete start, each contrasted arm without a value and its reason, or
     ``mixed_units``. Where the completed differences state several units there is no mean,
@@ -1744,7 +1747,8 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
         bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
         rows, arms = [], []
         for start in comp.matched_starts:
-            row = {"start": start.id, "independence": start.independence}
+            row = {"start": start.id, "independence": start.independence,
+                   "standard_error": {}}
             for arm in comp.arms:
                 stage = start.stages[arm]
                 run = runs.get(stage, "not run")
@@ -1755,6 +1759,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
                         if at is not None else {"reason": "unbound"})
                 ran = run not in ("failed", "not run")
                 row[arm] = cell.get("estimate") if ran else None
+                row["standard_error"][arm] = cell.get("uncertainty") if ran else None
                 arms.append({"start": start.id, "independence": start.independence,
                              "arm": arm, "stage": stage, "run": run,
                              "run_id": cell.get("run", ""),
@@ -1822,7 +1827,8 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
 
 def _contrast_words(drawn: dict) -> str:
     """The sentence of a comparison's evidence (``comparison_evidence``): the signed
-    difference at each completed start, the starts their mean is over and the interval
+    difference at each completed start with its standard error within its two runs or the
+    arms that state none, the starts their mean is over and the interval
     across the independent ones or why there is none, how many differences are positive,
     negative and zero, the sign beside the one expected, the size beside the smallest
     effect that matters, and each start without a difference with the reason; the recorded
@@ -1837,12 +1843,20 @@ def _contrast_words(drawn: dict) -> str:
                if a["value"] is not None else f"no value ({a['reason']})")
             for a in drawn["arms"] if a["arm"] in (first, second))
     independent, interval = drawn["independent_starts"], drawn["across_start_interval"]
-    per_start = drawn["per_start"]
+    per_start, first_second = drawn["per_start"], [first, second]
     differenced = {p.get("unit", "") for p in per_start}
     unit = f" {differenced.pop()}" if len(differenced) == 1 and "" not in differenced else unit
     said = [f"{head}: " + ", ".join(
                 f"{p['contrast']:+.4g}" + (f" {p['unit']}" if p.get("unit") else "")
                 + f" at {p['start']}" for p in per_start),
+            "standard error of each difference within its two runs (from the statistical "
+            "inefficiency of each arm's series, arms combined in quadrature; each run's own "
+            "fluctuation over the window measured): " + ", ".join(
+                (f"{p['within_run_standard_error']:.4g}"
+                 + (f" {p['unit']}" if p.get("unit") else "")
+                 if p.get("within_run_standard_error") is not None else
+                 "none (" + " and ".join(p.get("without_standard_error") or first_second)
+                 + " state no standard error)") + f" at {p['start']}" for p in per_start),
             f"{drawn['completed_starts']} of {drawn['attempted_starts']} start(s) complete: "
             f"{drawn['positive_starts']} positive, {drawn['negative_starts']} negative, "
             f"{drawn['zero_starts']} zero"]

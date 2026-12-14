@@ -1119,7 +1119,8 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
     the production stage ``sample_…`` continued from it, each coupled unless its arm is in
     ``classical``; the distance ``reach_<arm>_<start>`` declared over the production stage,
     run, collected and measured there as the start's ``values`` give it (an arm with none
-    stays unmeasured), in its ``units`` (Å) over its ``windows`` (0 to 2 ps). Comparison
+    stays unmeasured), in its ``units`` (Å) over its ``windows`` (0 to 2 ps), with the
+    standard error its ``errors`` give an arm. Comparison
     ``thiol_state`` matches the arms on their ``matched_on`` stages. A guided design of
     ``kind`` binds each arm's deliverable over its production stage (a start's ``bound``
     names another stage for an arm), with ``design``'s expectation; ``kind`` None states
@@ -1180,7 +1181,9 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
             declared[f"reach_{of}"], deliverable=f"reach_{of}", frames=5,
             quantities=[Quantity(name="reach", unit=s.get("units", {}).get(arm, "Å"),
                                  statistics={"mean": s["values"][arm],
-                                             "effective_samples": 40.0})],
+                                             "effective_samples": 40.0,
+                                             **({"standard_error": s["errors"][arm]}
+                                                if arm in s.get("errors", {}) else {})})],
             context=MeasurementContext(run_id=f"{stage}@{submitted}", coverage=CoverageSpan(
                 observed_start_ps=0.0, observed_end_ps=s.get("windows", {}).get(arm, 2.0))))
         ws.ledger.append(ProvenanceEvent(tool="observable_measure", mandate=mandate,
@@ -1307,6 +1310,10 @@ COUNTED = {
     "third arm": (_pair({**PLUS, "other": 0.1}, {**PLUS, "other": 0.1},
                         units={"other": "nm"}), ("thiolate", "thiol", "other"),
                   (2, 2, (2, 0, 0), 1.0, True, "Å", {})),
+    "errors of both arms and of one": (
+        [{"id": "a", "values": PLUS, "errors": {"thiolate": 0.3, "thiol": 0.4}},
+         {"id": "b", "values": PLUS, "errors": {"thiol": 0.4}}],
+        ("thiolate", "thiol"), (2, 2, (2, 0, 0), 1.0, True, "Å", {})),
 }
 
 
@@ -1326,6 +1333,14 @@ def test_comparisons_distinguish_missing_zero_and_reversal(ws_ctx, starts, arms,
             {s: [m["arm"] for m in missing] for s, missing in found["unavailable"].items()}
             ) == drawn
     assert all(m["reason"] for missing in found["unavailable"].values() for m in missing)
+    # a difference states its error within its two runs only where both arms state one:
+    # 0.3 and 0.4 in quadrature; else the arms that state none
+    errors = {s["id"]: s.get("errors", {}) for s in starts}
+    assert [(p["within_run_standard_error"], p["without_standard_error"])
+            for p in found["per_start"]] == [
+        (pytest.approx(0.5) if len(errors[p["start"]]) == 2 else None,
+         [arm for arm in arms[:2] if arm not in errors[p["start"]]])
+        for p in found["per_start"]]
 
 
 #: one state's shell, counted as the protocol states it, and the frames a run of it sampled
