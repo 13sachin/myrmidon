@@ -29,7 +29,13 @@ from myrmidon.core.lineage import (
     named_stage,
     stage_preparations,
 )
-from myrmidon.core.observation import EventTime, JobFreshness, ToolError, ViewFreshness
+from myrmidon.core.observation import (
+    EventTime,
+    JobFreshness,
+    JobState,
+    ToolError,
+    ViewFreshness,
+)
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.execution.jobstore import JobRecord
 
@@ -749,8 +755,21 @@ def told_researcher(ws, obs) -> None:
             inbox.notify(subject, text, cites=[obs.provenance_id] if obs.provenance_id else [])
 
 
+def _call_freshness(before: ViewFreshness | None, after: ViewFreshness) -> ViewFreshness:
+    """The freshness a result carries: a row for each job that can still change state or
+    whose state the call changed, and the count of the jobs that ended before the call."""
+    known = {job.job_id: job.state for job in before.jobs} if before is not None else {}
+    final = {state.value for state in JobState if state.terminal}
+    listed = [job for job in after.jobs
+              if job.state not in final or known.get(job.job_id, job.state) != job.state]
+    return after.model_copy(update={"jobs": listed,
+                                    "jobs_ended": len(after.jobs) - len(listed) or None})
+
+
 def finalize_result(ctx, *, environment_reader=None):
-    """Capture before the call and attach the recorded after-state without another action."""
+    """Capture before the call and attach what the call changed without another action: the
+    study line where the call changed the study's position, opened a study or reads its
+    position; the jobs the call can still see change."""
     before = position(ctx.workspace) if ctx.workspace is not None else None
 
     def finish(obs):
@@ -760,9 +779,12 @@ def finalize_result(ctx, *, environment_reader=None):
         changes = position_changes(before, after)
         if obs.provenance_id:
             changes = [c.model_copy(update={"source_event": obs.provenance_id}) for c in changes]
-        obs.study = after.study
+        opened = before is None or before.workspace != after.workspace
+        if changes or opened or obs.include_position:
+            obs.study = after.study
         obs.changed = changes
-        obs.freshness = after.freshness
+        obs.freshness = _call_freshness(before.freshness if not opened else None,
+                                        after.freshness)
         if obs.include_position:
             obs.study_position = position_details(after)
         from myrmidon.core.validation import Finding

@@ -161,3 +161,30 @@ def test_bounded_delivery_keeps_every_scalar_of_data_before_its_tables():
     tight = delivery_view(obs, budget=DeliveryBudget(limit=1200, unit="characters"),
                           detail=reference)
     assert tight["data"]["omitted_keys"] == len(values) + 1 - 32
+
+
+@pytest.mark.parametrize("unit", ["bytes", "characters"])
+def test_bounded_delivery_gives_the_longest_text_the_room_the_rest_leaves(unit):
+    """One long text beside a finding is cut once, to what the budget leaves after the rest
+    of the result: the kept and whole lengths are stated, and the finding, the other
+    entries and the reference arrive as they are."""
+    from myrmidon.core.observation import DeliveryBudget, delivered_text, delivery_view, model_view
+
+    text = "".join(f"line {n} 氧\n" for n in range(4000))
+    finding = Precondition(id="INPUT_IDENTITY_MISSING", message="missing identity",
+                           details={"file": "system.itp", "note": "n" * 600})
+    obs = Observation(ok=True, summary="read", findings=[finding], text=text,
+                      lines=["short"] * 12)
+    reference = {"path": "observations/x.json", "sha256": "a" * 64}
+    budget = DeliveryBudget(limit=12_000, unit=unit)
+    view = delivery_view(obs, budget=budget, detail=reference)
+    full = model_view(obs)
+    kept = view["cut"]["kept_chars"]
+    assert budget.size(view) <= 12_000 and len(delivered_text(view)) > 9_000
+    assert view["cut"] == {"field": "data.text", "kept_chars": kept, "total_chars": len(text)}
+    assert view["data"]["text"] == text[:kept] and kept >= (9_000 if unit == "characters"
+                                                             else 6_000)
+    assert budget.size({**view, "data": {**view["data"], "text": text[:kept + 1]}}) > 12_000
+    assert (view["findings"], view["data"]["lines"]) == (full["findings"], full["data"]["lines"])
+    assert view["detail"] == {**reference, "omitted_fields": ["data"]}
+

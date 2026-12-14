@@ -60,7 +60,7 @@ def test_status_write_failure_preserves_success_and_record(ws_ctx, monkeypatch):
         raise OSError('status filesystem unavailable')
     monkeypatch.setattr(study, 'write_status', fail)
     obs = REGISTRY.call('file_write', ws_ctx, {'path': 'notes.txt', 'content': 'notes'})
-    assert obs.ok and obs.study
+    assert obs.ok
     assert (ws_ctx.workspace.root / 'notes.txt').read_text() == 'notes'
     assert any(ev.event_id == obs.provenance_id and ev.ok
                for ev in ws_ctx.workspace.ledger.events())

@@ -120,6 +120,8 @@ class ViewFreshness(BaseModel):
     generated_at: str
     last_event: EventTime | None = None
     jobs: list[JobFreshness] = Field(default_factory=list)
+    # jobs in a final state that ``jobs`` leaves out
+    jobs_ended: int | None = None
 
 
 class Observation(BaseModel):
@@ -290,6 +292,66 @@ class DeliveryBudget(BaseModel):
         return len(text.encode('utf-8')) if self.unit == 'bytes' else len(text)
 
 
+#: the least room for which the longest text of a result is cut alone, in characters; under
+#: it every text is held to an allowance instead
+_TEXT_ROOM = 1024
+
+
+def _longest_text(value, path: tuple = ()) -> tuple[int, tuple]:
+    """(length, path) of the longest text anywhere in a view; (0, ()) for none."""
+    if isinstance(value, str):
+        return len(value), path
+    entries = (value.items() if isinstance(value, dict)
+               else enumerate(value) if isinstance(value, list) else ())
+    return max((_longest_text(v, (*path, k)) for k, v in entries),
+               key=lambda found: found[0], default=(0, ()))
+
+
+def _with_text(value, path: tuple, text: str):
+    """A copy of a view with the text at ``path`` replaced."""
+    if not path:
+        return text
+    if isinstance(value, dict):
+        return {**value, path[0]: _with_text(value[path[0]], path[1:], text)}
+    return [_with_text(v, path[1:], text) if i == path[0] else v for i, v in enumerate(value)]
+
+
+def _longest_text_cut(full: dict, budget: DeliveryBudget, detail: dict | None,
+                      unkept: str | None) -> dict | None:
+    """A view in which the longest text alone is cut, to the room the rest of the result
+    leaves, with the characters kept and the text's length stated; None where the rest
+    leaves under ``_TEXT_ROOM``."""
+    total, path = _longest_text(full)
+    field = ".".join(str(p) for p in path)
+
+    def view(kept: int) -> dict:
+        out = _with_text(full, path, full_text[:kept])
+        out["cut"] = {"field": field, "kept_chars": kept, "total_chars": total}
+        if detail:
+            out["detail"] = {**detail, "omitted_fields": [str(path[0])]}
+            out["delivery_notice"] = (
+                f"The first {kept} of {total} characters of {field}; file_read "
+                f"path={detail['path']} reads the whole result.")
+        else:
+            out["omitted_fields"] = [str(path[0])]
+            out["delivery_notice"] = unkept
+        return out
+
+    if total < _TEXT_ROOM:
+        return None
+    full_text = full
+    for key in path:
+        full_text = full_text[key]
+    if budget.size(view(_TEXT_ROOM)) > budget.limit:
+        return None
+    low, high = _TEXT_ROOM, total  # the most characters that fit: the size grows with them
+    while low < high:
+        middle = (low + high + 1) // 2
+        low, high = (middle, high) if budget.size(view(middle)) <= budget.limit \
+            else (low, middle - 1)
+    return view(low)
+
+
 def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                   detail: dict | None = None, unkept: str | None = None) -> dict:
     """Pure structural projection; the caller persists full evidence before shortening.
@@ -299,7 +361,8 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     nothing holds it whole: it is then shortened with that notice and names no file.
     A shortened view keeps every number, boolean and text entry of ``data`` and holds its
     tables and nested maps to the allowance; only where that cannot fit are its entries
-    held to the allowance too.
+    held to the allowance too. Where one text is what exceeds the limit, that text alone is
+    cut, to the room the rest leaves, and everything else is delivered as it is.
     """
     full = model_view(obs)
     if budget is None:
@@ -311,6 +374,9 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
         return candidate
     if (not detail or not detail.get('path') or not detail.get('sha256')) and not unkept:
         raise ValueError('oversized observation requires a persisted detail reference')
+    cut = _longest_text_cut(full, budget, detail, unkept)
+    if cut is not None:
+        return cut
 
     groups: dict[tuple[str, str], dict] = {}
     for finding in full.get('findings', []):

@@ -793,6 +793,7 @@ def test_finalized_change_names_the_call_that_changed_the_study(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.evidence import StructurePreparation
     from myrmidon.core.tool import REGISTRY
+    from myrmidon.execution.jobstore import open_jobstore
 
     ws = ws_ctx.workspace
     path = ws.root / 'structure.pdb'
@@ -800,10 +801,21 @@ def test_finalized_change_names_the_call_that_changed_the_study(ws_ctx):
     ws.ledger.append(ProvenanceEvent(tool='obtain', result=StructurePreparation(phase='fetched'),
                                     outputs=[ArtifactRef.from_path(
                                         path, 'structure', root=ws.root)]))
+    store = open_jobstore(ws)
+    ended = [store.add('scheduler', str(n), _job().spec, meta={}) for n in range(25)]
+    for job_id in ended:
+        store.update(job_id, JobState.COMPLETED)
+    running = store.add('scheduler', '99', _job().spec, meta={})
+    store.update(running, JobState.RUNNING)
     obs = REGISTRY.call('file_write', ws_ctx, {'path': 'structure.pdb', 'content': 'changed'})
     assert obs.ok
-    assert obs.changed
+    assert obs.changed and obs.study
     assert all(change.source_event == obs.provenance_id for change in obs.changed)
+    # a call that changes nothing states neither the study line nor a job that has ended
+    read = REGISTRY.call('file_read', ws_ctx, {'path': 'structure.pdb'})
+    assert read.ok and read.changed == [] and read.study is None
+    assert ([job.job_id for job in read.freshness.jobs], read.freshness.jobs_ended) == (
+        [running], 25)
 
 
 def test_switching_workspace_finalizes_only_the_new_study(ws_ctx):
