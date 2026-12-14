@@ -120,3 +120,7 @@
     `results` in physical terms and the `stages` and `methods` readings you have. Tell the
     researcher those numbers. A reading to add or change is `study_report` again with that
     section's `narrative`, never an edit of the file.
+    A report the harness drafted states the study's facts with its interpretation empty:
+    write the interpretation from what the draft states (`study_report` with the claims,
+    each with its status, evidence, scope and caveats, and the prose); a further
+    measurement or script follows where a claim needs it, and then `study_report` again.

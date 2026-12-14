@@ -4,6 +4,7 @@ from a transcript or a model — every line is a ledger event or a job record.""
 
 from __future__ import annotations
 
+import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
@@ -23,6 +24,7 @@ from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run
 from myrmidon.engines.reading import Reading
 from myrmidon.errors import UnknownToolError
 from myrmidon.execution import jobs
+from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.simulated import SimulatedBackend
 from myrmidon.execution.study_context import POSE_PLOTS
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
@@ -2302,6 +2304,20 @@ def design_figures(ctx: ToolContext) -> Observation | None:
                                          walltime_min=2, stage="figures"))
 
 
+def report_for_request(text: str, limit: int) -> tuple[str, list[dict]]:
+    """A report's text as a request to the lead carries it: (the text, no sections) within
+    ``limit`` characters; for a longer one (its first page, each section the report
+    renders by its ``heading``, the ``offset`` its heading starts at and its ``chars``), so
+    that reading a file page from an offset starts at the section it names."""
+    if len(text) <= limit:
+        return text, []
+    starts = [m.start() for m in re.finditer(r"^## .*$", text, re.M)]
+    return text[:PAGE_CHARS], [
+        {"heading": text[start:text.index("\n", start)].strip(), "offset": start,
+         "chars": end - start}
+        for start, end in zip(starts, [*starts[1:], len(text)], strict=True)]
+
+
 def draft_report(ctx: ToolContext) -> Observation:
     """The report the harness writes once the study's deliverables are measured, before
     the lead interprets them: the design's figures drawn from the measured series
@@ -2675,17 +2691,24 @@ def _brief(value, depth: int, rows: int, head: bool = True):
     return kept
 
 
-def digest_summary(record: dict) -> dict:
+#: the sections of the execution digest a report's own text states row by row (its stages
+#: and checks, its results): a request that holds the report whole leaves them out of the
+#: digest in brief
+REPORT_STATES = ("stages", "deliverables")
+
+
+def digest_summary(record: dict, stated: tuple[str, ...] = ()) -> dict:
     """The execution digest (``execution_digest``) in brief, at most about
     ``DIGEST_SUMMARY_CHARS`` characters as JSON: every section by its name, kept as far as
     the bound allows (``_brief``), the largest shortened first, by its rows and then by its
     levels; and ``section_chars``, the characters each section takes whole, which
-    ``study_ledger`` (what="digest") returns."""
+    ``study_ledger`` (what="digest") returns. A section named in ``stated`` is given by its
+    size alone: the text it is sent with states it."""
     import json
 
-    kept = {name: [BRIEF_DEPTH, BRIEF_ROWS] for name in record}
+    kept = {name: [BRIEF_DEPTH, BRIEF_ROWS] for name in record if name not in stated}
     while True:
-        brief = {name: _brief(value, *kept[name]) for name, value in record.items()}
+        brief = {name: _brief(record[name], *kept[name]) for name in kept}
         sizes = {name: len(json.dumps(value, default=str)) for name, value in brief.items()}
         shorter = [name for name in kept if kept[name][0] > 0]
         if sum(sizes.values()) <= DIGEST_SUMMARY_CHARS or not shorter:

@@ -2413,3 +2413,23 @@ def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole
         assert json.loads(got.summary) == record[section]
         assert len(got.summary) == brief["section_chars"][section]
     assert read == [(["ev-operator"], {})] * 3
+
+
+def test_a_draft_over_the_request_bound_is_sent_as_its_head_and_the_offsets_of_its_sections():
+    """A report within the bound is the request's text whole; a longer one is its first page
+    and its sections, each offset the start of the heading it names and the sizes covering
+    the report from the first heading to its end."""
+    from myrmidon.execution.files import PAGE_CHARS
+    from myrmidon.orchestration.report import SECTIONS, render_sections, report_for_request
+
+    rows = {key: [f"| {key} {n} | {n * 1.5:.2f} |" for n in range(400)] for key in SECTIONS}
+    text = render_sections(rows, {"limits": "one start per arm"})
+    assert report_for_request(text, len(text)) == (text, [])
+    head, sections = report_for_request(text, len(text) - 1)
+    assert head == text[:PAGE_CHARS]
+    assert [text[s["offset"]:s["offset"] + len(s["heading"])] for s in sections] == [
+        s["heading"] for s in sections]
+    assert len(sections) == len(SECTIONS) + 1
+    assert [s["offset"] + s["chars"] for s in sections] == [
+        *(s["offset"] for s in sections[1:]), len(text)]
+

@@ -27,12 +27,18 @@ from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.orchestration import pipeline
-from myrmidon.orchestration.report import ACTIVE_SITE_GUIDE, CALIBRATION_GUIDE, review_snapshot
+from myrmidon.orchestration.report import (
+    ACTIVE_SITE_GUIDE,
+    CALIBRATION_GUIDE,
+    REPORT_STATES,
+    review_snapshot,
+)
 from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
 from myrmidon.server.agent.workflow import (
     CRITIC_OPENING_CHARS,
+    DRAFT_CHARS,
     LEAD_EPISODE,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
@@ -958,7 +964,15 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     # the revision states the review's issues once: in its request, not in the record
     assert revision.startswith(handoff(ws_ctx)) and revision.count(asked[0]) == 1
     assert [m[1]["content"].count('"section_chars"') for m in opened] == [1] * len(opened)
-    assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS
+    assert max(len(m[1]["content"]) for m in opened) < SYNTHESIS_CHARS + DRAFT_CHARS
+    # the request to interpret the harness's draft holds the draft's text, whole, and gives
+    # the digest's sections that text states by their size alone
+    draft = (ws_ctx.workspace.root / "report.md").read_text()
+    brief = json.loads(analysis[analysis.index('{"'):analysis.index(
+        "\n\nThe report as it stands")])
+    assert analysis.endswith(draft) and len(draft) < DRAFT_CHARS
+    assert not set(REPORT_STATES) & set(brief)
+    assert set(REPORT_STATES) < set(brief["section_chars"])
     # the referee reads the same digest in brief, within the same bound
     refereed = [_text(model_calls(_events(eps, v.episode_id))[0]["messages"][1])
                 for v in resumed.critic_verdicts]

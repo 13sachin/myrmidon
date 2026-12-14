@@ -46,11 +46,13 @@ from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
 from myrmidon.orchestration.lab import handoff, situation, stage_end_text
 from myrmidon.orchestration.report import (
+    REPORT_STATES,
     criteria_lines,
     criterion_value,
     digest_summary,
     draft_report,
     execution_digest,
+    report_for_request,
     review_digests,
     review_snapshot,
 )
@@ -192,7 +194,7 @@ _SYNTHESIZE = """Use the recorded execution digest and the applicable guides bel
 If a declared follow-up is needed, record its trigger evidence and protocol and end this turn
 so approved work can run.
 {guide}
-{brief}{digest}"""
+{brief}{digest}{report}"""
 #: what heads the execution digest in brief wherever a request carries it
 _DIGEST_IN_BRIEF = """The execution digest in brief; study_ledger(what="digest", \
 section=NAME) returns one section
@@ -201,15 +203,24 @@ whole, its size in characters given under section_chars:
 #: the first instruction of a synthesis whose deliverables are not all measured yet
 _OUTSTANDING = """Complete the outstanding scripted measurements and figures, preserve
 sampling limits and draft the report."""
-#: the first instruction of a synthesis whose report the harness drafted (``draft_report``)
+#: the first instruction of a synthesis whose report the harness drafted (``draft_report``):
+#: what the draft states, what it leaves empty and the call that fills it
 _DRAFTED = """The harness wrote the report from the ledger ({path}): every stage and its
 length, each measurement and contrast, the annealing and NVE check figures, what the researcher
 accepted of the proposal's critique, where the arms part, and the design's figures drawn from
-the measured series. Its
-interpretation is missing. First write the report from what exists: study_report with the
-claims, each with its status, evidence, scope and caveats (the study's limits), and the prose
-interpreting them. Only after that, and only where a claim needs it, measure further or run a
-script, then write the report again."""
+the measured series. Its interpretation is empty: it holds no claim (with its status, evidence,
+scope and caveats, the study's limits) and no prose interpreting the measurements. study_report
+writes both into the report."""
+#: the most characters of a report a request holds whole; a longer one is sent as its first
+#: page and the offset of each section (``report_for_request``)
+DRAFT_CHARS = 60_000
+#: what heads a report's text in a request: whole, or its first page with its sections
+_REPORT_WHOLE = "\n\nThe report as it stands ({path}, {chars} characters), whole:\n"
+_REPORT_HEAD = """
+
+The report as it stands ({path}, {chars} characters), its first {head} characters; file_read \
+path={path} offset=N reads on from a section's heading:
+"""
 #: what the lead is told at a check the walk stops at for its decision; what the check is
 #: and what it reads come with the walk's own account of it (``blocker``)
 _DECISION = """The walk stops at stage {stage} for a decision: {blocker}. Read the \
@@ -749,9 +760,9 @@ class WorkflowRunner:
             return any(e.get("kind") == REVIEW_EVENT and e["checkpoint"] == checkpoint
                        and e["digest"] == snap["digest"] for e in events)
 
-        def digest():
+        def digest(stated: tuple[str, ...] = ()):
             result.execution_digest = self._digest()
-            return json.dumps(digest_summary(result.execution_digest), default=str)
+            return json.dumps(digest_summary(result.execution_digest, stated), default=str)
 
         def blocked(reason):
             result.status, result.blocker = "needs_researcher", reason
@@ -1103,17 +1114,38 @@ class WorkflowRunner:
             phase("report_drafted", path=written.path or "", ok=written.ok)
             return (written.path or "") if written.ok else ""
 
+        def standing(path: str) -> tuple[str, bool]:
+            """(the report at ``path`` as a request carries it, whether that is the whole of
+            it): its text within ``DRAFT_CHARS``, else its first page and each section's
+            heading, offset and size; ("", False) for no report."""
+            file = self.ctx.workspace.root / path
+            if not path or not file.is_file():
+                return "", False
+            text = file.read_text(errors="replace")
+            shown, sections = report_for_request(text, DRAFT_CHARS)
+            if not sections:
+                return _REPORT_WHOLE.format(path=path, chars=len(text)) + shown, True
+            return (_REPORT_HEAD.format(path=path, chars=len(text), head=len(shown)) + shown
+                    + "\n\nIts sections:\n" + "\n".join(
+                        f"{s['heading']}: offset {s['offset']}, {s['chars']} characters"
+                        for s in sections)), False
+
         def synthesis(lead_in: str = "", *, revision: bool = False) -> str:
             """A synthesis request: the study's situation and what it is for (a revision's,
-            whose issues ``lead_in`` states), then the digest in brief and the guides; its
+            whose issues ``lead_in`` states), then the guides, the digest in brief and the
+            report as it stands (the harness's draft, or the one a revision corrects); its
             first instruction is the draft's where the harness drafted the report, else the
-            measurements outstanding."""
+            measurements outstanding. Where the report is given whole, the digest in brief
+            leaves out the sections the report states (``REPORT_STATES``)."""
             path = drafted()
             purpose = "revise" if revision else "drafted" if path else "outstanding"
+            report, whole = standing(
+                path or (snapshot("post_analysis")["report"]["path"] if revision else ""))
             return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
                         first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
-                        guide=result.guide, brief=_DIGEST_IN_BRIEF, digest=digest()))
+                        guide=result.guide, brief=_DIGEST_IN_BRIEF,
+                        digest=digest(REPORT_STATES if whole else ()), report=report))
 
         def until_answered(request: Callable[[], str], part: str, revision: bool = False
                            ) -> bool:
