@@ -71,6 +71,14 @@ def test_series_progress_splits_a_run_into_four_blocks():
     progress = series_progress(SWINGING)
     assert [(b.start_ps, b.end_ps, b.mean) for b in progress.blocks] == [
         (0.0, 1.0, 4.5), (2.0, 3.0, 2.0), (4.0, 5.0, 6.5), (6.0, 7.0, 8.5)]
+    # as many blocks as asked, each the mean and spread of its own values
+    t, x = _ar1(0.8, 640, seed=3)
+    asked = series_progress(Series(time_ps=list(t), values=list(x)), max_blocks=32).blocks
+    parts = np.asarray(x).reshape(32, 20)
+    assert [(b.mean, b.sd) for b in asked] == [
+        (pytest.approx(part.mean()), pytest.approx(part.std(ddof=1))) for part in parts]
+    assert [(b.start_ps, b.end_ps) for b in asked] == [
+        (t[20 * n], t[20 * n + 19]) for n in range(32)]
 
 
 def test_series_progress_records_extremes_with_their_times():

@@ -115,6 +115,8 @@ OVER = [
     (_unreadable_run_input, {"stage": "md", **PAIR}, "DELIVERABLE_STRUCTURE_FOR_TPR"),
     (_density_deliverable, {"deliverable": "density", "selection": "all"},
      "DELIVERABLE_MEASURED_AS_APPROVED"),
+    (_density_deliverable, {"deliverable": "density", "selection": "all", "blocks": 32},
+     "DELIVERABLE_MEASURED_AS_APPROVED"),
 ]
 
 
@@ -123,6 +125,11 @@ def test_a_measurement_says_what_of_the_stages_run_it_measures(ws_ctx, planted, 
     planted(ws_ctx)
     params = resolve_measurement(ws_ctx, MeasurementSpec.model_validate(call))
     assert (params._refusal, said in {f.id for f in params._said}) == (None, True)
+    # the blocks a series is told in are a view: what is measured is defined the same
+    plain = resolve_measurement(ws_ctx, MeasurementSpec.model_validate(
+        {k: v for k, v in call.items() if k != "blocks"}))
+    assert (params.blocks, params._observable.digest()) == (
+        call.get("blocks", 4), plain._observable.digest())
 
 
 def test_an_unread_structure_count_is_no_mismatch(ws_ctx):

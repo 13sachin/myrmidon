@@ -15,6 +15,7 @@ from pydantic import BaseModel, ConfigDict
 
 from myrmidon.analysis.series import (
     DEFAULT_STATISTICS,
+    MAX_BLOCKS,
     STATISTICS,
     series_progress,
     statistic_unit,
@@ -203,11 +204,12 @@ def reads_of(name: str) -> Reads:
 
 
 def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
-                     found: Extracted, statistics: list[str], window: Window | None = None
-                     ) -> tuple[list[Quantity], list[Finding]]:
+                     found: Extracted, statistics: list[str], window: Window | None = None,
+                     blocks: int = MAX_BLOCKS) -> tuple[list[Quantity], list[Finding]]:
     """The quantities a measurement states, built from the declaration: a series summarised
     (analysis/series.py) in the statistics asked (``DEFAULT_STATISTICS`` when none), over
-    ``window``, with its progress over that window; one number as ``value``; a profile's
+    ``window``, with its progress over that window in ``blocks`` contiguous blocks; one
+    number as ``value``; a profile's
     summary as its extractor gives it.
     Name and unit are the definition's for an extractor, the reader's for an engine's
     quantity, whose own term is ``read_as``. A statistic the series cannot give is a
@@ -226,7 +228,7 @@ def build_quantities(definition: ObservableDef, reader: ObservableReader | None,
             units = {k: u for k in values if (u := statistic_unit(k, unit, drift_per)) != unit}
             out.append(Quantity(name=name, unit=unit, statistics=values,
                                 series=found.series_file, read_as=term, units=units,
-                                progress=series_progress(series, window,
+                                progress=series_progress(series, window, blocks,
                                                          periodic_deg=periodic)))
         notes += [Finding(id="STATISTIC_NOT_ESTIMATED", message=f"{name}: no {stat}: {why}")
                   for stat, why in absent.items()]

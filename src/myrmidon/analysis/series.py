@@ -51,8 +51,9 @@ DEFAULT_STATISTICS = ("mean", "sd", "final")
 PER = {"ps": 1.0, "ns": 1000.0}
 #: the fewest values a slope, an error of the mean or a count of samples is read from
 FEWEST = 3
-#: the contiguous blocks a series' progress is told in
+#: the contiguous blocks a series' progress is told in, and the most a call may ask for
 MAX_BLOCKS = 4
+MOST_BLOCKS = 32
 #: why an error of the mean is not estimated: the values are not equally spaced in time
 IRREGULAR = "SERIES_IRREGULAR_OR_GAPPED"
 #: the mean resultant length below which a periodic angle has no mean direction

@@ -32,7 +32,7 @@ from myrmidon.analysis.resolve import (
 )
 from myrmidon.analysis.segments import joined
 from myrmidon.analysis.selection import protocol_manifest
-from myrmidon.analysis.series import DEFAULT_STATISTICS
+from myrmidon.analysis.series import DEFAULT_STATISTICS, MAX_BLOCKS, MOST_BLOCKS
 from myrmidon.analysis.trajectory import TrajectoryRequest, measure_trajectory
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract
@@ -129,6 +129,10 @@ class MeasurementSpec(BaseModel):
                                   "summarised: {last_ps} or {from_ps}, in ps; unset: "
                                   "bounded recent samples "
                                   "for job_id, or the whole collected run")
+    blocks: int = Field(default=MAX_BLOCKS, ge=1, le=MOST_BLOCKS, description="the "
+                        "contiguous blocks of the window each series is told in: per block "
+                        "its start and end time, mean and spread; a view of the "
+                        "measurement, no part of what a deliverable is defined as")
     selection: str = Field(default="", description="a file with no manifest of its own: the "
                            "MDAnalysis selection measured (e.g. 'resname LIG and not name "
                            "H*'); a system's subsystems are named by target")
@@ -737,7 +741,7 @@ def execute_measurement(ctx: ToolContext, params: MeasurementSpec, *,
         return obs
     observable = params._observable or Observable(property=params.property, over=params.stage)
     quantities, notes = build_quantities(definition, reader, found, params._statistics,
-                                         params._window)
+                                         params._window, params.blocks)
     obs.findings = [*obs.findings, *notes]
     obs.result = Measurement.of(
         observable, deliverable=params.deliverable or "", quantities=quantities,
