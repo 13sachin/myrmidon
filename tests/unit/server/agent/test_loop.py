@@ -83,20 +83,30 @@ def test_the_first_reply_without_tool_calls_is_the_answer(ctx, tmp_path):
     assert [e["kind"] for e in _events(episode)][-3:] == ["turn", "assistant", "episode_end"]
 
 
-# (the phase of the session; the tool its model calls twice; how each call is recorded; in
-# which requests the tool's definition states its parameters; whether the parameters accept
-# the empty call). A tool the profile does not show is answered as unknown. One the phase
-# sends by name is offered without its parameters and a call to it is read by them as any
-# call: one they accept runs, one they do not is answered with the fields they take, and
-# the requests after it carry the whole definition in the same place of the set
-@pytest.mark.parametrize("phase,tool,recorded,whole,accepted", [
-    (None, "session_summary", ["unknown-tool"] * 2, None, None),
-    ("analysis", "study_list", [None] * 2, [False, True], True),
-    ("analysis", "protocol_preview", [None] * 2, [False, True], False),
-    ("analysis", "doctor", [None] * 2, [True, True], True),
-])
-def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(
-        ctx, tmp_path, phase, tool, recorded, whole, accepted):
+def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, tmp_path):
+    fn = scripted(FakeMessage(tool_calls=[FakeToolCall("session_summary", {})]),
+                  FakeMessage(content="done"))
+    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    episode = loop.run("What went through the harness?")
+    calls = [e for e in _events(episode) if e["kind"] == "tool_call"]
+    assert [c.get("error") for c in calls] == ["unknown-tool"]
+
+
+# (a tool of the analysis its model calls twice in one reply with no argument; whether the
+# first request states its parameters; why the registry did not run the calls; whether
+# they are answered with the fields the tool takes; how many of the two results may be
+# sent in brief). A tool the phase sends by name is offered without its parameters and a
+# call to it is read by them as any call: one they accept runs, one they do not runs
+# nothing and is answered with the fields, an answer never sent in brief. The request
+# after it carries the whole definition in the same place of the set. A tool sent whole
+# is whole throughout
+@pytest.mark.parametrize("tool,whole_at_first,failure,fields,briefed", [
+    ("study_list", False, None, False, 2),
+    ("protocol_preview", False, "invalid_params", True, 0),
+    ("doctor", True, None, False, 2),
+], ids=["by_name_accepted", "by_name_not_accepted", "whole"])
+def test_a_tool_sent_by_name_is_read_by_its_parameters_and_sent_whole_after_its_first_call(
+        ctx, tmp_path, tool, whole_at_first, failure, fields, briefed):
     from myrmidon.server.agent.loop import fields_of, tool_schemas
 
     sent = []
@@ -107,24 +117,19 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(
             tool_calls=[FakeToolCall(tool, {}, "c1"), FakeToolCall(tool, {}, "c2")]))
 
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
-    loop.phase = phase
-    episode = loop.run("What went through the harness?")
-    events = _events(episode)
-    assert [e.get("error") for e in events if e["kind"] == "tool_call"] == recorded
-    if whole is None:
-        return
+    loop.phase = "analysis"
+    events = _events(loop.run("What went through the harness?"))
     full = {s["function"]["name"]: s for s in tool_schemas(loop.registry, ctx.engines, "study")}
-    assert [[s["function"]["name"] for s in tools] for tools in sent] == [
-        [s["function"]["name"] for s in sent[0]]] * 2
-    assert [next(s for s in tools if s["function"]["name"] == tool) == full[tool]
-            for tools in sent] == whole
-    by_name = not whole[0]
-    results = [e for e in events if e["kind"] == "tool_result"]
-    assert [(e["failure"], e["obs"].get("parameters")) for e in results] == [
-        (None, None) if accepted else ("invalid_params", fields_of(full[tool]))] * 2
-    # a call answered with the fields is never sent in brief
-    assert len(loop._briefs) == (2 if accepted else 0)
-    assert [e.get("whole") for e in events if e["kind"] == "tools"] == [None] + [[tool]] * by_name
+    names = [[s["function"]["name"] for s in tools] for tools in sent]
+    assert names[0] == names[1]
+    assert [tools[names[0].index(tool)] == full[tool] for tools in sent] == [
+        whole_at_first, True]
+    assert [(e["failure"], e["obs"].get("parameters")) for e in events
+            if e["kind"] == "tool_result"] == [
+        (failure, fields_of(full[tool]) if fields else None)] * 2
+    assert len(loop._briefs) == briefed
+    assert [e.get("whole") for e in events if e["kind"] == "tools"] == [
+        None] + [[tool]] * (not whole_at_first)
 
 
 @pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",
