@@ -478,6 +478,15 @@ def workflow_guide(snapshot: dict) -> str:
     return "\n".join(snapshot["guides"])
 
 
+def _decided_line(made: dict) -> str:
+    """One decision at another check (a row of ``pipeline.decided_checks``) in as many
+    characters as a session's record gives one decision: who decided and the decision's
+    event whole, then its choice and basis, cut where they run longer."""
+    return one_line(f"At {made['check']} of annealing {made['annealing']} ({made['by']}, "
+                    f"{made['event']}): {made['choice']}, basis: {made['basis']}",
+                    HANDOFF_LINE // 2)
+
+
 def check_values(ctx: ToolContext, stage: str) -> str:
     """What the latest inspection of the annealing and of its check ``stage`` states of each
     run's end, one line each, as the lead reads them at the check (``pipeline.check_rows``,
@@ -490,11 +499,8 @@ def check_values(ctx: ToolContext, stage: str) -> str:
                        f"{stage_end_text(row) or 'no run of it stands'}" for row in rows)
 
     rows = pipeline.stage_rows(ctx)  # the board, read once for the check and the others
-    # each decision in as many characters as a session's record gives one
     others = "".join(
-        "\n" + one_line(f"At {made['check']} of annealing {made['annealing']}: {made['choice']} "
-                        f"({made['by']}, {made['event']}), basis: {made['basis']}",
-                        HANDOFF_LINE // 2) + recorded(made["rows"])
+        "\n" + _decided_line(made) + recorded(made["rows"])
         for made in pipeline.decided_checks(ctx, stage, rows))
     return recorded(pipeline.check_rows(ctx, stage, rows)) + (
         "\nRecorded at the other checks of an annealing in this study:" + others

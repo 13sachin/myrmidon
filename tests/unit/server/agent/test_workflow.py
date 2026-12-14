@@ -1258,3 +1258,17 @@ def test_a_positive_tool_wait_delivers_one_live_wake_before_the_job_ends(
     assert store.cancellation(job_id) is None
     assert replies == [event_id, event_id]
     assert [e["stage"] for e in transcript.events() if e.get("phase") == "decision"] == ask_stages
+
+
+# the length of a choice another check decided: one within the line, one that fills it
+@pytest.mark.parametrize("choice_chars", [20, 400], ids=["short", "long"])
+def test_a_decision_stated_from_another_check_names_its_event_whole(choice_chars):
+    from myrmidon.orchestration.lab import HANDOFF_LINE
+    from myrmidon.server.agent.workflow import _decided_line
+
+    made = {"check": "check_a", "annealing": "anneal_a", "by": "model",
+            "event": "prov_0123456789abcdef", "choice": "c" * choice_chars,
+            "basis": "the drift per atom"}
+    line = _decided_line(made)
+    assert len(line) <= HANDOFF_LINE // 2
+    assert f"({made['by']}, {made['event']})" in line
