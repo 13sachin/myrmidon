@@ -864,15 +864,16 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                       frozen.topology)
         for n, bound in enumerate(design.non_regression):
             source = f"design: non_regression[{n}].max_change"
-            change = {"loss": "-(fitted - parent)", "gain": "fitted - parent",
-                      "either": "|fitted - parent|"}[bound.direction]
+            mean = "mean over paired starts of (fitted - parent)"
+            change = {"loss": f"-({mean})", "gain": mean,
+                      "either": f"abs({mean})"}[bound.direction]
             rows = paired_changes(measured, spec.observables[bound.observable].digest(),
                                   fitted, bound)
             ensemble += [{"observable": bound.observable, **row} for row in rows]
             if not rows:
                 criteria.append(_criterion(
                     "paired_change", bound.observable, None, bound.max_change, source,
-                    f"mean over paired starts of {change}", {}, unit=bound.unit,
+                    change, {}, unit=bound.unit,
                     kind="at most", missing="no paired run of the observable is measured"))
             for row in rows:
                 subject = (bound.observable if row["quantity"] in ("", bound.observable)
@@ -881,7 +882,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                          if row["change_minus_bound"] is not None else None)
                 criteria.append(_criterion(
                     "paired_change", subject, moved, bound.max_change, source,
-                    f"mean over paired starts of {change}",
+                    change,
                     {"mean_change": row["mean_change"], "starts": row["n_starts"],
                      "unpaired": row["unpaired"], "between_start_sd": row["between_start_sd"]},
                     unit=bound.unit, kind="at most", uncertainty=row["standard_error"],
@@ -955,12 +956,15 @@ def calibration_lines(scored: dict) -> list[str]:
                      f"{', '.join(row['unpaired']) or 'none'} | {_num(row['mean_change'])} | "
                      f"{_num(row['between_start_sd'])} | {_num(row['standard_error'])} |")
     lines += ["", "### Criteria", "",
-              "| Criterion | Of | Value | Uncertainty | Bound | Source of the bound | "
-              "Value − bound |", "|---|---|---|---|---|---|---|"]
+              "Each value is computed as its formula states: a paired change is taken in "
+              "its bound's direction, so its sign can differ from the fitted − parent mean "
+              "of the table above.", "",
+              "| Criterion | Of | Formula | Value | Uncertainty | Bound | Source of the bound "
+              "| Value − bound |", "|---|---|---|---|---|---|---|---|"]
     for row in scored["criteria"]:
         unit = f" {row['unit']}" if row["unit"] and row["unit"] != "fraction" else ""
         lines.append(
-            f"| {row['criterion']} | {row['subject']} | "
+            f"| {row['criterion']} | {row['subject']} | {row['formula']} | "
             + (f"{_num(row['value'])}{unit}" if not row["missing"] else row["missing"])
             + f" | {_num(row['uncertainty']) if row['uncertainty'] is not None else ''}"
             f"{' ' if row['uncertainty'] is not None else ''}({row['uncertainty_of']}) | "

@@ -105,7 +105,7 @@ beside the bound it is read against; no row and no field says what follows from 
 | `uncertainty`, `uncertainty_of` | its uncertainty and what that is of (the standard error across paired starts), or why none is estimated |
 | `bound`, `bound_kind` | the number it is read against, and whether that is a least or a greatest value |
 | `bound_source` | who set the bound: the researcher's design (the field named), a limit of the fitting method with its source, or `not declared` |
-| `value_minus_bound` | the plain difference; its sign is read with `bound_kind` |
+| `value_minus_bound` | the value minus the bound, nothing more; whether a positive number lies inside or outside the bound depends on `bound_kind` (inside for `at least`, outside for `at most`) |
 | `missing` | why a value cannot be given (no frozen candidate scored, no paired run measured, no start holding both arms) |
 
 Rows: the endpoint's reduction on the selection groups and on the sealed final groups; each
@@ -113,6 +113,12 @@ bonded revision's force closure; each Lennard-Jones revision's condition number;
 non-regression quantity's mean paired change in its bound's direction; and, where the
 reference holds a coordination shell fixed, the share of its coordinators the fitted arm
 keeps minus the parent's.
+
+A paired change is taken in the direction its bound names, as its `formula` says: under a
+bound on a loss a decrease is a positive value, under a bound on a gain an increase is, and
+under `either` the value is the magnitude. The ensemble validation table above it keeps the
+plain fitted − parent mean (`mean_change`, also in the row's `inputs`), so the two can carry
+opposite signs for the same measurement.
 
 What to read together before deciding:
 
