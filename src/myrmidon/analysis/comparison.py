@@ -202,13 +202,15 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
     start's parent and fitted values and their ``change`` (fitted minus parent, on the
     circle for a periodic angle), the starts that lack an arm or run unlike (``unpaired``),
     the mean change, its spread across starts (``between_start_sd``; ``uncertainty``
-    ``unavailable`` below two starts), and, for a shell the reference holds fixed
+    ``unavailable`` below two starts), all three as ``myrmidon_study.metrics.paired_contrasts``
+    reduces the starts, and, for a shell the reference holds fixed
     (``fixed_shell``), the fraction of its coordinators each arm keeps. ``status``:
     ``coordinator_lost`` where the fitted arm keeps fewer of them than the parent at a start;
     ``incomplete`` where no start is paired or one is not; ``under_sampled`` on one start;
     ``regression`` where the mean change passes the bound in its direction by more than its
     standard error across starts, ``indistinguishable`` by less; else ``within_bound``."""
     from myrmidon.analysis.observables import OBSERVABLES
+    from myrmidon_study.metrics import paired_contrasts
 
     latest = {stage.name: (m, stage) for m, stage in measured
               if m.observable_digest == digest and _sampled(stage)}
@@ -226,25 +228,32 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
     for quantity in dict.fromkeys(q.name for m, _ in latest.values() for q in m.quantities):
         shell = fixed_shell(reference, quantity) if reference else None
         pooled = _pooled(reference, quantity, periodic)
-        paired, unpaired = [], []
+        rows, held_at = [], {}
         for start, arms in starts.items():
             held = [arms.get(PARENT, []), arms.get(FITTED, [])]
             values = [_mean(h[0][0], quantity) if len(h) == 1 else None for h in held]
             if (not start or None in values or any(
                     getattr(held[0][0][1], k) != getattr(held[1][0][1], k) for k in MATCHED)):
-                unpaired.append(start)
+                rows.append({"start": start})
                 continue
-            change = values[1] - values[0]
-            row = {"start": start, PARENT: values[0], FITTED: values[1],
-                   "change": _wrapped(change) if periodic else change}
+            # a periodic angle's fitted value on the parent's branch of the circle, so that
+            # the contrast of the two is the change on the circle
+            fitted_value = (values[0] + _wrapped(values[1] - values[0]) if periodic
+                            else values[1])
+            rows.append({"start": start, PARENT: values[0], FITTED: fitted_value})
+            held_at[start] = (values[1], held)
+        reduced = paired_contrasts(rows, FITTED, PARENT)
+        paired, unpaired = [], reduced["incomplete_starts"]
+        for contrast in reduced["per_start"]:
+            value, held = held_at[contrast["start"]]
+            row = {"start": contrast["start"], PARENT: contrast[PARENT], FITTED: value,
+                   "change": contrast["contrast"]}
             if shell:
                 row["retention"] = {arm: _retained(h[0][0], shell)
                                     for arm, h in zip((PARENT, FITTED), held, strict=True)}
             paired.append(row)
-        changes = [r["change"] for r in paired]
-        n = len(changes)
-        mean = sum(changes) / n if n else None
-        sd = (math.sqrt(sum((c - mean) ** 2 for c in changes) / (n - 1)) if n > 1 else None)
+        n = reduced["completed_starts"]
+        mean, sd = reduced["mean_contrast"], reduced["start_spread"]["std"]
         past = (None if mean is None else
                 {"loss": -mean, "gain": mean, "either": abs(mean)}[bound.direction]
                 - bound.max_change)
