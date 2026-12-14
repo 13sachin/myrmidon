@@ -1053,7 +1053,7 @@ def _advance_once(ctx, mandate_digest, polls):
     # spend on it, is that stage's terminal status, kept and recorded: the walk goes on with
     # every other candidate, and the stages after it are left unrun
     # (``CryoEMPoseDesign.terminal``: missing)
-    pose = spec.cryoem_pose
+    pose = spec.design_of("ligand_placement")
     ended = {name for name, held_at in state.progress.items() if held_at.get("ended")}
 
     def recovered(stage, run) -> Advance | None:

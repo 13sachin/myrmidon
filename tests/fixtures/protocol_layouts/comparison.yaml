@@ -1,0 +1,64 @@
+protocol: ''
+question: which state holds the contact
+system:
+  description: a ligand in water
+  files:
+  - path: system/topol.top
+    kind: topology
+hamiltonian:
+  mm: amber
+stages:
+- name: prot_a
+  kind: molecular_dynamics
+  regime: mm
+  parallel_group: arms
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+- name: deprot_a
+  kind: molecular_dynamics
+  regime: mm
+  starts_from: prot_a
+  parallel_group: arms
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+observables:
+  prot_energy:
+    property: potential_energy
+    over: prot_a
+  deprot_energy:
+    property: potential_energy
+    over: deprot_a
+comparisons:
+  state:
+    hypothesis: the protonated arm is lower in energy
+    competing_explanation: the arms sample different conformers
+    observable: energy
+    arms:
+    - prot
+    - deprot
+    contrast: prot_minus_deprot
+    matched_starts:
+    - id: a
+      independence: shared_start
+      stages:
+        prot: prot_a
+        deprot: deprot_a
+    expected_sign: negative
+    meaningful_effect: 2.5
+active_site:
+  kind: chemical_state_comparison
+  comparison: state
+  bindings:
+    a:
+      prot:
+        stage: prot_a
+        deliverable: prot_energy
+      deprot:
+        stage: deprot_a
+        deliverable: deprot_energy
+  expected_sign: negative
+  meaningful_effect: 2.5

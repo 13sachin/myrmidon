@@ -12,7 +12,7 @@ before anything is priced, its design stands once a run of one of its matched st
 submitted, and one follow-up start is added to it, naming the allowed follow-up it is
 taken under.
 
-A guided active-site study states its design (core/simulation.py::ActiveSiteDesign): one
+A guided active-site study states its design (the QM/MM workflow's model reads it): one
 state characterized by itself, or a signed effect between the arms of a comparison. The
 design is resolved against the completed protocol before anything is priced
 (:func:`resolved_design`): each primary observable binds one declared deliverable on the
@@ -40,8 +40,11 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
+from typing import Annotated, Any
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, GetJsonSchemaHandler, ValidationError
+from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import core_schema
 
 from myrmidon.analysis.observables import OBSERVABLES, property_named
 from myrmidon.core import mandate as mandates
@@ -54,6 +57,7 @@ from myrmidon.core.manifest import SelectionDefinition, selection_key
 from myrmidon.core.observation import Observation, ToolError, failed, refused
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import record_decision
+from myrmidon.core.study_spec import workflow as workflow_of
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
@@ -210,6 +214,25 @@ APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the est
                   "dialog (Pi), or with `myrmidon approve` at a terminal")
 
 
+class _Design:
+    """A workflow's design stated under the field that names it in a call
+    (``simulation.LEGACY_DESIGNS``): read, and described to the caller, by the model of the
+    workflow that owns it, which is loaded when a call is read. ``model``: the design is one
+    model, described under that model's title and none of the field's."""
+
+    def __init__(self, field: str, model: bool = False):
+        self.kind = simulation.LEGACY_DESIGNS[field][0]
+        self.ref = f"{field}:design" if model else None
+
+    def __get_pydantic_core_schema__(self, source, handler) -> core_schema.CoreSchema:
+        return core_schema.no_info_plain_validator_function(
+            lambda stated: stated if stated is None
+            else workflow_of(self.kind).design.validate_python(stated), ref=self.ref)
+
+    def __get_pydantic_json_schema__(self, schema, handler: GetJsonSchemaHandler) -> dict:
+        return handler(core_schema.nullable_schema(workflow_of(self.kind).design.core_schema))
+
+
 class ProtocolStatement(BaseModel):
     """A protocol as a call states it: the fields it sets (``model_fields_set``), a stated None
     included; each other field is left as the study's protocol holds it (or, for a study
@@ -235,7 +258,7 @@ class ProtocolStatement(BaseModel):
     comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
         default=None, description="the comparisons between arms the study will draw, by "
         "name, stated before they run")
-    active_site: simulation.ActiveSiteDesign | None = Field(
+    active_site: Annotated[Any, _Design("active_site")] = Field(
         default=None, description="the design a guided active-site study answers its "
         "question by, stated before approval. One state: {kind: single_state, state: "
         "<label>, production: [<coupled stage>], primary: [{stage, deliverable: <an "
@@ -255,9 +278,10 @@ class ProtocolStatement(BaseModel):
         "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
         "{groups: {<group>: {role: training|selection|final, conformer}}, "
         "block_separation_frames}}. It stands once a dataset is assembled")
-    cryoem_pose: simulation.CryoEMPoseDesign | None = Field(
-        default=None, description="the candidate placements of one ligand against a "
-        "cryo-EM map, stated before any candidate is refined: {ligand: <selection>, "
+    cryoem_pose: Annotated[Any, _Design("cryoem_pose", model=True)] = Field(
+        default=None,
+        description="the candidate placements of one ligand against a cryo-EM map, "
+        "stated before any candidate is refined: {ligand: <selection>, "
         "pocket: <selection>, candidates: {<pose>: {prepare: [<stage>, ...], refine: "
         "<density-guided stage>, release: [<density-off stage starting from it>, ...]}}, "
         "maps: half_maps|full_map, work_map: <path>, reserved_map: <path of the other "
@@ -265,6 +289,9 @@ class ProtocolStatement(BaseModel):
     criteria: simulation.CriteriaSet | None = Field(
         default=None, description="the criteria set the study's claims are judged against, "
         "as its study spec resolves it")
+    #: the design the study's workflow holds the protocol to, by its kind, as a workflow's
+    #: compiler states it; a call names its design by the field of its kind above
+    workflow: SkipJsonSchema[simulation.WorkflowSection | None] = None
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -450,9 +477,9 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables,
-                             "comparisons": held.comparisons,
-                             "active_site": held.active_site,
-                             "cryoem_pose": held.cryoem_pose}),
+                             "comparisons": held.comparisons}),
+        **({} if other or stated & {"workflow", *simulation.LEGACY_DESIGNS}
+           else {"workflow": held.workflow}),
         "force_matching": held.force_matching, "criteria": held.criteria}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
@@ -709,7 +736,7 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
-    if existing is None or not (existing.comparisons or existing.active_site):
+    if existing is None or not (existing.comparisons or existing.workflow):
         return []
     store = existing_jobstore(ws)
     ran = {run.stage for run in run_positions(LedgerView.read(ws),
@@ -770,7 +797,7 @@ _MATCHED_FIELDS = frozenset({"property", "target", "reference", "atoms", "pairs"
 _LISTED = (",", ";", "\n")
 
 
-def _bound(spec: simulation.SimulationSpec, binding: simulation.PrimaryBinding,
+def _bound(spec: simulation.SimulationSpec, binding,
            where: dict, unresolved: list[dict]) -> dict:
     """One primary binding as it resolves on the protocol: its row, with the quantity and
     unit the deliverable's property declares where the binding leaves them unset; what
@@ -811,7 +838,7 @@ def _bound(spec: simulation.SimulationSpec, binding: simulation.PrimaryBinding,
             "unit": binding.unit or declared.unit}
 
 
-def _compared_rows(spec: simulation.SimulationSpec, design: simulation.ComparisonDesign,
+def _compared_rows(spec: simulation.SimulationSpec, design,
                    comp: simulation.ComparisonSpec, unresolved: list[dict]) -> list[dict]:
     """The rows of a comparison design, one per matched start and arm it binds, held to the
     comparison it references: a binding for every arm of every start and for no other, on
@@ -935,7 +962,7 @@ def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
       nothing declares them).
     - ``unresolved``: what keeps it from binding one measurement each, by ``reason`` with
       its ``message`` and where it is; empty for a design that resolves."""
-    design = spec.active_site
+    design = spec.design_of("qmmm")
     unresolved: list[dict] = []
     guided = design is not None and comparison in ("", getattr(design, "comparison", None))
     if guided and design.kind == "single_state":
@@ -1003,7 +1030,7 @@ def _held_design(existing: simulation.SimulationSpec, spec: simulation.Simulatio
     stages ran; a comparison design's kind, comparison, expected sign and smallest effect,
     and the primary bindings of each matched start already run, stand once one of those
     starts ran (ACTIVE_SITE_DESIGN_FROZEN). A follow-up start binds its own arms."""
-    old = existing.active_site
+    old = existing.design_of("qmmm")
     if old is None:
         return []
     if old.kind == "single_state":
@@ -1016,13 +1043,14 @@ def _held_design(existing: simulation.SimulationSpec, spec: simulation.Simulatio
         return []
 
     def standing(of: simulation.SimulationSpec) -> dict:
-        resolved = resolved_design(of) if of.active_site is not None else None
+        stated = of.design_of("qmmm")
+        resolved = resolved_design(of) if stated is not None else None
         if resolved is None:
             return {}
         return {**{k: resolved[k] for k in ("kind", "state", "comparison", "expected_sign",
                                             "meaningful_effect")},
-                "production": getattr(of.active_site, "production", None),
-                "roles": getattr(of.active_site, "roles", None),
+                "production": getattr(stated, "production", None),
+                "roles": getattr(stated, "roles", None),
                 "bindings": [row for row in resolved["bindings"] if row["start"] in begun]}
 
     was, now = standing(existing), standing(spec)
@@ -1048,16 +1076,16 @@ def _held_ligand_placement(ws, existing: simulation.SimulationSpec | None,
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
-    old = existing.cryoem_pose if existing is not None else None
-    if old is None or old == spec.cryoem_pose:
+    old = existing.design_of("ligand_placement") if existing is not None else None
+    new = spec.design_of("ligand_placement")
+    if old is None or old == new:
         return []
     store = existing_jobstore(ws)
     ran = {run.stage for run in run_positions(LedgerView.read(ws),
                                               store.list() if store else [])}
     if not ran & set(old.stages()):
         return []
-    new = spec.cryoem_pose
-    changed = [k for k in simulation.CryoEMPoseDesign.model_fields
+    changed = [k for k in type(old).model_fields
                if new is None or getattr(new, k) != getattr(old, k)]
     return [Precondition(
         id="CRYOEM_POSE_DESIGN_FROZEN", needs=["cryoem_pose"],
@@ -1112,7 +1140,7 @@ def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
     stated = {cid: (comp.roles, {arm: [start.stages[arm] for start in comp.matched_starts]
                                  for arm in comp.arms})
               for cid, comp in spec.comparisons.items() if comp.roles is not None}
-    design = spec.active_site
+    design = spec.design_of("qmmm")
     if design is not None and getattr(design, "roles", None) is not None:
         stated[ACTIVE_SITE] = (design.roles, {design.state: design.production})
     manifest = protocol_manifest(ctx, spec) if stated else None
@@ -1228,9 +1256,12 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages, comparisons=params.comparisons, active_site=params.active_site,
-            force_matching=params.force_matching, cryoem_pose=params.cryoem_pose,
-            criteria=params.criteria)
+            stages=stages, comparisons=params.comparisons, workflow=params.workflow,
+            force_matching=params.force_matching, criteria=params.criteria,
+            # a study keeps the layout its protocol file was first written in
+            schema=existing.schema_version if existing is not None
+            else simulation.PROTOCOL_SCHEMA,
+            **{name: getattr(params, name) for name in simulation.LEGACY_DESIGNS})
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
         bounds = spec.force_matching.non_regression if spec.force_matching else []
@@ -1251,7 +1282,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
                    *_held_ligand_placement(ws, existing, spec)]
     if held_design:
         return refused(held_design)
-    design = resolved_design(spec) if spec.active_site is not None else None
+    design = resolved_design(spec) if spec.design_of("qmmm") is not None else None
     if design is not None and design["unresolved"]:
         # nothing is priced for a question no declared measurement answers
         return refused([Precondition(

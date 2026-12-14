@@ -647,7 +647,7 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
 
     if spec.design.regime in SITE_ONLY:
         return _site_only(ws, spec)
-    design = protocol.cryoem_pose
+    design = protocol.design_of("ligand_placement")
     if design is None:
         return [], {}
     mandate = read_mandate(ws)

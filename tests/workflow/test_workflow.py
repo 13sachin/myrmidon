@@ -1127,8 +1127,9 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     assert [(f["starts"], f["shorter_over_longer"], f["meaningful_effect"])
             for f in facts if f["comparison"] == "hold"] == [
         ({"shared_start": ["start_1"]}, {"start_1": 0.0024 / 2}, None)]
-    assert (protocol.active_site.kind, {arm: b.deliverable for arm, b in
-                                        protocol.active_site.bindings["start_1"].items()}) == (
+    design = protocol.design_of("qmmm")
+    assert (design.kind, {arm: b.deliverable
+                          for arm, b in design.bindings["start_1"].items()}) == (
         "classical_baseline_comparison", {"qmmm": "hold_qmmm_start_1", "mm": "hold_mm_start_1"})
     assert ((protocol.observables["donors_mm_start_1"].element,
              protocol.observables["donors_mm_start_1"].identity),
@@ -2061,7 +2062,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
             sorted(job.label for job in open_jobstore(ws).list()),
             [v.checkpoint for v in proposed.critic_verdicts + result.critic_verdicts]) == (
         True, POSE_GUIDE, sorted(f"stage:{s}" for s in stages), ["pre_spend", "post_analysis"])
-    assert sorted(protocol.cryoem_pose.stages()) == sorted(stages)
+    assert sorted(protocol.design_of("ligand_placement").stages()) == sorted(stages)
     orientation = placed["orientation_discrimination"]
     scored = sorted((e.params["release"], e.params["role"]) for e in ws.ledger.events()
                     if e.tool == "ligand_placement_scores" and e.ok)

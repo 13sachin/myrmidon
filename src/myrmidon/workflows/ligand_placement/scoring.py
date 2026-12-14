@@ -144,7 +144,7 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
 
     ws = ctx.workspace
     protocol, pinned = read_protocol(ws), pinned_spec(ws)
-    design = protocol.cryoem_pose if protocol is not None else None
+    design = protocol.design_of("ligand_placement") if protocol is not None else None
     if design is None or pinned is None:
         return failed("PLACEMENT_UNSTATED", "the study holds no approved ligand placement")
     spec = pinned[1]
@@ -319,7 +319,7 @@ def score_rigid(ctx: ToolContext, params: RigidRequest) -> Observation:
 
     ws = ctx.workspace
     protocol, pinned = read_protocol(ws), pinned_spec(ws)
-    design = protocol.cryoem_pose if protocol is not None else None
+    design = protocol.design_of("ligand_placement") if protocol is not None else None
     if design is None or not design.reserved_map:
         return failed("PLACEMENT_UNSCORABLE", "the study holds no placement with a reserved "
                       "map")
@@ -392,7 +392,7 @@ def compare_refined(ctx: ToolContext, params: RefinedRequest) -> Observation:
 
     ws = ctx.workspace
     protocol, pinned = read_protocol(ws), pinned_spec(ws)
-    design = protocol.cryoem_pose if protocol is not None else None
+    design = protocol.design_of("ligand_placement") if protocol is not None else None
     spec = pinned[1] if pinned is not None else None
     record = agreed(ws, spec) if spec is not None else None
     receptor_file = _receptor(ws, record or {})
@@ -464,7 +464,7 @@ def evaluate(ctx: ToolContext) -> Observation | None:
 
     ws = ctx.workspace
     protocol = read_protocol(ws)
-    design = protocol.cryoem_pose if protocol is not None else None
+    design = protocol.design_of("ligand_placement") if protocol is not None else None
     if design is None or not settled(ws, design):
         return None
     events = list(ws.ledger.events())

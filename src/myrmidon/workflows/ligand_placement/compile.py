@@ -313,7 +313,7 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     """The protocol and mandate calls of a ligand placement over its built candidates
     (``systems``, by the candidate's name): each candidate's stages on its own system, its
     refinement on the work map by the shift vector its build published, and the record of
-    each candidate's stages and the maps' roles (``cryoem_pose``); each refinement's
+    each candidate's stages and the maps' roles (its ``workflow`` design); each refinement's
     and release's engine keys, the lengths' and conditions' locks and the overrides; and the
     spec revision (``archived``), every candidate's files, both maps and the build's
     ``artifacts`` (the assessment record, the selected receptor) pinned. Where the study
@@ -367,13 +367,13 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
         # what the walk keeps each candidate's terminal status by and the reserved map's
         # seal opens on; the frozen evaluation block is the pinned spec's
-        **({} if stopped else {"cryoem_pose": {
+        **({} if stopped else {"workflow": {"kind": "ligand_placement", "design": {
             "candidates": {c: {"prepare": [f"{c}_{s.name}" for s in _prepared()],
                                "refine": f"{c}_refine", "release": [
                                    _release(c, n) for n in range(1, spec.releases.count + 1)]}
                            for c in systems},
             "maps": "half_maps" if maps.reserved else "full_map", "work_map": maps.work,
-            "reserved_map": maps.reserved or ""}})})
+            "reserved_map": maps.reserved or ""}}})})
     said = {lock.field: lock.said for lock in spec.locks}
 
     def held(path: str) -> str | None:

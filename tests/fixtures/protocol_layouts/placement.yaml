@@ -1,0 +1,69 @@
+protocol: ''
+question: which state holds the contact
+system:
+  description: a ligand in water
+  files:
+  - path: system/topol.top
+    kind: topology
+hamiltonian:
+  mm: amber
+stages:
+- name: A_ready
+  kind: molecular_dynamics
+  regime: mm
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+- name: A_on
+  kind: molecular_dynamics
+  regime: mm
+  starts_from: A_ready
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+- name: A_off
+  kind: molecular_dynamics
+  regime: mm
+  starts_from: A_on
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+- name: B_on
+  kind: molecular_dynamics
+  regime: mm
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+- name: B_off
+  kind: molecular_dynamics
+  regime: mm
+  starts_from: B_on
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+observables:
+  energy:
+    property: potential_energy
+    over: A_off
+cryoem_pose:
+  ligand: ligand
+  pocket: pocket
+  candidates:
+    A:
+      prepare:
+      - A_ready
+      refine: A_on
+      release:
+      - A_off
+    B:
+      refine: B_on
+      release:
+      - B_off
+  maps: half_maps
+  work_map: maps/half1.mrc
+  reserved_map: maps/half2.mrc

@@ -4,7 +4,7 @@ through the published coupled sequence on a system built from a deposit or suppl
 
 from myrmidon.core.study_spec import Workflow
 from myrmidon.workflows.qmmm.compile import build, compile_spec, problems
-from myrmidon.workflows.qmmm.spec import SPEC, undecided
+from myrmidon.workflows.qmmm.spec import DESIGN, SPEC, undecided
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
-                    compile_spec=compile_spec)
+                    compile_spec=compile_spec, design=DESIGN)

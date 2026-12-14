@@ -2120,7 +2120,7 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
             **fit_spec.model_dump(mode="json"),
             "stages": [*active_spec.stages, *fit_spec.stages],
             "observables": {**active_spec.observables, **fit_spec.observables},
-            "active_site": active_spec.active_site,
+            "active_site": active_spec.design_of("qmmm"),
         }))
 
     guides = (['skill_lookup(topic="active-site-qmmm")'] if active else []) + (
@@ -2268,7 +2268,7 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
 
 
 def _screen(maps="half_maps", releases=2):
-    from myrmidon.core.simulation import CryoEMPoseDesign
+    from myrmidon.workflows.ligand_placement.spec import CryoEMPoseDesign
 
     return CryoEMPoseDesign.model_validate({
         "ligand": "ligand", "pocket": "pocket", "maps": maps, "work_map": "maps/half_1.mrc",

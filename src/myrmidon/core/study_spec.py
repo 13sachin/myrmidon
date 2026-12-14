@@ -29,6 +29,8 @@ from myrmidon.text import YAML_LOADER
 if TYPE_CHECKING:
     from importlib.metadata import EntryPoint
 
+    from pydantic import TypeAdapter
+
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
@@ -489,6 +491,10 @@ class Workflow:
     figure_roles: Callable[[StudySpec], list[str]] | None = None
     #: (ctx) -> its own evaluation, run by the walk once every stage is walked
     evaluate: Callable[[ToolContext], Observation | None] | None = None
+    #: what reads the design its studies' protocols state (``SimulationSpec.workflow``)
+    design: TypeAdapter | None = None
+    #: (design, protocol) -> what the design asks of the stage graph that it does not hold
+    design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``

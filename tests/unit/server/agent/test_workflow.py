@@ -608,7 +608,7 @@ def _restated(ctx):
 
 def _design_dropped(ctx, paths=None):
     spec = read_protocol(ctx.workspace)
-    write_protocol(ctx.workspace, spec.model_copy(update={"active_site": None}))
+    write_protocol(ctx.workspace, spec.model_copy(update={"workflow": None}))
 
 
 # The approved, unchanged proposal has a current draft and goes directly to the referee.

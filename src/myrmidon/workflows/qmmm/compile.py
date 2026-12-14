@@ -455,7 +455,7 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
             name if held is leading else f"{name}_{held.contrast}": compared(name, held)
             for held in contrasts for name, measure in spec.measure.items()
             if measure.over == "each_arm"}
-        out.protocol["active_site"] = {
+        stated = {
             "kind": f"{design.mode}_comparison", "comparison": design.primary,
             "bindings": {start: {arm: {"stage": read_on[(arm, start)],
                                        "deliverable": f"{design.primary}_{arm}_{start}"}
@@ -465,10 +465,11 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
                if leading.meaningful_effect else {})}
     else:
         production = observables[design.primary]["over"]
-        out.protocol["active_site"] = {
+        stated = {
             "kind": "single_state", "state": design.state, "production": [production],
             "primary": [{"stage": production, "deliverable": design.primary}],
             **({"roles": roles} if roles else {})}
+    out.protocol["workflow"] = {"kind": "qmmm", "design": stated}
 
     locks: list[LockRule] = []
     said = {lock.field: lock.said for lock in spec.locks}

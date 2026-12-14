@@ -1,0 +1,65 @@
+protocol: ''
+question: which state holds the contact
+system:
+  description: a ligand in water
+  files:
+  - path: system/topol.top
+    kind: topology
+hamiltonian:
+  mm: amber
+stages:
+- name: relaxed
+  kind: minimize
+  regime: mm
+  restraints: []
+- name: sampled
+  kind: molecular_dynamics
+  regime: mm
+  ensemble: NVT
+  temperature_k: 300.0
+  duration_ps: 10.0
+  restraints: []
+observables:
+  energy:
+    property: potential_energy
+    over: sampled
+active_site:
+  kind: single_state
+  state: bound
+  production:
+  - sampled
+  primary:
+  - stage: sampled
+    deliverable: energy
+    unit: kJ/mol
+force_matching:
+  targets:
+  - LIG
+  net_charge: -1
+  multiplicity: 1
+  applicability: the ligand in its one bonding and coordination topology
+  endpoint:
+    atoms: all_qm
+    metric: relative_force_rmse
+    unit: kJ/mol/nm
+    weighting: uniform
+    required_improvement: 0.2
+  stages:
+  - charges
+  - lj
+  non_regression:
+  - observable: energy
+    max_change: 0.1
+    direction: loss
+  split:
+    groups:
+      a:
+        role: training
+        conformer: c1
+      b:
+        role: selection
+        conformer: c2
+      c:
+        role: final
+        conformer: c3
+    block_separation_frames: 0

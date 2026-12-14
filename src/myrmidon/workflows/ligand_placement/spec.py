@@ -8,10 +8,18 @@ sections may be left out of a study whose regime stops at assessment, which runs
 from __future__ import annotations
 
 from pathlib import PurePosixPath
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import (
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    model_validator,
+)
 
+from myrmidon.core.simulation import SimulationSpec, posix_path
 from myrmidon.core.study_spec import Atom, StudySpec
 
 #: a candidate's name, as it names the candidate's stages
@@ -231,3 +239,114 @@ def questions(spec: LigandPlacementSpec, at: str) -> list[str]:
     regime alone while it is undecided, which decides whether the others are needed."""
     return [BLOCKS[name][1] for name in undecided(spec, at)
             if spec.design.regime is not None or name == "design.regime"]
+
+
+# --- the design its protocol states ---------------------------------------------------------
+
+
+def _unset(value: Any) -> bool:
+    return value is None or value in ({}, [])
+
+
+class PoseCandidate(_Section):
+    """One supplied ligand pose: the stages that prepare it (``prepare``, in order), the
+    density-guided stage that refines it into the map (``refine``) and the unrestrained
+    continuations from it with the density forces off that release it (``release``), each
+    an independent start."""
+
+    prepare: list[str] = Field(default_factory=list, exclude_if=_unset)
+    refine: str = Field(min_length=1)
+    release: list[str] = Field(min_length=1)
+
+    def upstream(self, stage: str) -> list[str]:
+        """The stages of this candidate a stage of it continues from, in order."""
+        chain = [*self.prepare, self.refine]
+        return chain if stage in self.release else chain[:chain.index(stage)] \
+            if stage in chain else []
+
+
+#: what each stage of a candidate stands at, from its latest run's state (``collected``,
+#: ``failed``, ``live`` for one submitted and not yet collected, None for none): ``waiting``
+#: and ``running`` are not terminal, ``missing`` is a stage a failure before it left unrun
+STAGE_TERMINAL = {"collected": "completed", "failed": "failed", "live": "running"}
+
+
+class CryoEMPoseDesign(_Section):
+    """The candidate placements of one ligand against a cryo-EM map, stated before any
+    candidate is refined: the ligand and the pocket atoms (selections, where a protocol
+    names them), each candidate's stages, and the maps: two independent half-maps, every
+    candidate refined against the work map and the reserved one opened only once every
+    candidate has a terminal status, or the full map alone, whose scores are in-sample. How
+    the candidates are judged is the evaluation block its workflow freezes at approval."""
+
+    ligand: str = Field(default="", exclude_if=_unset)
+    pocket: str = Field(default="", exclude_if=_unset)
+    candidates: dict[str, PoseCandidate] = Field(min_length=2)
+    maps: Literal["half_maps", "full_map"]
+    work_map: Annotated[str, BeforeValidator(posix_path)] = Field(min_length=1)
+    reserved_map: Annotated[str, BeforeValidator(posix_path)] = ""
+
+    @model_validator(mode="after")
+    def _maps(self) -> CryoEMPoseDesign:
+        said = []
+        if (self.maps == "half_maps") != bool(self.reserved_map):
+            said.append("half_maps name a reserved_map; a full_map names none")
+        elif self.reserved_map == self.work_map:
+            said.append("the reserved half-map is another file than the work map")
+        stages = self.stages()
+        if len(set(stages)) != len(stages):
+            said.append("each candidate's stages are its own, each named once")
+        if said:
+            raise ValueError("cryoem_pose: " + "; ".join(said))
+        return self
+
+    def stages(self) -> list[str]:
+        """Every candidate's preparation, refinement and release stages, in the order
+        stated."""
+        return [name for c in self.candidates.values()
+                for name in (*c.prepare, c.refine, *c.release)]
+
+    def candidate_of(self, stage: str) -> PoseCandidate | None:
+        return next((c for c in self.candidates.values()
+                     if stage in (*c.prepare, c.refine, *c.release)), None)
+
+    def terminal(self, states: dict[str, str | None]) -> dict[str, dict]:
+        """Each candidate's status and each of its stages' (``STAGE_TERMINAL``), from the
+        state of each stage's latest run: a stage with no run is ``missing`` where a stage
+        it continues from failed, else ``waiting``. A candidate is ``running`` while a
+        stage of it runs or waits, else ``completed`` where every stage completed and
+        ``failed`` where one failed; a failure is kept, never dropped."""
+        out = {}
+        for name, candidate in self.candidates.items():
+            held = {}
+            for stage in (*candidate.prepare, candidate.refine, *candidate.release):
+                state = states.get(stage)
+                broken = any(states.get(up) == "failed" for up in candidate.upstream(stage))
+                held[stage] = STAGE_TERMINAL.get(state or "", "missing" if broken else
+                                                 "waiting")
+            status = ("running" if {"running", "waiting"} & set(held.values()) else
+                      "completed" if set(held.values()) == {"completed"} else "failed")
+            out[name] = {"status": status, "stages": held}
+        return out
+
+
+#: reads the design a placement study's protocol states (``SimulationSpec.workflow``)
+DESIGN = TypeAdapter(CryoEMPoseDesign)
+
+
+def design_problems(design: CryoEMPoseDesign, protocol: SimulationSpec) -> list[str]:
+    """What a pose screen's candidates ask of the stage graph: each stage there, each
+    release continuing from its candidate's refinement and holding no atom in place."""
+    names = {stage.name for stage in protocol.stages}
+    said = [f"cryoem_pose: {stage!r} is no stage" for stage in design.stages()
+            if stage not in names]
+    for name, candidate in design.candidates.items() if not said else ():
+        for release in candidate.release:
+            came = protocol.starts_from(release)
+            if came is None or came.name != candidate.refine:
+                said.append(f"cryoem_pose: candidate {name}'s release {release} starts "
+                            f"from its refinement {candidate.refine}")
+            if protocol.stage(release).restraints:
+                said.append(f"cryoem_pose: candidate {name}'s release {release} holds "
+                            "atoms in place; a release restrains nothing")
+    return said

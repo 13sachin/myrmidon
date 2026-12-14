@@ -10,10 +10,11 @@ shape its name gives."""
 from __future__ import annotations
 
 import json
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
+from myrmidon.core.simulation import ReactionRoleSpec
 from myrmidon.core.study_spec import ArmName, Atom, Label, State, Stated, StudySpec
 
 
@@ -273,3 +274,54 @@ def undecided(spec: QMMMSpec) -> list[str]:
             or spec.sampling.classical.production_ps is None):
         out.append("sampling.classical.production_ps")
     return out
+
+
+# --- the design its protocol states ---------------------------------------------------------
+
+
+class PrimaryBinding(_Spec):
+    """Where a design's primary observable is measured: a deliverable the protocol
+    declares, the stage whose run it is measured over, the quantity of it that is read and
+    that quantity's unit. ``quantity`` unset is the one quantity the deliverable states; a
+    measurement a script records states its quantity here."""
+
+    stage: str = Field(min_length=1)
+    deliverable: str = Field(min_length=1)
+    quantity: str = ""
+    unit: str = ""
+
+
+class SingleStateDesign(_Spec):
+    """One chemical state characterized by itself: its label, the production stages that
+    sample it, the primary deliverables measured over each, and the reacting atoms where
+    the question names a reaction. It draws no comparison."""
+
+    kind: Literal["single_state"]
+    state: str = Field(min_length=1)
+    production: list[str] = Field(min_length=1)
+    primary: list[PrimaryBinding] = Field(min_length=1)
+    roles: ReactionRoleSpec | None = None
+
+
+class ComparisonDesign(_Spec):
+    """A signed effect between two arms of a comparison the protocol states: two chemical
+    states both sampled with the coupled Hamiltonian (``chemical_state_comparison``), or
+    one state sampled with the coupled and with the classical Hamiltonian
+    (``classical_baseline_comparison``). Each matched start binds each arm to the
+    deliverable its primary observable is measured by; the sign expected of the contrast
+    and the smallest effect that matters are stated before any arm runs."""
+
+    kind: Literal["chemical_state_comparison", "classical_baseline_comparison"]
+    #: the protocol comparison whose arms, matched starts and contrast this design measures
+    comparison: str = Field(min_length=1)
+    #: matched start -> arm -> where that arm's primary observable is measured
+    bindings: dict[str, dict[str, PrimaryBinding]]
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+
+
+#: the evidence design a guided active-site study selects, by its ``kind``
+ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discriminator="kind")]
+
+#: reads the design a QM/MM study's protocol states (``SimulationSpec.workflow``)
+DESIGN = TypeAdapter(ActiveSiteDesign)

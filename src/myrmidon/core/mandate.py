@@ -830,7 +830,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             f"{pad}    follow-ups allowed: " + ("; ".join(
                 f"{f.id} when {f.trigger}"
                 for f in c.allowed_followups) or "none")]
-    design = spec.active_site
+    design = spec.design_of("qmmm")
     if design is not None:
         cells = ([("", b) for b in design.primary] if design.kind == "single_state" else
                  [(f"{start} {arm}: ", b) for start, arms in design.bindings.items()
@@ -861,7 +861,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             lines.append(f"{pad}  split: " + "; ".join(
                 f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")
                 for name, g in fm.split.groups.items()))
-    pose = spec.cryoem_pose
+    pose = spec.design_of("ligand_placement")
     if pose is not None:
         lines += [
             f"{pad}candidate placements: {len(pose.candidates)}, "

@@ -154,7 +154,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     assert [f["path"] for f in out.protocol.get("system_files", [])][:1] == (
         ["receptor.pdb"] if stopped else [systems[candidates[0]]["structure"]]
         if not problems else [])
-    assert ("cryoem_pose" in out.protocol) == bool(stages)
+    assert ("workflow" in out.protocol) == bool(stages)
     assert out.mandate.get("questions", []) == (
         [] if regime else [ligand_placement.spec.BLOCKS["design.regime"][1]])
     if stopped:  # the receptor and no stage, approved at no engine cost once the regime is set

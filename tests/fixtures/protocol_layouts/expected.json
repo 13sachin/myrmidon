@@ -1,0 +1,494 @@
+{
+ "active_site_with_force_matching": {
+  "baseline": {
+   "design": {
+    "design": {
+     "kind": "single_state",
+     "primary": [
+      {
+       "deliverable": "energy",
+       "stage": "sampled",
+       "unit": "kJ/mol"
+      }
+     ],
+     "production": [
+      "sampled"
+     ],
+     "state": "bound"
+    },
+    "force_matching": {
+     "applicability": "the ligand in its one bonding and coordination topology",
+     "endpoint": {
+      "atoms": "all_qm",
+      "metric": "relative_force_rmse",
+      "required_improvement": 0.2,
+      "unit": "kJ/mol/nm",
+      "weighting": "uniform"
+     },
+     "multiplicity": 1,
+     "net_charge": -1,
+     "non_regression": [
+      {
+       "direction": "loss",
+       "max_change": 0.1,
+       "observable": "energy"
+      }
+     ],
+     "split": {
+      "block_separation_frames": 0,
+      "groups": {
+       "a": {
+        "conformer": "c1",
+        "role": "training"
+       },
+       "b": {
+        "conformer": "c2",
+        "role": "selection"
+       },
+       "c": {
+        "conformer": "c3",
+        "role": "final"
+       }
+      }
+     },
+     "stages": [
+      "charges",
+      "lj"
+     ],
+     "targets": [
+      "LIG"
+     ]
+    }
+   },
+   "matched_starts": [],
+   "protocol_sha256": "8b6bf04728a3191761cb7de8ad18ceee1764bb6a573197cf3029a5456772dfc2",
+   "stages": {
+    "relaxed": {
+     "duration_ps": null,
+     "steps": null
+    },
+    "sampled": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": {
+   "design": {
+    "kind": "single_state",
+    "primary": [
+     {
+      "deliverable": "energy",
+      "stage": "sampled",
+      "unit": "kJ/mol"
+     }
+    ],
+    "production": [
+     "sampled"
+    ],
+    "state": "bound"
+   },
+   "force_matching": {
+    "applicability": "the ligand in its one bonding and coordination topology",
+    "endpoint": {
+     "atoms": "all_qm",
+     "metric": "relative_force_rmse",
+     "required_improvement": 0.2,
+     "unit": "kJ/mol/nm",
+     "weighting": "uniform"
+    },
+    "multiplicity": 1,
+    "net_charge": -1,
+    "non_regression": [
+     {
+      "direction": "loss",
+      "max_change": 0.1,
+      "observable": "energy"
+     }
+    ],
+    "split": {
+     "block_separation_frames": 0,
+     "groups": {
+      "a": {
+       "conformer": "c1",
+       "role": "training"
+      },
+      "b": {
+       "conformer": "c2",
+       "role": "selection"
+      },
+      "c": {
+       "conformer": "c3",
+       "role": "final"
+      }
+     }
+    },
+    "stages": [
+     "charges",
+     "lj"
+    ],
+    "targets": [
+     "LIG"
+    ]
+   }
+  },
+  "lines": [
+   "PROTOCOL      (no published protocol named)",
+   "              system: a ligand in water",
+   "              files: system/topol.top [topology]",
+   "              energy: MM amber",
+   "              relaxed: energy_minimization, unrestrained",
+   "              sampled: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deliverables:",
+   "                energy: potential_energy, over sampled",
+   "              design: single state of bound, production sampled",
+   "                energy over sampled (kJ/mol)",
+   "              calibration: LIG (net charge -1, multiplicity 1), fitting charges then lj; applies to the ligand in its one bonding and coordination topology",
+   "                endpoint: relative_force_rmse over all_qm (kJ/mol/nm, uniform weights), reduced by 20% against the parent on selection",
+   "                non-regression: energy moves at most 0.1 (loss)",
+   "                split: a training (conformer c1); b selection (conformer c2); c final (conformer c3)"
+  ],
+  "reviews": {
+   "post_analysis": "1b9dfa09fe6585b3472ba41bccf0339a8084a6dc44dac44fee3d0257c3fd07d9",
+   "pre_spend": "ff32c3e57dd6e87fc90197e7d2675b900889ccbf0665d5cfe47f468b2cfaf635"
+  },
+  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+ },
+ "comparison": {
+  "baseline": {
+   "design": {
+    "comparison": {
+     "arms": [
+      "prot",
+      "deprot"
+     ],
+     "competing_explanation": "the arms sample different conformers",
+     "contrast": "prot_minus_deprot",
+     "expected_sign": "negative",
+     "hypothesis": "the protonated arm is lower in energy",
+     "matched_starts": [
+      {
+       "id": "a",
+       "independence": "shared_start",
+       "stages": {
+        "deprot": "deprot_a",
+        "prot": "prot_a"
+       }
+      }
+     ],
+     "meaningful_effect": 2.5,
+     "observable": "energy"
+    },
+    "design": {
+     "bindings": {
+      "a": {
+       "deprot": {
+        "deliverable": "deprot_energy",
+        "stage": "deprot_a"
+       },
+       "prot": {
+        "deliverable": "prot_energy",
+        "stage": "prot_a"
+       }
+      }
+     },
+     "comparison": "state",
+     "expected_sign": "negative",
+     "kind": "chemical_state_comparison",
+     "meaningful_effect": 2.5
+    },
+    "parallel_groups": {
+     "arms": [
+      "prot_a",
+      "deprot_a"
+     ]
+    }
+   },
+   "matched_starts": [
+    {
+     "deprot": "deprot_a",
+     "prot": "prot_a"
+    }
+   ],
+   "protocol_sha256": "dcf5b6dad6cb01dfc1b12b60092bc4a1d529e9978d090230ea4ac602436403d8",
+   "stages": {
+    "deprot_a": {
+     "duration_ps": 10.0,
+     "steps": null
+    },
+    "prot_a": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": {
+   "comparison": {
+    "arms": [
+     "prot",
+     "deprot"
+    ],
+    "competing_explanation": "the arms sample different conformers",
+    "contrast": "prot_minus_deprot",
+    "expected_sign": "negative",
+    "hypothesis": "the protonated arm is lower in energy",
+    "matched_starts": [
+     {
+      "id": "a",
+      "independence": "shared_start",
+      "stages": {
+       "deprot": "deprot_a",
+       "prot": "prot_a"
+      }
+     }
+    ],
+    "meaningful_effect": 2.5,
+    "observable": "energy"
+   },
+   "design": {
+    "bindings": {
+     "a": {
+      "deprot": {
+       "deliverable": "deprot_energy",
+       "stage": "deprot_a"
+      },
+      "prot": {
+       "deliverable": "prot_energy",
+       "stage": "prot_a"
+      }
+     }
+    },
+    "comparison": "state",
+    "expected_sign": "negative",
+    "kind": "chemical_state_comparison",
+    "meaningful_effect": 2.5
+   }
+  },
+  "lines": [
+   "PROTOCOL      (no published protocol named)",
+   "              system: a ligand in water",
+   "              files: system/topol.top [topology]",
+   "              energy: MM amber",
+   "              prot_a: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deprot_a: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deliverables:",
+   "                prot_energy: potential_energy, over prot_a",
+   "                deprot_energy: potential_energy, over deprot_a",
+   "              comparisons:",
+   "                state: energy of arms prot, deprot; contrast prot minus deprot, expected sign negative, smallest effect that matters 2.5",
+   "                  hypothesis: the protonated arm is lower in energy",
+   "                  competing explanation: the arms sample different conformers",
+   "                  matched starts: a (shared start: prot on prot_a, deprot on deprot_a)",
+   "                  planned sampling: a: prot 10 ps, deprot 10 ps (shorter over longer 1)",
+   "                  declared before the runs: expected sign negative; smallest effect that matters 2.5",
+   "                  follow-ups allowed: none",
+   "              design: chemical state comparison of state, expected sign negative, smallest effect that matters 2.5",
+   "                a prot: prot_energy over prot_a",
+   "                a deprot: deprot_energy over deprot_a"
+  ],
+  "reviews": {
+   "post_analysis": "ba8632f356592704ea06219476066f793e3c1b4442542bf45ac8b21c5aceeb94",
+   "pre_spend": "dde94024378b3f818e00d0c5121e4912cb80d70eaa5829c3d9de14fb6c5fc4d0"
+  },
+  "simulation_digest": "aa65312599fcb1ce287a7679d1d7e0dde078b54940feeebde5c7a681d5a3d6b8"
+ },
+ "no_design": {
+  "baseline": {
+   "design": null,
+   "matched_starts": [],
+   "protocol_sha256": "bf8c58189a4fff878a623b79c39d6f63080febfe47c596113c380bfd6da35d6f",
+   "stages": {
+    "relaxed": {
+     "duration_ps": null,
+     "steps": null
+    },
+    "sampled": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": null,
+  "lines": [
+   "PROTOCOL      (no published protocol named)",
+   "              system: a ligand in water",
+   "              files: system/topol.top [topology]",
+   "              energy: MM amber",
+   "              relaxed: energy_minimization, unrestrained",
+   "              sampled: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deliverables:",
+   "                energy: potential_energy, over sampled"
+  ],
+  "reviews": {
+   "post_analysis": "c88aade51d90b9567d9403c46c16fd0f2b5009dc209f310fdbcb0a766c5f3f31",
+   "pre_spend": "a165e4d211c3487367312df53120014db47c4002032c6f32e9239a728fc0127a"
+  },
+  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+ },
+ "placement": {
+  "baseline": {
+   "design": {
+    "cryoem_pose": {
+     "candidates": {
+      "A": {
+       "prepare": [
+        "A_ready"
+       ],
+       "refine": "A_on",
+       "release": [
+        "A_off"
+       ]
+      },
+      "B": {
+       "refine": "B_on",
+       "release": [
+        "B_off"
+       ]
+      }
+     },
+     "ligand": "ligand",
+     "maps": "half_maps",
+     "pocket": "pocket",
+     "reserved_map": "maps/half2.mrc",
+     "work_map": "maps/half1.mrc"
+    }
+   },
+   "matched_starts": [],
+   "protocol_sha256": "ed04e0bf6e1d7e10771720387e837a7e99d4098897667d7df8416db7e29dd3f0",
+   "stages": {
+    "A_off": {
+     "duration_ps": 10.0,
+     "steps": null
+    },
+    "A_on": {
+     "duration_ps": 10.0,
+     "steps": null
+    },
+    "A_ready": {
+     "duration_ps": 10.0,
+     "steps": null
+    },
+    "B_off": {
+     "duration_ps": 10.0,
+     "steps": null
+    },
+    "B_on": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": {
+   "cryoem_pose": {
+    "candidates": {
+     "A": {
+      "prepare": [
+       "A_ready"
+      ],
+      "refine": "A_on",
+      "release": [
+       "A_off"
+      ]
+     },
+     "B": {
+      "refine": "B_on",
+      "release": [
+       "B_off"
+      ]
+     }
+    },
+    "ligand": "ligand",
+    "maps": "half_maps",
+    "pocket": "pocket",
+    "reserved_map": "maps/half2.mrc",
+    "work_map": "maps/half1.mrc"
+   }
+  },
+  "lines": [
+   "PROTOCOL      (no published protocol named)",
+   "              system: a ligand in water",
+   "              files: system/topol.top [topology]",
+   "              energy: MM amber",
+   "              A_ready: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              A_on: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              A_off: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              B_on: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              B_off: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deliverables:",
+   "                energy: potential_energy, over A_off",
+   "              candidate placements: 2, refined on maps/half1.mrc, the reserved half-map maps/half2.mrc opened once every candidate has a terminal status",
+   "                A: A_ready, A_on, then density off in A_off",
+   "                B: B_on, then density off in B_off"
+  ],
+  "reviews": {
+   "post_analysis": "f6f42a12e4acdf2ea7277f8d10186dc1bf0192686ba835df656cb6e6da64fe08",
+   "pre_spend": "4bdf4c6d851fe718db439e47fdd277288a87c8019296359b8f8924dfbc14d26d"
+  },
+  "simulation_digest": "b64fcd9df7865dbdf11ad85ed246b8d204dbb2212120d6c091606be0962dffac"
+ },
+ "single_state": {
+  "baseline": {
+   "design": {
+    "design": {
+     "kind": "single_state",
+     "primary": [
+      {
+       "deliverable": "energy",
+       "stage": "sampled",
+       "unit": "kJ/mol"
+      }
+     ],
+     "production": [
+      "sampled"
+     ],
+     "state": "bound"
+    }
+   },
+   "matched_starts": [],
+   "protocol_sha256": "827a56678cb430a1ab9fc38db29e06b578ce1c685203ed6ca6c27ac74face0fb",
+   "stages": {
+    "relaxed": {
+     "duration_ps": null,
+     "steps": null
+    },
+    "sampled": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": {
+   "design": {
+    "kind": "single_state",
+    "primary": [
+     {
+      "deliverable": "energy",
+      "stage": "sampled",
+      "unit": "kJ/mol"
+     }
+    ],
+    "production": [
+     "sampled"
+    ],
+    "state": "bound"
+   }
+  },
+  "lines": [
+   "PROTOCOL      (no published protocol named)",
+   "              system: a ligand in water",
+   "              files: system/topol.top [topology]",
+   "              energy: MM amber",
+   "              relaxed: energy_minimization, unrestrained",
+   "              sampled: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
+   "              deliverables:",
+   "                energy: potential_energy, over sampled",
+   "              design: single state of bound, production sampled",
+   "                energy over sampled (kJ/mol)"
+  ],
+  "reviews": {
+   "post_analysis": "a40ad83fe31706edc7e5f5f9fb6db9e6976e5c12784f6a41fbf9c4b2f5963d7c",
+   "pre_spend": "b15d9f7c3d2b9a5aced8670108c8419579a01f4b5d9650d405dc69d87649fe1d"
+  },
+  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+ }
+}

@@ -829,7 +829,7 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
     for _ in range(12):
         result = pipeline.advance(ws_ctx)
         ws = ws_ctx.workspace
-        design = read_protocol(ws).cryoem_pose
+        design = read_protocol(ws).design_of("ligand_placement")
         held = design.terminal(pose_states(ws, design))
         rigid = score_rigid(ws_ctx, RigidRequest(assessment="0" * 64)).error.code
         seen.append((_ligand_placement(ws, read_protocol(ws))[0]["reserved_sealed"],

@@ -4,9 +4,9 @@ One document per study, ``protocol.yaml``: the system (its files, the manifest e
 reference resolves against, its named selections and the atoms each resolved to), the
 Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
 named observables the study measures, the comparisons it draws between arms run from
-matched starts, stated before they run, and, for a guided active-site study, the design
-that says which declared measurement answers its question, and, for a guided force-field
-calibration, the endpoint, bounds and reference split it is held to. Every stage compiles into
+matched starts, stated before they run, the design the study's workflow holds it to, read by
+that workflow's own model, and, for a guided force-field calibration, the endpoint, bounds
+and reference split it is held to. Every stage compiles into
 engine input files (execution/stage.py); every observable resolves to atoms and files
 (analysis/resolve.py).
 
@@ -34,7 +34,9 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
+    SerializerFunctionWrapHandler,
     ValidationInfo,
+    model_serializer,
     model_validator,
 )
 
@@ -50,7 +52,9 @@ from myrmidon.core.manifest import (
     selection_key,
 )
 from myrmidon.core.observable import AtomEndpoint, Observable, StateRef
+from myrmidon.core.study_spec import workflow as workflow_of
 from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
+from myrmidon.errors import WorkspaceError
 from myrmidon.text import YAML_LOADER
 
 #: where a protocol's pinned manifest and resolved selections are kept, never overwritten
@@ -626,51 +630,6 @@ class ComparisonSpec(_Strict):
                      if a != b and self.contrast == f"{a}_minus_{b}"), None)
 
 
-class PrimaryBinding(_Strict):
-    """Where a design's primary observable is measured: a deliverable the protocol
-    declares, the stage whose run it is measured over, the quantity of it that is read and
-    that quantity's unit. ``quantity`` unset is the one quantity the deliverable states; a
-    measurement a script records states its quantity here."""
-
-    stage: str = Field(min_length=1)
-    deliverable: str = Field(min_length=1)
-    quantity: str = ""
-    unit: str = ""
-
-
-class SingleStateDesign(_Strict):
-    """One chemical state characterized by itself: its label, the production stages that
-    sample it, the primary deliverables measured over each, and the reacting atoms where
-    the question names a reaction. It draws no comparison."""
-
-    kind: Literal["single_state"]
-    state: str = Field(min_length=1)
-    production: list[str] = Field(min_length=1)
-    primary: list[PrimaryBinding] = Field(min_length=1)
-    roles: ReactionRoleSpec | None = None
-
-
-class ComparisonDesign(_Strict):
-    """A signed effect between two arms of a comparison the protocol states: two chemical
-    states both sampled with the coupled Hamiltonian (``chemical_state_comparison``), or
-    one state sampled with the coupled and with the classical Hamiltonian
-    (``classical_baseline_comparison``). Each matched start binds each arm to the
-    deliverable its primary observable is measured by; the sign expected of the contrast
-    and the smallest effect that matters are stated before any arm runs."""
-
-    kind: Literal["chemical_state_comparison", "classical_baseline_comparison"]
-    #: the protocol comparison whose arms, matched starts and contrast this design measures
-    comparison: str = Field(min_length=1)
-    #: matched start -> arm -> where that arm's primary observable is measured
-    bindings: dict[str, dict[str, PrimaryBinding]]
-    expected_sign: Literal["positive", "negative"] | None = None
-    meaningful_effect: float | None = Field(default=None, gt=0)
-
-
-#: the evidence design a guided active-site study selects, by its ``kind``
-ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discriminator="kind")]
-
-
 class ForceEndpoint(_Strict):
     """The primary force endpoint a calibration is judged by, fixed before any candidate is
     fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
@@ -743,91 +702,9 @@ class ForceMatchingDesign(_Strict):
         return self
 
 
-class PoseCandidate(_Strict):
-    """One supplied ligand pose: the stages that prepare it (``prepare``, in order), the
-    density-guided stage that refines it into the map (``refine``) and the unrestrained
-    continuations from it with the density forces off that release it (``release``), each
-    an independent start."""
-
-    prepare: list[str] = Field(default_factory=list, exclude_if=_unset)
-    refine: str = Field(min_length=1)
-    release: list[str] = Field(min_length=1)
-
-    def upstream(self, stage: str) -> list[str]:
-        """The stages of this candidate a stage of it continues from, in order."""
-        chain = [*self.prepare, self.refine]
-        return chain if stage in self.release else chain[:chain.index(stage)] \
-            if stage in chain else []
-
-
-#: what each stage of a candidate stands at, from its latest run's state (``collected``,
-#: ``failed``, ``live`` for one submitted and not yet collected, None for none): ``waiting``
-#: and ``running`` are not terminal, ``missing`` is a stage a failure before it left unrun
-STAGE_TERMINAL = {"collected": "completed", "failed": "failed", "live": "running"}
-
-
 def posix_path(path: Any) -> Any:
     """A workspace path spelled one way (``./maps/half_2.mrc`` as ``maps/half_2.mrc``)."""
     return str(PurePosixPath(path)) if isinstance(path, str) and path else path
-
-
-class CryoEMPoseDesign(_Strict):
-    """The candidate placements of one ligand against a cryo-EM map, stated before any
-    candidate is refined: the ligand and the pocket atoms (selections, where a protocol
-    names them), each candidate's stages, and the maps: two independent half-maps, every
-    candidate refined against the work map and the reserved one opened only once every
-    candidate has a terminal status, or the full map alone, whose scores are in-sample. How
-    the candidates are judged is the evaluation block its workflow freezes at approval."""
-
-    ligand: str = Field(default="", exclude_if=_unset)
-    pocket: str = Field(default="", exclude_if=_unset)
-    candidates: dict[str, PoseCandidate] = Field(min_length=2)
-    maps: Literal["half_maps", "full_map"]
-    work_map: Annotated[str, BeforeValidator(posix_path)] = Field(min_length=1)
-    reserved_map: Annotated[str, BeforeValidator(posix_path)] = ""
-
-    @model_validator(mode="after")
-    def _maps(self) -> CryoEMPoseDesign:
-        said = []
-        if (self.maps == "half_maps") != bool(self.reserved_map):
-            said.append("half_maps name a reserved_map; a full_map names none")
-        elif self.reserved_map == self.work_map:
-            said.append("the reserved half-map is another file than the work map")
-        stages = self.stages()
-        if len(set(stages)) != len(stages):
-            said.append("each candidate's stages are its own, each named once")
-        if said:
-            raise ValueError("cryoem_pose: " + "; ".join(said))
-        return self
-
-    def stages(self) -> list[str]:
-        """Every candidate's preparation, refinement and release stages, in the order
-        stated."""
-        return [name for c in self.candidates.values()
-                for name in (*c.prepare, c.refine, *c.release)]
-
-    def candidate_of(self, stage: str) -> PoseCandidate | None:
-        return next((c for c in self.candidates.values()
-                     if stage in (*c.prepare, c.refine, *c.release)), None)
-
-    def terminal(self, states: dict[str, str | None]) -> dict[str, dict]:
-        """Each candidate's status and each of its stages' (``STAGE_TERMINAL``), from the
-        state of each stage's latest run: a stage with no run is ``missing`` where a stage
-        it continues from failed, else ``waiting``. A candidate is ``running`` while a
-        stage of it runs or waits, else ``completed`` where every stage completed and
-        ``failed`` where one failed; a failure is kept, never dropped."""
-        out = {}
-        for name, candidate in self.candidates.items():
-            held = {}
-            for stage in (*candidate.prepare, candidate.refine, *candidate.release):
-                state = states.get(stage)
-                broken = any(states.get(up) == "failed" for up in candidate.upstream(stage))
-                held[stage] = STAGE_TERMINAL.get(state or "", "missing" if broken else
-                                                 "waiting")
-            status = ("running" if {"running", "waiting"} & set(held.values()) else
-                      "completed" if set(held.values()) == {"completed"} else "failed")
-            out[name] = {"status": status, "stages": held}
-        return out
 
 
 class CriterionScope(_Strict):
@@ -884,10 +761,45 @@ class CriteriaSet(_Strict):
         return {name: c for name, c in self.criteria.items() if c.governs.holds(stage, claim)}
 
 
+#: the layout a protocol file is written in: the latest this module writes and reads
+PROTOCOL_SCHEMA = 2
+#: the field a protocol written before it stated a schema names a workflow's design by: the
+#: kind whose workflow owns that design, and the key an approval keeps it under
+#: (``SimulationSpec.guided_design``)
+LEGACY_DESIGNS = {"active_site": ("qmmm", "design"),
+                  "cryoem_pose": ("ligand_placement", "cryoem_pose")}
+#: the order a protocol written before it stated a schema states its designs in
+_LEGACY_ORDER = ("active_site", "force_matching", "cryoem_pose")
+
+
+class WorkflowSection(_Strict):
+    """The design a study's workflow holds its protocol to, stated before anything runs:
+    the workflow's design kind, and the design as that workflow's own model reads it
+    (``core/study_spec.py::Workflow.design``). The protocol stores it, an approval keeps it
+    and a review binds it, whatever its fields."""
+
+    kind: str = Field(min_length=1)
+    design: Any
+
+    @model_validator(mode="after")
+    def _owned(self) -> WorkflowSection:
+        held = workflow_of(self.kind)
+        if held is None or held.design is None:
+            raise ValueError(f"workflow: no workflow of kind {self.kind!r} states a "
+                             "protocol design")
+        self.design = held.design.validate_python(self.design)
+        return self
+
+
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
 
+    #: the layout the file states it is written in (``PROTOCOL_SCHEMA``); unset for a
+    #: protocol written before the file stated one, which is read, and written back, with
+    #: each design under the field that named it (``LEGACY_DESIGNS``)
+    schema_version: int | None = Field(default=None, alias="schema", ge=2,
+                                       le=PROTOCOL_SCHEMA, exclude_if=_unset)
     #: the published sequence the stages follow, as ``<id>@v<N>``
     protocol: str = ""
     #: the researcher's question the study answers, verbatim; not part of what is simulated
@@ -898,13 +810,11 @@ class SimulationSpec(_Strict):
     observables: dict[str, Observable] = Field(default_factory=dict)
     #: the comparisons between arms the study states before it runs them, by name
     comparisons: dict[str, ComparisonSpec] = Field(default_factory=dict, exclude_if=_unset)
-    #: the design a guided active-site study answers its question by; unset for a protocol
-    #: a researcher composes freely, and for every protocol written before it was stated
-    active_site: ActiveSiteDesign | None = Field(default=None, exclude_if=_unset)
+    #: the design the study's workflow holds the protocol to; unset for a protocol a
+    #: researcher composes freely
+    workflow: WorkflowSection | None = Field(default=None, exclude_if=_unset)
     #: the design a guided force-field calibration is held to; unset otherwise
     force_matching: ForceMatchingDesign | None = Field(default=None, exclude_if=_unset)
-    #: the design a screen of ligand poses against a cryo-EM map is held to; unset otherwise
-    cryoem_pose: CryoEMPoseDesign | None = Field(default=None, exclude_if=_unset)
     #: the criteria set the study's claims are judged against, resolved from its spec at
     #: approval; unset for a study that names none
     criteria: CriteriaSet | None = Field(default=None, exclude_if=_unset)
@@ -912,16 +822,65 @@ class SimulationSpec(_Strict):
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
 
+    @model_validator(mode="before")
+    @classmethod
+    def _as_written(cls, data: Any) -> Any:
+        """A design stated under the field that named it before the workflow section
+        (``LEGACY_DESIGNS``), read as that section: a protocol states one workflow's."""
+        if not isinstance(data, dict) or not LEGACY_DESIGNS.keys() & data.keys():
+            return data
+        rest = {k: v for k, v in data.items() if k not in LEGACY_DESIGNS}
+        stated = {name: data[name] for name in LEGACY_DESIGNS if data.get(name) is not None}
+        if len(stated) + (rest.get("workflow") is not None) > 1:
+            raise ValueError("a protocol states the design of one workflow, not "
+                             + " and ".join([*stated, *(["workflow"] if rest.get("workflow")
+                                                        is not None else [])]))
+        for name, design in stated.items():
+            rest["workflow"] = {"kind": LEGACY_DESIGNS[name][0], "design": design}
+        return rest
+
+    @model_serializer(mode="wrap")
+    def _as_read(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        """The fields as the file states them: the schema under its own key, and for a
+        protocol that states none, the workflow's design under the field that named it,
+        where the file had it."""
+        body = handler(self)
+        if "schema_version" in body:
+            body = {"schema": body.pop("schema_version"), **body}
+        name = self._legacy_field()
+        if name is None or body.get("workflow") is None:
+            return body
+        designs = {name: body["workflow"]["design"], "force_matching": body.get(
+            "force_matching")}
+        out: dict[str, Any] = {}
+        for key, value in body.items():
+            if key in ("workflow", "force_matching"):
+                out |= {k: designs[k] for k in _LEGACY_ORDER if designs.get(k) is not None}
+            else:
+                out[key] = value
+        return out
+
+    def _legacy_field(self) -> str | None:
+        """The field a protocol that states no schema names its workflow's design by; None
+        for one that states a schema, or a design no such field named."""
+        held = self.workflow
+        if held is None or self.schema_version is not None:
+            return None
+        return next((name for name, (kind, _) in LEGACY_DESIGNS.items()
+                     if workflow_of(kind) is workflow_of(held.kind)), None)
+
     @model_validator(mode="after")
     def _graph(self, info: ValidationInfo) -> SimulationSpec:
         names = {s.name for s in self.stages}
+        held = workflow_of(self.workflow.kind) if self.workflow is not None else None
         said = [*stage_graph_problems(self.stages),
                 *parameter_set_problems(self.stages, self.system.files),
                 *(f"comparison {cid}: matched start {start.id} runs arm {arm} on "
                   f"{stage!r}, which is no stage"
                   for cid, comp in self.comparisons.items() for start in comp.matched_starts
                   for arm, stage in start.stages.items() if stage not in names),
-                *self._pose_problems(names)]
+                *(held.design_problems(self.workflow.design, self)
+                  if held is not None and held.design_problems is not None else [])]
         if said:
             raise ValueError(said[0])
         if (info.context or {}).get("schema", 4) < 3:
@@ -930,25 +889,6 @@ class SimulationSpec(_Strict):
             stage.restraints = [r if r.atoms else r.model_copy(
                 update={"atoms": self._restrained}) for r in stage.restraints]
         return self
-
-    def _pose_problems(self, names: set[str]) -> list[str]:
-        """What a pose screen's candidates ask of the stage graph: each stage there, each
-        release continuing from its candidate's refinement and holding no atom in place."""
-        design = self.cryoem_pose
-        if design is None:
-            return []
-        said = [f"cryoem_pose: {stage!r} is no stage" for stage in design.stages()
-                if stage not in names]
-        for name, candidate in design.candidates.items() if not said else ():
-            for release in candidate.release:
-                came = self.starts_from(release)
-                if came is None or came.name != candidate.refine:
-                    said.append(f"cryoem_pose: candidate {name}'s release {release} starts "
-                                f"from its refinement {candidate.refine}")
-                if self.stage(release).restraints:
-                    said.append(f"cryoem_pose: candidate {name}'s release {release} holds "
-                                "atoms in place; a release restrains nothing")
-        return said
 
     @property
     def default_restrained(self) -> str:
@@ -1004,20 +944,29 @@ class SimulationSpec(_Strict):
                 groups.setdefault(stage.parallel_group, []).append(stage.name)
         return groups
 
+    def design_of(self, kind: str) -> Any:
+        """The design the workflow of ``kind`` holds the protocol to; None where the
+        protocol states no design of that workflow's."""
+        held = self.workflow
+        return (held.design if held is not None and workflow_of(held.kind) is workflow_of(kind)
+                else None)
+
     def guided_design(self) -> dict | None:
-        """The guided design as an approval keeps it: the active-site design as stated and
-        the comparison it references, the force-matching design and the pose screen, each
-        without what it leaves unset; None for a protocol that states none."""
-        if self.active_site is None and self.force_matching is None and self.cryoem_pose is None:
+        """The guided design as an approval keeps it: the workflow's design as stated,
+        under the key approvals have kept that workflow's by (``LEGACY_DESIGNS``; else, with
+        its kind, under ``workflow``), the comparison it references and the force-matching
+        design, each without what it leaves unset; None for a protocol that states none."""
+        held = self.workflow
+        if held is None and self.force_matching is None:
             return None
-        compared = self.comparisons.get(getattr(self.active_site, "comparison", ""))
-        return pruned({"design": self.active_site.model_dump(mode="json")
-                       if self.active_site else None,
+        stated = held.model_dump(mode="json") if held is not None else None
+        key = next((key for kind, key in LEGACY_DESIGNS.values()
+                    if held is not None and workflow_of(kind) is workflow_of(held.kind)), "")
+        compared = self.comparisons.get(getattr(held and held.design, "comparison", ""))
+        return pruned({**({key: stated["design"]} if key else {"workflow": stated}),
                        "force_matching": self.force_matching.model_dump(mode="json")
                        if self.force_matching else None,
-                       "comparison": compared.model_dump(mode="json") if compared else None,
-                       "cryoem_pose": self.cryoem_pose.model_dump(mode="json")
-                       if self.cryoem_pose else None})
+                       "comparison": compared.model_dump(mode="json") if compared else None})
 
     def simulation_digest(self) -> str:
         """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,
@@ -1444,13 +1393,20 @@ def protocol_digest(ws) -> str:
 def read_protocol(ws) -> SimulationSpec | None:
     """The study's protocol: ``protocol.yaml``, or where a study written before it had a file
     of its own, what its schema 2 or 3 ``mandate.yaml`` states; None when it has neither or
-    it does not parse."""
+    it does not parse. A file that states a later schema than ``PROTOCOL_SCHEMA`` is refused
+    (WorkspaceError): read as no protocol, it would be written over."""
     if ws is None:
         return None
     own = ws.root / PROTOCOL_FILE
     try:
         if own.is_file():
             data = _loaded(own)
+            stated = data.get("schema") if data is not None else None
+            if isinstance(stated, int) and stated > PROTOCOL_SCHEMA:
+                raise WorkspaceError(
+                    f"{PROTOCOL_FILE} states schema {stated}, and this version of myrmidon "
+                    f"reads a protocol up to schema {PROTOCOL_SCHEMA}: a later version "
+                    "wrote it")
             return SimulationSpec.model_validate(data) if data is not None else None
         data = _loaded(ws.root / MANDATE_FILE)
         if data is None or not isinstance(data.get("schema"), int) or data["schema"] < 2 \

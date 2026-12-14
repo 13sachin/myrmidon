@@ -597,8 +597,36 @@ def test_a_guided_design_is_kept_by_a_partial_write_and_stands_once_production_r
     obs = _write(ctx, write)
 
     assert ((obs.error.code, obs.findings[0].details["fields"]) if not obs.ok else None,
-            read_protocol(ws).active_site is not None) == (
+            read_protocol(ws).design_of("qmmm") is not None) == (
         ("ACTIVE_SITE_DESIGN_FROZEN", frozen) if frozen else None, designed)
+
+
+# (whether the study's protocol file states no schema, as one written before the file stated
+# any; the schema and the key of the design the file states after a later write): a study
+# keeps the layout its protocol was first written in, so its bytes change only by what a
+# write states
+@pytest.mark.parametrize("unversioned,schema,field", [
+    (False, 2, "workflow"),
+    (True, None, "active_site"),
+])
+def test_a_study_keeps_the_layout_its_protocol_file_was_first_written_in(
+        study, unversioned, schema, field):
+    import yaml
+
+    from myrmidon.core.simulation import write_protocol
+    from myrmidon.core.workspace import PROTOCOL_FILE
+
+    ctx, system = study
+    ws = ctx.workspace
+    assert _write(ctx, _designed(_one_state(), observables=_observables()), system).ok
+    for _ in range(unversioned):
+        write_protocol(ws, read_protocol(ws).model_copy(update={"schema_version": None}))
+
+    assert _write(ctx, {"system_description": "the complex, restated"}).ok
+
+    on_file = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
+    assert (on_file.get("schema"), [key for key in ("workflow", "active_site")
+                                    if key in on_file]) == (schema, [field])
 
 
 def _legacy(observable: str, declared: dict[str, str], shared: bool = False
@@ -749,7 +777,7 @@ HELD_POSE_SCREENS = [
 def test_a_ligand_placement_is_kept_by_a_partial_write_and_stands_once_a_candidate_is_submitted(
         study, submitted, write, frozen, held):
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import CryoEMPoseDesign
+    from myrmidon.workflows.ligand_placement.spec import CryoEMPoseDesign
 
     ctx, system = study
     ws = ctx.workspace
@@ -763,6 +791,6 @@ def test_a_ligand_placement_is_kept_by_a_partial_write_and_stands_once_a_candida
     obs = _write(ctx, {**stages, **write})
 
     assert ((obs.error.code, obs.findings[0].details["fields"]) if not obs.ok else None,
-            read_protocol(ws).cryoem_pose) == (
+            read_protocol(ws).design_of("ligand_placement")) == (
         ("CRYOEM_POSE_DESIGN_FROZEN", frozen) if frozen else None,
         CryoEMPoseDesign.model_validate(held))

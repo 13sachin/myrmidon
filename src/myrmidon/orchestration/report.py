@@ -677,7 +677,7 @@ def workflow_figure_roles(ws, spec) -> list[str]:
     workflow names (``figure_roles``), else every one of ``POSE_FIGURE_ROLES``."""
     from myrmidon.core.study_spec import workflow
 
-    if spec.cryoem_pose is None:
+    if spec.design_of("ligand_placement") is None:
         return []
     pinned = pinned_spec(ws)
     held = workflow(getattr(pinned[1].design, "kind", "")) if pinned else None
@@ -1908,7 +1908,7 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
     current = {run.stage: run for run in StageRun.all(ws)}
     cell = bound_measurement(spec, view, counted, digests, since, ref.deliverable,
                              ref.stage, ref.quantity, current.get(ref.stage))
-    design = spec.active_site
+    design = spec.design_of("qmmm")
     arms = {arm for _, arm in arms_of(spec, ref.stage)}
     if design is not None and design.kind == "single_state":
         unbound = ("state_unbound" if ref.state != design.state else
@@ -1976,7 +1976,7 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     digests, since = _counted(ws)
     drawn_by = [c.comparison or getattr(c.evidence, "comparison", "") for c in claims]
     evidence = comparison_evidence(ws, spec, view, digests, since) if any(drawn_by) else {}
-    guided = resolved_design(spec) if spec.active_site is not None else None
+    guided = resolved_design(spec) if spec.design_of("qmmm") is not None else None
     current = {run.stage: run for run in StageRun.all(ws)}
     out: list[Precondition] = []
 
@@ -2142,7 +2142,7 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
                 else {**entry, "available": False,
                       "reason": f"{name} is measured under no approved mandate"}
                 for name, entry in measured_deliverables(ws, spec).items()}
-    design = resolved_design(spec) if spec.active_site is not None else None
+    design = resolved_design(spec) if spec.design_of("qmmm") is not None else None
     primary = {row["deliverable"] for row in design["bindings"]} if design else set()
     fm = spec.force_matching
     calibration = measured_calibration(ws) if fm is not None else None
@@ -2151,7 +2151,8 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     open_roles = list(FIGURE_ROLES)
     calibration_roles = list(CALIBRATION_FIGURE_ROLES)
     pose_roles = workflow_figure_roles(ws, spec)
-    screen = spec.cryoem_pose.model_dump(mode="json") if spec.cryoem_pose else None
+    screen = spec.design_of("ligand_placement")
+    screen = screen.model_dump(mode="json") if screen else None
     out = []
     for figure in figure_rows(view.calls)[1]:
         found = figure_evidence(ws.root, figure["path"], measured, calibration, screen)
@@ -2184,8 +2185,9 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
 
 
 def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
-    """What a study with a guided design (``SimulationSpec.active_site``) owes before its
-    report stands; nothing for a protocol that states none, whatever comparisons it holds.
+    """What a study with a guided design (the active-site one a QM/MM protocol states) owes
+    before its report stands; nothing for a protocol that states none, whatever comparisons
+    it holds.
     A primary claim whose typed evidence is the design's own: an observation of the
     design's state by a measurement it binds as primary, or the contrast of the comparison
     it references (``WORKFLOW_PRIMARY_CLAIM_MISSING``). And a figure of each of
@@ -2195,11 +2197,10 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     (``SimulationSpec.force_matching``) owes a figure of each of
     ``CALIBRATION_FIGURE_ROLES``."""
     spec = read_protocol(ws)
-    if spec is None or (spec.active_site is None and spec.force_matching is None
-                        and spec.cryoem_pose is None):
+    if spec is None or (spec.workflow is None and spec.force_matching is None):
         return []
     out = []
-    design = resolved_design(spec) if spec.active_site is not None else None
+    design = resolved_design(spec) if spec.design_of("qmmm") is not None else None
     bound = {(row["stage"], row["deliverable"]) for row in design["bindings"]} if design else ()
     primary = [c for c in claims if c.kind == "primary"]
     of_design = [c for c in primary if design is not None and c.evidence is not None and (
@@ -2222,7 +2223,8 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     figures = figure_references(ws, spec, view, *_counted(ws))
     obligations = (("active_site", design, FIGURE_ROLES),
                    ("force_matching", spec.force_matching, CALIBRATION_FIGURE_ROLES),
-                   ("cryoem_pose", spec.cryoem_pose, workflow_figure_roles(ws, spec)))
+                   ("cryoem_pose", spec.design_of("ligand_placement"),
+                    workflow_figure_roles(ws, spec)))
     for source, declared, roles in obligations:
         if declared is None:
             continue
@@ -2284,7 +2286,7 @@ def design_figures(ctx: ToolContext) -> Observation | None:
 
     ws = ctx.workspace
     spec = read_protocol(ws)
-    if spec is None or spec.active_site is None:
+    if spec is None or spec.design_of("qmmm") is None:
         return None
     figures = figure_references(ws, spec, LedgerView.read(ws), *_counted(ws))
     if all(any(f["roles_by_design"].get("active_site") == role for f in figures)
@@ -2772,7 +2774,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
     mandate = read_mandate(ws)
-    design = resolved_design(spec) if spec.active_site is not None else None
+    design = resolved_design(spec) if spec.design_of("qmmm") is not None else None
     figures = figure_references(ws, spec, view, digests, since)
     measuring = recorded_measurements(view.events, digests, since)
     written = next((ev for ev in reversed(view.calls)
@@ -2846,9 +2848,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                    or bool(scored and not scored["final_force_evaluation"]))
     if checkpoint == "post_analysis":
         evidence["outstanding_jobs"] = pending
-    guides = [guide for declared, guide in ((spec.active_site, ACTIVE_SITE_GUIDE),
+    guides = [guide for declared, guide in ((spec.design_of("qmmm"), ACTIVE_SITE_GUIDE),
                                             (spec.force_matching, CALIBRATION_GUIDE),
-                                            (spec.cryoem_pose, POSE_GUIDE))
+                                            (spec.design_of("ligand_placement"), POSE_GUIDE))
               if declared is not None]
     funded = [(j.submitted_at, j.meta["mandate"]) for j in jobs
               if j.meta.get("mandate") in digests - {""}]
@@ -2857,7 +2859,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     original = min(funded, default=("", ""))[1]
     begun = bool(original) or bool(digests - {""} and any(
         since and ev.timestamp >= since for ev in view.collections.values()))
-    if checkpoint == "post_analysis" and spec.active_site and spec.force_matching:
+    if checkpoint == "post_analysis" and spec.design_of("qmmm") and spec.force_matching:
         evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
     _, screened, kind = workflow_rows(ws, spec, view.events, digests, since)
     if checkpoint == "post_analysis" and screened:  # the whole record the referee reads
@@ -2923,11 +2925,10 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest, *,
     sections["answer"], answered = answer_rows(params.claims, drawn, results)
     values += answered
     spec = read_protocol(ws)
-    if spec is not None and (spec.active_site or spec.force_matching
-                             or spec.cryoem_pose) is not None:
+    if spec is not None and (spec.workflow or spec.force_matching) is not None:
         roles = {f["path"]: f["role"] for f in figure_references(
             ws, spec, LedgerView.read(ws), *_counted(ws))}
-        if spec.active_site is not None:
+        if spec.design_of("qmmm") is not None:
             record["design"] = resolved_design(spec)
         record["figures"] = [{**f, "role": roles.get(f["path"], "")}
                              for f in record["figures"]]

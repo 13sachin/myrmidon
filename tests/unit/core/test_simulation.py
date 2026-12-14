@@ -1,6 +1,8 @@
 """The simulation protocol as typed physics: what a stage, a Hamiltonian, a selection and a
 seed accept, and the protocol a study reads from its own file or an older mandate."""
 
+from pathlib import Path
+
 import pytest
 
 from myrmidon.core.manifest import SelectionDefinition
@@ -476,7 +478,7 @@ def test_a_ligand_placement_releases_each_candidate_from_its_own_refinement(stag
 
 
 def test_a_ligand_placement_names_each_map_by_one_workspace_path():
-    from myrmidon.core.simulation import CryoEMPoseDesign
+    from myrmidon.workflows.ligand_placement.spec import CryoEMPoseDesign
 
     design = CryoEMPoseDesign.model_validate(_ligand_placement(
         work_map="./maps/half_1.mrc", reserved_map="./maps/half_2.mrc"))
@@ -505,3 +507,68 @@ def test_an_approval_keeps_each_guided_design_a_protocol_states(active_site, for
     assert (sorted(design) if design is not None else None,
             restated and ForceMatchingDesign.model_validate(restated)) == (
         kept, spec.force_matching)
+
+
+LAYOUTS = Path(__file__).parents[2] / "fixtures" / "protocol_layouts"
+
+
+# (a protocol file as it was written before the file stated a schema, by the design it
+# states): it reads to the design an approval kept, the baseline, the stage digest and the
+# review digests it had, each recorded beside it, and a write of it as read is the same bytes
+@pytest.mark.parametrize("name", ["no_design", "single_state", "comparison",
+                                  "active_site_with_force_matching", "placement"])
+def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
+    import json
+
+    from myrmidon.core import mandate
+    from myrmidon.core.simulation import read_protocol, write_protocol
+    from myrmidon.core.workspace import PROTOCOL_FILE
+    from myrmidon.orchestration.report import review_snapshot
+
+    ws = ws_ctx.workspace
+    held = json.loads((LAYOUTS / "expected.json").read_text())[name]
+    written = (LAYOUTS / f"{name}.yaml").read_bytes()
+    (ws.root / PROTOCOL_FILE).write_bytes(written)
+
+    spec = read_protocol(ws)
+    assert {"guided_design": spec.guided_design(), "baseline": mandate.protocol_baseline(ws),
+            "simulation_digest": spec.simulation_digest(),
+            "reviews": {checkpoint: review_snapshot(ws_ctx, checkpoint)["digest"]
+                        for checkpoint in ("pre_spend", "post_analysis")}} == {
+        key: held[key] for key in ("guided_design", "baseline", "simulation_digest", "reviews")}
+    write_protocol(ws, spec)
+    assert (ws.root / PROTOCOL_FILE).read_bytes() == written
+
+
+# (the schema a protocol file states, the key its workflow's design is under, whether it is
+# read): a file that states none names the design by the field of its kind, one written
+# with the schema names it under its workflow section, and both give an approval the same
+# design; a file of a later schema is refused and left as it is
+@pytest.mark.parametrize("schema,field,read", [
+    (None, "active_site", True),
+    (2, "workflow", True),
+    (3, "workflow", False),
+])
+def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, field, read):
+    from contextlib import nullcontext
+
+    import yaml
+
+    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
+    from myrmidon.core.workspace import PROTOCOL_FILE
+    from myrmidon.errors import WorkspaceError
+
+    ws = ws_ctx.workspace
+    path = ws.root / PROTOCOL_FILE
+    write_protocol(ws, SimulationSpec.model_validate({
+        "stages": [{"name": "sampled", "kind": "energy_minimization"}],
+        "active_site": ONE_STATE, **({"schema": 2} if schema else {})}))
+    on_file = yaml.safe_load(path.read_text())
+    assert (on_file.get("schema"), on_file.get(field) is not None) == (schema and 2, True)
+    path.write_text(yaml.safe_dump({**on_file, **({"schema": schema} if schema else {})},
+                                   sort_keys=False))
+    written = path.read_bytes()
+
+    with nullcontext() if read else pytest.raises(WorkspaceError):
+        assert read_protocol(ws).guided_design() == {"design": ONE_STATE}
+    assert path.read_bytes() == written

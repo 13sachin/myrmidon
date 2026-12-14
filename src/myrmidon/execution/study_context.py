@@ -513,7 +513,7 @@ def _ligand_placement(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
     failed, or missing after a failure before it, none running or waiting;
     ``reserved_sealed`` until then), so no candidate is scored on it while one can
     change."""
-    design = spec.cryoem_pose if spec is not None else None
+    design = spec.design_of("ligand_placement") if spec is not None else None
     if design is None:
         return None, []
     settled = all(c["status"] != "running"

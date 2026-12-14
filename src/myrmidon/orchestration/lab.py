@@ -31,8 +31,6 @@ from myrmidon.orchestration.position import LedgerView, deliverable_measurement,
 State = Literal["needs_you", "running", "blocked", "idle", "ready", "draft", "unknown",
                 "reported"]
 STATES = get_args(State)
-#: the guided designs a protocol states, by the field that states each
-PIPELINES = ("active_site", "force_matching", "cryoem_pose")
 #: what a run's latest state reads once its collection succeeded (``run_positions``)
 COLLECTED = "collected, unmeasured"
 #: what waits on a person, in the order a study's items are listed. A stop on a token or
@@ -181,8 +179,11 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
     card.name = str(meta.get("name") or root.name)
     card.origin = ws.origin
     card.question = mandate.question if mandate is not None else str(meta.get("description", ""))
-    card.pipeline = [p for p in PIPELINES if spec is not None and getattr(spec, p) is not None
-                     ] or ["open"]
+    # each design the protocol states: its workflow's by its kind (by the field its file
+    # names it under, where the file states one), and a calibration's
+    stated = spec.model_dump(include={"workflow", "force_matching"}) if spec is not None else {}
+    card.pipeline = [spec.workflow.kind if name == "workflow" else name
+                     for name in stated] or ["open"]
     events = view.events
     card.last_event_at = events[-1].timestamp.isoformat() if events else None
     report_step = write_study_report.step.name

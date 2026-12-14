@@ -330,7 +330,7 @@ def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
                        archive_spec(ws_ctx.workspace, "spec"))
     assert (spec_errors(SOLUTE), spec_problems(spec, ws_ctx), out.problems) == ([], [], [])
     regions = [stage["qm_region"] for stage in out.protocol["stages"] if "qm_region" in stage]
-    assert out.protocol["active_site"]["kind"] == "single_state" and regions
+    assert out.protocol["workflow"]["design"]["kind"] == "single_state" and regions
     assert all((r["components"], r["charge"], r.get("boundaries", [])) == (
         [{"of": "MOL#1"}], 0, []) for r in regions), regions
 
@@ -387,7 +387,7 @@ def test_each_contrast_compiles_to_its_own_comparison(ws_ctx):
     stated = {(c["observable"], c["contrast"], c["hypothesis"], c.get("expected_sign"),
                c.get("meaningful_effect"), bool(c.get("allowed_followups")))
               for c in protocol["comparisons"].values()}
-    assert (sorted(protocol["comparisons"]), protocol["active_site"]["comparison"]) == (
+    assert (sorted(protocol["comparisons"]), protocol["workflow"]["design"]["comparison"]) == (
         ["bond", "bond_anion_minus_neutral", "ch", "ch_anion_minus_neutral"], "bond")
     assert stated == {
         ("bond", "cation_minus_neutral", "a positive charge shortens it", "negative", None, True),
