@@ -1079,7 +1079,11 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     from myrmidon.core.observation import Observation
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration import pipeline
-    from myrmidon.orchestration.report import review_snapshot, start_lineage
+    from myrmidon.orchestration.report import (
+        StudyReportRequest,
+        review_snapshot,
+        start_lineage,
+    )
 
     ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())
@@ -1093,9 +1097,15 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     ran(ctx)
     monkeypatch.setattr(pipeline, "inspect_run",
                         lambda ctx, request: Observation(ok=True, summary="inspected"))
+    refereed, approves = [], scripted(says("approve"))
+
+    def referee(model, messages, tools, **kwargs):
+        refereed.append(messages[1]["content"])
+        return approves(model, messages, tools, **kwargs)
+
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(
         PROCEEDS, FakeMessage(content="Heating."), CLAIMS, FakeMessage(content="Done.")),
-        critic_completion_fn=scripted(says("approve"))
+        critic_completion_fn=referee
     ).run(aim, resume=True)
 
     ws = ctx.workspace
@@ -1140,6 +1150,13 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
                             if f["role"])) == (
         [("script_run", False), ("study_report", False), ("study_report", True)],
         ["motif", "primary", "process"])
+    # the referee's request holds the claims it reviews, as the report call gave them
+    written = next(e.params for e in reversed(list(ws.ledger.events()))
+                   if e.ok and e.tool == "study_report")
+    ((stated, *_),) = refereed
+    request = stated["text"]
+    given, _ = json.JSONDecoder().raw_decode(request[request.index('{"narrative"'):])
+    assert StudyReportRequest(**given).claims == StudyReportRequest(**written).claims != []
     assert (proposed.awaits_approval, result.status, measured,
             [(v.checkpoint, v.decision)
              for v in proposed.critic_verdicts + result.critic_verdicts]) == (

@@ -229,7 +229,7 @@ _REPORT_HEAD = """
 
 The report as it stands ({path}, {chars} characters), {head} characters of it:
 """
-#: what heads a report the lead wrote, in a request that asks for its correction
+#: what heads a report the lead wrote, in a request to correct it or to review it
 _REPORT_WRITTEN = """
 
 The report as it stands ({path}, {chars} characters): the claims and narrative of the \
@@ -247,8 +247,8 @@ def standing_report(ctx: ToolContext, path: str, *, written: bool = False
     ``DRAFT_CHARS``, then each section's heading, offset and size. Any other report, and
     one no report call states, is the part of its text ``report_for_request`` shows, then
     the sections not shown whole."""
-    file = ctx.workspace.root / path
-    if not path or not file.is_file():
+    file = ctx.workspace.root / path if path else None
+    if file is None or not file.is_file():
         return "", False
     text = file.read_text(errors="replace")
 
@@ -599,8 +599,10 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     named. Its first turn is its own: no skill is chosen for a review. Its request states
     the question (``prompt``; unset, the mandate's), the section of the review topic it
     reviews by and, before spend, the proposal (``_proposal``); after analysis, each
-    comparison as planned and the execution digest in brief (``digest``, read here where
-    none is given), each section of which ``study_ledger`` returns whole.
+    comparison as planned, the execution digest in brief (``digest``, read here where
+    none is given), each section of which ``study_ledger`` returns whole, and the report
+    it reviews (``standing_report``: the claims and narrative its report call gave, and
+    its sections by offset).
 
     The review is of the study as ``snapshot`` states it (``review_snapshot``, read here
     where none is given), and its verdict carries that ``digest``. Where the critic's model
@@ -634,6 +636,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
             prompt += "\n\nEach comparison as planned before the runs:\n" + "\n".join(planned)
         prompt += "\n\n" + _DIGEST_IN_BRIEF + json.dumps(digest_summary(
             digest if digest is not None else execution_digest(ctx)), default=str)
+        prompt += standing_report(ctx, snapshot["report"]["path"], written=True)[0]
     shown = []
     for figure in snapshot["figures"] if loop.images else ():
         part = image_part(figure["path"], figure["type"], figure["sha256"])
