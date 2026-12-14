@@ -55,24 +55,20 @@ def _request(root: Path, target=(), **source):
                           sources=[{**piece, **source}])
 
 
-# (what the request and its source state, how fmcheck answers, how json2h5 ends, what the
-# cell becomes) -> the refusal's code
-@pytest.mark.parametrize("source,fmcheck,converted,cell,code", [
-    ({}, "fmcheck_shifted.out", 0, None, "FM_FRAME_ALIGNMENT_MISMATCH"),
-    ({"burn_in_frames": 3}, "fmcheck_aligned.out", 0, None, "FM_NO_TRAINING_FRAMES"),
-    ({"logs": ["inputs/unconverged.out"]}, "fmcheck_aligned.out", 0, None,
-     "FM_SCF_UNCONVERGED"),
-    ({}, "fmcheck_aligned.out", 0, "12.0", "FM_QM_CELL_WRAPPED"),
-    ({"cpmd_input": "inputs/reference.inp"}, "fmcheck_aligned.out", 0, "12.0",
-     "FM_QM_CELL_WRAPPED"),
-    ({"references": ["gradient"]}, "fmcheck_aligned.out", 0, None, "FM_FORCE_SIGN_INVERTED"),
+# (what the request and its source state, how fmcheck answers, how json2h5 ends) -> the
+# refusal's code
+@pytest.mark.parametrize("source,fmcheck,converted,code", [
+    ({}, "fmcheck_shifted.out", 0, "FM_FRAME_ALIGNMENT_MISMATCH"),
+    ({"burn_in_frames": 3}, "fmcheck_aligned.out", 0, "FM_NO_TRAINING_FRAMES"),
+    ({"logs": ["inputs/unconverged.out"]}, "fmcheck_aligned.out", 0, "FM_SCF_UNCONVERGED"),
+    ({"references": ["gradient"]}, "fmcheck_aligned.out", 0, "FM_FORCE_SIGN_INVERTED"),
     # a reference the converter does not read is no reference, whatever file stands there
-    ({}, "fmcheck_aligned.out", 1, None, "FM_REFERENCE_UNREAD"),
+    ({}, "fmcheck_aligned.out", 1, "FM_REFERENCE_UNREAD"),
     # a fitted molecule none of whose atoms the reference forces are on
-    ({"target": ["SOL"]}, "fmcheck_aligned.out", 0, None, "FM_TARGET_NOT_IN_REGION"),
+    ({"target": ["SOL"]}, "fmcheck_aligned.out", 0, "FM_TARGET_NOT_IN_REGION"),
 ])
 def test_a_dataset_that_would_mislead_a_fit_is_refused(fm_ctx, engine, source, fmcheck,
-                                                       converted, cell, code):
+                                                       converted, code):
     from myrmidon.core.tool import Refused
     from myrmidon.engines.mimic.dataset import assemble
 
@@ -80,9 +76,6 @@ def test_a_dataset_that_would_mislead_a_fit_is_refused(fm_ctx, engine, source, f
     engine.answer("mimicpy", "fmcheck", stdout=(FM / fmcheck).read_text())
     if converted:
         engine.answer("mimicpy", "json2h5", returncode=converted)
-    if cell:
-        deck = root / "reference.inp"
-        deck.write_text(deck.read_text().replace("21.1 1.0 1.0", f"{cell} 1.0 1.0"))
     if source.get("references") == ["gradient"]:
         source = {"references": [_negated(root)]}
     with pytest.raises(Refused) as refused:
@@ -90,18 +83,28 @@ def test_a_dataset_that_would_mislead_a_fit_is_refused(fm_ctx, engine, source, f
     assert [f.id for f in refused.value.findings] == [code]
 
 
-def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(fm_ctx):
+# (the QM cell's edge where the source's input states another, what the source states) ->
+# the least distance of a QM atom from the cell's wall, stated whatever it is: negative
+# where an atom lies outside. The second source names its QM input by the older key
+@pytest.mark.parametrize("cell,source,vacuum", [
+    (None, {}, 5.926), ("12.0", {"cpmd_input": "inputs/reference.inp"}, -3.174)])
+def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(
+        fm_ctx, cell, source, vacuum):
     from myrmidon.engines.mimic.dataset import assemble
 
-    obs = assemble(fm_ctx, _request(fm_ctx.workspace.root / "inputs"),
-                   fm_ctx.workspace.root / "dataset")
+    root = fm_ctx.workspace.root / "inputs"
+    if cell:
+        deck = root / "reference.inp"
+        deck.write_text(deck.read_text().replace("21.1 1.0 1.0", f"{cell} 1.0 1.0"))
+    obs = assemble(fm_ctx, _request(root, **source), fm_ctx.workspace.root / "dataset")
     found = obs.result
     roles = {role: len(atoms) for role, atoms in found.roles.items()}
     groups = {g.group for g in found.training.groups}
 
     assert (found.training_frames, found.held_out_frames, roles, found.hirshfeld_available) == (
         [0, 1], [2], {"target_heavy": 4, "target_hydrogen": 6}, False)
-    assert {"FM_HIRSHFELD_ZERO", "FM_SCF_CRITERION_LOOSE"} <= {f.id for f in obs.findings}
+    assert {"FM_HIRSHFELD_ZERO", "FM_SCF_CRITERION_LOOSE"} == {f.id for f in obs.findings}
+    assert (obs.ok, found.min_vacuum_bohr) == (True, pytest.approx(vacuum, abs=1e-3))
     assert {"target_heavy", "target_hydrogen", "component:ACT", "atomtype:hc"} <= groups
     assert 0 < found.training.relative_force_rmse < 1 and 0 < found.esp_relative_error < 1
     assert found.equivalence_candidates == [

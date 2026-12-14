@@ -70,8 +70,9 @@ class DatasetParams(DatasetCall):
     assemble_dataset,
     report_params=("name", "sources", "held_out_fraction", "target"),
     description="Assemble a force-matching reference dataset from coupled runs' reference "
-    "forces: pooled, checked for frame alignment, QM cell vacuum, SCF convergence and force "
-    "sign, split into training and held-out frames, with the parent force field's errors.",
+    "forces: pooled, checked for frame alignment, SCF convergence and force sign, split "
+    "into training and held-out frames, with the parent force field's errors and the QM "
+    "atoms' least distance from the cell wall.",
     tags={"qmmm"},
 )
 def force_matching_dataset(ctx: ToolContext, params: DatasetParams) -> Observation:

@@ -22,11 +22,6 @@ parameters:
     rationale: the largest centroid-removed RMSD of the QM atoms between a reference frame and
       its trajectory frame for the two to count as one configuration; fmcheck's own default
     source: 3
-  min_vacuum_bohr:
-    value: 2.0
-    rationale: the least distance between a QM atom of a reference frame and the QM cell
-      wall; closer, the isolated-cell density spills onto the wall and the forces are wrong
-    validated_on: Not stated; a safety floor below the isolated cell's own padding.
   isolation_force_tolerance:
     value: 1.0e-5
     rationale: the largest force difference, relative to the largest force, between a

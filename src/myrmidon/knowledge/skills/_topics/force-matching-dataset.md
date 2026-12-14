@@ -15,14 +15,26 @@ parameters, then let `force_matching_dataset` hold it to its checks before any f
 Reference forces come from coupled stages whose `stage_prepare` overrides set
 `&CPMD/FORCE_MATCHING` at the frame pace with `nstxout` on the same steps
 (`FM_PACE_MISMATCH` refuses otherwise), or from single points over frames of an equilibrated
-run. Converge each wavefunction tighter than dynamics needs; `FM_SCF_CRITERION_LOOSE` says
-when the residual floor contains SCF noise.
+run. Reference forces carry the SCF's residual: `FM_SCF_CRITERION_LOOSE` states the
+convergence the references reached beside the method's value for reference forces, a chosen
+value with no cited source, to read beside the fit's residual force error.
+
+The dataset states `min_vacuum_bohr`: the least distance of a QM atom from the QM cell's
+wall over the pooled frames (negative where an atom lies outside the cell the inputs
+state). The dataset's summary states it beside the two sourced values a QM input is checked
+against before a run: the vacuum under which a coupled run crashed in the short-range
+potential (`QM_CELL_NO_VACUUM`, a recorded engine failure) and the vacuum the CPMD manual
+gives for the isolated cell's Poisson solver (`QM_CELL_TIGHT`). The reference has already
+run when a dataset is assembled, so the dataset reports the distance and refuses nothing.
+Read it also beside the padding the cell was built with
+(`catalog_lookup(kind="method", query="qm_isolated_cell")`): the isolated cell's density
+must decay inside the cell, and how the forces of the atoms nearest the wall respond to
+more padding is what a padding scan of single points measures.
 
 ## Hygiene the dataset enforces
 
 ```text
 FM_FRAME_ALIGNMENT_MISMATCH  a reference and its trajectory are not the same frames
-FM_QM_CELL_WRAPPED           a QM atom near the cell wall: density spilled, forces wrong
 FM_SCF_UNCONVERGED           a frame's wavefunction did not converge
 FM_FORCE_SIGN_INVERTED       the reference stores the gradient
 FM_HIRSHFELD_ZERO            no Hirshfeld charges: restrain charges toward the parent's

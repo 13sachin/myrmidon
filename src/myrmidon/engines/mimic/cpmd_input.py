@@ -311,6 +311,9 @@ QM_CELL_NO_VACUUM = Check(
     id="QM_CELL_NO_VACUUM", sources=("tests/fixtures/cpmd/segfault_tight_cell.err",),
     sha256="036585f9a7d207fd68797a274712f1272efc8fd2b1a206bcb6b4dc0ff5228283", stops=True)
 QM_CELL_TIGHT = Check(id="QM_CELL_TIGHT", sources=(f"{_MANUAL}#system-poisson-solver",))
+#: bohr between the QM atoms and the QM cell's wall under which each of the two is raised:
+#: the vacuum of the recorded crash, and the manual's for the isolated cell's Poisson solver
+NO_VACUUM_BOHR, TIGHT_VACUUM_BOHR = 1.0, 5.0
 RESTART_FILE_UNUSED = Check(id="CPMD_RESTART_FILE_UNUSED", sources=(f"{_MANUAL}#cpmd-restart",))
 RESTRAINTS_UNDER_MIMIC = Check(id="CPMD_RESTRAINTS_UNDER_MIMIC", sources=(_MANUAL,))
 MAXSTEP_UNSET = Check(id="CPMD_MAXSTEP_UNSET", sources=(f"{_MANUAL}#cpmd-maxstep",))
@@ -339,13 +342,13 @@ def cpmd_findings(sections: dict[str, list[str]], catalog: Catalog,
             "&MIMIC has no BOX line",
             means="the whole system's box is how MiMiC places the QM cell in the MM box",
             suggestion="stage_prepare the stage"))
-    if vacuum is not None and vacuum < 1.0:
+    if vacuum is not None and vacuum < NO_VACUUM_BOHR:
         out.append(QM_CELL_NO_VACUUM.finding(
             f"QM cell {cell} bohr leaves {vacuum} bohr around the QM atoms",
             means="with no vacuum around the QM region CPMD/MiMiC segfaults in the short-range "
             "potential, and says nothing that names the cause",
             suggestion="qm_region with a larger padding_nm"))
-    elif vacuum is not None and vacuum < 5.0:
+    elif vacuum is not None and vacuum < TIGHT_VACUUM_BOHR:
         out.append(QM_CELL_TIGHT.finding(
             f"only {vacuum} bohr between the QM atoms and the cell wall (cell {cell} bohr)",
             suggestion="qm_region with a larger padding_nm"))

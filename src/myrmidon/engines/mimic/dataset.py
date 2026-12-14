@@ -35,7 +35,13 @@ from myrmidon.engines import process
 from myrmidon.engines.fitting import DatasetRequest, DatasetSource, split_leaks
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_deck import find_block, value_line
-from myrmidon.engines.mimic.cpmd_input import parse_cpmd
+from myrmidon.engines.mimic.cpmd_input import (
+    NO_VACUUM_BOHR,
+    QM_CELL_NO_VACUUM,
+    QM_CELL_TIGHT,
+    TIGHT_VACUUM_BOHR,
+    parse_cpmd,
+)
 from myrmidon.engines.mimic.diagnostics import parse_wavefunction_optimisation
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.qm_region import mimicpy_bin
@@ -344,9 +350,9 @@ def _source_findings(s: _Source, bound: dict[str, Any]) -> list[Finding]:
     if criteria and max(criteria) > bound["reference_orbital_convergence_au"]:
         found.append(Finding(
             id="FM_SCF_CRITERION_LOOSE", message=f"the references converged their wavefunction "
-            f"to {max(criteria):g}; the method's bound for reference forces is "
+            f"to {max(criteria):g}; the method's value for reference forces is "
             f"{bound['reference_orbital_convergence_au']:g} ({METHOD}, "
-            "reference_orbital_convergence_au)",
+            "reference_orbital_convergence_au: a chosen value, no source cited)",
             suggestion="read the fit's residual force error beside the convergence the "
             "references reached"))
     if s.cpmd_input is not None and s.cpmd_input.is_file():
@@ -493,14 +499,13 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
         _aligned(ctx, files, h5, trr, bound["alignment_tolerance_bohr"])
     vacuum = min((v for h5, _ in pairs if (v := _vacuum(sources, h5)) is not None),
                  default=None)
-    if vacuum is not None and vacuum < bound["min_vacuum_bohr"]:
-        raise refuse("FM_QM_CELL_WRAPPED", f"a QM atom of a reference frame comes {vacuum:.2f} "
-                     f"bohr from the QM cell's wall, under the {bound['min_vacuum_bohr']} the "
-                     "isolated cell's density needs", "enlarge the QM cell's padding and "
-                     "recompute the reference")
+    # The least vacuum over the frames is stated beside the two sourced values the QM input
+    # is checked against before a run (``cpmd_input.QM_CELL_NO_VACUUM``, ``QM_CELL_TIGHT``).
+    # The reference has run by now, so the dataset reports the distance and refuses nothing.
     if vacuum is None:
         findings.append(Finding(id="FM_QM_CELL_UNREAD", message="no single QM cell is read from "
-                                "the sources' CPMD inputs: the QM atoms' vacuum is not checked"))
+                                "the sources' CPMD inputs: the QM atoms' distance from the "
+                                "cell's wall is not measured"))
     topology, written, renamed = _isolated(ctx, request, files, bound, directory)
     region = read_region(ctx, topology, files["coords"], files["selection"])
     if design is not None:
@@ -567,7 +572,16 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
         summary=f"dataset {request.name}: {n_train} training and {n_held} held-out frames of "
         f"{len(region.ids)} QM atoms; the parent force field's training force error "
         f"{parent.force_rmse:.1f} kJ/mol/nm ({parent.relative_force_rmse:.3f} relative), "
-        f"potential error {sigma_v:.3f}, field error {sigma_e:.3f}")
+        f"potential error {sigma_v:.3f}, field error {sigma_e:.3f}"
+        + ("" if vacuum is None else (
+            f"; over the pooled frames a QM atom comes within {vacuum:.2f} bohr of the QM "
+            "cell's wall at the least" if vacuum >= 0 else
+            f"; over the pooled frames a QM atom lies {-vacuum:.2f} bohr outside the QM cell "
+            "the sources' inputs state")
+           + f"; a coupled run with under {NO_VACUUM_BOHR:g} bohr crashed in the short-range "
+           f"potential ({QM_CELL_NO_VACUUM.id}, a recorded engine failure), and "
+           f"{TIGHT_VACUUM_BOHR:g} bohr is the vacuum the input check reports under "
+           f"({QM_CELL_TIGHT.id}, the CPMD manual's Poisson solver section)"))
 
 
 def _hirshfeld_present(h5: Path) -> bool:
