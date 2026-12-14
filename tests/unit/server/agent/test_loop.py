@@ -45,6 +45,7 @@ class FakeMessage:
 class FakeUsage:
     prompt_tokens = 100
     completion_tokens = 50
+    cached_tokens = 40
 
 
 class FakeChoice:
@@ -470,6 +471,7 @@ def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every
         response.usage.prompt_tokens = 50_000 + 1_000 * len(asked)
         response.usage.completion_tokens = 500
         response.usage.reasoning_tokens = reasoning
+        response.usage.cached_tokens = 30_000
         asked.append(len(tools))
         return response
 
@@ -478,6 +480,7 @@ def test_an_episode_allowance_counts_each_token_once_and_the_study_ceiling_every
     episode = loop.run("Which engines are there?")
     assert (episode.stop_reason, episode.n_turns, episode.new_tokens,
             episode.prompt_tokens) == (stop, calls, once, summed)
+    assert episode.cached_tokens == 30_000 * calls
     # a later episode of the same work reads the once-counted tokens from the transcript
     assert _tokens_once(loop.transcript) == once
 

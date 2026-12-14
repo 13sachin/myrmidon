@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from pydantic_ai.messages import BinaryContent, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.usage import RequestUsage
 
 from myrmidon.core.tool import Refused
 from myrmidon.server.agent import pydantic_adapter
@@ -195,6 +196,27 @@ def test_a_history_resumes_with_the_images_its_messages_refer_to(ws_ctx, tmp_pat
     events = resumed.transcript.events()
     assert model_calls(events)[-1]["messages"] == resumed.messages[:-1]
     assert trace_history(events)[:3] == loop.messages
+
+
+@pytest.mark.parametrize("stated,cached", [
+    (RequestUsage(input_tokens=50_000, cache_read_tokens=30_000, output_tokens=400), 30_000),
+    (RequestUsage(input_tokens=50_000, output_tokens=400), 0),
+], ids=["cached", "none_stated"])
+def test_a_replys_usage_states_the_tokens_read_from_the_cache(ws_ctx, tmp_path, stated, cached):
+    """The prompt tokens a provider states it read from its cache are recorded with the
+    call, with its turn and in the episode's running total; a provider that states none
+    records 0."""
+    completion = PydanticCompletion(model=FunctionModel(
+        lambda messages, info: ModelResponse(parts=[TextPart(content="Read.")], usage=stated)))
+    loop = AgentLoop("m", ws_ctx, transcript_dir=tmp_path, completion_fn=completion)
+    episode = loop.run("Which stages ran?")
+    events = loop.transcript.events()
+    (call,), (turn,), (total,) = ([e for e in events if e["kind"] == kind]
+                                  for kind in ("model_call", "turn", "usage"))
+    assert call["response"]["usage"] == {"prompt_tokens": 50_000, "completion_tokens": 400,
+                                         "cached_tokens": cached}
+    assert (turn["cached_tokens"], total["cached_tokens"], episode.cached_tokens) == (
+        cached, cached, cached)
 
 
 OTHER, VECTOR = "workspace/figures/other.png", "workspace/figures/trace.svg"

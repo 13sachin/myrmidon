@@ -209,9 +209,11 @@ def from_pydantic_response(response) -> SimpleNamespace:
         # the server's own word for it, before PydanticAI normalised it
         provider_finish_reason=(response.provider_details or {}).get("finish_reason"),
         # the reasoning among the output tokens, under the name each provider family
-        # reports it by; 0 where the provider states none
+        # reports it by, and the prompt tokens the provider read from its cache; each 0
+        # where the provider states none
         usage=SimpleNamespace(prompt_tokens=usage.input_tokens,
                               completion_tokens=usage.output_tokens,
+                              cached_tokens=usage.cache_read_tokens or 0,
                               reasoning_tokens=sum(usage.details.get(name, 0)
                                                    for name in _REASONING_DETAILS)),
     )

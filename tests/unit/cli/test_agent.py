@@ -219,6 +219,7 @@ def test_workflow_role_overrides_and_telemetry(
         model, endpoint = model_endpoint
         return {"model": model, "endpoint": endpoint, "calls": calls, "episodes": episodes,
                 "prompt_tokens": 100 * calls, "completion_tokens": 50 * calls,
+                "cached_tokens": 40 * calls,
                 "new_tokens": 100 * episodes + 50 * calls}
 
     # the lead's two sessions of the run, the setup's and the revision's, are both counted

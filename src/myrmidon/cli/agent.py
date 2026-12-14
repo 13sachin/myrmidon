@@ -192,7 +192,8 @@ def _workflow_usage(directory, runner, result):
     """What each role's model calls of this run took, read from the transcripts: the lead's
     from the events its transcript gained in the run, every session of it; a review's or a
     diagnosis's from its own transcript. ``prompt_tokens`` sums each call's whole prompt;
-    ``new_tokens`` counts each token once, as an episode's allowance does."""
+    ``new_tokens`` counts each token once, as an episode's allowance does; ``cached_tokens``
+    are the prompt tokens the provider states it read from its cache."""
     from myrmidon.server.agent.transcript import Transcript
     from myrmidon.server.agent.workflow import LEAD_EPISODE
 
@@ -202,7 +203,7 @@ def _workflow_usage(directory, runner, result):
                            ("operator", [e.episode_id for e in result.operator_episodes])):
         model = getattr(runner, name)
         row = dict(model=model.model, endpoint=model.endpoint, calls=0, episodes=0,
-                   prompt_tokens=0, completion_tokens=0, new_tokens=0)
+                   prompt_tokens=0, completion_tokens=0, new_tokens=0, cached_tokens=0)
         for episode_id in dict.fromkeys(sessions):
             events = Transcript(directory, episode_id=episode_id).events()
             if episode_id == LEAD_EPISODE:
@@ -219,6 +220,7 @@ def _workflow_usage(directory, runner, result):
                                       for key in ("prompt_tokens", "completion_tokens"))
                     row["prompt_tokens"] += sent
                     row["completion_tokens"] += answered
+                    row["cached_tokens"] += usage.get("cached_tokens") or 0
                     row["new_tokens"] += max(0, sent - last) + answered
                     last = (sent + answered) or last
         roles[name] = row
@@ -332,6 +334,7 @@ def agent_workflow(
             for v in result.critic_verdicts],
         "lead_episodes": [e.model_dump(mode="json", include={
             "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
+            "cached_tokens",
             "error", "error_status", "error_body", "model_retries"}, exclude_none=True)
             for e in result.lead_episodes],
         "workspace": result.workspace, "blocker": result.blocker,

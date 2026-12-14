@@ -224,6 +224,9 @@ class Episode(BaseModel):
     #: the next call adds short by it). ``prompt_tokens`` sums every call's whole prompt,
     #: which is what the calls are billed
     new_tokens: int = 0
+    #: of ``prompt_tokens``, those the provider states it read from its cache; 0 where it
+    #: states none
+    cached_tokens: int = 0
     transcript_path: str | None = None
     workspace: str | None = None
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
@@ -601,7 +604,8 @@ class AgentLoop:
                 "provider_finish_reason": getattr(response, "provider_finish_reason", None),
                 "usage": None if usage is None else {
                     "prompt_tokens": getattr(usage, "prompt_tokens", None),
-                    "completion_tokens": getattr(usage, "completion_tokens", None)},
+                    "completion_tokens": getattr(usage, "completion_tokens", None),
+                    "cached_tokens": getattr(usage, "cached_tokens", 0) or 0},
             }
         else:
             record["error"] = error
@@ -769,12 +773,14 @@ class AgentLoop:
             episode.n_turns += 1
             turn = episode.n_turns
             usage = getattr(response, "usage", None)
-            call_prompt = call_completion = None
+            call_prompt = call_completion = call_cached = None
             if usage is not None:
                 call_prompt = getattr(usage, "prompt_tokens", 0) or 0
                 call_completion = getattr(usage, "completion_tokens", 0) or 0
+                call_cached = getattr(usage, "cached_tokens", 0) or 0
                 episode.prompt_tokens += call_prompt
                 episode.completion_tokens += call_completion
+                episode.cached_tokens += call_cached
                 added = max(0, call_prompt - last_call) + call_completion
                 episode.new_tokens += added
                 last_new = added if last_call else 0
@@ -787,6 +793,7 @@ class AgentLoop:
                     prompt_tokens=episode.prompt_tokens,
                     completion_tokens=episode.completion_tokens,
                     new_tokens=episode.new_tokens,
+                    cached_tokens=episode.cached_tokens,
                 )
 
             if held_jobs:
@@ -805,7 +812,8 @@ class AgentLoop:
             tool_calls = getattr(msg, "tool_calls", None)
             # the tools' time is added when they have run: one record per model call
             turn_record = dict(turn=turn, prompt_tokens=call_prompt,
-                               completion_tokens=call_completion, model_s=round(model_s, 3),
+                               completion_tokens=call_completion, cached_tokens=call_cached,
+                               model_s=round(model_s, 3),
                                history_chars=history_chars,
                                tool_calls=len(tool_calls or []),
                                finish_reason=finish_reason,
