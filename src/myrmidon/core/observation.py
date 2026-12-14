@@ -330,8 +330,8 @@ def _longest_text_cut(full: dict, budget: DeliveryBudget, detail: dict | None,
                       unkept: str | None) -> dict | None:
     """A view in which the longest text alone is cut, to the room the rest of the result
     leaves, with the characters kept and the text's length stated; None where the rest
-    leaves under ``_TEXT_ROOM``."""
-    total, path = _longest_text(full)
+    leaves under ``_TEXT_ROOM``. An error's texts are not the one cut."""
+    total, path = _longest_text({k: v for k, v in full.items() if k != 'error'})
     field = ".".join(str(p) for p in path)
 
     def view(kept: int) -> dict:
@@ -372,7 +372,10 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     A shortened view keeps every number, boolean and text entry of ``data`` and holds its
     tables and nested maps to the allowance; only where that cannot fit are its entries
     held to the allowance too. Where one text is what exceeds the limit, that text alone is
-    cut, to the room the rest leaves, and everything else is delivered as it is.
+    cut, to the room the rest leaves, and everything else is delivered as it is. An error
+    is shortened last: its code, message and hint stay whole wherever the rest can be held
+    to an allowance beside them. Findings are grouped by severity, id and the reason their
+    details state, one example of each group.
     """
     full = model_view(obs)
     if budget is None:
@@ -390,7 +393,8 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
 
     groups: dict[tuple[str, str], dict] = {}
     for finding in full.get('findings', []):
-        key = (finding['severity'], finding['id'])
+        key = (finding['severity'], finding['id'],
+               str((finding.get('details') or {}).get('reason', '')))
         if key not in groups:
             groups[key] = {**finding, 'count': 0}
         groups[key]['count'] += 1
@@ -419,13 +423,15 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
             return out
         return value
 
-    for scalars, (width, items) in [(every, tier) for every in (True, False)
-                                    for tier in [(512, 8), (256, 4), (128, 2), (64, 1)]]:
+    for whole, scalars, (width, items) in [
+            (whole, every, tier) for whole in ((True, False) if 'error' in full else (False,))
+            for every in (True, False) for tier in [(512, 8), (256, 4), (128, 2), (64, 1)]]:
         view = {key: compact(value, width, items, tables=key == 'data',
                              scalars=scalars and key == 'data')
                 for key, value in full.items() if key != 'findings'}
         if 'error' in full:
-            view['error']['code'] = full['error']['code']
+            view['error'] = full['error'] if whole else {**view['error'],
+                                                         'code': full['error']['code']}
         if ordered:
             view['findings'] = [{**compact(f, width, items, tables=True),
                                  'id': f['id'], 'severity': f['severity'], 'count': f['count']}

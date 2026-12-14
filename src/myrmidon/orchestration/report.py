@@ -1949,6 +1949,10 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
     return out
 
 
+#: the most characters of a claim's text a finding about it cites, after its number
+CLAIM_WORDS = 80
+
+
 def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """Each claim held to the evidence the study records for it: a deliverable it cites
     that neither the protocol names nor the ledger records as a measurement, a comparison
@@ -1974,7 +1978,11 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     a primary claim so called draws the design's own comparison, and one state's design
     resolves. How many samples, independent starts, matched windows or agreeing signs a
     claim needs is no rule here: the approved criteria state it, beside the measurements,
-    in ``claim_results``."""
+    in ``claim_results``.
+
+    A finding cites its claim by number and its first ``CLAIM_WORDS`` characters; one of an
+    observation whose measurement gives no one number states the quantity the evidence
+    names and those the measurement states (``quantity``, ``quantities``)."""
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
@@ -1984,23 +1992,47 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     current = {run.stage: run for run in StageRun.all(ws)}
     out: list[Precondition] = []
 
+    def brief(at: int, c: ClaimVerdict) -> str:
+        words = c.claim if len(c.claim) <= CLAIM_WORDS else (
+            c.claim[:CLAIM_WORDS].rsplit(" ", 1)[0] + " …")
+        return f"claim {at + 1} ({words!r})"
+
     def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str):
         out.append(Precondition(
             id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
-            message=f"claim {at + 1} ({c.claim!r}) {why}", suggestion=suggestion,
+            message=f"{brief(at, c)} {why}", suggestion=suggestion,
             details={"claim": at, "deliverable": name, "reason": reason}))
 
     def incomplete(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
-                   stage: str = "", comparison: str = ""):
+                   stage: str = "", comparison: str = "", **stated):
         out.append(Precondition(
             id="CLAIM_EVIDENCE_INCOMPLETE", needs=["claims"],
-            message=f"claim {at + 1} ({c.claim!r}) is stated as {c.status}; "
+            message=f"{brief(at, c)} is stated as {c.status}; "
                     + (f"deliverable {deliverable!r} {why}" if deliverable else why),
             suggestion='skill_lookup(topic="study-review") says how a claim is read against '
                        "the approved criteria",
             details={"claim": at, "deliverable": deliverable, "reason": reason,
                      **({"stage": stage} if stage else {}),
-                     **({"comparison": comparison} if comparison else {})}))
+                     **({"comparison": comparison} if comparison else {}), **stated}))
+
+    def unbound(at: int, c: ClaimVerdict, observed: dict):
+        """The observation's measurement gives no one number: the quantity the claim's
+        evidence names beside those the measurement states with a value."""
+        ev = view.by_id.get(observed["event"])
+        name, named = observed["deliverable"], c.evidence.quantity
+        own = getattr(spec.observables.get(name), "property", "")
+        states = list(dict.fromkeys(
+            q["name"] for m in measurement_records(measured_of(ev) if ev is not None else {})
+            if own or (m.get("property"), m.get("stage")) == (name, observed["stage"])
+            for q in m.get("quantities", [])
+            if (q.get("statistics") or {}).get("mean", (q.get("statistics") or {}).get(
+                "value")) is not None))
+        incomplete(at, c, name, "quantity_unbound", "states "
+                   + (f"the quantit{'y' if len(states) == 1 else 'ies'} {', '.join(states)}"
+                      if states else "no quantity")
+                   + f" over stage {observed['stage']}, and the claim's evidence names "
+                   + (f"quantity {named!r}" if named else "none of them"),
+                   stage=observed["stage"], quantity=named, quantities=states)
 
     def held(at: int, c: ClaimVerdict, name: str, over: str):
         # a measurement that states no stage may rest on any: every stage's findings hold it
@@ -2067,13 +2099,13 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                            "definition, or on another run of its stage, than the ones that "
                            "stand")
             held(at, c, name, d.over)
-        if observed and observed["reason"] in ("unmeasured", "other_definition_or_run",
-                                               "quantity_unbound"):
+        if observed and observed["reason"] == "quantity_unbound":
+            unbound(at, c, observed)
+        elif observed and observed["reason"] in ("unmeasured", "other_definition_or_run"):
             incomplete(at, c, observed["deliverable"], observed["reason"], {
                 "unmeasured": "was not measured over stage " + observed["stage"],
                 "other_definition_or_run": "was measured as another definition, or on another "
-                "run of its stage, than the ones that stand",
-                "quantity_unbound": "states no one number as the quantity observed"}[
+                "run of its stage, than the ones that stand"}[
                     observed["reason"]], stage=observed["stage"])
         elif observed and not observed["reason"]:
             held(at, c, observed["deliverable"], observed["stage"])

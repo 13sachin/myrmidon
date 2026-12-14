@@ -250,13 +250,15 @@ _DECISION = {"category": "method", "subject": "timestep", "choice": "2 fs", "by"
 
 
 # (the call's arguments beyond the decision; whether it is recorded, else the field the
-# refusal names). The registry, not the transport, reads what the call sent.
-@pytest.mark.parametrize("extra, named", [
-    ({"basis": "one sentence"}, None),
-    ({"basis": {"text": "wrong"}}, "basis.says"),
-    ({"basis": "one sentence", "extra_key": "x"}, "extra_key"),
+# refusal names; the keys the refusal states the object with a stray key takes). The
+# registry, not the transport, reads what the call sent.
+@pytest.mark.parametrize("extra, named, takes", [
+    ({"basis": "one sentence"}, None, []),
+    ({"basis": {"text": "wrong"}}, "basis.says", ["says", "references"]),
+    ({"basis": "one sentence", "extra_key": "x"}, "extra_key",
+     ["category", "subject", "choice", "by", "said", "basis"]),
 ], ids=["plain_sentence", "wrong_object", "unknown_argument"])
-def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named):
+def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named, takes):
     import asyncio
 
     from myrmidon.server.mcp_server import build_server
@@ -271,4 +273,5 @@ def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named):
         error = payload["error"]
         assert (payload["ok"], error["code"], named in error["message"] + error["hint"]) == (
             False, "INVALID_PARAMS", True)
+        assert [key in error["hint"] for key in takes] == [True] * len(takes)
         assert "Input should be a valid string" not in error["message"]

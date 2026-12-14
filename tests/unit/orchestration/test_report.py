@@ -675,7 +675,8 @@ def _claimed_study(ws, effective_samples: float, finding: str | None,
 
 # (the claim, the effective samples its deliverable was measured from, the production run's
 # finding, what the gate refuses it with: (id, reason)); a measurement a script recorded is
-# cited by its name or after its stage, and held as a deliverable is
+# cited by its name or after its stage, and held as a deliverable is; an observation of a
+# quantity its deliverable does not state binds no number
 CLAIMS = [
     ({"status": "supported", "deliverables": ["rmsd"]}, 42.0, None, []),
     ({"status": "supported", "deliverables": ["contacts"]}, 42.0, None, []),
@@ -697,6 +698,10 @@ CLAIMS = [
     ({"status": "supported", "deliverables": ["stageless"]}, 42.0, None, []),
     ({"status": "supported", "deliverables": ["stageless"]}, 42.0, "open",
      [("CLAIM_EVIDENCE_INCOMPLETE", "open_finding")]),
+    ({"status": "supported", "deliverables": ["rmsd"], "evidence": {
+        "kind": "within_state", "state": "bound", "stage": "production",
+        "deliverable": "rmsd", "quantity": "min"}}, 42.0, None,
+     [("CLAIM_EVIDENCE_INCOMPLETE", "quantity_unbound")]),
 ]
 
 
@@ -777,6 +782,10 @@ def test_a_claim_is_called_supported_or_refuted_only_as_far_as_its_evidence_goes
         (code, "block", ["claims"], reason) for code, reason in refused]
     assert all('topic="study-review"' in f.suggestion for f in found
                if f.id == "CLAIM_EVIDENCE_INCOMPLETE")
+    # an observation that binds no one number states the quantity named and those measured
+    assert [(f.details["quantity"], f.details["quantities"]) for f in found
+            if f.details["reason"] == "quantity_unbound"] == [
+        ("min", ["rmsd"]) for _, reason in refused if reason == "quantity_unbound"]
 
 
 NOTED = [("DELIVERABLE_UNMEASURED", "info")]

@@ -669,11 +669,17 @@ class ToolRegistry:
         except ValidationError as exc:
             missing = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()
                               if e["type"] == "missing"})
+            # an object given a key it does not take: the keys it takes
+            taken = {".".join(str(p) for p in e["loc"][:-1]): keys_at(
+                spec.params_model, e["loc"][:-1])
+                for e in exc.errors() if e["type"] == "extra_forbidden"}
             obs = Observation(
                 ok=False, summary=f"invalid parameters for {name}: {exc}",
                 error=ToolError(code="INVALID_PARAMS", message=str(exc),
                                 hint="correct the parameters the message names"
-                                + (f"; give {', '.join(missing)}" if missing else "")),
+                                + (f"; give {', '.join(missing)}" if missing else "")
+                                + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
+                                          for at, keys in taken.items() if keys)),
                 failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)
@@ -905,6 +911,30 @@ def lenient(model: type[BaseModel], raw: dict) -> dict:
         if field is not None:
             out[name] = _as_meant(field.annotation, value)
     return out
+
+
+def _models_in(annotation) -> list[type[BaseModel]]:
+    """Every model an annotation admits, at any depth of its unions and containers."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    return [m for arg in typing.get_args(annotation) for m in _models_in(arg)]
+
+
+def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
+    """The keys the object at ``loc`` of a call's parameters takes, as a validation error
+    states the path: the fields of the model it leads to, [] where it leads to none or to
+    more than one. A list position is passed over; a part that is no field chooses, among
+    the models a union admits, the one a field of which takes it as a literal value (the
+    tag of a discriminated union)."""
+    models = [model]
+    for part in loc:
+        if isinstance(part, int):
+            continue
+        fields = [m.model_fields[part] for m in models if part in m.model_fields]
+        models = ([m for f in fields for m in _models_in(f.annotation)] if fields else
+                  [m for m in models if any(part in typing.get_args(f.annotation)
+                                            for f in m.model_fields.values())])
+    return list(models[0].model_fields) if len(models) == 1 else []
 
 
 def contract_of(tool: str) -> Contract | None:

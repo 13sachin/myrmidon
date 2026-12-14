@@ -78,14 +78,40 @@ def test_the_server_sends_a_result_as_the_text_its_budget_measures(ws_ctx):
     assert wire == delivered_text(json.loads(wire)) and result.structured_content is None
 
 
-def test_delivery_abbreviates_a_large_error_without_losing_its_code():
+_REASONS = ['unknown', 'unknown_comparison', 'comparison_mismatch', 'state_unbound']
+
+
+def _refused_claims() -> Observation:
+    """A refusal of sixteen findings under one id, of four reasons, each repeating a long
+    list of valid names as its suggestion."""
+    from myrmidon.core.observation import refused
+
+    names = ', '.join(f'deliverable_{n}' for n in range(60))
+    return refused([Precondition(
+        id='CLAIM_UNKNOWN_DELIVERABLE', needs=['claims'], suggestion=names,
+        message=f'claim {n + 1} cites a name the protocol does not state',
+        details={'claim': n, 'reason': _REASONS[n % 4]}) for n in range(16)])
+
+
+# (the result, the budget, whether its error is delivered whole, the reasons of the findings
+# shown): an error too long for the budget is itself shortened; one the budget holds stays
+# whole while the findings beside it are grouped, one example of each reason
+@pytest.mark.parametrize('obs, limit, whole, reasons', [
+    (failed('INPUT_PARSE_FAILED', 'bad input ' * 2000, 'choose the input file'), 4000, False,
+     []),
+    (_refused_claims(), 6000, True, sorted(_REASONS)),
+], ids=['error_over_the_budget', 'findings_over_the_budget'])
+def test_delivery_abbreviates_a_large_error_without_losing_its_code(obs, limit, whole, reasons):
     from myrmidon.core.observation import DeliveryBudget, delivery_view
 
-    obs = failed('INPUT_PARSE_FAILED', 'bad input ' * 2000, 'choose the input file')
-    view = delivery_view(obs, budget=DeliveryBudget(limit=4000, unit='bytes'),
+    budget = DeliveryBudget(limit=limit, unit='bytes')
+    view = delivery_view(obs, budget=budget,
                          detail={'path': 'observations/error.json', 'sha256': 'b' * 64})
-    assert view['error']['code'] == 'INPUT_PARSE_FAILED'
-    assert 'error' in view['detail']['omitted_fields']
+    assert budget.size(model_view(obs)) > limit >= budget.size(view)
+    assert view['error']['code'] == obs.error.code
+    assert (view['error'] == model_view(obs)['error']) is whole
+    assert ('error' in view['detail']['omitted_fields']) is not whole
+    assert sorted(f['details']['reason'] for f in view.get('findings', [])) == reasons
     assert view['ok'] is False
 
 
