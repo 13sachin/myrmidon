@@ -2048,7 +2048,6 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration.report import POSE_GUIDE
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement.evidence import FIGURES
 
@@ -2062,7 +2061,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     assert (proposed.awaits_approval, result.guide,
             sorted(job.label for job in open_jobstore(ws).list()),
             [v.checkpoint for v in proposed.critic_verdicts + result.critic_verdicts]) == (
-        True, POSE_GUIDE, sorted(f"stage:{s}" for s in stages), ["pre_spend", "post_analysis"])
+        True, ligand_placement.WORKFLOW.guide, sorted(f"stage:{s}" for s in stages),
+        ["pre_spend", "post_analysis"])
     assert sorted(protocol.design_of("ligand_placement").stages()) == sorted(stages)
     orientation = placed["orientation_discrimination"]
     scored = sorted((e.params["release"], e.params["role"]) for e in ws.ledger.events()

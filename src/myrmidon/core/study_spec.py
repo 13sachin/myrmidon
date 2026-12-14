@@ -506,6 +506,13 @@ class Workflow:
     #: ``status`` and each of its ``stages``'; a stage of a branch that fails ends that
     #: branch alone, and the walk goes on with the others
     terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
+    #: (protocol, a comparison's name or "") -> the design as it resolves on the protocol:
+    #: which declared measurement answers each state, or each arm of each matched start
+    #: (``orchestration/protocol.py::design_record``); None where the design does not
+    #: answer the comparison named
+    resolved: Callable[[SimulationSpec, str], dict | None] | None = None
+    #: the skill lookup that teaches how a study of its design is reported
+    guide: str = ""
     #: (ws, protocol) -> (what a confined script reads of the design, under the workflow's
     #: own keys of the script's context; the files it is handed with it): what of the design
     #: is sealed, and when it opens

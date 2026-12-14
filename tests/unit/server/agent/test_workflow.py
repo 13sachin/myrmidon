@@ -28,12 +28,7 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
-from myrmidon.orchestration.report import (
-    ACTIVE_SITE_GUIDE,
-    CALIBRATION_GUIDE,
-    REPORT_STATES,
-    review_snapshot,
-)
+from myrmidon.orchestration.report import CALIBRATION_GUIDE, REPORT_STATES, review_snapshot
 from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
@@ -49,6 +44,7 @@ from myrmidon.server.agent.workflow import (
     review_section,
     run_critic,
 )
+from myrmidon.workflows.qmmm.evidence import GUIDE
 
 PROMPTS = {"pre_spend": PRE_SPEND_CRITIC_PROMPT, "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
 QUESTION = "Which atoms hold the ion in the resting state?"
@@ -650,7 +646,7 @@ def _undesigned(ctx):
 # force-matching skill; a proposal that states neither is the lead's to complete, once, and
 # no critic reads it
 ROUTES = [
-    (_proposed, ACTIVE_SITE_GUIDE, 1, ["pre_spend"]),
+    (_proposed, GUIDE, 1, ["pre_spend"]),
     (_calibration_study, CALIBRATION_GUIDE, 1, ["pre_spend"]),
     (_undesigned, "", 2, []),
 ]

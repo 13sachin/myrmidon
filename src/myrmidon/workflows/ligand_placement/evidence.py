@@ -24,6 +24,8 @@ from statistics import fmean
 
 from myrmidon.workflows.ligand_placement.spec import SITE_ONLY
 
+#: the skill lookup that teaches how a placement is reported
+GUIDE = 'skill_lookup(topic="cryo-em-ligand-placement")'
 #: the release statuses that count as completed: the run is collected and its run input
 #: states it applied neither density forces nor restraints
 RELEASED = "released"
