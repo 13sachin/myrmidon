@@ -486,15 +486,16 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
                     len(f.get('members', [f])) for f in view['findings'])
             omitted = sorted(key for key in full if view.get(key) != full[key])
             unshown = view.get('omitted_finding_count')
+            left_out = (f"{unshown} of {len(full['findings'])} findings are not shown"
+                        if unshown else '')
             if detail:
                 view['detail'] = {**detail, 'omitted_fields': omitted}
                 view['delivery_notice'] = (
-                    'Abbreviated; ' + (f"{unshown} of {len(full['findings'])} findings are "
-                                       'not shown; ' if unshown else '')
+                    'Abbreviated; ' + (left_out + '; ' if left_out else '')
                     + f"file_read path={detail['path']} reads the whole result.")
             else:
                 view['omitted_fields'] = omitted
-                view['delivery_notice'] = unkept
+                view['delivery_notice'] = f'{unkept} {left_out}.' if left_out else unkept
             if budget.size(view) <= budget.limit and (fewest is None
                                                       or (unshown or 0) < fewest[0]):
                 fewest = (unshown or 0, view)
