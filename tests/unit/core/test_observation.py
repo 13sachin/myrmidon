@@ -142,3 +142,22 @@ def test_measurement_progress_fits_within_delivery_view():
     assert view["data"]["quantities"][0]["progress"] == progress.model_dump(mode="json")
 
 
+
+
+def test_bounded_delivery_keeps_every_scalar_of_data_before_its_tables():
+    """A result over the budget keeps each number, boolean and text entry of its data,
+    however many, and shortens its tables; only a budget those entries cannot fit holds
+    them to the allowance."""
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+
+    values = {f"value_{n}": n + 0.5 for n in range(68)} | {"converged": True, "unit": "K"}
+    table = [{"step": n, "temperature_k": 300.0 + n} for n in range(2000)]
+    obs = Observation(ok=True, summary="inspected", table=table, **values)
+    reference = {"path": "observations/x.json", "sha256": "a" * 64}
+    view = delivery_view(obs, budget=DeliveryBudget(limit=4000, unit="characters"),
+                         detail=reference)
+    assert {k: view["data"][k] for k in values} == values
+    assert (view["data"]["table"]["count"], view["detail"]["omitted_fields"]) == (2000, ["data"])
+    tight = delivery_view(obs, budget=DeliveryBudget(limit=1200, unit="characters"),
+                          detail=reference)
+    assert tight["data"]["omitted_keys"] == len(values) + 1 - 32

@@ -24,6 +24,7 @@ from myrmidon.core.observation import (
     DeliveryBudget,
     JobState,
     LiveEvidence,
+    Observation,
     delivered_text,
     failed,
     model_view,
@@ -63,6 +64,11 @@ BRIEF_CHARS = 300
 #: boundary moves in steps of this many calls, so the history a provider caches as a
 #: prefix changes once a step rather than on every call
 STUB_AFTER_CALLS = 10
+#: the tools whose results stay whole in a session's history however old: the guidance a
+#: session works by, which no call of it changes. A session is one phase of a study, which
+#: bounds the text kept. The same call made again in the session is answered with the
+#: model call that holds its result, unless it asks for the text ``again``
+HELD_WHOLE = frozenset({"skill_lookup"})
 
 
 def brief(content) -> str:
@@ -367,6 +373,9 @@ class AgentLoop:
         # index in self.messages of each tool result -> the model call it answered, and
         # the result in brief
         self._briefs: dict[int, tuple[int, str]] = {}
+        # each call of a tool held whole made in this session (its name and arguments) ->
+        # the model call its result answered and the hash that result states
+        self._held: dict[tuple[str, str], tuple[int, str | None]] = {}
         self.transcript: Transcript | None = None
         self._schemas: list[dict] | None = None
         # the profile's whole schema set, built once a session (``_all_tools``)
@@ -402,12 +411,17 @@ class AgentLoop:
             self._acted = any(e["kind"] == "operator_action" for e in events)
             self._calls = sum(1 for e in events if e.get("kind") == "model_call")
             # a resumed session's results age from here
+            named = {call["id"]: call["function"]["name"] for m in self.messages
+                     for call in m.get("tool_calls") or ()}
             self._briefs = {i: (self._calls, brief(m["content"]))
-                            for i, m in enumerate(self.messages) if m.get("role") == "tool"}
+                            for i, m in enumerate(self.messages) if m.get("role") == "tool"
+                            and named.get(m.get("tool_call_id")) not in HELD_WHOLE}
+            self._held = {}
             self._emit_trace(resumed=True)
             self._record_resumed(events)
             return
         self._sent, self._schema_hashes, self._calls, self._briefs = 0, set(), 0, {}
+        self._held = {}
         self._emit_trace(resumed=False)
         system = system_prompt or default_system_prompt()
         self.messages = [{"role": "system", "content": system}]
@@ -824,7 +838,8 @@ class AgentLoop:
                     finally:
                         if lock:
                             lock.close()
-                    self._briefs[len(messages)] = (self._calls, brief(result_text))
+                    if name not in HELD_WHOLE:
+                        self._briefs[len(messages)] = (self._calls, brief(result_text))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
@@ -908,6 +923,10 @@ class AgentLoop:
         transcript.emit("tool_call", tool=name, args=args, turn=turn, tool_call_id=call_id,
                         **watch_fields)
         call_started = time.monotonic()
+        key = ((name, json.dumps({k: v for k, v in args.items() if k != "again"},
+                                 sort_keys=True, default=str))
+               if name in HELD_WHOLE and isinstance(args, dict) else None)
+        held = self._held.get(key) if key is not None else None
         token = WATCH_CANCEL_EVENT.set(binding)
         try:
             if repeated:
@@ -917,9 +936,16 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
+            elif held is not None and not args.get("again"):
+                obs = Observation(
+                    ok=True, record=False, held_at_model_call=held[0], sha256=held[1],
+                    summary=f"this session holds the result of this call whole: it answered "
+                    f"model call {held[0]} of the session; again=true returns it once more")
             else:
                 self._watch_decided |= binding is not None
                 obs = self.registry.call(name, ctx, args)
+                if key is not None and obs.ok:
+                    self._held[key] = (self._calls, getattr(obs, "sha256", None))
         except Exception as exc:  # the registry's own failure is the model's to hear about,
             # not the end of the researcher's chat
             obs = failed("RAISED", f"{type(exc).__name__}: {exc}", failure="raised",

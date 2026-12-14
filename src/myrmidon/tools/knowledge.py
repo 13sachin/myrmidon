@@ -17,6 +17,8 @@ the profile shows.
 
 from __future__ import annotations
 
+from pydantic import Field
+
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
 from myrmidon.knowledge.databases import LookupRequest, lookup_external
@@ -47,7 +49,8 @@ def lookup(ctx: ToolContext, params: LookupParams) -> Observation:
 
 
 class SkillLookupParams(SkillLookupRequest):
-    pass
+    again: bool = Field(default=False, description="return a text this session already "
+                        "holds once more")
 
 
 @tool(

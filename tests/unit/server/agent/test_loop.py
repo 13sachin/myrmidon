@@ -587,6 +587,39 @@ def test_every_skill_part_reaches_the_model_whole(ctx):
             offset = obs.next_offset
     assert max(sizes) <= RESULT_BUDGET.limit
 
+def test_a_knowledge_read_repeated_in_a_session_is_answered_by_reference(ctx, tmp_path):
+    """A skill part stays whole in what is sent however old it grows, while any other
+    result of its age is sent in brief; the same read made again in the session is
+    answered with the model call that holds it and its hash, and whole once more where
+    the call asks for it again."""
+    from myrmidon.server.agent.loop import STUB_AFTER_CALLS
+
+    read = {"topic": "study-review", "max_chars": 2000}
+    sent = []
+    answer = scripted(
+        FakeMessage(tool_calls=[FakeToolCall("skill_lookup", read, "first")]),
+        FakeMessage(tool_calls=[FakeToolCall("doctor", {}, "old")]),
+        *[FakeMessage(tool_calls=[FakeToolCall("doctor", {}, f"d{n}")])
+          for n in range(2 * STUB_AFTER_CALLS)],
+        FakeMessage(tool_calls=[FakeToolCall("skill_lookup", read, "second"),
+                                FakeToolCall("skill_lookup", {**read, "again": True}, "third")]),
+        FakeMessage(content="read"))
+
+    def fn(model, messages, tools, **kwargs):
+        sent.append({m["tool_call_id"]: json.loads(m["content"]) for m in messages
+                     if m.get("role") == "tool"})
+        return answer(model, messages, tools, **kwargs)
+
+    AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
+              max_turns=2 * STUB_AFTER_CALLS + 5).run("Read the review guidance.")
+    whole, last = sent[1]["first"], sent[-1]
+    assert len(whole["data"]["content"]) == 2000
+    assert (last["first"], "stubbed" in last["old"], last["third"]["data"]["content"]) == (
+        whole, True, whole["data"]["content"])
+    assert (last["second"]["data"]["held_at_model_call"], last["second"]["data"]["sha256"],
+            "content" in last["second"]["data"]) == (1, whole["data"]["sha256"], False)
+
+
 @pytest.mark.parametrize("answer, reason, notes", [
     ('{"action":"wait","reason":"SCF converging","observations":["a"]}', "SCF converging", None),
     ('Waiting.\n```json\n{"reason": "slow start", "observations": ["x"], "extra": 1}\n```',

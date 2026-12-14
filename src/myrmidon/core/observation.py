@@ -297,6 +297,9 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     Without a measured limit the view is unchanged. An insufficient limit raises. An
     oversized result without a retrieval reference raises unless ``unkept`` says why
     nothing holds it whole: it is then shortened with that notice and names no file.
+    A shortened view keeps every number, boolean and text entry of ``data`` and holds its
+    tables and nested maps to the allowance; only where that cannot fit are its entries
+    held to the allowance too.
     """
     full = model_view(obs)
     if budget is None:
@@ -318,7 +321,7 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     ordered = sorted(groups.values(), key=lambda f: (
         {'block': 0, 'warn': 1, 'info': 2}[f['severity']], f['id']))
 
-    def compact(value, width, items, *, tables=False, depth=0):
+    def compact(value, width, items, *, tables=False, depth=0, scalars=False):
         if isinstance(value, str):
             return value if len(value) <= width else value[:width] + '… [detail omitted]'
         if isinstance(value, list):
@@ -331,16 +334,19 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
         if isinstance(value, dict):
             if depth > 8:
                 return {'omitted_keys': len(value)}
-            keys = list(value)[:max(16, items * 4)]
+            capped = [k for k in value if not scalars or isinstance(value[k], dict | list)]
+            dropped = set(capped[max(16, items * 4):])
             out = {k: compact(value[k], width, items, tables=tables, depth=depth + 1)
-                   for k in keys}
-            if len(keys) < len(value):
-                out['omitted_keys'] = len(value) - len(keys)
+                   for k in value if k not in dropped}
+            if dropped:
+                out['omitted_keys'] = len(dropped)
             return out
         return value
 
-    for width, items in [(512, 8), (256, 4), (128, 2), (64, 1)]:
-        view = {key: compact(value, width, items, tables=key == 'data')
+    for scalars, (width, items) in [(every, tier) for every in (True, False)
+                                    for tier in [(512, 8), (256, 4), (128, 2), (64, 1)]]:
+        view = {key: compact(value, width, items, tables=key == 'data',
+                             scalars=scalars and key == 'data')
                 for key, value in full.items() if key != 'findings'}
         if 'error' in full:
             view['error']['code'] = full['error']['code']
