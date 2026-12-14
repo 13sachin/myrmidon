@@ -979,15 +979,12 @@ class WorkflowRunner:
                     action += (" Use exactly these arguments. If recovery requires a change "
                                "to the approved science, explain it for researcher approval.")
                 else:
-                    if work.continue_run:
-                        run_call = f"stage_run(stage={stage_arg}, continue_run=true)"
                     action = (f"If the recorded inputs support retrying, call {run_call}. "
                               "Explain any change that requires researcher approval.")
                 loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
                                   completion_fn=self.operator_completion_fn,
                                   tool_profile="operator", token_budget=token_budget,
                                   max_turns=turns_left, assigned_stage=work.stage,
-                                  allow_continuation=work.continue_run and not watch_recovery,
                                   assigned_submission=submission, mandate_digest=approval,
                                   transcript_dir=self.transcript_dir)
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")

@@ -244,7 +244,6 @@ class Advance:
     stage: str = ""
     blocker: str = ""
     job_ids: tuple[str, ...] = ()
-    continue_run: bool = False
     watch: dict | None = None
     submission: str = ""
     operator_turns: int | None = None
@@ -619,7 +618,7 @@ def _recovery_prepared(view, submission) -> bool:
 
 
 def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
-                     continuing=False, walltime_min=None):
+                     walltime_min=None):
     """Recheck a reserved diagnostic under the tick lock immediately before its action."""
     ws = ctx.workspace
     held = mandates.holding(ws)
@@ -664,7 +663,7 @@ def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
         return "watch recovery requires a confirmed stop under the assigned watch grant"
     if not receipts:
         return "the assigned submission has no recorded input hashes"
-    if continuing or walltime_min is not None:
+    if walltime_min is not None:
         return "use stage_run with only the assigned stage for the watch replacement"
     if any(record.meta.get("recovery_parent") == submission
            and record.meta.get("mandate") == held.digest for record in records):

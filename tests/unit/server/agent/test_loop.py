@@ -268,8 +268,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         assert prepare["additionalProperties"] is False
         assert {"protocol_write", "file_write", "job_cancel"}.isdisjoint(offered)
         args = offered["stage_run"]["parameters"]["properties"]
-        assert {"stage", "walltime_min"} <= args.keys()
-        assert args.keys() <= {"stage", "walltime_min", "continue_run"}
+        assert args.keys() == {"stage", "walltime_min"}
         turns += 1
         if turns == 1:
             return FakeResponse(FakeMessage(tool_calls=[
@@ -305,7 +304,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 
     operator = build_loop(ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
                           assigned_submission=original.provenance_id, mandate_digest=held.digest,
-                          allow_continuation=False, opening=None, completion_fn=operator_model,
+                          opening=None, completion_fn=operator_model,
                           transcript_dir=tmp_path / "operator")
     operator.start(messages=[{"role": "system", "content": "Recovery resumed."}])
     episode = operator.ask("Recover the assigned stage.")
@@ -360,7 +359,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
             next_operator = build_loop(
                 ws_ctx, "fake", tool_profile="operator", assigned_stage="nvt",
                 assigned_submission=original.provenance_id, mandate_digest=held.digest,
-                allow_continuation=False, completion_fn=resume_model,
+                completion_fn=resume_model,
                 transcript_dir=tmp_path / "operator")
             next_operator.start()
             resumed_episode = next_operator.ask("Submit the verified revision.")

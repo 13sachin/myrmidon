@@ -307,7 +307,6 @@ class AgentLoop:
         images: bool = False,
         tool_profile: str | None = None,
         assigned_stage: str | None = None,
-        allow_continuation: bool = False,
         assigned_submission: str | None = None,
         mandate_digest: str | None = None,
     ):
@@ -338,7 +337,6 @@ class AgentLoop:
             wall_clock_s = min(wall_clock_s, 900)
         self.ctx = ctx
         self.assigned_stage = assigned_stage
-        self.allow_continuation = allow_continuation
         self.assigned_submission = assigned_submission
         self.mandate_digest = mandate_digest
         self._acted = False
@@ -861,7 +859,7 @@ class AgentLoop:
                 return "recovery requires the assigned lock to be held"
             return pipeline.operator_blocker(
                 ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare",
-                continuing=args.get("continue_run", False), walltime_min=args.get("walltime_min"))
+                walltime_min=args.get("walltime_min"))
 
         return RecoveryAssignment(stage, submission, mandate_digest, check)
 
@@ -889,9 +887,6 @@ class AgentLoop:
                 return "use only the authorized arguments for the assigned stopped stage"
             if name == "stage_prepare" and args.get("recovery") is not True:
                 return "the assigned preparation requires recovery=true"
-            if (name == "stage_run"
-                    and args.get("continue_run", False) is not self.allow_continuation):
-                return "use the authorized continuation setting for the assigned stopped stage"
             return assignment.check()
         return ""
 

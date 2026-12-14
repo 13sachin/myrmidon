@@ -16,7 +16,7 @@ ALL = "all"
 
 OPERATOR_STAGE_FIELDS = {
     "stage_prepare": ("stage", "recovery"),
-    "stage_run": ("stage", "walltime_min", "continue_run"),
+    "stage_run": ("stage", "walltime_min"),
 }
 
 
