@@ -118,7 +118,8 @@ def _read_results(cwd: Path, name: str, out: ScriptCollection, root: Path) -> No
     or not an object, it is a missing output, since the numbers it promised do not exist."""
     found = _matches(str(declared_path(cwd, name)), cwd)
     if not found:
-        out.missing.append(name)
+        if name not in out.missing:  # also declared an output: it is missing once
+            out.missing.append(name)
         return
     path = found[0]
     try:
@@ -216,7 +217,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
             link.unlink()
     out = ScriptCollection()
     out.looked_in = [where(cwd, root)]
-    for pattern in patterns:
+    for pattern in dict.fromkeys(patterns):
         matches = _matches(str(declared_path(cwd, pattern)), cwd)
         if not matches:
             out.missing.append(pattern)
@@ -555,12 +556,16 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
                        collected: ScriptCollection, done: str, /, **fields):
     """A script that has ended, as one observation: ``done`` when it completed with every
     declared output, else what failed — the same for a run in the session, for the
-    submission that waited and for the job_status that collected it."""
+    submission that waited and for the job_status that collected it. What the script
+    printed is stated once: its last lines, or within the log's tail of a failed one, and
+    the file that holds all of it."""
     said = {k: v for k, v in (("stdout_tail", collected.stdout_tail),
                               ("stdout_file", collected.stdout_file),
                               ("opened", collected.opened)) if v is not None}
     if collected.findings:
         fields = {**fields, "findings": [*fields.get("findings", []), *collected.findings]}
+    if collected.log_tail and collected.stdout_tail:
+        del said["stdout_tail"]  # the log's tail of a failed script begins with those lines
     if state == JobState.COMPLETED and not collected.missing:
         from myrmidon.core.observable import ScriptMeasurements
 
@@ -575,8 +580,9 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
     )
     if state == JobState.COMPLETED:
         code, hint = "SCRIPT_OUTPUTS_MISSING", (
-            collected.hint or "set outputs and results to the paths the script writes, "
-            "relative to cwd (by default the call's own run directory)")
+            collected.hint or "outputs and results name the files the script itself writes, "
+            "relative to cwd (by default the call's own run directory); a script that only "
+            "prints names none")
     elif state == JobState.TIMEOUT or collected.timed_out:
         code, hint = "RUN_WALLTIME_REACHED", collected.hint or "raise walltime_min"
     elif state == JobState.CANCELLED:
@@ -637,16 +643,17 @@ class ScriptRequest(BaseModel):
     kind: Literal["glue", "analysis", "physics"] = Field(
         default="analysis",
         description="what the script is. 'glue': turns files into files and claims no "
-        "number (declare `outputs`). 'analysis': computes numbers and writes them to "
-        "`results`, a JSON object of name → value the harness reads back as the script's "
-        "values, never as an engine's measurement. 'physics': computes what an engine "
-        "computes, so its numbers are the script's author's and the report says so",
+        "number. 'analysis': computes numbers; those it writes to the file named under "
+        "`results` the harness reads back as the script's values, never as an engine's "
+        "measurement. 'physics': computes what an engine computes, so its numbers are the "
+        "script's author's and the report says so",
     )
     results: str | None = Field(
         default=None,
-        description="an analysis script's results file, relative to cwd (by default the "
-        "call's own run directory), where the script writes it: a JSON object of name → "
-        "value, hashed and read into the observation's `results`",
+        description="the results file an analysis script itself writes, relative to cwd (by "
+        "default the call's own run directory): a JSON object of name → value, hashed and "
+        "read into the observation's `results`; a file named here that the script did not "
+        "write fails the call. Unset for a script that writes no such file",
     )
     args: list[str] = Field(default_factory=list, description="command-line arguments")
     interpreter: str | None = Field(
@@ -661,9 +668,12 @@ class ScriptRequest(BaseModel):
     )
     outputs: list[str] = Field(
         default_factory=list,
-        description="files or globs the script must produce, relative to cwd (by default "
+        description="files or globs the script itself writes, relative to cwd (by default "
         "the call's own run directory), where the script may write and they are collected; "
-        "hashed at collection, a missing one fails the job",
+        "hashed at collection, and one named here that the script did not write fails the "
+        "call. None for a script that only prints: the last lines it printed are returned "
+        "(`stdout_tail`) and all of them are kept in the file the result names "
+        "(`stdout_file`)",
     )
     cwd: str | None = Field(
         default=None,

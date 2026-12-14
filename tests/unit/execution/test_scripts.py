@@ -560,19 +560,31 @@ def test_a_preexisting_native_booking_key_survives_the_executor_directory_field(
     assert {record.job_id for record in store.list()} == {predecessor, job_id}
 
 
-def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(tmp_path):
+# (the outputs declared, the results file declared, the names the refusal states missing): a
+# file named under both fields is missing once
+@pytest.mark.parametrize("outputs, results, missing", [
+    (["result.csv"], None, ["result.csv"]),
+    (["result.json"], "result.json", ["result.json"]),
+    (["result.csv", "result.csv"], "result.json", ["result.csv", "result.json"]),
+], ids=["an_output", "one_file_under_both_fields", "an_output_twice_and_a_results_file"])
+def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(
+        tmp_path, outputs, results, missing):
     from myrmidon.execution.scripts import collect_outputs
 
     (tmp_path / "s.out").write_text("done\n")
     (tmp_path / "s.err").write_text("")
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "results.csv").write_text("1\n")
-    collected = collect_outputs(tmp_path, ["result.csv"], "s.out", "s.err", 0, tmp_path)
+    collected = collect_outputs(tmp_path, outputs, "s.out", "s.err", 0, tmp_path,
+                                results=results)
     obs = script_observation("script:s", JobState.COMPLETED, 0, collected, "")
-    # the refusal names the files the run did leave, where the declared one is not
+    # the refusal names the files the run did leave, where the declared one is not, and
+    # states what the script printed once, with the file that holds it
     assert (obs.ok, obs.error.code, obs.outputs_missing, obs.wrote, obs.wrote_total) == (
-        False, "SCRIPT_OUTPUTS_MISSING", ["result.csv"],
+        False, "SCRIPT_OUTPUTS_MISSING", missing,
         ["out/results.csv", "s.err", "s.out"], 3)
+    assert (obs.log_tail, obs.stdout_file, getattr(obs, "stdout_tail", None)) == (
+        "done", "s.out", None)
 
 
 def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
