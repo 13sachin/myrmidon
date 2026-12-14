@@ -54,9 +54,6 @@ _AXIS_UNIT = {"time_ps": "ps", "r_angstrom": "Å"}
 #: the figures of a calibration drawn from its frozen candidate's evaluation, by the plot
 #: their evidence states (``measured_calibration``)
 CALIBRATION_PLOTS = ("parameter_shifts", "final_force_residuals")
-#: the figures of a pose screen: every candidate's map support beside its released contacts,
-#: its released displacement over time, and the poses laid over the map in its frame
-POSE_PLOTS = ("pose_map_support", "released_persistence", "pose_overlay")
 
 
 def _ref(root: Path, path: Path, role: str) -> ArtifactRef:
@@ -474,57 +471,18 @@ def measured_calibration(ws) -> dict | None:
                                           "candidate": [r[2] for r in residuals]}}}
 
 
-#: where the stage walk records what it has done under the mandate it holds
-#: (``orchestration/continuation.py::RECOVERY_FILE``)
-RECOVERY = "recovery.json"
+def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
+    """What the protocol's workflow states of its design for a script, under that
+    workflow's own keys, and the files it hands with it (``Workflow.study_context``): what
+    is sealed and when it opens is the workflow's; nothing where the protocol states no
+    design or its workflow hands a script none."""
+    from myrmidon.core.study_spec import workflow
 
-
-def pose_states(ws, design) -> dict[str, str | None]:
-    """The state of each candidate stage's latest run, as ``CryoEMPoseDesign.terminal``
-    reads it: ``live`` while a job of the stage is pending or its failed run may still be
-    recovered, ``failed`` once the walk recorded that run as the stage's end (as it last
-    recorded, under the mandate it held), else ``collected``; None for a stage never
-    run."""
-    from myrmidon.execution.jobs import existing_jobstore
-
-    store = existing_jobstore(ws)
-    live = {label.split(":")[1] for r in (store.list(pending_only=True) if store else [])
-            if (label := r.label or "").startswith("stage:")}
-    try:
-        recorded = json.loads((ws.state_dir / RECOVERY).read_text())
-    except (OSError, ValueError):
-        recorded = {}
-    progress = recorded.get("progress") or {}
-    states = {}
-    for stage in design.stages():
-        runs = StageRun.all(ws, stage, include_failed=True)
-        run = runs[-1] if runs else None
-        states[stage] = (None if run is None else "live" if stage in live
-                         else run.status if run.status == "collected"
-                         or (progress.get(stage) or {}).get("ended") == run.segments[-1].submission
-                         else "live")
-    return states
-
-
-def _ligand_placement(ws, spec) -> tuple[dict | None, list[ArtifactRef]]:
-    """The protocol's candidate placements as a script reads it, with the maps it is
-    handed: the work map, and the reserved half-map, named and handed, only once every
-    candidate has a terminal status (``CryoEMPoseDesign.terminal``: each stage completed,
-    failed, or missing after a failure before it, none running or waiting;
-    ``reserved_sealed`` until then), so no candidate is scored on it while one can
-    change."""
-    design = spec.design_of("ligand_placement") if spec is not None else None
-    if design is None:
-        return None, []
-    settled = all(c["status"] != "running"
-                  for c in design.terminal(pose_states(ws, design)).values())
-    root = Path(ws.root)
-    maps = [path for path in (design.work_map, design.reserved_map if settled else "")
-            if path and (root / path).is_file()]
-    stated = design.model_dump(mode="json")
-    return ({**stated, "reserved_map": stated["reserved_map"] if settled else "",
-             "reserved_sealed": not settled},
-            [_ref(root, root / path, "density_map") for path in maps])
+    section = spec.workflow if spec is not None else None
+    held = workflow(section.kind) if section is not None else None
+    if held is None or held.study_context is None:
+        return {}, []
+    return held.study_context(ws, spec)
 
 
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
@@ -625,8 +583,9 @@ def write_study_context(ctx: ToolContext, cwd: Path, sdk: Path,
     context["calibration"] = measured_calibration(ws)
     if context["calibration"] and (root / context["calibration"]["topology"]).is_file():
         handed.append(_ref(root, root / context["calibration"]["topology"], "topology"))
-    context["cryoem_pose"], maps = _ligand_placement(ws, spec)
-    handed += maps
+    stated, files = workflow_context(ws, spec)
+    context |= stated
+    handed += files
     context["studies"], others = _siblings(ctx, studies or {})
     handed += others
     context["handed"] = {a.path: a.sha256 for a in handed}

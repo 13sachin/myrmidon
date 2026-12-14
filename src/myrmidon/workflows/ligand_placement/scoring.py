@@ -74,11 +74,60 @@ def scored_runs(ws, events) -> set[tuple[str, str, str]]:
             for ev in events if ev.tool == STEP and ev.ok for a in ev.outputs}
 
 
+def pose_states(ws, design) -> dict[str, str | None]:
+    """The state of each candidate stage's latest run, as ``CryoEMPoseDesign.terminal``
+    reads it: ``live`` while a job of the stage is pending or its failed run may still be
+    recovered, ``failed`` once the walk recorded that run as the stage's end (as it last
+    recorded, under the mandate it held), else ``collected``; None for a stage never
+    run."""
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.continuation import RECOVERY_FILE
+
+    store = existing_jobstore(ws)
+    live = {label.split(":")[1] for r in (store.list(pending_only=True) if store else [])
+            if (label := r.label or "").startswith("stage:")}
+    try:
+        recorded = json.loads((ws.state_dir / RECOVERY_FILE).read_text())
+    except (OSError, ValueError):
+        recorded = {}
+    progress = recorded.get("progress") or {}
+    states = {}
+    for stage in design.stages():
+        runs = StageRun.all(ws, stage, include_failed=True)
+        run = runs[-1] if runs else None
+        states[stage] = (None if run is None else "live" if stage in live
+                         else run.status if run.status == "collected"
+                         or (progress.get(stage) or {}).get("ended") == run.segments[-1].submission
+                         else "live")
+    return states
+
+
 def settled(ws, design) -> bool:
     """Whether every candidate stands at a terminal status (``CryoEMPoseDesign.terminal``)."""
-    from myrmidon.execution.study_context import pose_states
-
     return all(c["status"] != "running" for c in design.terminal(pose_states(ws, design)).values())
+
+
+def study_context(ws, protocol) -> tuple[dict, list]:
+    """The protocol's candidate placements as a script reads them, under ``cryoem_pose``,
+    with the maps it is handed: the work map, and the reserved half-map, named and handed,
+    only once every candidate has a terminal status (``settled``: each stage completed,
+    failed, or missing after a failure before it, none running or waiting;
+    ``reserved_sealed`` until then), so no candidate is scored on it while one can
+    change."""
+    from pathlib import Path
+
+    from myrmidon.core.artifacts import ArtifactRef
+
+    design = protocol.design_of("ligand_placement")
+    opened = settled(ws, design)
+    root = Path(ws.root)
+    maps = [path for path in (design.work_map, design.reserved_map if opened else "")
+            if path and (root / path).is_file()]
+    stated = design.model_dump(mode="json")
+    return ({"cryoem_pose": {**stated, "reserved_map": stated["reserved_map"] if opened else "",
+                             "reserved_sealed": not opened}},
+            [ArtifactRef.from_path(root / path, "density_map", root) for path in maps])
 
 
 def _receptor(ws, record: dict) -> str | None:

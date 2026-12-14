@@ -26,7 +26,6 @@ from myrmidon.errors import UnknownToolError
 from myrmidon.execution import jobs
 from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.simulated import SimulatedBackend
-from myrmidon.execution.study_context import POSE_PLOTS
 from myrmidon.orchestration.chemical_state import harvest_chemical_state
 from myrmidon.orchestration.position import (
     LedgerView,
@@ -673,20 +672,17 @@ def workflow_rows(ws, spec, events, digests=frozenset(), since=None
 
 
 def workflow_figure_roles(ws, spec) -> list[str]:
-    """The figure roles a protocol's candidate placements owe: those the pinned spec's
-    workflow names (``figure_roles``), else every one of ``POSE_FIGURE_ROLES``."""
+    """The figure roles the workflow of the protocol's design owes (``figure_roles``), read
+    of the pinned spec where that workflow's kind is the one it states; none where the
+    protocol states no design or its workflow names no roles."""
     from myrmidon.core.study_spec import workflow
 
-    if spec.design_of("ligand_placement") is None:
+    held = workflow(spec.workflow.kind) if spec.workflow is not None else None
+    if held is None or held.figure_roles is None:
         return []
     pinned = pinned_spec(ws)
-    held = workflow(getattr(pinned[1].design, "kind", "")) if pinned else None
-    return (held.figure_roles(pinned[1]) if held is not None and held.figure_roles is not None
-            else list(POSE_FIGURE_ROLES))
-
-
-#: the figures a placement's report rests on (``study_context.POSE_PLOTS``)
-POSE_FIGURE_ROLES = POSE_PLOTS
+    stated = pinned is not None and workflow(getattr(pinned[1].design, "kind", "")) is held
+    return held.figure_roles(pinned[1] if stated else None)
 
 
 def calibration_scorecard(ws, spec, events, since=None) -> dict | None:
@@ -2135,7 +2131,11 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     import mimetypes
 
     from myrmidon.execution.scripts import figure_evidence
-    from myrmidon.execution.study_context import measured_calibration, measured_deliverables
+    from myrmidon.execution.study_context import (
+        measured_calibration,
+        measured_deliverables,
+        workflow_context,
+    )
 
     counted = {ev.event_id for ev in recorded_measurements(view.events, digests, since)}
     measured = {name: entry if entry.get("event", "") in counted or not entry["available"]
@@ -2151,11 +2151,10 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     open_roles = list(FIGURE_ROLES)
     calibration_roles = list(CALIBRATION_FIGURE_ROLES)
     pose_roles = workflow_figure_roles(ws, spec)
-    screen = spec.design_of("ligand_placement")
-    screen = screen.model_dump(mode="json") if screen else None
+    stated = workflow_context(ws, spec)[0]
     out = []
     for figure in figure_rows(view.calls)[1]:
-        found = figure_evidence(ws.root, figure["path"], measured, calibration, screen)
+        found = figure_evidence(ws.root, figure["path"], measured, calibration, stated)
         shows = sorted({*found.counted, *(
             name for name in found.cited.get("measurements") or [] if name not in measured
             and _ledger_measurement(name, view.events, digests, since))})

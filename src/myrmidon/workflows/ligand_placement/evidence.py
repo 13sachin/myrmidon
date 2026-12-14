@@ -50,10 +50,38 @@ CRITERIA = {"gap_exceeds_both_ranges": "abs(left_mean - right_mean) > max(left_r
 
 def figure_roles(spec) -> list[str]:
     """The figure roles a placement's report owes: every one of ``FIGURES``, the overlay
-    only once ``figures.contour`` is decided."""
+    only once ``figures.contour`` is decided; every one for a study that pins no spec."""
     from myrmidon.workflows.ligand_placement.spec import undecided
 
-    return [role for role in FIGURES if role != "pose_overlay" or not undecided(spec, "overlay")]
+    return [role for role in FIGURES if role != "pose_overlay" or spec is None
+            or not undecided(spec, "overlay")]
+
+
+def plots(cited: dict, context: dict) -> tuple[str, str] | None:
+    """Why the evidence of a figure whose ``plot`` is one of ``FIGURES`` does not show the
+    candidate placements a script's context states (its ``cryoem_pose``) whole, as (a
+    reason's name, the reason); ("", "") when it does, None for any other plot. It names
+    every candidate under ``candidates``, a failed or unscored one too; a map support or an
+    overlay cites a map of the design among its sources, compared as POSIX paths; a
+    persistence figure names every candidate's release stages under ``stages``."""
+    from myrmidon.core.simulation import posix_path
+
+    if cited.get("plot") not in FIGURES:
+        return None
+    screen = context.get("cryoem_pose")
+    if screen is None:
+        return "design", "the protocol states no pose screen"
+    if set(cited.get("candidates") or []) != set(screen["candidates"]):
+        return "candidates", ("it shows " + ", ".join(sorted(cited.get("candidates") or []))
+                              + " of the candidates " + ", ".join(sorted(screen["candidates"])))
+    if cited["plot"] == "released_persistence":
+        released = {r for c in screen["candidates"].values() for r in c["release"]}
+        if not released <= set(cited.get("stages") or []):
+            return "stages", "it names not every candidate's release stage"
+    elif not ({screen["work_map"], screen.get("reserved_map")}
+              & set(map(posix_path, cited.get("sources") or []))):
+        return "map", "it cites no map of the pose screen among its sources"
+    return "", ""
 
 
 def scored(frames: list[float], fraction: float) -> list[float]:
@@ -335,11 +363,11 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
     from myrmidon.core.stage_run import StageRun
-    from myrmidon.execution.study_context import pose_states
     from myrmidon.orchestration.mandate import write_mandate
     from myrmidon.orchestration.protocol import write_study_protocol
     from myrmidon.orchestration.report import measured_of, recorded_measurements
     from myrmidon.workflows.ligand_placement.measures import release_status
+    from myrmidon.workflows.ligand_placement.scoring import pose_states
 
     events = list(events)
     order = {ev.event_id: n for n, ev in enumerate(events)}

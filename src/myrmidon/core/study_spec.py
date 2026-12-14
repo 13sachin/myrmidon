@@ -488,8 +488,8 @@ class Workflow:
     report_rows: Callable[
         [Workspace, StudySpec, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
         tuple[list[str], dict]] | None = None
-    #: (spec) -> the figure roles its report owes
-    figure_roles: Callable[[StudySpec], list[str]] | None = None
+    #: (spec; None for a study that pins none) -> the figure roles its report owes
+    figure_roles: Callable[[StudySpec | None], list[str]] | None = None
     #: (ctx) -> its own evaluation, run by the walk once every stage is walked
     evaluate: Callable[[ToolContext], Observation | None] | None = None
     #: what reads the design its studies' protocols state (``SimulationSpec.workflow``)
@@ -506,6 +506,15 @@ class Workflow:
     #: ``status`` and each of its ``stages``'; a stage of a branch that fails ends that
     #: branch alone, and the walk goes on with the others
     terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
+    #: (ws, protocol) -> (what a confined script reads of the design, under the workflow's
+    #: own keys of the script's context; the files it is handed with it): what of the design
+    #: is sealed, and when it opens
+    study_context: Callable[[Workspace, SimulationSpec],
+                            tuple[dict, list[ArtifactRef]]] | None = None
+    #: (the evidence a figure cites, the script's context) -> why a figure whose plot is one
+    #: of the workflow's does not show its design whole, as (a reason's name, the reason),
+    #: ("", "") where it does; None for a plot that is none of its own
+    plots: Callable[[dict, dict], tuple[str, str] | None] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
@@ -526,6 +535,11 @@ def workflow(kind: str) -> Workflow | None:
     as the engine registry loads an engine; None for a kind none answers."""
     entry = _workflows().get(kind)
     return entry.load() if entry is not None else None
+
+
+def workflows() -> list[Workflow]:
+    """Every registered workflow, each once however many kinds name it."""
+    return list({id(held): held for held in map(workflow, _workflows())}.values())
 
 
 def workflow_root(kind: str) -> Path | None:

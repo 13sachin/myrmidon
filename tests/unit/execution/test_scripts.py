@@ -294,11 +294,19 @@ SCREEN = {"candidates": {"A": {"refine": "A_on", "release": ["A_off"]}},
 # a map of the pose screen counts however its path is spelled, another file does not
 @pytest.mark.parametrize(("sources", "reason"), [
     (["./maps/half_2.mrc"], ""), (["maps/half_1.mrc"], ""), (["maps/other.mrc"], "map")])
-def test_a_pose_figure_cites_a_map_of_the_screen_by_any_spelling_of_its_path(sources, reason):
-    from myrmidon.execution.scripts import _not_screened
+def test_a_pose_figure_cites_a_map_of_the_screen_by_any_spelling_of_its_path(
+        tmp_path, sources, reason):
+    """The figure's plot is the placement workflow's, so that workflow checks its evidence
+    against the design the script's context states."""
+    import json
+
+    from myrmidon.execution.scripts import figure_evidence
 
     cited = {"plot": "pose_map_support", "candidates": ["A"], "sources": sources}
-    assert _not_screened(cited, SCREEN)[0] == reason
+    (tmp_path / "support.png").write_bytes(b"png")
+    (tmp_path / "support.png.myrmidon.json").write_text(json.dumps({"evidence": cited}))
+    found = figure_evidence(tmp_path, "support.png", {}, context={"cryoem_pose": SCREEN})
+    assert [f.details["reason"] for f in found.findings] == ([reason] if reason else [])
 
 
 SCRIPTS = Path(__file__).parents[2] / "fixtures" / "scripts"

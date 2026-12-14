@@ -2048,8 +2048,9 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration.report import POSE_FIGURE_ROLES, POSE_GUIDE
+    from myrmidon.orchestration.report import POSE_GUIDE
     from myrmidon.workflows import ligand_placement
+    from myrmidon.workflows.ligand_placement.evidence import FIGURES
 
     ws, held, proposed, result, referee = _placement_ran(placement_ctx, tmp_path, monkeypatch)
     ctx = placement_ctx
@@ -2109,7 +2110,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     refused = score_release(ctx, ScoreRequest(release=releases[0], role="work"))
     assert (agreed(ws, ligand_placement.SPEC.model_validate(held["spec"])),
             refused.error.code) == (None, "ASSESSMENT_UNRECORDED")
-    assert [f["role"] for f in record["figures"]] == list(POSE_FIGURE_ROLES)
+    assert [f["role"] for f in record["figures"]] == list(FIGURES)
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
                                   for f in record["figures"]]
 

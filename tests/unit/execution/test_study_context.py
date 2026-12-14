@@ -166,7 +166,7 @@ def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_is_
         ws_ctx, runs, named, sealed, maps):
     from tests.unit.orchestration.test_report import _pose_spec, _ran, _screen
 
-    from myrmidon.execution.study_context import _ligand_placement
+    from myrmidon.execution.study_context import workflow_context
 
     design, ws = _screen(releases=1), ws_ctx.workspace
     (ws.root / "maps").mkdir()
@@ -174,9 +174,10 @@ def test_a_script_is_handed_the_reserved_half_map_once_every_candidate_stage_is_
         (ws.root / path).write_bytes(path.encode())
     for stage, ok in runs:
         _ran(ws, stage, ok)
-    stated, handed = _ligand_placement(ws, _pose_spec(design))
-    assert (stated["reserved_map"], stated["reserved_sealed"],
-            sorted((a.path, a.role) for a in handed)) == (named, sealed, maps)
+    stated, handed = workflow_context(ws, _pose_spec(design))
+    assert (stated, sorted((a.path, a.role) for a in handed)) == (
+        {"cryoem_pose": {**design.model_dump(mode="json"), "reserved_map": named,
+                         "reserved_sealed": sealed}}, maps)
 
 
 def test_a_runs_series_are_read_once_and_copied_to_each_script(nvt_ran, monkeypatch):
