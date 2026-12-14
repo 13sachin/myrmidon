@@ -213,14 +213,16 @@ def physicality(parent: Region, fitted: Region, bound: dict[str, Any]) -> list[F
         out = (not low < values[0] < high) if term == "angles" else (
             abs(values[0] - parent_b0) > bound["max_bond_length_shift_fraction"] * parent_b0)
         if out:
-            held = (f"in the same unit the method's range is {low:.4g} to {high:.4g} "
-                    "(angle_range_deg)"
-                    if term == "angles" else f"the parent's is {parent_b0:.4g} and the method's "
-                    f"bound on the shift is {bound['max_bond_length_shift_fraction']:.0%} "
+            lowest, highest = bound["angle_range_deg"]
+            said = (f"{np.degrees(values[0]):.4g} deg; the method's range is {lowest:g} to "
+                    f"{highest:g} deg (angle_range_deg)"
+                    if term == "angles" else f"{values[0]:.4g}; the parent's is "
+                    f"{parent_b0:.4g} and the method's bound on the shift is "
+                    f"{bound['max_bond_length_shift_fraction']:.0%} "
                     "(max_bond_length_shift_fraction)")
             found.append(Finding(
                 id="FM_GEOMETRY_OUT_OF_RANGE", message=f"the fitted {term[:-1]} {name} has "
-                f"equilibrium value {values[0]:.4g}; {held}",
+                f"equilibrium value {said}",
                 suggestion="a fit of force constants alone leaves equilibrium values at the "
                 "parent's"))
     impropers = [{k[:3] for k in rows if k[0] == "dihedrals" and k[2] in _IMPROPER}
