@@ -727,10 +727,11 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     what is owed and open. The question, the mandate (``_mandate_line``), each comparison's
     planned design (``comparison_facts``), each stage, how
     far its latest run got and its end values (``stage_end_text``), the jobs not yet
-    collected, the decisions recorded with the reason each states, and ``review``, the
-    issues of the last review as its caller recorded them. Read from the board, so it
-    states what ``study_status`` states; each line holds at most ``HANDOFF_LINE``
-    characters, the stages' and the decisions' ``HANDOFF_DECISIONS``."""
+    collected, the decisions recorded with the reason each states, the review of the
+    proposal as the ledger records it (``_review_rows``) and ``review``, the issues of the
+    last review as its caller recorded them. Read from the board, so it states what
+    ``study_status`` states; each line holds at most ``HANDOFF_LINE`` characters, the
+    stages', the decisions' and the reviews' ``HANDOFF_DECISIONS``."""
     from myrmidon.core.mandate import design_words
     from myrmidon.core.simulation import comparison_facts, read_protocol
     from myrmidon.core.studies import studies_dir
@@ -746,6 +747,7 @@ def handoff(ctx, review: list[str] | None = None) -> str:
                for d in board.decisions]
     with _looking():
         spec = read_protocol(ctx.workspace)
+        reviewed = [row.removeprefix("- ") for row in _review_rows(ctx.workspace)]
     design = [f"{facts['comparison']}: " + "; ".join([
         *(f"{how.replace('_', ' ')} {', '.join(ids)}" for how, ids in facts["starts"].items()),
         *design_words(facts)]) for facts in (comparison_facts(spec) if spec else [])]
@@ -759,7 +761,9 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
         f"- decisions: "
         f"{_latest(decided, 'study_ledger what=decisions reads them', HANDOFF_DECISIONS)}",
-        f"- last review: {_latest(review or [], 'study_ledger what=review reads them')}", "", ""])
+        "- last review: " + _latest([*reviewed, *(review or [])],
+                                    "study_ledger what=review reads them", HANDOFF_DECISIONS),
+        "", ""])
 
 
 # --- terminal text --------------------------------------------------------------------
@@ -939,12 +943,32 @@ def _say(text, width: int = 300) -> str:
     return text if len(text) <= width else text[:width - 1] + "…"
 
 
+def _review_rows(ws: Workspace) -> list[str]:
+    """The review of the proposal the ledger records (``core/mandate.py::proposal_review``):
+    its decision with whose acceptance of its points and the reason given, each finding,
+    and each later review not accepted with its findings; [] where none is recorded."""
+    from myrmidon.core import mandate as mandates
+
+    mandate = mandates.read_mandate(ws)
+    review = mandates.proposal_review(ws, mandate) if mandate is not None else None
+    if review is None:
+        return []
+    said = review["accepted"]
+    head = f"review {review['event']}: {review['decision']}"
+    if said is not None:
+        head += (f"; the researcher {said['approver']} accepted its points "
+                 f"({said['event']}): {_say(said['reason'])}")
+    later = [row for ev in review["later"] for row in (
+        f"later review {ev['event']}: {ev['decision']}, not accepted",
+        *(f"- {_say(point)}" for point in ev["findings"]))]
+    return [head, *(f"- {_say(point)}" for point in review["findings"]), *later]
+
+
 def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]]:
     """(the rows asked for, notes after them), read from the readers the board and the
     report use, so that no second account of the study stands beside theirs."""
     from dataclasses import replace
 
-    from myrmidon.core import mandate as mandates
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration.report import decision_rows, execution_digest, finding_rows
 
@@ -964,20 +988,9 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
         return ([f"sections: {sizes}"] if digest else []), (
             [f"no section {request.section!r}"] if request.section and digest else [])
     view, spec = LedgerView.read(ws), read_protocol(ws)
-    mandate = mandates.read_mandate(ws)
     if request.what == "review":
-        review = mandates.proposal_review(ws, mandate) if mandate is not None else None
-        if review is None:
-            return [], ["no review of the proposal is recorded"]
-        said = review["accepted"]
-        head = f"review {review['event']}: {review['decision']}"
-        if said is not None:
-            head += (f"; the researcher {said['approver']} accepted its points "
-                     f"({said['event']}): {_say(said['reason'])}")
-        later = [row for ev in review["later"] for row in (
-            f"later review {ev['event']}: {ev['decision']}, not accepted",
-            *(f"- {_say(point)}" for point in ev["findings"]))]
-        return [head, *(f"- {_say(point)}" for point in review["findings"]), *later], []
+        rows = _review_rows(ws)
+        return rows, [] if rows else ["no review of the proposal is recorded"]
     if request.what == "decisions":
         rows = decision_rows(view.events)[1]
         return [f"{d['event']} {d['category']}/{d['subject']}: {_say(d['choice'])} "

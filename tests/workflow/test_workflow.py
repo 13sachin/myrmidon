@@ -675,12 +675,20 @@ def test_a_researcher_proceeds_past_a_review_s_findings_only_by_accepting_them(
     _approve_mandate(ctx, digest="", show=False, as_json=True, yes=True, via="terminal",
                      approver="researcher", accept_review="one start is the pilot's design")
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
-    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
+    sent, answer = [], scripted(did())
+
+    def lead(model, messages, tools, **kwargs):
+        sent.append(messages[-1]["content"])
+        return answer(model, messages, tools, **kwargs)
+
+    WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=lead,
                    critic_completion_fn=scripted(says("approve"))
                    ).run(SITE_SPEC["aim"], resume=True)
     ws = ctx.workspace
     mandate = mandates.read_mandate(ws)
     accepted = mandates.proposal_review(ws, mandate)["accepted"]
+    # the lead's first request after the approval states the finding and the reason given
+    assert "one start is too few" in sent[0] and accepted["reason"] in sent[0]
     phases = [e["phase"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
               if e["kind"] == "phase"]
     decisions = mandate_report(ctx, mandate)[0]["decisions"]

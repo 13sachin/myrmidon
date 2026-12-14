@@ -293,8 +293,8 @@ SESSION_EVENT = "session"
 
 def last_review(events: list[dict]) -> list[str]:
     """The issues of the latest review the lead's transcript records, each with its
-    checkpoint: those a revision was asked for, or why the review stopped the study; none
-    where it stood."""
+    checkpoint: those a revision was asked for, those an approval stated, or why the review
+    stopped the study; none where it states none."""
     marker = next((e for e in reversed(events) if e.get("kind") in (
         "review_revision", "review_stop", REVIEW_EVENT)), {})
     said = marker.get("issues") or ([marker["reason"]] if marker.get("reason") else [])
@@ -1182,7 +1182,8 @@ class WorkflowRunner:
                             and verdict.visual_inspection != "inspected"):
                         break
                     transcript.emit(REVIEW_EVENT, checkpoint=checkpoint,
-                                    digest=verdict.digest, episode_id=verdict.episode_id)
+                                    digest=verdict.digest, episode_id=verdict.episode_id,
+                                    **({"issues": verdict.issues} if verdict.issues else {}))
                     return True
                 if verdict.decision == "needs_researcher":
                     break

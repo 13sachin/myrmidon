@@ -373,6 +373,16 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
     assert "; watch terms: " in lines["mandate"]
     assert (lines["last review"], lines["jobs not collected"]) == (
         "post_analysis: the window is unstated", "none")
+    # a review of the proposal is read from the ledger, a transcript or none: its decision,
+    # its findings, and whose acceptance of them for what reason
+    from myrmidon.core import mandate as mandates
+
+    mandates.record_review(ws, decision="revise", issues=["one start is too few"], digest="d")
+    mandates.accept_review(ws, mandates.proposal_review(ws, read_mandate(ws)),
+                           reason="the design of a first study", approver="researcher")
+    rows = asked("review").splitlines()
+    assert len(rows) == 2 and handoff(ctx).rstrip().splitlines()[-1] == (
+        "- last review: " + "; ".join(row.removeprefix("- ") for row in rows))
 
 
 def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_backend):
