@@ -391,6 +391,9 @@ class WorkflowResult(BaseModel):
     #: where the lead was pointed to carry the study on, by the design the protocol stated
     #: when the workflow last read it (``workflow_guide``), "" where it states none
     guide: str = ""
+    #: whether the researcher's reply to the review of the report was recorded: a workflow
+    #: that stops before it reads that review (``blocker``) records none
+    reply_recorded: bool = False
 
 
 def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
@@ -749,7 +752,8 @@ class WorkflowRunner:
         the lead's session restored from its transcript. ``reply``: the researcher's answer
         to the review of the report that stopped the study as it stands (``_replied``),
         refused where no such review stands; it answers no review of a proposal and
-        approves nothing. A workflow run again on a study
+        approves nothing, and a workflow that stops before it reads the reviews records
+        none (``WorkflowResult.reply_recorded``). A workflow run again on a study
         whose lead session is recorded carries that session on, each phase done left done: a
         spec it was built from is built again only where its revision changed. A resumed
         workflow whose proposal is not the one its review passed, and that has not begun to
@@ -938,6 +942,7 @@ class WorkflowRunner:
                                 "study as it stands, and no such review stands")
         if reply:  # the stop's one revision, carried on below as an interrupted one is
             self._replied(transcript, stops.pop("post_analysis"), reply)
+            result.reply_recorded = True
             revising.add("post_analysis")
         for marker in stops.values():
             return blocked(marker["reason"])

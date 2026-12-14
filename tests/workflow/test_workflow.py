@@ -1470,6 +1470,7 @@ def test_a_researcher_reply_to_a_post_analysis_stop_reaches_the_lead_and_the_ref
 
     answered = run(lead, referee, reply=reply)
     assert (answered.status, len(asked), len(reviewed)) == ("completed", 1, 1), answered.blocker
+    assert answered.reply_recorded
     assert issue in asked[0] and reply in asked[0] and reply in reviewed[0]
     decisions = [d for _, d in study_decisions(ctx.workspace.ledger.events())
                  if d.by == "researcher" and d.said == reply]

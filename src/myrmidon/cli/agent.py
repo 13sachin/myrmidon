@@ -337,6 +337,10 @@ def agent_workflow(
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,
         "execution_digest": result.execution_digest,
+        **({"reply": {"recorded": result.reply_recorded, **({} if result.reply_recorded else {
+            "reason": "the workflow stopped before it read the review the reply answers "
+                      "(blocker); give the reply again once that review stops the study"})}}
+           if reply else {}),
         "roles": _workflow_usage(directory, runner, result), **_workflow_counts(ctx.workspace)}))
     raise typer.Exit(3 if any(s.stop_reason == StopReason.MODEL_ERROR for s in sessions)
                      else WORKFLOW_EXIT_CODES[result.status])

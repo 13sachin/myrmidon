@@ -484,8 +484,12 @@ def test_resume_routes_by_current_approval_and_evidence(
     with pytest.raises(MyrmidonError):  # no review stopped the study: nothing to reply to
         idle.run(QUESTION, resume=True, reply="the report stands")
 
+    # a reply given to a study that stops before its reviews are read is not recorded
     _mandate_revised(ws_ctx)
-    blocked = idle.run(QUESTION, resume=True)
+    recorded = len(list(ws_ctx.workspace.ledger.events()))
+    blocked = idle.run(QUESTION, resume=True, reply="the report stands")
+    assert (blocked.reply_recorded, len(list(ws_ctx.workspace.ledger.events()))) == (
+        False, recorded)
     assert blocked.status == "needs_researcher"
     assert blocked.lead_episodes == blocked.critic_verdicts == []
     assert model_calls(_events(eps, LEAD_EPISODE)) == asked
