@@ -41,6 +41,7 @@ from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
+from myrmidon.knowledge.docs import topics
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
 from myrmidon.orchestration.lab import handoff, situation, stage_end_text
@@ -79,6 +80,8 @@ SAID_CHARS = 400
 ACTS = ("stage_run", "protocol_write")
 #: the skill topic that holds what a review looks for
 REVIEW_TOPIC = "study-review"
+#: the section of the review topic each checkpoint's critic is given
+_REVIEW_SECTIONS = {"pre_spend": "Before spend", "post_analysis": "After analysis"}
 #: refreshes of a job the walk waits on that may fail, or leave its state unknown, in a row
 #: before the study waits for the researcher with the job named
 MAX_REFRESH_FAILURES = 5
@@ -151,8 +154,8 @@ def acted(stage: str, events) -> bool:
 _CRITIC = """\
 You are the {role} of a simulation study: an independent, adversarial reviewer in a \
 session of your own. {stands} Your tools read the study and change nothing, and you have \
-seen none of the lead's reasoning: judge what is recorded. First \
-skill_lookup(topic="{topic}") and review the study as its section "{section}" says.
+seen none of the lead's reasoning: judge what is recorded. The request carries the \
+section "{section}" of the review guidance (the topic {topic}): review the study as it says.
 
 Decide one of: approve (nothing blocks), revise (the lead can correct it from what the \
 study holds), needs_researcher (it takes an input or a choice only the researcher can \
@@ -162,14 +165,19 @@ naming the file, stage, atom or claim it is about", ...]}}"""
 
 PRE_SPEND_CRITIC_PROMPT = _CRITIC.format(
     role="pre-spend critic", stands="Nothing has been booked.", topic=REVIEW_TOPIC,
-    section="Before spend")
+    section=_REVIEW_SECTIONS["pre_spend"])
 POST_ANALYSIS_REFEREE_PROMPT = _CRITIC.format(
     role="post-analysis referee", stands="The runs are done and a report is drafted.",
-    topic=REVIEW_TOPIC, section="After analysis")
+    topic=REVIEW_TOPIC, section=_REVIEW_SECTIONS["post_analysis"])
 
-#: what a critic is asked where its caller states no question: the study records its own
+#: what heads the question a critic is asked
+QUESTION_HEAD = "The question the study is to answer:\n"
+#: what a critic is asked where neither its caller nor a mandate states a question
 RECORDED_QUESTION = ("The question the study is to answer is the one its mandate and "
                      "protocol record.")
+#: the most characters of a critic's opening message that the proposal is shown in detail
+#: within; a longer one shows the proposal as the researcher's screen does
+CRITIC_OPENING_CHARS = 30_000
 
 _CRITIC_PROMPTS: dict[str, str] = {"pre_spend": PRE_SPEND_CRITIC_PROMPT,
                                    "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
@@ -311,6 +319,7 @@ class CriticVerdict(BaseModel):
     #: how the critic's session ended, what it used and where it is recorded
     stop_reason: StopReason = StopReason.COMPLETED
     error: str | None = None
+    n_turns: int = 0
     prompt_tokens: int = 0
     completion_tokens: int = 0
     transcript_path: str | None = None
@@ -364,7 +373,7 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
     that disagree counts as a request to revise, with why in ``unread``: a review that
     cannot be read has not approved."""
     answer = episode.final_answer or ""
-    session = episode.model_dump(include={"episode_id", "stop_reason", "error",
+    session = episode.model_dump(include={"episode_id", "stop_reason", "error", "n_turns",
                                           "prompt_tokens", "completion_tokens",
                                           "transcript_path"})
     # each object the answer holds, and the text from a brace that opens none of them to
@@ -445,14 +454,44 @@ def stage_criteria(ctx: ToolContext, stage: str) -> str:
                    for name, c in governing.items())
 
 
+def review_section(checkpoint: Checkpoint) -> str:
+    """The section of the review topic a critic at ``checkpoint`` reviews by, as the
+    topic's file states it."""
+    text = topics()[REVIEW_TOPIC].read_text()
+    start = text.index(f"## {_REVIEW_SECTIONS[checkpoint]}\n")
+    end = text.find("\n## ", start)
+    return text[start:end if end != -1 else None].strip()
+
+
+def _proposal(ctx: ToolContext, room: int) -> str:
+    """The study's proposal for a critic's opening message: the mandate as the approval
+    shows it in detail (the spec's choices with their reasons, guardrails, protocol, each
+    comparison's planned design, decisions);
+    where that takes more than ``room`` characters, as the researcher's screen shows it,
+    with the call that reads it whole. "" for a study with no mandate."""
+    ws = ctx.workspace
+    mandate = mandates.read_mandate(ws) if ws is not None else None
+    if mandate is None:
+        return ""
+    text = spec_view(ctx, detail=True) + mandates.view(ws, mandate, detail=True)["text"]
+    head = ("The proposal as the approval shows it (mandate_show adds each stage's compiled "
+            "input and price):")
+    if len(text) > room:
+        text = mandates.view(ws, mandate)["text"]
+        head = "The proposal in brief (mandate_show returns it in detail):"
+    return f"\n\n{head}\n{text}"
+
+
 def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
-               prompt: str = RECORDED_QUESTION, completion_fn=None, endpoint=None,
+               prompt: str = "", completion_fn=None, endpoint=None,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
                images: bool | None = None, token_budget: int | None = None) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
-    named. Its first turn is its own: no skill is chosen for a review.
+    named. Its first turn is its own: no skill is chosen for a review. Its request states
+    the question (``prompt``; unset, the mandate's), the section of the review topic it
+    reviews by and, before spend, the proposal (``_proposal``).
 
     The review is of the study as ``snapshot`` states it (``review_snapshot``, read here
     where none is given), and its verdict carries that ``digest``. Where the critic's model
@@ -465,10 +504,17 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                       transcript_dir=transcript_dir,
                       **({} if images is None else {"images": images}),
                       **({} if token_budget is None else {"token_budget": token_budget}))
+    if not prompt:
+        mandate = mandates.read_mandate(ctx.workspace) if ctx.workspace is not None else None
+        prompt = (QUESTION_HEAD + mandate.question if mandate is not None and mandate.question
+                  else RECORDED_QUESTION)
     prompt += "\nApplicable guidance:\n" + workflow_guide(snapshot)
     if checkpoint == "pre_spend" and snapshot.get("criteria"):
         prompt += "\n" + "\n".join(criteria_lines(CriteriaSet.model_validate(
             snapshot["criteria"])))
+    prompt += "\n\n" + review_section(checkpoint)
+    if checkpoint == "pre_spend":
+        prompt += _proposal(ctx, CRITIC_OPENING_CHARS - len(prompt))
     if checkpoint == "post_analysis":
         prompt += "\nRecorded evidence:\n" + json.dumps(snapshot["evidence"], default=str)
     shown = []
@@ -1152,13 +1198,16 @@ class WorkflowRunner:
                 verdict = run_critic(
                     self.critic.model, self.ctx, checkpoint=checkpoint,
                     token_budget=self._episode_budget(),
-                    prompt=(f"The question the study is to answer:\n{question}" +
+                    prompt=((QUESTION_HEAD + question if question else "") +
                             ("\n" + json.dumps(self._digest(), default=str)
                              if checkpoint == "post_analysis" else "")),
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
                     images=self.images)
                 result.critic_verdicts.append(verdict)
+                transcript.emit("review_episode", checkpoint=checkpoint,
+                                episode_id=verdict.episode_id, n_turns=verdict.n_turns,
+                                stop_reason=verdict.stop_reason.value)
                 verdict.superseded = (
                     review_snapshot(self.ctx, checkpoint)["digest"] != verdict.digest)
                 if verdict.superseded or verdict.unread:

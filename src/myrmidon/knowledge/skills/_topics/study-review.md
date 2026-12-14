@@ -6,9 +6,13 @@ what anyone says about it, and changes nothing.
 
 ## How to read
 
-- `study_open` for where the study stands; `mandate_show` for the question, the ceiling and
-  the researcher's locks; `file_read` on the protocol, the system's files and the report;
-  `stage_inspect` on a stage that ran.
+- The request carries the section of this topic the review goes by and, before spend, the
+  proposal as the approval shows it: the question, the ceiling, the researcher's locks, the
+  protocol, and under each comparison its planned design (the starts by how independent
+  each is, the length each arm is set to sample, the sign and smallest effect declared or
+  that none is). `mandate_show` adds each stage's compiled input and price.
+- `study_open` for where the study stands; `file_read` on the system's files and the
+  report; `stage_inspect` on a stage that ran.
 - The design the study answers its question by is the protocol's `active_site`: one state
   (`single_state`), or a signed effect between two arms (`chemical_state_comparison`,
   `classical_baseline_comparison`); or, for a force-field calibration, its

@@ -22,6 +22,7 @@ from tests.unit.orchestration.test_report import (
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, HTTPError, scripted
 from tests.unit.server.agent.test_transcript import Provider
 
+from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
@@ -31,10 +32,13 @@ from myrmidon.server.agent import pydantic_adapter
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
 from myrmidon.server.agent.workflow import (
+    CRITIC_OPENING_CHARS,
     LEAD_EPISODE,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
+    QUESTION_HEAD,
     WorkflowRunner,
+    review_section,
     run_critic,
 )
 
@@ -55,6 +59,12 @@ def says(decision, *issues):
 def did(text="Done."):
     """The lead's closing answer of a phase."""
     return FakeMessage(content=text)
+
+
+def _text(message: dict) -> str:
+    """A request's text, whether or not images are shown with it."""
+    content = message["content"]
+    return content if isinstance(content, str) else content[0]["text"]
 
 
 def _events(directory: Path, episode_id: str) -> list[dict]:
@@ -139,6 +149,21 @@ VERDICTS = [
     (f'{{"decision": "revise", "issues": ["no matched start"]}}\n{APPROVE}', "revise", 1,
      "contradictory"),
 ]
+
+
+def test_a_review_asked_with_no_question_reads_the_mandates(ws_ctx, tmp_path):
+    from myrmidon.core.mandate import read_mandate
+
+    _proposed(ws_ctx)
+    sent, answer = [], scripted(says("approve"))
+
+    def critic(model, messages, tools, **kwargs):
+        sent.append(_text(messages[1]))
+        return answer(model, messages, tools, **kwargs)
+
+    run_critic("fake", ws_ctx, checkpoint="pre_spend", completion_fn=critic,
+               transcript_dir=tmp_path / "eps")
+    assert sent[0].startswith(QUESTION_HEAD + read_mandate(ws_ctx.workspace).question)
 
 
 @pytest.mark.parametrize("answer,decision,issues,unread", VERDICTS)
@@ -328,6 +353,20 @@ def test_a_critic_shares_no_history_with_the_lead_and_reaches_no_tool_that_chang
         assert [m["role"] for m in opened] == ["system", "user"]
         assert opened[0]["content"] == PROMPTS[verdict.checkpoint]
         assert not [m for m in opened if m in lead]
+        assert review_section(verdict.checkpoint) in _text(opened[1])
+    # the pre-spend critic is given the proposal as the approval shows it in detail, within
+    # the bound of its opening message
+    ws = ws_ctx.workspace
+    proposal = _text(model_calls(_events(eps, result.critic_verdicts[0].episode_id))[0][
+        "messages"][1])
+    shown = mandates.view(ws, mandates.read_mandate(ws), detail=True)["text"]
+    assert shown.split("\nREVIEW ")[0] in proposal
+    assert len(proposal) < CRITIC_OPENING_CHARS
+    # the lead's transcript records the turns each review used and how its session ended
+    assert [(e["checkpoint"], e["n_turns"], e["stop_reason"])
+            for e in _events(eps, LEAD_EPISODE) if e["kind"] == "review_episode"] == [
+        (v.checkpoint, v.n_turns, v.stop_reason.value) for v in result.critic_verdicts]
+    assert [v.n_turns for v in result.critic_verdicts] == [2, 1]
     assert ws_ctx.config.tool_profile == "study"
 
 
