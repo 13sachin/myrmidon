@@ -84,18 +84,20 @@ def test_the_first_reply_without_tool_calls_is_the_answer(ctx, tmp_path):
 
 
 # (the phase of the session; the tool its model calls twice; how each call is recorded; in
-# which requests the tool's definition states its parameters). A tool the profile does not
-# show is answered as unknown. One the phase sends by name is offered without its
-# parameters; the first call to it runs nothing, both calls of that reply are answered so,
-# and the requests after it carry the whole definition in the same place of the set
-@pytest.mark.parametrize("phase,tool,recorded,whole", [
-    (None, "session_summary", ["unknown-tool"] * 2, None),
-    ("analysis", "protocol_preview", [None] * 2, [False, True]),
-    ("analysis", "study_ledger", [None] * 2, [True, True]),
+# which requests the tool's definition states its parameters; whether the parameters accept
+# the empty call). A tool the profile does not show is answered as unknown. One the phase
+# sends by name is offered without its parameters and a call to it is read by them as any
+# call: one they accept runs, one they do not is answered with the fields they take, and
+# the requests after it carry the whole definition in the same place of the set
+@pytest.mark.parametrize("phase,tool,recorded,whole,accepted", [
+    (None, "session_summary", ["unknown-tool"] * 2, None, None),
+    ("analysis", "study_list", [None] * 2, [False, True], True),
+    ("analysis", "protocol_preview", [None] * 2, [False, True], False),
+    ("analysis", "doctor", [None] * 2, [True, True], True),
 ])
 def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(
-        ctx, tmp_path, phase, tool, recorded, whole):
-    from myrmidon.server.agent.loop import tool_schemas
+        ctx, tmp_path, phase, tool, recorded, whole, accepted):
+    from myrmidon.server.agent.loop import fields_of, tool_schemas
 
     sent = []
 
@@ -117,8 +119,11 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(
     assert [next(s for s in tools if s["function"]["name"] == tool) == full[tool]
             for tools in sent] == whole
     by_name = not whole[0]
-    assert [e["obs"].get("ran", True) for e in events if e["kind"] == "tool_result"] == [
-        not by_name] * 2
+    results = [e for e in events if e["kind"] == "tool_result"]
+    assert [(e["failure"], e["obs"].get("parameters")) for e in results] == [
+        (None, None) if accepted else ("invalid_params", fields_of(full[tool]))] * 2
+    # a call answered with the fields is never sent in brief
+    assert len(loop._briefs) == (2 if accepted else 0)
     assert [e.get("whole") for e in events if e["kind"] == "tools"] == [None] + [[tool]] * by_name
 
 

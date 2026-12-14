@@ -275,8 +275,9 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[di
 
 
 #: what a tool sent by name states after its description
-BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A first call with any "
-                "arguments runs nothing, and the requests after it show the parameters.")
+BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call is read by them "
+                "as any call: one they accept runs; one they do not runs nothing and is "
+                "answered with the fields they take.")
 
 
 def named(schema: dict) -> dict:
@@ -286,6 +287,24 @@ def named(schema: dict) -> dict:
     return {"type": "function",
             "function": {"name": fn["name"], "description": fn["description"] + BY_NAME_NOTE,
                          "parameters": {"type": "object", "additionalProperties": True}}}
+
+
+def fields_of(schema: dict) -> dict:
+    """What a tool definition's parameters take, in brief: each field's type and the
+    fields a call must give."""
+    params = schema["function"]["parameters"]
+
+    def kind(field: dict) -> str:
+        if "type" in field:
+            return str(field["type"])
+        options = field.get("anyOf") or field.get("oneOf") or [field]
+        return " or ".join(dict.fromkeys(
+            str(o.get("type") or o.get("$ref", "").rsplit("/", 1)[-1] or "any")
+            for o in options))
+
+    return {"fields": {name: kind(field)
+                       for name, field in params.get("properties", {}).items()},
+            "required": list(params.get("required", ()))}
 
 
 def watch_reply(answer: str, observations: Sequence[str]) -> dict:
@@ -433,10 +452,12 @@ class AgentLoop:
         self._schemas: list[dict] | None = None
         # the session's schema set, built once a session (``_all_tools``)
         self._offered: list[dict] | None = None
-        # the tools of it sent by name -> each one's whole definition, and those of them
-        # the model's latest reply called
+        # the tools of it sent by name -> each one's whole definition, those of them the
+        # model's latest reply called, and the calls of them whose arguments the
+        # parameters did not accept: answered with the fields, which stay whole
         self._whole: dict[str, dict] = {}
         self._asked: set[str] = set()
+        self._answered_fields: set[str] = set()
         # a tool schema the first turn of a session is offered alone, with a call required
         # (session.build_loop gives the skill choice); skipped when the session's tools do
         # not include it, and on a resumed session, which made its choice already
@@ -593,8 +614,9 @@ class AgentLoop:
         """The profile's tool schemas, those of the session's phase where it has one, built
         once a session: every request that offers them carries the same set unchanged, and
         the transcript records it once. The tools the phase's profile sends by name
-        (``by_name``) are in it as ``named`` until the session calls them: the set then
-        changes once, to that tool's whole definition in the same place (``_send_whole``)."""
+        (``by_name``) are in it as ``named`` until the session calls them. Such a call is
+        read by the tool's parameters and run as any call; the set then changes once, to
+        that tool's whole definition in the same place (``_send_whole``)."""
         if self._offered is None:
             offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
             self._whole, self._asked = {}, set()
@@ -967,7 +989,7 @@ class AgentLoop:
                     finally:
                         if lock:
                             lock.close()
-                    if name not in HELD_WHOLE:
+                    if name not in HELD_WHOLE and tc.id not in self._answered_fields:
                         self._briefs[len(messages)] = (self._replies, brief(result_text))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
@@ -1076,12 +1098,6 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
-            elif name in self._whole:
-                self._asked.add(name)
-                obs = Observation(
-                    ok=True, record=False, ran=False,
-                    summary=f"{name} did not run: it was listed by name, and this call asked "
-                    "for its parameters. The tool list shows them from the next request on")
             elif held is not None and not args.get("again"):
                 obs = Observation(
                     ok=True, record=False, held_at_model_call=held[0], sha256=held[1],
@@ -1090,6 +1106,18 @@ class AgentLoop:
             else:
                 self._watch_decided |= binding is not None
                 obs = self.registry.call(name, ctx, args)
+                if name in self._whole:
+                    self._asked.add(name)
+                    if obs.failure == "invalid_params":
+                        # the call was made without the parameters in view: it is
+                        # answered with them, and that answer is never sent in brief
+                        self._answered_fields.add(call_id)
+                        obs.parameters = fields_of(self._whole[name])
+                        obs.summary = (
+                            f"{name} ran nothing: it was listed by name and its parameters "
+                            "do not accept these arguments. `parameters` states the fields "
+                            "they take; each later request that offers tools states them "
+                            f"in full. {obs.summary}")
                 if key is not None and obs.ok:
                     self._held[key] = (self._calls, getattr(obs, "sha256", None))
         except Exception as exc:  # the registry's own failure is the model's to hear about,
