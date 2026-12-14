@@ -403,18 +403,22 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
 
 LOOKS = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
 SAYS = FakeMessage(content="One engine is available; the rest is unchecked.")
-# (the reply to a turn that offers tools; the reply to one that offers none; how the
-# episode ends; its answer). The last turn allowed offers no tool, so a model that would
-# call tools to the limit answers on it; a call made there anyway runs nothing
+# (the turns and tokens the episode allows; the reply to a turn that offers tools; the reply
+# to one that offers none; how the episode ends; its answer). The last call allowed, by the
+# turns or by the tokens at a call's 150, offers no tool, so a model that would call tools
+# to the limit answers on it; a call made there anyway runs nothing. The call before it
+# states once the calls and tokens left
 LIMITS = [
-    (LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content),
-    (LOOKS, LOOKS, StopReason.MAX_TURNS, None),
+    (3, 10_000, LOOKS, SAYS, StopReason.MAX_TURNS, SAYS.content),
+    (3, 10_000, LOOKS, LOOKS, StopReason.MAX_TURNS, None),
+    (40, 450, LOOKS, SAYS, StopReason.TOKEN_BUDGET, SAYS.content),
+    (40, 450, LOOKS, LOOKS, StopReason.TOKEN_BUDGET, None),
 ]
 
 
-@pytest.mark.parametrize("working,closing,stop,answer", LIMITS)
+@pytest.mark.parametrize("turns,tokens,working,closing,stop,answer", LIMITS)
 def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer(
-        ctx, tmp_path, working, closing, stop, answer):
+        ctx, tmp_path, turns, tokens, working, closing, stop, answer):
     from myrmidon.server.agent.transcript import model_calls
 
     offered = []
@@ -424,14 +428,16 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
         return FakeResponse(working if tools else closing)
 
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn,
-                     max_turns=3)
+                     max_turns=turns, token_budget=tokens)
     episode = loop.run("Which engines are there?")
     assert (episode.stop_reason, episode.final_answer, episode.n_tool_calls,
             [bool(n) for n in offered]) == (stop, answer, 2, [True, True, False])
     last = model_calls(_events(episode))[-1]
     assert (last["tools"], last["messages"]) == ([], loop.messages[:len(last["messages"])])
-    assert [e.get("closing", False) for e in _events(episode) if e["kind"] == "turn"] \
-        == [False, False, True]
+    recorded = [e for e in _events(episode) if e["kind"] == "turn"]
+    assert [e.get("closing", False) for e in recorded] == [False, False, True]
+    assert [e.get("allowance_stated") for e in recorded] == [
+        None, {"calls": 2, "tokens": tokens - 150}, None]
 
 
 def _events(episode):

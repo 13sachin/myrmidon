@@ -44,6 +44,7 @@ from myrmidon.server.agent.workflow import (
     PRE_SPEND_CRITIC_PROMPT,
     QUESTION_HEAD,
     WorkflowRunner,
+    previous_session,
     review_section,
     run_critic,
 )
@@ -973,6 +974,8 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert analysis.endswith(draft) and len(draft) < DRAFT_CHARS
     assert not set(REPORT_STATES) & set(brief)
     assert set(REPORT_STATES) < set(brief["section_chars"])
+    # a session that completed leaves the next one of its phase no account of it
+    assert previous_session(events, sessions[-1]) == ""
     # the referee reads the same digest in brief, within the same bound
     refereed = [_text(model_calls(_events(eps, v.episode_id))[0]["messages"][1])
                 for v in resumed.critic_verdicts]
@@ -999,17 +1002,22 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                    critic_completion_fn=scripted(says("approve"))).run(QUESTION)
     _drafted(ws_ctx, monkeypatch, run=run, reported=False)
-    looks = FakeMessage(tool_calls=[FakeToolCall("study_status", {})])
+    reads = [FakeMessage(tool_calls=[FakeToolCall("file_read", {"path": "report.md",
+                                                                "offset": offset})])
+             for offset in (0, 8000)]
+    account = "Read the draft to its results; no claim is written yet."
     monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance("complete"))
-    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 1)
+    # an episode of three calls at the fake model's 150 tokens: two reads, then its account
+    monkeypatch.setattr(WorkflowRunner, "_episode_budget", lambda self: 450)
     allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []
     monkeypatch.setattr(WorkflowRunner, "_allowance", lambda self: allowance(self) if left[
         "asks"] > 0 else (0, "the study's ceiling"))
-    answer = scripted(*[looks] * MAX_ALLOWANCE_STOPS)
+    answer = scripted(*[*reads, FakeMessage(content=account)] * MAX_ALLOWANCE_STOPS)
 
     def lead(model, messages, tools, **kwargs):
-        sent.append([m["role"] for m in messages])
-        left["asks"] -= 1
+        if len(messages) == 2:
+            sent.append(messages)
+            left["asks"] -= 1
         return answer(model, messages, tools, **kwargs)
 
     def unexpected(*args, **kwargs):
@@ -1027,10 +1035,23 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
         ("needs_researcher", asks) for asks in runs]
     assert [r.blocker for r in results[:-1]] == ["the study's ceiling"] * (len(runs) - 1)
     assert results[-1].blocker.startswith(f"the lead's last {MAX_ALLOWANCE_STOPS} requests")
-    assert sent == [["system", "user"]] * MAX_ALLOWANCE_STOPS
+    assert [[m["role"] for m in messages] for messages in sent] == [
+        ["system", "user"]] * MAX_ALLOWANCE_STOPS
     assert [e["phase"] for e in events if e["kind"] == "session"] == [
         "analysis"] * MAX_ALLOWANCE_STOPS
-    assert [e["stop_reason"] for e in events if e["kind"] == "allowance_wait"] == stopped
+    waits = [n for n, e in enumerate(events) if e["kind"] == "allowance_wait"]
+    assert [(events[n]["stop_reason"], events[n]["said"]) for n in waits] == [
+        (stop, account) for stop in stopped]
+    # each session after the first starts from what the one before it left: its account
+    # and both its reads; the first, which follows none, states no such session
+    left_by = [previous_session(events[:n + 1], "analysis") for n in waits]
+    opened = [messages[1]["content"] for messages in sent]
+    assert previous_session(events[:waits[0]], "analysis") == ""
+    assert all(account in block and "offset=0" in block and "offset=8000" in block
+               for block in left_by)
+    assert [block.strip() in request for block, request in zip(left_by, opened[1:],
+                                                                strict=False)] == [True] * 2
+    assert left_by[0].strip() not in opened[0] and opened[0] != opened[1]
     assert [e["kind"] for e in events[-2:]] == ["allowance_cap", "phase"]
     assert (events[-1]["phase"], allowance_stops(events)) == ("needs_researcher", [])
 

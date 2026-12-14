@@ -572,35 +572,87 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
 #: the most tool calls of the lead's previous request at a check that the next one states,
 #: the latest kept; and the most characters of how each one ended
 LAST_CALLS, CALL_CHARS = 12, 160
+#: of a session that ended on its allowance, as the next session of its phase states it:
+#: the most tool calls, the latest kept; the most characters of one call's arguments; and
+#: the most of the lead's closing account
+SESSION_CALLS, ARGS_CHARS, ACCOUNT_CHARS = 40, 120, 4000
+_AT_CHECK = "Your previous request at this check (its session is not part of this one):"
+_IN_PHASE = ("Your previous session in this phase (it ended on what its episode allows; "
+             "its messages are not part of this one):")
 
 
-def _last_request(said: str, calls: list[dict], ended: dict[tuple, dict]) -> str:
-    """The lead's previous request at a check as the next request states it: what the lead
-    said closing it (``said``), and each of its tool ``calls`` by name with how it ended
+def _last_request(said: str, calls: list[dict], ended: dict[tuple, dict], *,
+                  heading: str = _AT_CHECK, listed: int = LAST_CALLS,
+                  detailed: bool = False) -> str:
+    """The lead's previous request as the next request states it: what the lead said
+    closing it (``said``), and each of its tool ``calls`` by name with how it ended
     (``ended``, the call's result or its refusal, by its turn and call id), the latest
-    ``LAST_CALLS``."""
+    ``listed``. ``detailed``: each call with its arguments in brief and, for a script, the
+    files it wrote."""
     if not said and not calls:
         return ""
     lines = []
-    for call in calls[-LAST_CALLS:]:
+    for call in calls[-listed:]:
         end = ended.get((call.get("turn"), call.get("tool_call_id")))
+        obs = (end or {}).get("obs") or {}
         if end is None:
             outcome = "no result recorded"
         elif "ok" in end:
-            summary = ((end.get("obs") or {}).get("summary") or "").strip()
+            summary = (obs.get("summary") or "").strip()
             outcome = ("ok" if end["ok"] else "failed") + (f": {summary}" if summary else "")
         else:
             try:
                 outcome = "refused: " + json.loads(end["result_text"]).get("summary", "")
             except (ValueError, AttributeError):
                 outcome = "refused"
-        lines.append(f"- {call.get('tool')}: {' '.join(outcome.split())[:CALL_CHARS]}")
+        args = wrote = ""
+        if detailed:
+            given = call.get("args") if isinstance(call.get("args"), dict) else {}
+            args = "(" + ", ".join(f"{k}={' '.join(str(v).split())}"
+                                   for k, v in given.items())[:ARGS_CHARS] + ")"
+            files = [a["path"] for a in obs.get("artifacts", [])
+                     if a.get("role") in ("output", "figure", "data")]
+            wrote = f"; wrote {', '.join(files)}" if files else ""
+        lines.append(f"- {call.get('tool')}{args}: "
+                     f"{' '.join(outcome.split())[:CALL_CHARS]}{wrote}")
     left = len(calls) - len(lines)
     return "\n".join([
-        "", "", "Your previous request at this check (its session is not part of this one):",
+        "", "", heading,
         f"- you said: {said or 'nothing'}",
         f"- tool calls: {len(calls)}" + (f", the first {left} not listed" if left else ""),
         *lines])
+
+
+def _calls_of(events: list[dict]) -> tuple[list[dict], dict[tuple, dict]]:
+    """(the tool calls among ``events``, how each ended by its turn and call id: its result,
+    or the call itself where it was refused before it ran)."""
+    calls, ended = [], {}
+    for e in events:
+        if e.get("kind") == "tool_call":
+            calls.append(e)
+            if e.get("result_text"):  # refused before it ran
+                ended[e.get("turn"), e.get("tool_call_id")] = e
+        elif e.get("kind") == "tool_result":
+            ended[e.get("turn"), e.get("tool_call_id")] = e
+    return calls, ended
+
+
+def previous_session(events: list[dict], phase: str) -> str:
+    """What the lead's latest session left where it ended on its allowance in ``phase``
+    (``ALLOWANCE_EVENT`` the last record of a session), for the head of the next request
+    of that phase: its closing account and each call it made since the session began; ""
+    where the latest session ended otherwise or in another phase."""
+    end = next((i for i in range(len(events) - 1, -1, -1)
+                if events[i].get("kind") in (ALLOWANCE_EVENT, SESSION_EVENT, "episode_end")),
+               None)
+    if end is None or events[end].get("kind") != ALLOWANCE_EVENT \
+            or events[end].get("phase") != phase:
+        return ""
+    start = next((i for i in range(end, -1, -1)
+                  if events[i].get("kind") == SESSION_EVENT), 0)
+    return _last_request((events[end].get("said") or "")[:ACCOUNT_CHARS],
+                         *_calls_of(events[start:end]), heading=_IN_PHASE,
+                         listed=SESSION_CALLS, detailed=True)
 
 
 def _saved_history(transcript: Transcript) -> list[dict]:
@@ -710,14 +762,17 @@ class WorkflowRunner:
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
-                wake: bool = False, revision: bool = False) -> bool:
+                wake: bool = False, revision: bool = False, check: bool = False) -> bool:
             """One request to the lead in ``phase``. A request of another phase than the
             session's, one that wakes the lead after the walk ran, the first after a resume,
             and one after a request that ended on what its episode allows (recorded as
-            ``ALLOWANCE_EVENT``) start a new session: the lead's instructions, then the
-            handoff read from the study's record, then the request; the transcript keeps the
-            earlier messages, which the new session does not carry. The handoff states the
-            last review's issues unless the request is the ``revision`` that states them."""
+            ``ALLOWANCE_EVENT`` with the lead's closing account) start a new session: the
+            lead's instructions, then the handoff read from the study's record, then what
+            the session before it left where that one ended on its allowance in this phase
+            (``previous_session``), then the request; the transcript keeps the earlier
+            messages, which the new session does not carry. The handoff states the last
+            review's issues unless the request is the ``revision`` that states them; a
+            request at a ``check`` states its own previous request."""
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
@@ -728,10 +783,12 @@ class WorkflowRunner:
                 lead.phase = phase  # the phase's tools (tools/profiles.yaml, lead_<phase>)
                 lead.start(transcript=transcript, messages=[
                     {"role": "system", "content": workflow_system_prompt()}])
+                recorded = transcript.events()
                 transcript.emit(SESSION_EVENT, phase=phase)
                 session["phase"] = phase
-                prompt = handoff(self.ctx, None if revision else last_review(
-                    transcript.events())) + prompt
+                previous = "" if check else previous_session(recorded, phase).lstrip("\n")
+                prompt = (handoff(self.ctx, None if revision else last_review(recorded))
+                          + (previous + "\n\n" if previous else "") + prompt)
             session["wake"] = False
             lead.token_budget = self._episode_budget()
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
@@ -742,7 +799,8 @@ class WorkflowRunner:
                 # what was done stays in the study: the next request starts a new session
                 transcript.emit(ALLOWANCE_EVENT, phase=phase,
                                 stop_reason=episode.stop_reason.value, n_turns=episode.n_turns,
-                                tokens=episode.prompt_tokens + episode.completion_tokens)
+                                tokens=episode.prompt_tokens + episode.completion_tokens,
+                                said=(episode.final_answer or "").strip())
                 session["wake"] = True
             return (episode.stop_reason is StopReason.COMPLETED
                     and self.ctx.workspace is not None)
@@ -878,18 +936,11 @@ class WorkflowRunner:
                           and events[i].get("stage") == stage), None)
             if start is None:
                 return ""
-            calls, ended, said = [], {}, ""
-            for e in events[start + 1:]:
-                if e.get("kind") == "decision_said" and e.get("stage") == stage:
-                    said = e.get("said") or ""
-                    break
-                if e.get("kind") == "tool_call":
-                    calls.append(e)
-                    if e.get("result_text"):  # refused before it ran
-                        ended[e.get("turn"), e.get("tool_call_id")] = e
-                elif e.get("kind") == "tool_result":
-                    ended[e.get("turn"), e.get("tool_call_id")] = e
-            return _last_request(said, calls, ended)
+            closed = next((i for i in range(start + 1, len(events))
+                           if events[i].get("kind") == "decision_said"
+                           and events[i].get("stage") == stage), len(events))
+            said = events[closed].get("said") or "" if closed < len(events) else ""
+            return _last_request(said, *_calls_of(events[start + 1:closed]))
 
         def running_watch(watch: dict) -> bool:
             """Deliver a persisted event or leave it available for the next resume."""
@@ -971,7 +1022,7 @@ class WorkflowRunner:
                     lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))
                     episodes = len(result.lead_episodes)
-                    asked = ask(prompt, phase="running", wake=True)
+                    asked = ask(prompt, phase="running", wake=True, check=True)
                     lead.stop_on_wait = False
                     stop = (result.lead_episodes[-1].stop_reason
                             if len(result.lead_episodes) > episodes else None)

@@ -166,6 +166,11 @@ CLOSING_NOTE = ("This is your last turn and no tool can be called. Answer now fr
                 "have read and done, and say what remains open.")
 
 
+#: the model calls an episode still allows at which it is told, once, what is left
+ALLOWANCE_NOTE_CALLS = 5
+ALLOWANCE_NOTE = ("This episode allows {calls} more model calls and {tokens} more tokens; "
+                  "the last call offers no tool.")
+
 OPERATOR_TOKEN_LIMIT = 250_000
 
 
@@ -433,10 +438,13 @@ class AgentLoop:
 
     def ask(self, prompt: str, attachments: Sequence[dict] = (), *,
             watch_event: dict | None = None) -> Episode:
-        """The researcher's next message, worked until an answer or a stop. The last turn
-        ``max_turns`` allows offers no tool and says so, so an episode at its limit ends
-        ``MAX_TURNS`` with the model's account of where it stands as its answer, not on
-        a call whose result nobody reads.
+        """The researcher's next message, worked until an answer or a stop. The last call
+        the episode allows (the last turn of ``max_turns``, or the call that reaches
+        ``token_budget`` at the size of the one before it) offers no tool and says so, so
+        an episode at its limit ends ``MAX_TURNS`` or ``TOKEN_BUDGET`` with the model's
+        account of where it stands as its answer, not on a call whose result nobody
+        reads. ``ALLOWANCE_NOTE_CALLS`` calls before that it is told, once, the calls and
+        tokens left.
 
         ``attachments`` are images of the study shown with the message
         (``transcript.image_part``): the history holds each as that reference, and the
@@ -636,6 +644,7 @@ class AgentLoop:
 
     def _work(self, episode: Episode, started: float) -> None:
         transcript, messages = self.transcript, self.messages
+        last_call, told = 0, False  # the tokens of the latest call; the allowance stated
 
         while True:
             if self.tool_profile == "operator" and self._acted:
@@ -661,11 +670,22 @@ class AgentLoop:
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
             opening, self._opening_due = self._opening_due, False
-            # the last turn the episode allows is the model's to answer on: a tool called
-            # on it would return to nobody
-            closing = not opening and episode.n_turns == self.max_turns - 1
+            # the last call the episode allows, by its turns or by its tokens at the size
+            # of the latest call, is the model's to answer on: a tool called on it would
+            # return to nobody
+            used = episode.prompt_tokens + episode.completion_tokens
+            calls_left = self.max_turns - episode.n_turns
+            if last_call:
+                calls_left = min(calls_left, -(-(self.token_budget - used) // last_call))
+            closing = not opening and calls_left <= 1
+            closing_stop = (StopReason.MAX_TURNS if episode.n_turns == self.max_turns - 1
+                            else StopReason.TOKEN_BUDGET)
+            stated = None
             if closing:
                 messages.append({"role": "user", "content": CLOSING_NOTE})
+            elif last_call and not opening and not told and calls_left <= ALLOWANCE_NOTE_CALLS:
+                told, stated = True, {"calls": calls_left, "tokens": self.token_budget - used}
+                messages.append({"role": "user", "content": ALLOWANCE_NOTE.format(**stated)})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
@@ -734,6 +754,7 @@ class AgentLoop:
                 call_completion = getattr(usage, "completion_tokens", 0) or 0
                 episode.prompt_tokens += call_prompt
                 episode.completion_tokens += call_completion
+                last_call = call_prompt + call_completion
                 transcript.emit(
                     "usage",
                     prompt_tokens=episode.prompt_tokens,
@@ -761,7 +782,8 @@ class AgentLoop:
                                tool_calls=len(tool_calls or []),
                                finish_reason=finish_reason,
                                **({"opening": True} if opening else {}),
-                               **({"closing": True} if closing else {}))
+                               **({"closing": True} if closing else {}),
+                               **({"allowance_stated": stated} if stated else {}))
             if finish_reason == "length":
                 transcript.emit("turn", **turn_record)
                 # the model's outcome, not a transport failure: graded (as a failure, with
@@ -772,7 +794,7 @@ class AgentLoop:
 
             if tool_calls and closing:  # a call no tool was offered for: no answer
                 transcript.emit("turn", **turn_record)
-                episode.stop_reason = StopReason.MAX_TURNS
+                episode.stop_reason = closing_stop
                 break
             if tool_calls:
                 tools_started = time.monotonic()
@@ -862,7 +884,7 @@ class AgentLoop:
             messages.append(_dump_message(msg))
             episode.final_answer = answer
             # an answer on the closing turn is where the episode stood at its limit
-            episode.stop_reason = StopReason.MAX_TURNS if closing else StopReason.COMPLETED
+            episode.stop_reason = closing_stop if closing else StopReason.COMPLETED
             break
 
     def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
