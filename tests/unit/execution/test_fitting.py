@@ -355,14 +355,13 @@ def test_an_evaluation_above_the_session_envelope_is_booked_and_a_lost_job_reboo
             again.result.bundle) == (True, True, True, booked.result.bundle)
 
 
-def test_a_candidate_frozen_alone_holds_the_final_groups_for_itself(ws_ctx):
-    """A candidate frozen alone before approval holds its dataset's final groups: another
-    candidate is refused, frozen or scored, before anything opens them, and the frozen one
-    is scored afterwards, its bundle as frozen."""
+def test_a_candidate_frozen_alone_opens_no_final_group_until_it_is_scored(ws_ctx):
+    """A candidate frozen alone records no final reference as read; scored afterwards, it is
+    the bundle as frozen that is booked."""
     from tests.conftest import FOUR_ATOMS_TOP
 
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.fitting import FitSummary, FrozenEvaluationSummary
+    from myrmidon.core.fitting import FitSummary
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
     from myrmidon.execution.simulated import SimulatedBackend
@@ -370,26 +369,16 @@ def test_a_candidate_frozen_alone_holds_the_final_groups_for_itself(ws_ctx):
     ws = ws_ctx.workspace
     ws_ctx.backend = SimulatedBackend(writers=[lambda spec, outcome: 1])
     (ws.root / "p").write_text(FOUR_ATOMS_TOP)
+    (ws.root / "fit.top").write_text(FOUR_ATOMS_TOP.replace("0.5", "0.4"))
     ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=_sealed("s", "x")))
-    for fit, charge in (("fit_001.r0", "0.4"), ("fit_002.r0", "0.3")):
-        (ws.root / f"{fit}.top").write_text(FOUR_ATOMS_TOP.replace("0.5", charge))
-        ws.ledger.append(ProvenanceEvent(
-            tool="force_matching_fit", outputs=[ArtifactRef.from_path(
-                ws.root / f"{fit}.top", "topology", root=ws.root)],
-            result=FitSummary(fit=fit, dataset="s", stage="charges", topology=f"{fit}.top")))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit", outputs=[ArtifactRef.from_path(ws.root / "fit.top",
+                                                                  "topology", root=ws.root)],
+        result=FitSummary(fit="fit_001.r0", dataset="s", stage="charges", topology="fit.top")))
     frozen = evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_001.r0",
                                                     freeze_only=True))
-    other = [evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_002.r0",
-                                                    walltime_min=600, freeze_only=alone))
-             for alone in (True, False)]
-    opened = [ev for ev in ws.ledger.events()
-              if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final_sha256]
     scored = evaluate_frozen(ws_ctx, EvaluationCall(dataset="s", selected_fit="fit_001.r0",
                                                     walltime_min=600))
     assert (frozen.ok, frozen.result.final_sha256) == (True, [])
-    assert [(o.ok, o.error.code) for o in other] == [
-        (False, "FM_CANDIDATE_ALREADY_FROZEN")] * 2
-    assert opened == []
-    assert (scored.ok, bool(scored.job_id), scored.result.selected_fit,
-            scored.result.final_sha256, scored.result.bundle) == (
-        True, True, "fit_001.r0", ["x"], frozen.result.bundle)
+    assert (scored.ok, bool(scored.job_id), scored.result.final_sha256,
+            scored.result.bundle) == (True, True, ["x"], frozen.result.bundle)

@@ -389,6 +389,23 @@ def test_each_file_backed_stage_reproduces_the_published_input(reference):
         assert rendered == expected
 
 
+def test_the_reference_single_point_set_states_what_the_inputs_it_cites_hold():
+    """The set that writes reference forces for a fit is backed by the input pair it cites:
+    each keyword it sets stands in the cited CPMD input with the same value, and the pace it
+    writes reference forces at is the stride the cited MM parameter file writes positions at
+    (a fit pairs the two by frame index)."""
+    item = fixture_sets().get("cpmd.fm_singlepoint")
+    source = item.sources[0]
+    repository = Path(__file__).parents[3]
+    stated = _method_sections(render_cpmd_from_values(
+        {key: spec.value for key, spec in item.parameters.items() if spec.value is not None}))
+    cited = _method_sections((repository / source.locator).read_text())
+    partner = parse_mdp((repository / source.evidence[0]).read_text())
+
+    assert stated["CPMD"] and stated["CPMD"] <= cited["CPMD"]
+    assert int(partner["nstxout"]) == item.parameters["&CPMD/FORCE_MATCHING"].value
+
+
 #: what each later coupled stage changes in the annealing input, as the tutorial page
 #: documents it, and the NVE check's tighter wavefunction convergence
 DOCUMENTED = {

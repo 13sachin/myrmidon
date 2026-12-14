@@ -41,7 +41,7 @@ def _negated(root: Path) -> str:
     return "inputs/gradient.h5"
 
 
-def _request(root: Path, **source):
+def _request(root: Path, target=(), **source):
     from myrmidon.engines.fitting import DatasetRequest
 
     piece = {"references": ["inputs/FMTRAJECTORY.json"], "trajectories": ["inputs/reference.trr"],
@@ -49,24 +49,33 @@ def _request(root: Path, **source):
     return DatasetRequest(name="reference", topology="inputs/acetone_equilibrated.top",
                           coords="inputs/acetone_equilibrated.gro", selection="inputs/sele.dat",
                           index="inputs/index.ndx", parameters="inputs/reference.mdp",
-                          held_out_fraction=0.3, sources=[{**piece, **source}])
+                          held_out_fraction=0.3, target=list(target),
+                          sources=[{**piece, **source}])
 
 
-# (what a source states, how fmcheck answers, what the cell becomes) -> the refusal's code
-@pytest.mark.parametrize("source,fmcheck,cell,code", [
-    ({}, "fmcheck_shifted.out", None, "FM_FRAME_ALIGNMENT_MISMATCH"),
-    ({"burn_in_frames": 3}, "fmcheck_aligned.out", None, "FM_NO_TRAINING_FRAMES"),
-    ({"logs": ["inputs/unconverged.out"]}, "fmcheck_aligned.out", None, "FM_SCF_UNCONVERGED"),
-    ({}, "fmcheck_aligned.out", "12.0", "FM_QM_CELL_WRAPPED"),
-    ({"references": ["gradient"]}, "fmcheck_aligned.out", None, "FM_FORCE_SIGN_INVERTED"),
+# (what the request and its source state, how fmcheck answers, how json2h5 ends, what the
+# cell becomes) -> the refusal's code
+@pytest.mark.parametrize("source,fmcheck,converted,cell,code", [
+    ({}, "fmcheck_shifted.out", 0, None, "FM_FRAME_ALIGNMENT_MISMATCH"),
+    ({"burn_in_frames": 3}, "fmcheck_aligned.out", 0, None, "FM_NO_TRAINING_FRAMES"),
+    ({"logs": ["inputs/unconverged.out"]}, "fmcheck_aligned.out", 0, None,
+     "FM_SCF_UNCONVERGED"),
+    ({}, "fmcheck_aligned.out", 0, "12.0", "FM_QM_CELL_WRAPPED"),
+    ({"references": ["gradient"]}, "fmcheck_aligned.out", 0, None, "FM_FORCE_SIGN_INVERTED"),
+    # a reference the converter does not read is no reference, whatever file stands there
+    ({}, "fmcheck_aligned.out", 1, None, "FM_REFERENCE_UNREAD"),
+    # a fitted molecule none of whose atoms the reference forces are on
+    ({"target": ["SOL"]}, "fmcheck_aligned.out", 0, None, "FM_TARGET_NOT_IN_REGION"),
 ])
-def test_a_dataset_that_would_mislead_a_fit_is_refused(fm_ctx, engine, source, fmcheck, cell,
-                                                       code):
+def test_a_dataset_that_would_mislead_a_fit_is_refused(fm_ctx, engine, source, fmcheck,
+                                                       converted, cell, code):
     from myrmidon.core.tool import Refused
     from myrmidon.engines.mimic.dataset import assemble
 
     root = fm_ctx.workspace.root / "inputs"
     engine.answer("mimicpy", "fmcheck", stdout=(FM / fmcheck).read_text())
+    if converted:
+        engine.answer("mimicpy", "json2h5", returncode=converted)
     if cell:
         deck = root / "reference.inp"
         deck.write_text(deck.read_text().replace("21.1 1.0 1.0", f"{cell} 1.0 1.0"))
@@ -199,13 +208,14 @@ def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_fram
         with (root / altered).open("ab") as sealed:
             sealed.write(b"\0")
     try:
-        scored = MATCHER.evaluate(fm_ctx, data, frozen, root / "final").result
+        scored_obs = MATCHER.evaluate(fm_ctx, data, frozen, root / "final")
     except Refused as exc:
         assert [f.id for f in exc.findings] == [code]
         return
-    compiled = [Path(a[a.index("-p") + 1]) for a in engine.argv("gromacs", "grompp")[-2:]]
 
-    assert compiled == [root / data.topology, root / frozen.topology]
+    assert {a.path for a in scored_obs.artifacts if a.role == "fm_rerun"} == {
+        "final/final_rerun/parent.trr", "final/final_rerun/candidate.trr"}
+    scored = scored_obs.result
     assert [(c.group, c.parent.frames, c.candidate.frames) for c in scored.final] == [
         ("all", 1, 1), ("c", 1, 1)]
     # the charges moved: the candidate's potential is not the parent's
@@ -510,3 +520,37 @@ def test_a_constrained_qm_bond_is_said_to_leave_no_force_to_fit(tmp_path, atoms,
     deck.write_text(f"&CPMD\n MIMIC\n&END\n&ATOMS\n{atoms}&END\n")
     source = _Source([], [], {}, 1.0, deck, [], set())
     assert [f.id for f in _source_findings(source, method())] == found
+
+
+# (what the job's directory holds when it ends) -> (collected ok, its error, whether the
+# frozen candidate it was evaluating is carried)
+@pytest.mark.parametrize("left,found", [
+    (("plan", "record"), (True, None, False)),
+    (("plan",), (False, "FM_FIT_FAILED", False)),
+    (("evaluation",), (False, "FM_FIT_FAILED", True)),
+    ((), (False, "FM_FIT_FAILED", False)),
+])
+def test_a_fit_job_is_collected_from_the_record_it_wrote(ws_ctx, tmp_path, left, found):
+    import json
+    from types import SimpleNamespace as NS
+
+    from myrmidon.core.fitting import FitSummary, FrozenEvaluationSummary
+    from myrmidon.core.observation import JobState, Observation
+    from myrmidon.engines.mimic.force_matching import FIT_RECORD, PLAN, collect_fit
+
+    fit = FitSummary(fit="fit_001.r0", dataset="d", stage="bonded", topology="t.top")
+    frozen = FrozenEvaluationSummary(
+        dataset="d", final_sha256=["x"], selected_fit="fit_001.r0", parent_topology_sha256="p",
+        topology="b/t.top", bundle="b", bundle_files={}, bundle_manifest_sha256="m",
+        final_frames=1)
+    written = {
+        "plan": (PLAN, json.dumps({"fit_id": fit.fit})),
+        "evaluation": (PLAN, json.dumps({"frozen": frozen.model_dump(mode="json")})),
+        "record": (FIT_RECORD, Observation(ok=True, summary="fitted",
+                                           result=fit).model_dump_json())}
+    for name in left:
+        (tmp_path / written[name][0]).write_text(written[name][1])
+    obs = collect_fit(ws_ctx, NS(spec=NS(cwd=str(tmp_path)), job_id="j1"), JobState.FAILED, 1)
+
+    assert (obs.ok, obs.error.code if obs.error else None, obs.result == frozen) == found
+    assert obs.ok is (obs.result == fit)

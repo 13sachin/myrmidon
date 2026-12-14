@@ -606,17 +606,6 @@ def test_a_fitting_study_reports_its_dataset_revisions_and_ensembles_from_their_
         ("fit/fit_001.r0.top", "fit_001.r0", 0.1), ("parent", "", 0.4)]
 
 
-def test_a_topology_changed_since_its_fit_stands_on_no_revision(ws_ctx):
-    from myrmidon.core.lineage import fit_chain
-
-    ws = ws_ctx.workspace
-    _fitting_study(ws)
-    assert [getattr(r, "fit", getattr(r, "name", "")) for r in
-            fit_chain(ws, "fit/fit_001.r0.top")] == ["fit_001.r0", "d"]
-    (ws.root / "fit" / "fit_001.r0.top").write_text("; edited by hand\n")
-    assert fit_chain(ws, "fit/fit_001.r0.top") == []
-
-
 PRODUCTION = {"name": "production", "kind": "molecular_dynamics", "ensemble": "NVT",
               "temperature_k": 300, "steps": 10}
 
@@ -2031,17 +2020,6 @@ def test_a_calibration_is_recommended_only_on_its_sealed_endpoint_and_paired_ens
             [(r["outcome"], r["reason"]) for r in scored["reasons"]]) == (
         found[0], found[1], pytest.approx(found[2]), *found[3:])
     assert scored["selection_evidence"]["candidates"][0]["reduction"] == pytest.approx(0.15)
-
-
-def test_a_frozen_bundles_topology_stands_on_the_revision_it_froze(ws_ctx):
-    from myrmidon.core.lineage import fit_chain
-
-    ws = ws_ctx.workspace
-    _calibration_study(ws_ctx)
-    assert [getattr(r, "fit", getattr(r, "name", "")) for r in
-            fit_chain(ws, f"{BUNDLE}/cand.top")] == ["fit_001.r0", "d"]
-    _bundle_edited(ws)
-    assert fit_chain(ws, f"{BUNDLE}/cand.top") == []
 
 
 def _calibration_figures(ws, event: str, kinds: tuple[str, ...]) -> None:

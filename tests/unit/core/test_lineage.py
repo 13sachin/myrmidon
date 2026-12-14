@@ -406,3 +406,49 @@ def test_each_stage_reads_the_region_selected_for_it(ws_ctx):
             for kind in ("cpmd_input", "qm_selection")} == {
         (name, kind): picks[name][kind] for name in picks
         for kind in ("cpmd_input", "qm_selection")}
+
+
+# (the topology asked of: the revision's own or the bundle a candidate was frozen in; the
+# file edited since) -> the record it stands on, newest first
+@pytest.mark.parametrize("topology,edited,chain", [
+    ("fit/fit_001.r1.top", "", ["fit_001.r1", "fit_001.r0", "d"]),
+    ("fit/fit_001.r1.top", "fit/fit_001.r1.top", []),
+    ("bundle/cand.top", "", ["fit_001.r1", "fit_001.r0", "d"]),
+    ("bundle/cand.top", "bundle/cand.top", []),
+])
+def test_a_topology_stands_on_the_revision_chain_its_bytes_descend_from(ws_ctx, topology,
+                                                                        edited, chain):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
+    from myrmidon.core.lineage import fit_chain
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+
+    def written(name: str, role: str = "topology") -> ArtifactRef:
+        (ws.root / name).parent.mkdir(exist_ok=True)
+        (ws.root / name).write_text(f"; {name}\n")
+        return ArtifactRef.from_path(ws.root / name, role, root=ws.root)
+
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
+        name="d", reference="r.h5", trajectory="r.trr", topology="parent.top", coords="c",
+        selection="s", index="i", parameters="m", frames=3, training_frames=[0, 1],
+        held_out_frames=[2])))
+    first = written("fit/fit_001.r0.top")
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", outputs=[first], result=FitSummary(
+        fit="fit_001.r0", dataset="d", stage="charges", topology="fit/fit_001.r0.top")))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit", inputs=[first],
+        outputs=[written("fit/fit_001.r1.top"), written("fit/fit_001.r1.itp", "itp")],
+        result=FitSummary(fit="fit_001.r1", dataset="d", stage="bonded",
+                          parent_fit="fit_001.r0", topology="fit/fit_001.r1.top")))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_evaluate", outputs=[written("bundle/cand.top")],
+        result=FrozenEvaluationSummary(
+            dataset="d", final_sha256=[], selected_fit="fit_001.r1", parent_topology_sha256="p",
+            topology="bundle/cand.top", bundle="bundle", bundle_files={},
+            bundle_manifest_sha256="m", final_frames=0)))
+    if edited:
+        (ws.root / edited).write_text("; edited by hand\n")
+
+    assert [getattr(r, "fit", getattr(r, "name", "")) for r in fit_chain(ws, topology)] == chain
