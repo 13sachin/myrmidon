@@ -464,6 +464,25 @@ def test_a_residual_that_no_pair_term_removes_is_told_from_one_that_one_does(fit
     assert pair_force_balance(residual, [0, 1], [0]) == pytest.approx(balance)
 
 
+# (each shift: term, quantity, parent, fitted) -> the largest equilibrium moves stated: a bond
+# length's as a fraction of the parent's, an angle's in degrees; a force constant's far
+# larger change in its own unit is no geometry
+@pytest.mark.parametrize("shifts,found", [
+    ([("bond", "kb", 250000.0, 260000.0)], {}),
+    ([("bond", "b0_nm", 0.150, 0.165), ("bond", "b0_nm", 0.100, 0.095),
+      ("bond", "kb", 250000.0, 260000.0), ("angle", "theta0_rad", 1.9, 1.8)],
+     {"bond": ("C1-C2", 0.1), "angle": ("C1-C2", -5.7296)}),
+])
+def test_a_revisions_largest_equilibrium_moves_are_stated_in_their_own_measure(shifts, found):
+    from myrmidon.core.fitting import ParameterShift
+    from myrmidon.engines.mimic.force_matching import equilibrium_shifts
+
+    stated = equilibrium_shifts([ParameterShift(term=t, atoms=["C1", "C2"], quantity=q,
+                                                parent=a, fitted=b) for t, q, a, b in shifts])
+    assert stated == {term: (atoms, pytest.approx(move, abs=1e-4))
+                      for term, (atoms, move) in found.items()}
+
+
 def _region(bonds, angles, impropers, pairs):
     """A QM region as MiMiCPy reads its bonded rows: (atoms, function, parameters) each."""
     from types import SimpleNamespace

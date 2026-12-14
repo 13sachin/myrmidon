@@ -28,10 +28,12 @@ Impropers and ring planarity: `FM_IMPROPERS_ALTERED` (rows the written topology 
 `FM_NEGATIVE_FORCE_CONSTANT` (a term with no restoring force) and `FM_GEOMETRY_OUT_OF_RANGE`
 (an equilibrium angle outside the interval an angle is defined on) each name a term of the
 written topology. Read that term in the revision's itp beside its parent's before chaining
-from the revision. How far each equilibrium bond length and every other parameter moved from
-the parent's is in the revision's `largest_shifts`; no bound is set on a shift, so whether a
-moved bond length is the reference's geometry or a compensation for another term is read
-from the residuals by role. A larger `regularization_alpha` holds bonded terms nearer the
+from the revision. The revision's summary states the largest equilibrium bond-length shift
+as a fraction of the parent's and the largest equilibrium angle shift in degrees, each with
+its atoms. `largest_shifts` lists the parameters that moved most by absolute difference
+whatever their unit, so force constants fill it before a bond length does. No bound is set
+on a shift: whether a moved bond length is the reference's geometry or a compensation for
+another term is read from the residuals by role. A larger `regularization_alpha` holds bonded terms nearer the
 parent's.
 
 ## What a revision's checks say

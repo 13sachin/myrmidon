@@ -186,6 +186,18 @@ def parameter_shifts(parent: Region, fitted: Region) -> list[ParameterShift]:
     return shifts
 
 
+def equilibrium_shifts(shifts: list[ParameterShift]) -> dict[str, tuple[str, float]]:
+    """The largest moves of a revision's equilibrium geometry from the parent's, each as
+    (the term's atoms, the move): ``bond``, the bond length's change as a fraction of the
+    parent's; ``angle``, the angle's change in degrees. A term none of which moved is
+    absent."""
+    moved = {"bond": [("-".join(s.atoms), (s.fitted - s.parent) / s.parent) for s in shifts
+                      if (s.term, s.quantity) == ("bond", "b0_nm") and s.parent],
+             "angle": [("-".join(s.atoms), float(np.degrees(s.fitted - s.parent)))
+                       for s in shifts if (s.term, s.quantity) == ("angle", "theta0_rad")]}
+    return {term: max(rows, key=lambda row: abs(row[1])) for term, rows in moved.items() if rows}
+
+
 def _pairs(region: Region) -> int:
     held = [region.qm.top.topol_dict.get_pairs(m) for m in sorted(set(region.molecules))]
     return sum(len(p[0]) for p in held if p)
@@ -511,6 +523,7 @@ def revision_observation(summary: FitSummary, findings: list[Finding],
                               "on this topology samples other forces than the fit's errors "
                               "describe")
     errors, held = summary.training, summary.held_out
+    moved = equilibrium_shifts(summary.shifts)
     return Observation(
         ok=error is None, result=summary, findings=findings, artifacts=artifacts, error=error,
         summary=f"{summary.fit} ({summary.stage}): training force error "
@@ -521,6 +534,10 @@ def revision_observation(summary: FitSummary, findings: list[Finding],
         + (f", condition number of the fitted parameters' Jacobian {flat.condition_number:.3g}"
            f" (singular values {', '.join(f'{v:.3g}' for v in flat.singular_values)})"
            if (flat := summary.identifiability) is not None else "")
+        + (f", largest equilibrium bond-length shift {moved['bond'][1]:+.1%} of the parent's "
+           f"({moved['bond'][0]})" if "bond" in moved else "")
+        + (f", largest equilibrium angle shift {moved['angle'][1]:+.2f} deg "
+           f"({moved['angle'][0]})" if "angle" in moved else "")
         + (f"; {error.code}: {error.message}" if error else ""))
 
 
