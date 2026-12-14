@@ -456,6 +456,18 @@ def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolState
     return params.filled(**update)
 
 
+def _restated(params: ProtocolStatement, held: simulation.SimulationSpec) -> bool:
+    """Whether a call states the workflow's design anew: under ``workflow``, as a design
+    under a field that names one, or as none under the field that names the held design's
+    kind. None stated under another kind's field leaves the held design standing."""
+    stated = params.model_fields_set
+    own = held.workflow.kind if held.workflow is not None else ""
+    return "workflow" in stated or any(
+        name in stated and (getattr(params, name) is not None
+                            or workflow_of(kind) is workflow_of(own))
+        for name, (kind, _) in simulation.LEGACY_DESIGNS.items())
+
+
 def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
              ) -> ProtocolStatement:
     """The call over the protocol the study holds: the fields it states, the held protocol's
@@ -478,8 +490,7 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
                              "observables": observables,
                              "comparisons": held.comparisons}),
-        **({} if other or stated & {"workflow", *simulation.LEGACY_DESIGNS}
-           else {"workflow": held.workflow}),
+        **({} if other or _restated(params, held) else {"workflow": held.workflow}),
         "force_matching": held.force_matching, "criteria": held.criteria}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 

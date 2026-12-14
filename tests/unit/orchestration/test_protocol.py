@@ -555,8 +555,9 @@ def test_a_guided_design_binds_each_primary_measurement_before_its_protocol_is_w
 
 # (the design the study holds; whether a production run it reads was submitted; a later
 # write; the refusal's fields, None where it is written; whether the protocol then states a
-# design). A write that leaves the design out keeps it; stating none removes it only before
-# a run; once a run was submitted the design and the primary bindings of that start stand,
+# design). A write that leaves the design out keeps it, as does one stating none under the
+# field of another kind's design; stating none removes it only before a run; once a run
+# was submitted the design and the primary bindings of that start stand,
 # a stage's length and the same binding spelled out are still written
 HELD_DESIGNS = [
     (_effect(), False, {"system_description": "the complex, restated"}, None, True),
@@ -574,6 +575,8 @@ HELD_DESIGNS = [
         prot={"deliverable": "other_prot"}))}, ["bindings"], True),
     (_one_state(), True, {"active_site": _one_state(state="apo")}, ["state", "bindings"],
      True),
+    (_effect(), False, {"cryoem_pose": None}, None, True),
+    (_effect(), True, {"cryoem_pose": None}, None, True),
 ]
 
 
