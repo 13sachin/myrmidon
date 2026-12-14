@@ -689,7 +689,7 @@ def _latest(items: list[str], more: str, width: int = HANDOFF_LINE,
             each: int = HANDOFF_LINE // 2) -> str:
     kept: list[str] = []
     for item in reversed(items):
-        item = _say(item, each)
+        item = one_line(item, each)
         if kept and len("; ".join([item, *kept])) > width:
             break
         kept.insert(0, item)
@@ -705,9 +705,9 @@ def _stages_line(rows: list[StageRow]) -> str:
     ran = [s for s in rows if s.reached != NOT_RUN]
     kept: list[str] = []
     for s in reversed(ran):
-        item = _say(f"{s.name} ({s.kind}): {s.reached}"
-                    + (f", target {s.target}" if s.target else "")
-                    + (f" [{said}]" if (said := stage_end_text(s)) else ""), HANDOFF_LINE)
+        item = one_line(f"{s.name} ({s.kind}): {s.reached}"
+                        + (f", target {s.target}" if s.target else "")
+                        + (f" [{said}]" if (said := stage_end_text(s)) else ""), HANDOFF_LINE)
         if kept and len("; ".join([*kept, item])) > HANDOFF_DECISIONS - 80:
             break
         kept.append(item)
@@ -739,10 +739,10 @@ def _mandate_line(ctx, spend: Spend) -> str:
                          for name, c in spec.criteria.criteria.items()) if (
         spec is not None and spec.criteria is not None) else ""
     watch = ", ".join(f"{k}={v}" for k, v in mandates.watch_view(mandate).items())
-    return _say(f"revision {mandate.revision}, {'approved' if approved else 'not approved'}; "
-                f"ceiling {_count(mandate.ceiling_core_h)} core-h: {_count(spend.used)} used, "
-                f"{_count(spend.in_flight)} in flight, {_count(left)} left; criteria: "
-                f"{criteria or 'none'}; watch terms: {watch or 'none'}", HANDOFF_LINE)
+    return one_line(f"revision {mandate.revision}, {'approved' if approved else 'not approved'}; "
+                    f"ceiling {_count(mandate.ceiling_core_h)} core-h: {_count(spend.used)} used, "
+                    f"{_count(spend.in_flight)} in flight, {_count(left)} left; criteria: "
+                    f"{criteria or 'none'}; watch terms: {watch or 'none'}", HANDOFF_LINE)
 
 
 def handoff(ctx, review: list[str] | None = None) -> str:
@@ -777,7 +777,7 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         for facts in (comparison_facts(spec) if spec else [])]
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
-        f"- question: {_say(board.question, HANDOFF_LINE)}",
+        f"- question: {one_line(board.question, HANDOFF_LINE)}",
         f"- mandate: {_mandate_line(ctx, board.spend)}",
         f"- design: {_latest(design, 'mandate_show reads them')}",
         f"- stages: {_stages_line(board.stages)}",
@@ -961,7 +961,8 @@ class LedgerQueryRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
 
 
-def _say(text, width: int = 300) -> str:
+def one_line(text, width: int = 300) -> str:
+    """``text`` on one line of at most ``width`` characters, its cut marked."""
     text = " ".join(str(text or "").split())
     return text if len(text) <= width else text[:width - 1] + "…"
 
@@ -980,11 +981,11 @@ def _review_rows(ws: Workspace) -> list[str]:
     head = f"review {review['event']}: {review['decision']}"
     if said is not None:
         head += (f"; the researcher {said['approver']} accepted its points "
-                 f"({said['event']}): {_say(said['reason'])}")
+                 f"({said['event']}): {one_line(said['reason'])}")
     later = [row for ev in review["later"] for row in (
         f"later review {ev['event']}: {ev['decision']}, not accepted",
-        *(f"- {_say(point)}" for point in ev["findings"]))]
-    return [head, *(f"- {_say(point)}" for point in review["findings"]), *later]
+        *(f"- {one_line(point)}" for point in ev["findings"]))]
+    return [head, *(f"- {one_line(point)}" for point in review["findings"]), *later]
 
 
 def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]]:
@@ -1016,9 +1017,9 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
         return rows, [] if rows else ["no review of the proposal is recorded"]
     if request.what == "decisions":
         rows = decision_rows(view.events)[1]
-        return [f"{d['event']} {d['category']}/{d['subject']}: {_say(d['choice'])} "
+        return [f"{d['event']} {d['category']}/{d['subject']}: {one_line(d['choice'])} "
                 f"({d['by']}{', superseded' if d.get('superseded') else ''})"
-                + (f" — {_say(d['basis']['says'])}" if d.get("basis", {}).get("says") else "")
+                + (f" — {one_line(d['basis']['says'])}" if d.get("basis", {}).get("says") else "")
                 for d in rows], []
     if spec is None:
         return [], ["the study records no protocol"]
@@ -1027,7 +1028,7 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
         rows = [r for r in finding_rows(view, spec) if r["stage"] in stages
                 and request.status in ("", r["status"])]
         return [f"{r['status']} {r['id']} on {r['stage']} ({r['severity']}, {r['event']}): "
-                f"{_say(r['message'])}" for r in rows], []
+                f"{one_line(r['message'])}" for r in rows], []
     with _looking():
         digest = execution_digest(replace(ctx, backend=None))
     jobs = _stored_jobs(ws) or []

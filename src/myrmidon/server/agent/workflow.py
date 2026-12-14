@@ -46,8 +46,8 @@ from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
-    _say,
     handoff,
+    one_line,
     situation,
     stage_end_text,
 )
@@ -489,9 +489,9 @@ def check_values(ctx: ToolContext, stage: str) -> str:
     rows = pipeline.stage_rows(ctx)  # the board, read once for the check and the others
     # each decision in as many characters as a session's record gives one
     others = "".join(
-        "\n" + _say(f"At {made['check']} of annealing {made['annealing']}: {made['choice']} "
-                    f"({made['by']}, {made['event']}), basis: {made['basis']}",
-                    HANDOFF_LINE // 2) + recorded(made["rows"])
+        "\n" + one_line(f"At {made['check']} of annealing {made['annealing']}: {made['choice']} "
+                        f"({made['by']}, {made['event']}), basis: {made['basis']}",
+                        HANDOFF_LINE // 2) + recorded(made["rows"])
         for made in pipeline.decided_checks(ctx, stage, rows))
     return recorded(pipeline.check_rows(ctx, stage, rows)) + (
         "\nRecorded at the other checks of an annealing in this study:" + others
