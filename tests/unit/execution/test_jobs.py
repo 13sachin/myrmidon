@@ -490,14 +490,21 @@ def test_interrupted_cancellation_can_be_retried_after_a_live_poll(
     assert calls == [handle, handle, handle]
 
 
-def test_a_watch_stop_sent_again_by_hand_stays_the_watchs(ws_ctx, monkeypatch, cancellation_job):
+@pytest.mark.parametrize("reply,origin", [
+    ("accepted", ("watch", "cancel_no_step_share", "event")),
+    ("refused", ("researcher", None, None)),
+])
+def test_only_an_accepted_watch_stop_sent_again_by_hand_stays_the_watchs(
+    ws_ctx, monkeypatch, cancellation_job, reply, origin,
+):
     from datetime import timedelta
 
     from myrmidon.execution import jobs, jobstore
     from myrmidon.execution.jobs import JobRequest, cancel_job, refresh
 
     store, spec, job, _ = cancellation_job
-    ws_ctx.backend = SimulatedBackend(cancel_delay_polls=5, run_for_s=3600)
+    ws_ctx.backend = SimulatedBackend(cancel_delay_polls=5, run_for_s=3600,
+                                      refuse_cancel=reply == "refused")
     store.attach(job, ws_ctx.backend.submit(spec))
     assert refresh(ws_ctx, job)[1] is JobState.RUNNING
     assert jobs.request_cancel(ws_ctx, job, request_key="watch-stop", actor="watch",
@@ -505,14 +512,14 @@ def test_a_watch_stop_sent_again_by_hand_stays_the_watchs(ws_ctx, monkeypatch, c
                                approved_term="cancel_no_step_share",
                                recheck_approval=lambda: True).cancellation_dispatched
     first = store.cancellation(job)
-    assert first.result.disposition == "accepted"
+    assert first.result.disposition == reply
     monkeypatch.setattr(jobstore, "CANCEL_RESEND_AFTER", timedelta(0))
     assert refresh(ws_ctx, job)[1] is JobState.RUNNING
     assert cancel_job(ws_ctx, JobRequest(job_id=job)).cancellation_dispatched
     resent = store.cancellation(job)
     assert resent.request_key != first.request_key
-    assert (resent.actor, resent.approved_term, resent.observation_ref) == (
-        "watch", "cancel_no_step_share", "event")
+    assert (resent.actor, resent.approved_term) == origin[:2]
+    assert (resent.observation_ref == "event") is (origin[2] == "event")
 
 
 @pytest.mark.parametrize("purged", [False, True], ids=["confirmed", "record-purged"])
