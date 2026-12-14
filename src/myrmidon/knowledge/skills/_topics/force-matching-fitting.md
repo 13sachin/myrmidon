@@ -129,7 +129,8 @@ What to read together before deciding:
 - What is not in the table: `bundle_changed`, `unassessed` stages, `unpaired` starts,
   `prior_access`, and a split of one trajectory's blocks each limit what any row supports.
 
-Then record the recommendation as your decision: `decision_record` with category `method`
+Then record the recommendation as your decision, before `study_report` is written so the
+report holds it: `decision_record` with category `method`
 and subject `calibrated force field`, the choice in words (which topology later classical
 runs of this system should use, or that the evidence does not settle it), and a basis that
 cites the evaluation and the measurements and names each row the choice rests on and each
