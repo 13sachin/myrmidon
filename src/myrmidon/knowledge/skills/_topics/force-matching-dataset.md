@@ -35,8 +35,10 @@ Never pool around a refusal: rerun or recut the source.
 
 Frames are split into contiguous blocks per source: the trailing block is held out, or a
 whole independent run with `held_out: true`. Burn-in and stride come before the split. A
-held-out error far above the training error is overfitting or an unsampled basin, not
-precision.
+held-out error far above the training error has two readings: more free parameters than
+the training frames determine, or held-out frames in a basin the training frames did not
+sample. The coordinates that tell basins apart (a dihedral, a contact distance), compared
+between the two blocks, say which.
 
 ## Grouped split of a guided calibration
 

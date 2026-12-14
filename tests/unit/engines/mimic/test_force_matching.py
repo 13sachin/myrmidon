@@ -371,12 +371,12 @@ def test_a_revision_whose_topology_does_not_reproduce_its_fit_fails(stage, closu
                                                                     found):
     from myrmidon.core.fitting import FitSummary, ForceErrors
     from myrmidon.engines.mimic.dataset import method
-    from myrmidon.engines.mimic.force_matching import judged
+    from myrmidon.engines.mimic.force_matching import revision_observation
 
     fit = FitSummary(fit="fit_001.r0", dataset="d", stage=stage, topology="t",
                      esp_relative_error=0.1, force_closure_error=closure,
                      training=ForceErrors(frames=2, force_rmse=1.0, relative_force_rmse=0.1))
-    obs = judged(fit, [], [], method(), advisory)
+    obs = revision_observation(fit, [], [], method(), advisory)
     assert (obs.ok, obs.error.code if obs.error else None, [f.id for f in obs.findings]) == found
 
 

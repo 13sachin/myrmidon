@@ -3,7 +3,7 @@ name: force-matching
 description: >-
   Calibrate a classical topology against QM/MM reference forces and validate it on ensembles:
   design and check a reference dataset, isolate the fitted molecule, fit charges, then bonded
-  terms, then short-range repulsion only when residuals ask for it, judge each revision by
+  terms, then short-range repulsion only when residuals ask for it, read each revision's
   force closure and held-out error, and compare parent and fitted classical replicas with the
   reference ensemble. Use for any non-reactive molecule, residue, cofactor, metal centre or
   ion, across a covalent boundary or in a membrane or polyanion. Not for running the
@@ -66,14 +66,14 @@ A guided calibration (`force_matching` stated) replaces steps 7–8:
 1. Revisions are compared on the `selection` groups; keep one.
 2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`
    groups sealed.
-3. After pre-spend review and researcher approval, the workflow runner scores that bundle
-   once beside the parent on the sealed `final` groups
+3. After the proposal's review and the researcher's approval, that bundle is scored once
+   beside the parent on the sealed `final` groups
    (`skill_lookup(topic="force-matching-fitting")`).
-4. The runner collects the sealed evaluation, advances the paired replicas and measures
-   their native observables. Resume reads the recorded evaluation of that frozen bundle.
-   The Lead uses the execution digest for outstanding scripted measurements, the three
-   calibration figures and the scoped report. The referee checks their sources and
-   the current scorecard before the report stands.
+4. The sealed evaluation is collected, the paired replicas run and their native observables
+   are measured without a call of yours. A resumed study reads the recorded evaluation of
+   that frozen bundle. What remains is yours: the scripted measurements still outstanding,
+   the three calibration figures and the scoped report. The referee checks their sources
+   and the report's `force_matching` record before the report stands.
 
 As a workflow: setup states the design, then, where the references hold forces, assembles,
 fits and freezes in the session, booking nothing and opening no final group; the proposal
@@ -84,12 +84,14 @@ holds the bundle so frozen while its revision chain starts from the pinned paren
 approved design and its files keep the bytes frozen. Each review is
 `skill_lookup(topic="study-review")`'s.
 
-Stop when:
+What each reading means:
 
 - a dataset refusal names a hygiene failure: fix the reference, never the check;
-- `force_closure_error` exceeds the method's bound: discard that revision;
-- the held-out error rises while training falls: overfit; fewer free parameters or more
-  frames;
+- `force_closure_error` exceeds the method's bound: the engine's forces on the written
+  topology are not the fitted model's, so the revision's errors do not describe a run on it;
+- the held-out error rises while training falls: more free parameters than the training
+  frames determine, or held-out frames in a basin they did not sample; the fitted
+  coordinates' range in the two blocks, and a revision with fewer free terms, tell which;
 - a residual floor stays in pinned or boundary roles: report it as the model's limit;
 - the final groups are opened: no further candidate is scored on them.
 
@@ -113,6 +115,6 @@ Stop when:
   `retention_difference` (coordination retention or hydrogen-bond occupancy) for parent and
   fitted arms, the stages pooled stated; a claim of improvement only where the held-out error and the ensembles agree.
 - A guided calibration: the selection evidence, the sealed final evaluation and the
-  ensemble validation apart, as `report.json` `force_matching` holds them; the
-  recommendation is the scorecard's, its reasons stated, and a one-trajectory split's scope
-  that environment alone.
+  ensemble validation apart, as `report.json` `force_matching` holds them; its
+  `recommendation` is computed from the design's endpoint and bounds, stated with its
+  `reasons`, and a one-trajectory split's scope is that environment alone.

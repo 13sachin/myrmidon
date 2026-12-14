@@ -24,18 +24,29 @@ read what moved, and chain from the revision that earned it (`parent_fit`).
 | exclude X–H terms | the classical runs constrain those bonds |
 | exclude a dihedral | its basin is unsampled |
 
-Keep impropers and ring planarity: `FM_IMPROPERS_ALTERED`, `FM_NEGATIVE_FORCE_CONSTANT` and
-`FM_GEOMETRY_OUT_OF_RANGE` mark a revision to discard, not to tune around. Raise
-`regularization_alpha` when held-out error grows while training error falls.
+Impropers and ring planarity: `FM_IMPROPERS_ALTERED` (rows the written topology lost),
+`FM_NEGATIVE_FORCE_CONSTANT` (a term with no restoring force) and `FM_GEOMETRY_OUT_OF_RANGE`
+(an equilibrium value beside the method's range, both stated) each name a term of the written
+topology. Read that term in the revision's itp beside its parent's before chaining from the
+revision. A larger `regularization_alpha` holds bonded terms nearer the parent's.
 
-## Is the revision real
+## What a revision's checks say
 
 ```text
-force_closure_error above the method's bound  ──► the written topology does not reproduce
-                                                  the fit: discard it, never run on it
-held_out relative_force_rmse ≫ training       ──► overfit or unsampled: more frames, fewer
-                                                  free parameters
+force_closure_error above the method's bound  ──► the engine's forces on the written topology
+                                                  are not the fitted model's: the revision's
+                                                  errors describe the model, a run on the
+                                                  topology samples something else
+held_out relative_force_rmse ≫ training       ──► more free parameters than the training
+                                                  frames determine, or held-out frames in a
+                                                  basin they did not sample
 ```
+
+Read together to tell the last two apart: the range of the fitted coordinates (the dihedral,
+the contact distance) over the held-out frames against the training frames, and the gap of
+a revision with fewer free terms or a larger `regularization_alpha`. Held-out frames outside
+the training range point to sampling; a gap that closes with fewer terms points to the
+parameter count.
 
 ## Reading the residual anatomy
 
@@ -58,7 +69,7 @@ revisions compared on `selection` ──► the one kept ──► force_matchin
   parent on the sealed `final` groups)
 ```
 
-- The final groups never open before the pre-spend review and the approval.
+- The final groups never open before the proposal's review and the approval.
 - Freeze one candidate. `FM_CANDIDATE_ALREADY_FROZEN` refuses freezing or scoring any other
   on final groups read from the references of the dataset a candidate was frozen on: the
   bundle the proposal pinned is the one the approval holds and the one scored.
@@ -75,6 +86,7 @@ revisions compared on `selection` ──► the one kept ──► force_matchin
   stated over every arm.
 - Figures: `plot_calibration("parameter_shifts")`, `plot_calibration("final_force_residuals")`,
   and the non-regression deliverable drawn (`plot_deliverable`) for `ensemble_retention`.
-- The report's `force_matching` recommendation is the scorecard's: `recommend_candidate`,
-  `retain_parent` (the candidate kept `experimental`), or `insufficient_evidence`. The prose
-  interprets it, with the force-error reduction and any ensemble regression side by side.
+- The report's `force_matching` record holds a `recommendation` computed from the design's
+  endpoint and non-regression bounds: `recommend_candidate`, `retain_parent` (the candidate's
+  `status` `experimental`), or `insufficient_evidence`. The prose states it with the
+  force-error reduction and any ensemble regression side by side.

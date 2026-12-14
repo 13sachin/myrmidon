@@ -338,15 +338,17 @@ def _source_findings(s: _Source, bound: dict[str, Any]) -> list[Finding]:
         text = log.read_text(errors="replace")
         if parse_wavefunction_optimisation(text).get("wavefunction_converged") is False:
             raise refuse("FM_SCF_UNCONVERGED", f"{log.name} reports a wavefunction that did "
-                         "not converge: its reference forces are SCF noise",
-                         "rerun the reference with more SCF iterations")
+                         "not converge: its reference forces are those of an unconverged "
+                         "wavefunction", "rerun the reference with more SCF iterations")
         criteria += [float(c.replace("D", "E")) for c in _CRITERION.findall(text)]
     if criteria and max(criteria) > bound["reference_orbital_convergence_au"]:
         found.append(Finding(
             id="FM_SCF_CRITERION_LOOSE", message=f"the references converged their wavefunction "
-            f"to {max(criteria):g}, looser than the "
-            f"{bound['reference_orbital_convergence_au']:g} reference forces are held to",
-            suggestion="judge the fit's residual floor against that SCF noise"))
+            f"to {max(criteria):g}; the method's bound for reference forces is "
+            f"{bound['reference_orbital_convergence_au']:g} ({METHOD}, "
+            "reference_orbital_convergence_au)",
+            suggestion="read the fit's residual force error beside the convergence the "
+            "references reached"))
     if s.cpmd_input is not None and s.cpmd_input.is_file():
         sections = parse_cpmd(s.cpmd_input.read_text(errors="replace"))
         if find_block(sections, "ATOMS", "CONSTRAINTS") is not None:
@@ -523,8 +525,9 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
     classical = classical_forces(files["coords"], rerun, region.ids)
     if float(np.sum(reference * classical)) < 0:
         raise refuse("FM_FORCE_SIGN_INVERTED", "the reference forces point against the parent "
-                     "force field's on the QM atoms: the reference stores the gradient, not the "
-                     "force", "convert the reference to forces before pooling it")
+                     "force field's on the QM atoms (their summed dot product is negative), as "
+                     "a reference holding the energy gradient does",
+                     "convert the reference to forces before pooling it")
     roles = region.roles([renamed.get(m, m) for m in request.target], bound["num_bonds_away"])
     residual_groups = region.groups(roles)
     training, held = list(range(n_train)), list(range(n_train, n_train + n_held))

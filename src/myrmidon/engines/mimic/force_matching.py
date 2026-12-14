@@ -213,10 +213,16 @@ def physicality(parent: Region, fitted: Region, bound: dict[str, Any]) -> list[F
         out = (not low < values[0] < high) if term == "angles" else (
             abs(values[0] - parent_b0) > bound["max_bond_length_shift_fraction"] * parent_b0)
         if out:
+            held = (f"in the same unit the method's range is {low:.4g} to {high:.4g} "
+                    "(angle_range_deg)"
+                    if term == "angles" else f"the parent's is {parent_b0:.4g} and the method's "
+                    f"bound on the shift is {bound['max_bond_length_shift_fraction']:.0%} "
+                    "(max_bond_length_shift_fraction)")
             found.append(Finding(
                 id="FM_GEOMETRY_OUT_OF_RANGE", message=f"the fitted {term[:-1]} {name} has "
-                f"equilibrium value {values[0]:.4g}, out of range for its kind",
-                suggestion="fit force constants only"))
+                f"equilibrium value {values[0]:.4g}; {held}",
+                suggestion="a fit of force constants alone leaves equilibrium values at the "
+                "parent's"))
     impropers = [{k[:3] for k in rows if k[0] == "dihedrals" and k[2] in _IMPROPER}
                  for rows in (before, after)]
     pairs = [_pairs(parent), _pairs(fitted)]
@@ -255,7 +261,9 @@ def charge_findings(parent: Region, fitted: Region, roles: dict[str, list[int]],
             found.append(Finding(
                 id="FM_EQUIVALENCE_SPREAD", message=f"one fitted charge replaces "
                 f"{', '.join(fitted.labels[i] for i in members)}, whose parent charges spread "
-                f"{spread:.3f} e", suggestion="equivalence by atom name, not atom type"))
+                f"{spread:.3f} e; the method reports a spread above "
+                f"{bound['equivalence_spread_warn_e']:g} e",
+                suggestion="equivalence by atom name merges fewer atoms than by atom type"))
     return found
 
 
@@ -462,8 +470,9 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             findings.append(Finding(
                 id="FM_LJ_UNDERIDENTIFIED", message="the reference forces determine one "
                 "combination of the fitted Lennard-Jones parameters and leave another flat "
-                f"(condition number {identifiability.condition_number:.3g}): typically the "
-                "repulsive wall is fixed and the dispersion is not",
+                f"(condition number {identifiability.condition_number:.3g}; the method's "
+                f"bound is {bound['lj_max_condition_number']:g}): typically the repulsive wall "
+                "is fixed and the dispersion is not",
                 suggestion="hold epsilon or c6 at the parent's, or add displaced windows"))
     vectors = _vectors(directory / f"{fit_id}.vectors.json", after,
                        (reference - classical)[data.training_frames],
@@ -481,7 +490,7 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
                 ArtifactRef.from_path(rerun, "fm_rerun", root=root),
                 *(ArtifactRef.from_path(p, "itp", root=root)
                   for p in sorted(directory.glob("*.itp")))]
-    obs = judged(summary, findings, written, bound, request.advisory)
+    obs = revision_observation(summary, findings, written, bound, request.advisory)
     started = resolve_in_ws(ctx, parent.topology if parent else data.topology)
     obs.inputs = [ArtifactRef.from_path(path, role, root=root) for path, role in (
         (started, "topology"), (files["reference"], "fm_dataset"),
@@ -491,26 +500,30 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     return obs
 
 
-def judged(summary: FitSummary, findings: list[Finding], artifacts: list[ArtifactRef],
-           bound: dict[str, Any], advisory: bool) -> Observation:
-    """The revision as its checks leave it: refused for unconserved charge; for a force
-    closure above the method's bound or unread, failed as ``FM_CLOSURE_FAILED`` (the
-    written topology does not reproduce what was fitted), or kept and marked when the call
-    asked for advisory closure."""
+def revision_observation(summary: FitSummary, findings: list[Finding],
+                         artifacts: list[ArtifactRef], bound: dict[str, Any],
+                         advisory: bool) -> Observation:
+    """The observation of a revision as its checks leave it: refused for unconserved
+    charge; for a force closure above the method's bound or unread, failed as
+    ``FM_CLOSURE_FAILED`` (the written topology does not reproduce what was fitted), or kept
+    and marked when the call asked for advisory closure."""
     error = None
     stop = next((f for f in findings if f.severity == "block"), None)
     closure, limit = summary.force_closure_error, bound["max_force_closure_error"]
     if stop is not None:
         error = ToolError(code=stop.id, message=stop.message, hint=stop.suggestion)
     elif summary.stage == "bonded" and (closure is None or closure > limit):
-        said = (f"the rerun of {summary.topology} reproduces the fitted force change to "
-                f"{closure:.1%}, above {limit:.0%}" if closure is not None
+        said = (f"the engine's rerun of {summary.topology} differs from the fitted model's "
+                f"force change by {closure:.1%} (relative RMS); the method's bound is "
+                f"{limit:.0%} (max_force_closure_error)" if closure is not None
                 else "fm stated no force closure for the written topology")
         if advisory:
             findings.append(Finding(id="FM_CLOSURE_FAILED", message=said))
         else:
             error = ToolError(code="FM_CLOSURE_FAILED", message=said,
-                              hint="read the revision's fm.log; do not run on its topology")
+                              hint="read the revision's fm.log for the terms written; a run "
+                              "on this topology samples other forces than the fit's errors "
+                              "describe")
     errors, held = summary.training, summary.held_out
     return Observation(
         ok=error is None, result=summary, findings=findings, artifacts=artifacts, error=error,
