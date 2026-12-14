@@ -635,6 +635,10 @@ def evaluation_job(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
 
 #: the plan a job runs, and what it writes for its collector
 PLAN, FIT_RECORD = "plan.json", "fit.json"
+#: the classical reruns of every frame a fit of each stage takes: the verification rerun,
+#: and for a bonded fit the reference rerun and the closure rerun fm makes (a Lennard-Jones
+#: fit's are its sigma evaluations and the verification, ``MimicForceMatcher.reruns``)
+RERUNS = {"charges": 1, "bonded": 3}
 
 
 def main(plan_path: str) -> int:
@@ -690,6 +694,12 @@ class MimicForceMatcher:
     """Datasets and fits of MiMiCPy's force matching, its reruns GROMACS's."""
 
     requires = frozenset({"mimicpy", "gromacs"})
+    method = dataset.METHOD
+
+    def reruns(self, request: FitRequest) -> int:
+        if request.stage != "lj":
+            return RERUNS[request.stage]
+        return 1 + dataset.method()["lj_sigma_evaluations"]
 
     def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
                  design: ForceMatchingDesign | None = None) -> Observation:

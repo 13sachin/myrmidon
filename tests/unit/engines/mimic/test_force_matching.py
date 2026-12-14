@@ -45,7 +45,9 @@ def _request(root: Path, target=(), **source):
     from myrmidon.engines.fitting import DatasetRequest
 
     piece = {"references": ["inputs/FMTRAJECTORY.json"], "trajectories": ["inputs/reference.trr"],
-             "logs": ["inputs/converged.out"], "cpmd_input": "inputs/reference.inp"}
+             "logs": ["inputs/converged.out"], "qm_input": "inputs/reference.inp"}
+    if "cpmd_input" in source:  # the key a source named its QM input by before
+        del piece["qm_input"]
     return DatasetRequest(name="reference", topology="inputs/acetone_equilibrated.top",
                           coords="inputs/acetone_equilibrated.gro", selection="inputs/sele.dat",
                           index="inputs/index.ndx", parameters="inputs/reference.mdp",
@@ -61,6 +63,8 @@ def _request(root: Path, target=(), **source):
     ({"logs": ["inputs/unconverged.out"]}, "fmcheck_aligned.out", 0, None,
      "FM_SCF_UNCONVERGED"),
     ({}, "fmcheck_aligned.out", 0, "12.0", "FM_QM_CELL_WRAPPED"),
+    ({"cpmd_input": "inputs/reference.inp"}, "fmcheck_aligned.out", 0, "12.0",
+     "FM_QM_CELL_WRAPPED"),
     ({"references": ["gradient"]}, "fmcheck_aligned.out", 0, None, "FM_FORCE_SIGN_INVERTED"),
     # a reference the converter does not read is no reference, whatever file stands there
     ({}, "fmcheck_aligned.out", 1, None, "FM_REFERENCE_UNREAD"),
@@ -136,7 +140,7 @@ def _grouped(root: Path, *windows: dict, names=("a", "b", "c")):
 
     copies = dict(zip(names, _copies(root, *names), strict=True))
     sources = [{"references": [w.pop("reference", copies.get(w["group"]))],
-                "trajectories": ["inputs/reference.trr"], "cpmd_input": "inputs/reference.inp",
+                "trajectories": ["inputs/reference.trr"], "qm_input": "inputs/reference.inp",
                 **w} for w in windows]
     return DatasetRequest(name="reference", topology="inputs/acetone_equilibrated.top",
                           coords="inputs/acetone_equilibrated.gro", selection="inputs/sele.dat",

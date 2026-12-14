@@ -39,12 +39,13 @@ def test_a_revision_id_is_never_reused(ws_ctx, fits, parent, expected):
 
 # (the dataset's frames, the stage) -> the minutes its reruns are booked for
 @pytest.mark.parametrize("frames,stage,minutes", [(3, "charges", 1), (3, "bonded", 1),
-                                                   (4000, "charges", 4), (4000, "bonded", 11)])
+                                                   (4000, "charges", 4), (4000, "bonded", 11),
+                                                   (4000, "lj", 45)])
 def test_a_fit_is_booked_for_its_reruns_of_the_datasets_frames(ws_ctx, frames, stage, minutes):
     from myrmidon.execution.fitting import FitCall
 
     _recorded(ws_ctx.workspace, frames=frames)
-    sized = FitCall(dataset="d", stage=stage).sized(ws_ctx)
+    sized = FitCall(dataset="d", stage=stage, lj_atoms=[1] if stage == "lj" else []).sized(ws_ctx)
     assert sized.resources().walltime_min == minutes
 
 

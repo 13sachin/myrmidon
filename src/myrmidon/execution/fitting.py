@@ -36,12 +36,6 @@ from myrmidon.execution.gate import submission_gate
 
 #: the study stage directory datasets and fits are written in
 STAGE = "force_matching"
-#: the force-matching method whose rerun costs size a fit
-METHOD = "mimic_force_matching"
-#: the classical reruns of every frame a fit of each stage takes: the verification rerun,
-#: and for a bonded fit the reference rerun and the closure rerun fm makes (a Lennard-Jones
-#: fit's are its sigma evaluations and the verification, ``FitCall.reruns``)
-RERUNS = {"charges": 1, "bonded": 3}
 _FIT_ID = re.compile(r"^fit_(\d+)\.r(\d+)$")
 
 
@@ -136,7 +130,7 @@ def stage_source(ctx: ToolContext, source: DatasetSource
     resolved = source.model_copy(update={
         "references": references, "trajectories": trajectories,
         "logs": logs if all(logs) else [],
-        "cpmd_input": next((a.path for a in ran_on["cpmd_input"]), "")})
+        "qm_input": next((a.path for a in ran_on["cpmd_input"]), "")})
     return resolved, {k: v for k, v in ran_on.items() if v}
 
 
@@ -366,10 +360,10 @@ def next_fit_id(ctx: ToolContext, parent_fit: str) -> str:
 
 def _rerun_minutes(frames: int, reruns: int) -> int:
     """The minutes ``reruns`` classical reruns of ``frames`` frames take on one core, at the
-    method's rerun cost."""
+    rerun cost of the force matcher's method."""
     from myrmidon.knowledge.methods import MethodStore
 
-    cost = MethodStore.builtin().get(METHOD).parameters["rerun_seconds"].value
+    cost = MethodStore.builtin().get(force_matcher().method).parameters["rerun_seconds"].value
     return math.ceil(reruns * (cost["per_call"] + frames * cost["per_frame"]) / 60)
 
 
@@ -387,16 +381,10 @@ class FitCall(FitRequest):
     walltime_min: int | None = Field(default=None, ge=1, description=(
         "minutes the fit may take; unset, sized from its reruns of the dataset's frames"))
 
-    def reruns(self) -> int:
-        if self.stage != "lj":
-            return RERUNS[self.stage]
-        from myrmidon.knowledge.methods import MethodStore
-
-        return 1 + MethodStore.builtin().get(METHOD).parameters["lj_sigma_evaluations"].value
-
     def resources(self) -> Resources:
         return Resources(ntasks=1, cpus_per_task=self.cpus_per_task,
-                         walltime_min=self.walltime_min or _rerun_minutes(0, self.reruns()))
+                         walltime_min=self.walltime_min
+                         or _rerun_minutes(0, force_matcher().reruns(self)))
 
     def sized(self, ctx: ToolContext) -> FitCall:
         """A walltime for a fit that states none: its reruns of every frame of its
@@ -405,7 +393,8 @@ class FitCall(FitRequest):
             return self
         data = dataset_summary(ctx, self.dataset)
         frames = data.frames if data is not None else 0
-        return self.model_copy(update={"walltime_min": _rerun_minutes(frames, self.reruns())})
+        return self.model_copy(update={
+            "walltime_min": _rerun_minutes(frames, force_matcher().reruns(self))})
 
 
 def fit_findings(ctx: ToolContext, request: FitRequest) -> list:
@@ -594,7 +583,8 @@ def _verification(chain: list[FitSummary]) -> dict[str, str]:
     from myrmidon.engines.fitting import underidentified
     from myrmidon.knowledge.methods import MethodStore
 
-    bound = {k: v.value for k, v in MethodStore.builtin().get(METHOD).parameters.items()}
+    bound = {k: v.value for k, v in
+             MethodStore.builtin().get(force_matcher().method).parameters.items()}
     limit = bound["max_force_closure_error"]
     return {fit.fit: "failed" if fit.stage == "bonded" and (
         fit.force_closure_error is None or fit.force_closure_error > limit) else

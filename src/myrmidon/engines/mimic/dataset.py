@@ -467,7 +467,7 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
         role = split.groups[source.group].role if split is not None else ""
         sources.append(_Source(pieces, counts, _split(sum(counts), source, fraction, role),
                                source.weight,
-                               resolve_in_ws(ctx, source.cpmd_input) if source.cpmd_input else None,
+                               resolve_in_ws(ctx, source.qm_input) if source.qm_input else None,
                                [resolve_in_ws(ctx, p) for p in source.logs],
                                {sha256_cached(resolve_in_ws(ctx, r)) for r in source.references}))
     findings = [f for s in sources for f in _source_findings(s, bound)]
@@ -555,7 +555,7 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
         ("index", "index"), ("parameters", "mdp"))]
     read += [(resolve_in_ws(ctx, p), role) for source in request.sources for paths, role in (
         (source.references, "fm_reference"), (source.trajectories, "trajectory"),
-        (source.logs, "qm_log"), ([source.cpmd_input] if source.cpmd_input else [],
+        (source.logs, "qm_log"), ([source.qm_input] if source.qm_input else [],
                                   "cpmd_input")) for p in paths]
     parent = summary.training
     return Observation(

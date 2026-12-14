@@ -14,7 +14,7 @@ import math
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, Protocol
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import AliasChoices, BaseModel, Field, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.fitting import (
@@ -58,9 +58,10 @@ class DatasetSource(BaseModel):
                                     "at the same steps as each reference, in the same order")
     logs: list[str] = Field(default_factory=list, description="the QM program's log of each "
                             "piece (its SCF convergence)")
-    cpmd_input: str = Field(default="", description="the QM program's input the references "
-                            "were run on (its cell, its constraints, its charge and "
-                            "multiplicity)")
+    qm_input: str = Field(default="", description="the QM program's input the references "
+                          "were run on (its cell, its constraints, its charge and "
+                          "multiplicity)",
+                          validation_alias=AliasChoices("qm_input", "cpmd_input"))
     burn_in_frames: int = Field(default=0, ge=0, description="leading frames discarded as "
                                 "equilibration")
     end_frame: int | None = Field(default=None, ge=1, description="the frame the source ends "
@@ -171,6 +172,11 @@ class ForceMatcher(Protocol):
 
     #: the engines its calls run
     requires: frozenset[str]
+    #: the id of the method its bounds, defaults and rerun costs are read from
+    method: str
+
+    def reruns(self, request: FitRequest) -> int:
+        """The classical reruns of every frame of its dataset a fit of ``request`` takes."""
 
     def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
                  design: ForceMatchingDesign | None = None) -> Observation: ...
