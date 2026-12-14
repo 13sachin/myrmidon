@@ -770,9 +770,11 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     with _looking():
         spec = read_protocol(ctx.workspace)
         reviewed = [row.removeprefix("- ") for row in _review_rows(ctx.workspace)]
+    # what was declared before the runs first: it is what a line cut to its width keeps
     design = [f"{facts['comparison']}: " + "; ".join([
-        *(f"{how.replace('_', ' ')} {', '.join(ids)}" for how, ids in facts["starts"].items()),
-        *design_words(facts)]) for facts in (comparison_facts(spec) if spec else [])]
+        *reversed(design_words(facts)),
+        *(f"{how.replace('_', ' ')} {', '.join(ids)}" for how, ids in facts["starts"].items())])
+        for facts in (comparison_facts(spec) if spec else [])]
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {_say(board.question, HANDOFF_LINE)}",
