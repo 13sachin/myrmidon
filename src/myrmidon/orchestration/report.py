@@ -747,8 +747,9 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
       runs of the parent and the frozen candidate's bundled topology
       (``analysis/comparison.py::paired_changes``), one row per quantity.
     - ``criteria``: one row per criterion (``_criterion``): the endpoint's reduction on the
-      selection groups (the selected revision) and on the sealed final groups beside the
-      design's ``required_improvement``; each bonded revision's force closure beside the
+      selection groups (the selected revision), where the design declares its
+      ``required_improvement``, and on the sealed final groups beside the same number;
+      each bonded revision's force closure beside the
       method's limit; each Lennard-Jones revision's condition number, which has no declared
       bound; each non-regression quantity's mean paired change, taken in its bound's
       direction, with its standard error across starts, beside the design's ``max_change``;
@@ -768,7 +769,8 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
 
     endpoint = design.endpoint
     scope = f"{endpoint.metric} over {endpoint.atoms}"
-    declared = "design: endpoint.required_improvement"
+    declared = "design: endpoint.required_improvement, declared on the selection groups"
+    carried = f"{declared}; shown beside the final groups' reduction"
     reduced = "(parent - candidate) / parent"
 
     def value(errors) -> float | None:
@@ -803,7 +805,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     if frozen is None:
         criteria.append(_criterion(
             "endpoint_reduction", f"sealed final groups, {scope}", None,
-            endpoint.required_improvement, declared, reduced, {}, unit="fraction",
+            endpoint.required_improvement, carried, reduced, {}, unit="fraction",
             kind="at least", missing="no frozen candidate is scored on sealed final groups"))
     else:
         overall = next(c for c in frozen.final if c.group == "all")
@@ -835,7 +837,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                        unit="fraction", kind="at least",
                        uncertainty_of="not estimated: one value over the selection frames"),
             _criterion("endpoint_reduction", f"sealed final groups, {scope}", found,
-                       endpoint.required_improvement, declared, reduced,
+                       endpoint.required_improvement, carried, reduced,
                        {"parent": final["parent"], "candidate": final["candidate"],
                         "frames": frozen.final_frames, "evaluation": evaluated.event_id},
                        unit="fraction", kind="at least",

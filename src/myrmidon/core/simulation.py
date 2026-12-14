@@ -634,8 +634,10 @@ class ForceEndpoint(_Strict):
     """The primary force endpoint a calibration is read by, fixed before any candidate is
     fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
     atom), the error measured (RMS(F_QM/MM - F_MM), or that over RMS(F_QM/MM)) in kJ mol^-1
-    nm^-1, its frames weighted alike, and the fractional reduction against the parent force
-    field the researcher declares as the bound a candidate's is read beside."""
+    nm^-1, its frames weighted alike, and ``required_improvement``: the fractional reduction
+    against the parent force field the researcher declares on the selection groups, as the
+    proposal states it. A report shows the same number beside the reduction on the sealed
+    final groups too, each row naming the groups it is computed on."""
 
     atoms: Literal["target_heavy", "all_qm"]
     metric: Literal["force_rmse", "relative_force_rmse"]

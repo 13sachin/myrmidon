@@ -125,8 +125,10 @@ What to read together before deciding:
 - A difference beside its uncertainty. The smaller the difference is against the standard
   error, the less the row tells the two sides of the bound apart; with one paired start
   there is no standard error, and the row says so.
-- The selection reduction beside the final one. The revision was chosen on the selection
-  groups, so only the final groups are evidence the choice did not see.
+- The selection reduction beside the final one. The design declares the required
+  improvement on the selection groups; the final row shows the same number beside the
+  sealed groups' reduction, and its `bound_source` says so. The revision was chosen on the
+  selection groups, so only the final groups are evidence the choice did not see.
 - The force-error reduction beside every paired change. A lower force error and a moved
   ensemble observable can both be true; which matters is answered by the question the
   researcher asked.
