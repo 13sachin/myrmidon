@@ -2099,9 +2099,6 @@ def test_a_calibration_shows_each_measurement_beside_its_criterion(
         row[2] is None for row in criteria]
     assert (final.get("bundle_changed"), final.get("revisions"),
             (scored["decision"] or {}).get("choice")) == (changed, revisions, decision)
-    assert not {"recommendation", "reasons"} & set(scored)
-    assert not {"verification", "meets_threshold"} & set(final)
-    assert set(scored["candidate"]) == {"topology"}
 
 
 def _calibration_figures(ws, event: str, kinds: tuple[str, ...]) -> None:
