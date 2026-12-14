@@ -1,0 +1,101 @@
+"""A workflow of another distribution carries a study from its spec to a refereed report."""
+
+import json
+from pathlib import Path
+
+import yaml
+from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
+
+from myrmidon.server.agent.workflow import WorkflowRunner
+
+#: the workflow's package, installed for the test as a distribution of its own
+TOY = Path(__file__).parent / "toy_workflow"
+
+APPROVES = FakeMessage(content=json.dumps({"decision": "approve", "issues": []}))
+#: the lead's analysis: the figure the workflow's report rests on, by the plot it names
+FIGURE = """\
+import matplotlib
+matplotlib.use("Agg")
+import matplotlib.pyplot as plt
+
+import myrmidon_study
+
+study = myrmidon_study.open()
+figure, axes = plt.subplots()
+axes.plot([0, 1], [0, 1])
+study.save_figure(figure, "relaxation.png", evidence={
+    "plot": "relaxation_trace", "sources": [study.stage("relax")["log"]]})
+"""
+
+
+def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
+        ws_ctx, tmp_path, tmp_distribution):
+    """A workflow no framework module names, registered by a distribution's entry point, is
+    found by its kind with the starting spec it ships; its spec is validated by its own
+    model and its undecided field listed; decided, the spec compiles to a protocol stating
+    the workflow's design, which the approval shows in the workflow's lines; approved, the
+    walk runs its stages, and the report holds the workflow's rows, its record and the
+    figure it names."""
+    from tests.conftest import GROMACS_FIXTURES, compiles, planted_complex, sign
+
+    from myrmidon.core import mandate as mandates
+    from myrmidon.core.simulation import PROTOCOL_FILE, PROTOCOL_SCHEMA, read_protocol
+    from myrmidon.core.study_spec import spec_model, undecided, workflow, workflow_data
+    from myrmidon.engines import process
+    from myrmidon.execution.jobstore import open_jobstore
+
+    tmp_distribution({"myrmidon.workflows": {"toy": "toy_workflow:WORKFLOW"}},
+                     {f"toy_workflow/{path.relative_to(TOY)}": path.read_text()
+                      for path in TOY.rglob("*") if path.suffix in (".py", ".yaml")})
+    ctx, ws = ws_ctx, ws_ctx.workspace
+    ctx.config.sandbox.mode = "off"
+    planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    engines = ctx.process
+    ctx.process = lambda engine, argv, cwd, stdin, env, timeout: (
+        process.run(None, engine, argv, cwd, env=env, timeout=timeout) if engine == "script"
+        else engines(engine, argv, cwd, stdin, env, timeout))
+
+    held = workflow("toy")
+    shipped, = (path for path in workflow_data("specs", "*.yaml") if path.name == "toy.yaml")
+    stated = yaml.safe_load(shipped.read_text())
+    started = spec_model(stated).model_validate(stated)
+    assert (type(started) is held.spec, undecided(started)) == (True, ["relaxation.steps"])
+
+    stated["relaxation"]["steps"] = 500
+    path, eps = tmp_path / "spec.yaml", tmp_path / "eps"
+    path.write_text(yaml.safe_dump(stated))
+    proposed = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
+                              critic_completion_fn=scripted(APPROVES), spec=path
+                              ).run(stated["aim"])
+    assert proposed.awaits_approval, (proposed.status, proposed.blocker)
+    written = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
+    protocol = read_protocol(ws)
+    design = protocol.design_of("toy")
+    assert (written["schema"], written["workflow"], [stage.name for stage in protocol.stages],
+            set(held.design_lines(design, "")) <= {
+                line.strip() for line in mandates.protocol_lines(protocol)}) == (
+        PROTOCOL_SCHEMA, {"kind": "toy", "design": {"minimise": "minimise", "relax": "relax"}},
+        ["minimise", "relax"], True)
+
+    sign(ctx)
+    result = WorkflowRunner(
+        "lead", ctx, transcript_dir=eps,
+        lead_completion_fn=scripted(
+            FakeMessage(tool_calls=[FakeToolCall("script_run", {"code": FIGURE,
+                                                               "walltime_min": 2})]),
+            FakeMessage(tool_calls=[FakeToolCall("study_report", {"claims": []})]),
+            FakeMessage(content="Done.")),
+        critic_completion_fn=scripted(APPROVES)).run(stated["aim"], resume=True)
+
+    record = json.loads((ws.root / "report.json").read_text())
+    lines, rows = held.report_rows(ws, spec_model(stated).model_validate(stated), protocol,
+                                   list(ws.ledger.events()), frozenset(), None)
+    assert (result.status, sorted(job.label for job in open_jobstore(ws).list()
+                                  if job.label.startswith("stage:")),
+            [verdict.checkpoint for verdict in
+             proposed.critic_verdicts + result.critic_verdicts]) == (
+        "completed", ["stage:minimise", "stage:relax"], ["pre_spend", "post_analysis"])
+    assert (record["toy"], rows, [figure["role"] for figure in record["figures"]],
+            set(lines) <= set((ws.root / "report.md").read_text().splitlines())) == (
+        rows, {"submitted": {"minimise": True, "relax": True}}, ["relaxation_trace"], True)

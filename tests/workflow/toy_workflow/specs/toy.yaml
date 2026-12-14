@@ -1,0 +1,12 @@
+schema: 1
+aim: Does the supplied system hold together through a short relaxation?
+system:
+  source: {files: {structure: 01_input/conf.gro, topology: 01_input/topol.top}}
+  model: {force_field: amber03}
+  conditions: {temperature_k: 300}
+design:
+  kind: toy
+relaxation:
+  steps:                            # the length of the relaxation, in steps
+budget:
+  ceiling_core_h: 100
