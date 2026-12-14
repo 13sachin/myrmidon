@@ -128,6 +128,10 @@ def test_critic_prints_its_verdict_and_exits_by_it(monkeypatch, tmp_path, reply,
 
 
 APPROVES = '{"decision": "approve", "issues": []}'
+# the replies, by the call's number, of a run whose referee asks once for a revision: the
+# lead's setup, the referee's request and the lead's revision; every other reply approves
+REPLIES = {1: "Proposed.", 4: '{"decision": "revise", "issues": ["state the window"]}',
+           5: "Revised."}
 # (whether the study's mandate is approved; what else the command line says; the lead's and
 # the critics' closing replies in the order asked, or an endpoint that fails; the status
 # printed; whether the study states a guided design and how its report stands, as the
@@ -195,7 +199,7 @@ def test_workflow_role_overrides_and_telemetry(
         seen.append((model, api_base))
         if len(seen) == 2:
             return FakeResponse(FakeMessage(tool_calls=[FakeToolCall("doctor", {})]))
-        return FakeResponse(FakeMessage(content="Proposed." if len(seen) == 1 else APPROVES))
+        return FakeResponse(FakeMessage(content=REPLIES.get(len(seen), APPROVES)))
 
     args = ["--study", str(ws_ctx.workspace.root), "--endpoint", "lead", *overrides]
     command = ("workflow", "Which atoms hold the ion?")
@@ -204,17 +208,22 @@ def test_workflow_role_overrides_and_telemetry(
     first = json.loads(out.output)
     assert first["status"] == "completed"
     routed_critic = (critic[0], f"https://{critic[1]}.invalid/v1")
-    assert seen == [("fake", "https://lead.invalid/v1"), *([routed_critic] * 3)]
-    assert [v["checkpoint"] for v in first["verdicts"]] == ["pre_spend", "post_analysis"]
-    assert len(first["lead_episodes"]) == 1
+    lead = ("fake", "https://lead.invalid/v1")
+    assert seen == [lead, *([routed_critic] * 3), lead, routed_critic]
+    assert [v["checkpoint"] for v in first["verdicts"]] == [
+        "pre_spend", "post_analysis", "post_analysis"]
+    assert len(first["lead_episodes"]) == 2
 
     def role(model_endpoint, calls=0, episodes=0):
+        # each episode's first call adds its prompt and answer, each later one its answer
         model, endpoint = model_endpoint
         return {"model": model, "endpoint": endpoint, "calls": calls, "episodes": episodes,
-                "prompt_tokens": 100 * calls, "completion_tokens": 50 * calls}
+                "prompt_tokens": 100 * calls, "completion_tokens": 50 * calls,
+                "new_tokens": 100 * episodes + 50 * calls}
 
-    assert first["roles"] == {"lead": role(("fake", "lead"), 1, 1),
-                              "critic": role(critic, 3, 2), "operator": role(operator)}
+    # the lead's two sessions of the run, the setup's and the revision's, are both counted
+    assert first["roles"] == {"lead": role(("fake", "lead"), 2, 2),
+                              "critic": role(critic, 4, 3), "operator": role(operator)}
     counters = {"stages_completed": 2, "walltime_continuations": 0,
                 "identical_reruns": 0, "fixes_used": 0}
     assert {key: first[key] for key in counters} == counters

@@ -362,6 +362,8 @@ class WorkflowResult(BaseModel):
     status: Literal["completed", "needs_researcher", "stopped"]
     watch: dict | None = None
     lead_episodes: list[Episode] = Field(default_factory=list)
+    #: the events the lead's transcript held before this run: what follows them is the run's
+    lead_events_before: int = 0
     critic_verdicts: list[CriticVerdict] = Field(default_factory=list)
     operator_episodes: list[Episode] = Field(default_factory=list)
     blocker: str = ""
@@ -736,6 +738,7 @@ class WorkflowRunner:
                 for e in transcript.events())
 
         events = transcript.events() if recorded else []
+        result.lead_events_before = len(events)
         # the phase of the session the lead is in: the latest recorded, else the setup's,
         # which a transcript of one session throughout carries; ``wake``: the next request
         # starts a new session, as the first after a resume always does (the walk ran since

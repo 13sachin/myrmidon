@@ -189,28 +189,38 @@ WORKFLOW_EXIT_CODES = {"completed": 0, "stopped": 1, "needs_researcher": 4}
 
 
 def _workflow_usage(directory, runner, result):
+    """What each role's model calls of this run took, read from the transcripts: the lead's
+    from the events its transcript gained in the run, every session of it; a review's or a
+    diagnosis's from its own transcript. ``prompt_tokens`` sums each call's whole prompt;
+    ``new_tokens`` counts each token once, as an episode's allowance does."""
     from myrmidon.server.agent.transcript import Transcript
     from myrmidon.server.agent.workflow import LEAD_EPISODE
 
     roles = {}
-    for name, sessions in (("lead", result.lead_episodes), ("critic", result.critic_verdicts),
-                           ("operator", result.operator_episodes)):
+    for name, sessions in (("lead", [LEAD_EPISODE]),
+                           ("critic", [v.episode_id for v in result.critic_verdicts]),
+                           ("operator", [e.episode_id for e in result.operator_episodes])):
         model = getattr(runner, name)
         row = dict(model=model.model, endpoint=model.endpoint, calls=0, episodes=0,
-                   prompt_tokens=0, completion_tokens=0)
-        for episode_id in dict.fromkeys(s.episode_id for s in sessions):
+                   prompt_tokens=0, completion_tokens=0, new_tokens=0)
+        for episode_id in dict.fromkeys(sessions):
             events = Transcript(directory, episode_id=episode_id).events()
             if episode_id == LEAD_EPISODE:
-                start = max(i for i, ev in enumerate(events) if ev["kind"] == "trace")
-                events = events[start:]
+                events = events[result.lead_events_before:]
+            last = 0  # the prompt and completion of the episode's call before
             for event in events:
                 if event["kind"] == "episode_end":
                     row["episodes"] += 1
+                    last = 0
                 if event["kind"] == "model_call":
                     row["calls"] += 1
                     usage = event.get("response", {}).get("usage") or {}
-                    for key in ("prompt_tokens", "completion_tokens"):
-                        row[key] += usage.get(key) or 0
+                    sent, answered = (usage.get(key) or 0
+                                      for key in ("prompt_tokens", "completion_tokens"))
+                    row["prompt_tokens"] += sent
+                    row["completion_tokens"] += answered
+                    row["new_tokens"] += max(0, sent - last) + answered
+                    last = (sent + answered) or last
         roles[name] = row
     return roles
 
@@ -307,8 +317,8 @@ def agent_workflow(
             "superseded", "prompt_tokens", "completion_tokens", "error"}, exclude_none=True)
             for v in result.critic_verdicts],
         "lead_episodes": [e.model_dump(mode="json", include={
-            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "error",
-            "error_status", "error_body", "model_retries"}, exclude_none=True)
+            "episode_id", "stop_reason", "prompt_tokens", "completion_tokens", "new_tokens",
+            "error", "error_status", "error_body", "model_retries"}, exclude_none=True)
             for e in result.lead_episodes],
         "workspace": result.workspace, "blocker": result.blocker,
         "live_job_ids": result.live_job_ids,
