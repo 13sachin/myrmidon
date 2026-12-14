@@ -1049,17 +1049,26 @@ def _advance_once(ctx, mandate_digest, polls):
     followup = _followup(ctx, spec, state, mandates.approved_protocol(ws, held))
     if followup:
         return Advance("needs_researcher", blocker=followup)
-    # a candidate placement's stage that failed past its recovery, with no model fix left to
-    # spend on it, is that stage's terminal status, kept and recorded: the walk goes on with
-    # every other candidate, and the stages after it are left unrun
-    # (``CryoEMPoseDesign.terminal``: missing)
-    pose = spec.design_of("ligand_placement")
+    # a stage of a branch of the workflow's design (``Workflow.terminal``) that failed past
+    # its recovery, with no model fix left to spend on it, is that stage's terminal status,
+    # kept and recorded: the walk goes on with every other branch, and the stages of its
+    # own after it are left unrun (``missing``)
+    from myrmidon.core.study_spec import workflow
+
+    owner = workflow(spec.workflow.kind) if spec.workflow is not None else None
     ended = {name for name, held_at in state.progress.items() if held_at.get("ended")}
+
+    def branch_stages() -> dict[str, str]:
+        """Each stage of a branch of the design, as it stands with the stages ended."""
+        if owner is None or owner.terminal is None:
+            return {}
+        branches = owner.terminal(spec.workflow.design, dict.fromkeys(ended, "failed"))
+        return {name: status for branch in branches.values()
+                for name, status in branch["stages"].items()}
 
     def recovered(stage, run) -> Advance | None:
         result = _recover_stage(ctx, stage, run, state, held)
-        if (result.status == "needs_researcher" and pose is not None
-                and pose.candidate_of(stage.name)):
+        if result.status == "needs_researcher" and stage.name in branch_stages():
             state.progress.setdefault(stage.name, {})["ended"] = run.submission
             state.save()
             ended.add(stage.name)
@@ -1073,8 +1082,7 @@ def _advance_once(ctx, mandate_digest, polls):
             at = next(s for s in position(ws).stages if s.name == stage.name)
             if blocker and not (at.present and at.present.state in LIVE):
                 continue
-            if pose is not None and (held_by := pose.candidate_of(stage.name)) \
-                    and ended & set(held_by.upstream(stage.name)):
+            if branch_stages().get(stage.name) == "missing":
                 continue
             if at.present and at.present.state == "collected, failed" and not at.prior_mandate:
                 result = recovered(stage, at.present)

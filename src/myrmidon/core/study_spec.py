@@ -36,6 +36,7 @@ if TYPE_CHECKING:
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.tool import ToolContext
+    from myrmidon.core.validation import Precondition
     from myrmidon.core.workspace import Workspace
 
 SPEC_FILE = "spec.yaml"
@@ -495,6 +496,16 @@ class Workflow:
     design: TypeAdapter | None = None
     #: (design, protocol) -> what the design asks of the stage graph that it does not hold
     design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
+    #: (design, the indent) -> the lines an approval shows of the design
+    design_lines: Callable[[Any, str], list[str]] | None = None
+    #: (the protocol held, the protocol stated, the stages a run was submitted of) -> what
+    #: refuses the change to the design, once runs it reads began
+    design_frozen: Callable[[SimulationSpec, SimulationSpec, set[str]],
+                            list[Precondition]] | None = None
+    #: (design, the state of each stage's latest run) -> by branch of the design, its
+    #: ``status`` and each of its ``stages``'; a stage of a branch that fails ends that
+    #: branch alone, and the walk goes on with the others
+    terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``

@@ -21,6 +21,7 @@ from pydantic import (
 
 from myrmidon.core.simulation import SimulationSpec, posix_path
 from myrmidon.core.study_spec import Atom, StudySpec
+from myrmidon.core.validation import Precondition
 
 #: a candidate's name, as it names the candidate's stages
 CandidateName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_]*$")]
@@ -306,10 +307,6 @@ class CryoEMPoseDesign(_Section):
         return [name for c in self.candidates.values()
                 for name in (*c.prepare, c.refine, *c.release)]
 
-    def candidate_of(self, stage: str) -> PoseCandidate | None:
-        return next((c for c in self.candidates.values()
-                     if stage in (*c.prepare, c.refine, *c.release)), None)
-
     def terminal(self, states: dict[str, str | None]) -> dict[str, dict]:
         """Each candidate's status and each of its stages' (``STAGE_TERMINAL``), from the
         state of each stage's latest run: a stage with no run is ``missing`` where a stage
@@ -350,3 +347,37 @@ def design_problems(design: CryoEMPoseDesign, protocol: SimulationSpec) -> list[
                 said.append(f"cryoem_pose: candidate {name}'s release {release} holds "
                             "atoms in place; a release restrains nothing")
     return said
+
+
+def design_lines(design: CryoEMPoseDesign, pad: str) -> list[str]:
+    """The pose screen as an approval shows it: the maps and what each is used for, and each
+    candidate's stages."""
+    return [
+        f"{pad}candidate placements: {len(design.candidates)}, "
+        + (f"refined on {design.work_map}, the reserved half-map {design.reserved_map} "
+           "opened once every candidate has a terminal status"
+           if design.maps == "half_maps" else
+           f"refined and scored on the full map {design.work_map} (an in-sample fit)"),
+        *(f"{pad}  {name}: " + ", ".join([*c.prepare, c.refine]) + ", then density off in "
+          + ", ".join(c.release) for name, c in design.candidates.items())]
+
+
+def design_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
+                  ) -> list[Precondition]:
+    """What refuses a change to the pose screen the study holds: once a run of any
+    candidate's stage is submitted (``ran``), its candidates, maps, mask and tolerances
+    stand (CRYOEM_POSE_DESIGN_FROZEN), so no candidate is dropped and no tolerance chosen
+    after an outcome is seen."""
+    old, new = existing.workflow.design, spec.workflow.design if spec.workflow else None
+    if old == new or not ran & set(old.stages()):
+        return []
+    changed = [k for k in type(old).model_fields
+               if not isinstance(new, type(old)) or getattr(new, k) != getattr(old, k)]
+    return [Precondition(
+        id="CRYOEM_POSE_DESIGN_FROZEN", needs=["cryoem_pose"],
+        message=f"a candidate pose's stage was submitted under the pose screen, and this write "
+        f"changes its {', '.join(changed)}: what a screen is judged by is stated before any "
+        "pose is refined",
+        suggestion="protocol_write with cryoem_pose as the study holds it (leave it out to "
+        "keep it); another screen is a study of its own",
+        details={"reason": "design_changed", "fields": changed})]

@@ -292,3 +292,22 @@ def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(ws_ctx, engine, 
         "locks": [{"said": "as stated", "locks": locks}]}))
     assert (mandates.read_mandate(ctx.workspace).locks[0].locks,
             "MANDATE_NOTE" in [f.id for f in written.findings]) == (kept, True)
+
+
+# (a protocol file by the design it states, with the lines an approval showed of it recorded
+# beside it): the design's lines are its workflow's, and the protocol reads to the same lines
+@pytest.mark.parametrize("name", ["no_design", "single_state", "comparison",
+                                  "active_site_with_force_matching", "placement"])
+def test_a_mandate_renders_each_design_as_before(name):
+    import json
+    from pathlib import Path
+
+    import yaml
+
+    from myrmidon.core.simulation import SimulationSpec
+
+    layouts = Path(__file__).parents[2] / "fixtures" / "protocol_layouts"
+    spec = SimulationSpec.model_validate(yaml.safe_load((layouts / f"{name}.yaml").read_text()))
+
+    assert mandates.protocol_lines(spec, detail=True) == json.loads(
+        (layouts / "expected.json").read_text())[name]["lines"]

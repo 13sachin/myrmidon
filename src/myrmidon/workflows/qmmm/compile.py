@@ -7,9 +7,11 @@ from __future__ import annotations
 from pathlib import PurePath
 
 from myrmidon.core.mandate import LockRule
-from myrmidon.core.simulation import QMRegion, Scan, Stage
+from myrmidon.core.simulation import QMRegion, Scan, SimulationSpec, Stage
 from myrmidon.core.study_spec import CompiledSpec, resname, value_at
 from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Precondition
+from myrmidon.orchestration.protocol import resolved_design
 from myrmidon.orchestration.spec import (
     CLASSICAL_PRODUCTION,
     COUPLED_STAGES,
@@ -596,3 +598,47 @@ def _build_system(ctx: ToolContext, spec: QMMMSpec, deposit: str, system: str, s
         return None
     return {role: next(a.path for a in built if a.role == role)
             for role in ("structure", "topology", "index")}
+
+
+def design_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
+                  ) -> list[Precondition]:
+    """What refuses a change to the guided design the study holds, given the stages a run
+    was submitted of (``ran``): one state's design stands whole once one of its production
+    stages ran; a comparison design's kind, comparison, expected sign and smallest effect,
+    and the primary bindings of each matched start already run, stand once one of those
+    starts ran (ACTIVE_SITE_DESIGN_FROZEN). A follow-up start binds its own arms."""
+    old = existing.design_of("qmmm")
+    if old is None:
+        return []
+    if old.kind == "single_state":
+        begun = {""} if ran & set(old.production) else set()
+    else:
+        compared = existing.comparisons.get(old.comparison)
+        begun = {start.id for start in (compared.matched_starts if compared else [])
+                 if ran & set(start.stages.values())}
+    if not begun:
+        return []
+
+    def standing(of: SimulationSpec) -> dict:
+        stated = of.design_of("qmmm")
+        resolved = resolved_design(of) if stated is not None else None
+        if resolved is None:
+            return {}
+        return {**{k: resolved[k] for k in ("kind", "state", "comparison", "expected_sign",
+                                            "meaningful_effect")},
+                "production": getattr(stated, "production", None),
+                "roles": getattr(stated, "roles", None),
+                "bindings": [row for row in resolved["bindings"] if row["start"] in begun]}
+
+    was, now = standing(existing), standing(spec)
+    changed = [k for k, v in was.items() if (now.get(k) or None) != (v or None)]
+    if not changed:
+        return []
+    return [Precondition(
+        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["active_site"],
+        message="a production run the study's design reads was submitted, and this write "
+        f"changes its {', '.join(changed)}: what a study measures to answer its question is "
+        "stated before it is run",
+        suggestion="protocol_write with active_site as the study holds it (leave it out "
+        "to keep it); another primary contrast is a design of its own in a new study",
+        details={"reason": "design_changed", "fields": changed})]

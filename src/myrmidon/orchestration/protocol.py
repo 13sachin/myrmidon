@@ -783,7 +783,9 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                 "with what remains open as the claim's next_test",
                 details={"comparison": cid, "starts": [s.id for s in added],
                          "reason": "second_followup"}))
-    return [*refusals, *_held_design(existing, spec, ran)]
+    held = workflow_of(existing.workflow.kind) if existing.workflow is not None else None
+    return [*refusals, *(held.design_frozen(existing, spec, ran)
+                         if held is not None and held.design_frozen is not None else [])]
 
 
 #: the one refusal of a guided design that does not bind its primary observable
@@ -1023,80 +1025,6 @@ def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
         "bindings": rows, "unresolved": unresolved}
 
 
-def _held_design(existing: simulation.SimulationSpec, spec: simulation.SimulationSpec,
-                 ran: set[str]) -> list[Precondition]:
-    """What refuses a change to the guided design the study holds, given the stages a run
-    was submitted of (``ran``): one state's design stands whole once one of its production
-    stages ran; a comparison design's kind, comparison, expected sign and smallest effect,
-    and the primary bindings of each matched start already run, stand once one of those
-    starts ran (ACTIVE_SITE_DESIGN_FROZEN). A follow-up start binds its own arms."""
-    old = existing.design_of("qmmm")
-    if old is None:
-        return []
-    if old.kind == "single_state":
-        begun = {""} if ran & set(old.production) else set()
-    else:
-        compared = existing.comparisons.get(old.comparison)
-        begun = {start.id for start in (compared.matched_starts if compared else [])
-                 if ran & set(start.stages.values())}
-    if not begun:
-        return []
-
-    def standing(of: simulation.SimulationSpec) -> dict:
-        stated = of.design_of("qmmm")
-        resolved = resolved_design(of) if stated is not None else None
-        if resolved is None:
-            return {}
-        return {**{k: resolved[k] for k in ("kind", "state", "comparison", "expected_sign",
-                                            "meaningful_effect")},
-                "production": getattr(stated, "production", None),
-                "roles": getattr(stated, "roles", None),
-                "bindings": [row for row in resolved["bindings"] if row["start"] in begun]}
-
-    was, now = standing(existing), standing(spec)
-    changed = [k for k, v in was.items() if (now.get(k) or None) != (v or None)]
-    if not changed:
-        return []
-    return [Precondition(
-        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["active_site"],
-        message="a production run the study's design reads was submitted, and this write "
-        f"changes its {', '.join(changed)}: what a study measures to answer its question is "
-        "stated before it is run",
-        suggestion="protocol_write with active_site as the study holds it (leave it out "
-        "to keep it); another primary contrast is a design of its own in a new study",
-        details={"reason": "design_changed", "fields": changed})]
-
-
-def _held_ligand_placement(ws, existing: simulation.SimulationSpec | None,
-                      spec: simulation.SimulationSpec) -> list[Precondition]:
-    """What refuses a change to the pose screen the study holds: once a run of any
-    candidate's stage is submitted, its candidates, maps, mask and tolerances stand
-    (CRYOEM_POSE_DESIGN_FROZEN), so no candidate is dropped and no tolerance chosen after
-    an outcome is seen."""
-    from myrmidon.execution.jobs import existing_jobstore
-    from myrmidon.orchestration.position import LedgerView, run_positions
-
-    old = existing.design_of("ligand_placement") if existing is not None else None
-    new = spec.design_of("ligand_placement")
-    if old is None or old == new:
-        return []
-    store = existing_jobstore(ws)
-    ran = {run.stage for run in run_positions(LedgerView.read(ws),
-                                              store.list() if store else [])}
-    if not ran & set(old.stages()):
-        return []
-    changed = [k for k in type(old).model_fields
-               if new is None or getattr(new, k) != getattr(old, k)]
-    return [Precondition(
-        id="CRYOEM_POSE_DESIGN_FROZEN", needs=["cryoem_pose"],
-        message=f"a candidate pose's stage was submitted under the pose screen, and this write "
-        f"changes its {', '.join(changed)}: what a screen is judged by is stated before any "
-        "pose is refined",
-        suggestion="protocol_write with cryoem_pose as the study holds it (leave it out to "
-        "keep it); another screen is a study of its own",
-        details={"reason": "design_changed", "fields": changed})]
-
-
 def _held_calibration(ws, existing: simulation.SimulationSpec | None,
                       spec: simulation.SimulationSpec) -> list[Precondition]:
     """What refuses a change to the calibration design the study holds: once a reference
@@ -1278,8 +1206,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design = [*_held_comparisons(ws, existing, spec), *_held_calibration(ws, existing, spec),
-                   *_held_ligand_placement(ws, existing, spec)]
+    held_design = [*_held_comparisons(ws, existing, spec),
+                   *_held_calibration(ws, existing, spec)]
     if held_design:
         return refused(held_design)
     design = resolved_design(spec) if spec.design_of("qmmm") is not None else None

@@ -6,9 +6,18 @@ from myrmidon.core.study_spec import Workflow
 from myrmidon.workflows.ligand_placement.compile import build, compile_spec, problems
 from myrmidon.workflows.ligand_placement.evidence import figure_roles, report_rows
 from myrmidon.workflows.ligand_placement.scoring import evaluate
-from myrmidon.workflows.ligand_placement.spec import DESIGN, SPEC, design_problems, undecided
+from myrmidon.workflows.ligand_placement.spec import (
+    DESIGN,
+    SPEC,
+    CryoEMPoseDesign,
+    design_frozen,
+    design_lines,
+    design_problems,
+    undecided,
+)
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
                     compile_spec=compile_spec, report_rows=report_rows,
                     figure_roles=figure_roles, evaluate=evaluate, design=DESIGN,
-                    design_problems=design_problems)
+                    design_problems=design_problems, design_lines=design_lines,
+                    design_frozen=design_frozen, terminal=CryoEMPoseDesign.terminal)

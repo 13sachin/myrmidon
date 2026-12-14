@@ -66,6 +66,7 @@ from myrmidon.core.simulation import (
     spec_of_mandate,
     stage_words,
 )
+from myrmidon.core.study_spec import workflow
 from myrmidon.core.validation import Finding, Locks, Precondition
 from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 from myrmidon.text import YAML_LOADER
@@ -830,21 +831,9 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             f"{pad}    follow-ups allowed: " + ("; ".join(
                 f"{f.id} when {f.trigger}"
                 for f in c.allowed_followups) or "none")]
-    design = spec.design_of("qmmm")
-    if design is not None:
-        cells = ([("", b) for b in design.primary] if design.kind == "single_state" else
-                 [(f"{start} {arm}: ", b) for start, arms in design.bindings.items()
-                  for arm, b in arms.items()])
-        lines += [
-            f"{pad}design: {design.kind.replace('_', ' ')} of "
-            + (design.state if design.kind == "single_state" else design.comparison)
-            + "".join(f", {word} {value}" for word, value in (
-                ("production", ", ".join(getattr(design, "production", []))),
-                ("expected sign", getattr(design, "expected_sign", None)),
-                ("smallest effect that matters", getattr(design, "meaningful_effect", None)))
-                if value),
-            *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
-              + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
+    held = workflow(spec.workflow.kind) if spec.workflow is not None else None
+    if held is not None and held.design_lines is not None:
+        lines += held.design_lines(spec.workflow.design, pad)
     fm = spec.force_matching
     if fm is not None:
         e = fm.endpoint
@@ -861,16 +850,6 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
             lines.append(f"{pad}  split: " + "; ".join(
                 f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")
                 for name, g in fm.split.groups.items()))
-    pose = spec.design_of("ligand_placement")
-    if pose is not None:
-        lines += [
-            f"{pad}candidate placements: {len(pose.candidates)}, "
-            + (f"refined on {pose.work_map}, the reserved half-map {pose.reserved_map} "
-               "opened once every candidate has a terminal status"
-               if pose.maps == "half_maps" else
-               f"refined and scored on the full map {pose.work_map} (an in-sample fit)"),
-            *(f"{pad}  {name}: " + ", ".join([*c.prepare, c.refine]) + ", then density off in "
-              + ", ".join(c.release) for name, c in pose.candidates.items())]
     return lines
 
 

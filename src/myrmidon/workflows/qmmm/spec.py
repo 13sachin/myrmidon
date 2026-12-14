@@ -325,3 +325,21 @@ ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discrim
 
 #: reads the design a QM/MM study's protocol states (``SimulationSpec.workflow``)
 DESIGN = TypeAdapter(ActiveSiteDesign)
+
+
+def design_lines(design: SingleStateDesign | ComparisonDesign, pad: str) -> list[str]:
+    """The design as an approval shows it: its kind, the state or the comparison it
+    answers by, and each primary measurement with the stage it is read over."""
+    cells = ([("", b) for b in design.primary] if design.kind == "single_state" else
+             [(f"{start} {arm}: ", b) for start, arms in design.bindings.items()
+              for arm, b in arms.items()])
+    return [
+        f"{pad}design: {design.kind.replace('_', ' ')} of "
+        + (design.state if design.kind == "single_state" else design.comparison)
+        + "".join(f", {word} {value}" for word, value in (
+            ("production", ", ".join(getattr(design, "production", []))),
+            ("expected sign", getattr(design, "expected_sign", None)),
+            ("smallest effect that matters", getattr(design, "meaningful_effect", None)))
+            if value),
+        *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
+          + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
