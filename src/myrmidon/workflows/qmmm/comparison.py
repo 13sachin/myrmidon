@@ -40,7 +40,7 @@ REFERENCE = ClaimReference(
     model=DeclaredContrast, name="comparison", label="a declared contrast",
     description="the protocol comparison this claim draws, by its name: the claim then "
                 "rests on that comparison's per-start measurements",
-    state_label="comparison arm",
+    state_label="comparison arm", draft_result="contrast", draft_detail="where the arms part",
     kind_description="primary: the claim a comparison was designed to test; exploratory: an "
                      "observation made along the way, held to the comparison's starts all the same")
 

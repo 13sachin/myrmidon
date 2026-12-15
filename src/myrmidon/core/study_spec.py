@@ -403,6 +403,9 @@ class ClaimReference:
     label: str
     state_label: str = ""
     kind_description: str = ""
+    #: The result and supporting detail the draft can show for this citation.
+    draft_result: str = ""
+    draft_detail: str = ""
 
 
 @dataclass(frozen=True)
