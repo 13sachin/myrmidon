@@ -249,8 +249,9 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                    _qmmm(successor, starts_from=stage)],
         "observables": {"solute_rmsd": {"property": "rmsd", "target": "solute",
                                        "over": stage}},
-        "active_site": {"kind": "single_state", "state": "solvated", "production": [stage],
-                        "primary": [{"stage": stage, "deliverable": "solute_rmsd"}]},
+        "workflow": {"kind": "qmmm", "design": {
+            "kind": "single_state", "state": "solvated", "production": [stage],
+            "primary": [{"stage": stage, "deliverable": "solute_rmsd"}]}},
     })
     assert protocol.ok, protocol.summary
     # The default terms: wake at 10 % of the booking with no step, stop at 25 %.

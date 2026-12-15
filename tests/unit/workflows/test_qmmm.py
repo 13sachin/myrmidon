@@ -6,6 +6,13 @@ import copy
 from pathlib import Path
 
 import pytest
+from tests.unit.orchestration.test_report import (
+    INCOMPLETE,
+    OBSERVED,
+    PRIMARY,
+    SHELL,
+    _single_state_study,
+)
 
 #: a coupled study of a metal site, as a researcher writes its spec
 SITE = {
@@ -580,3 +587,60 @@ def test_temperature_evidence_uses_the_resolved_window(ws_ctx, segments):
         run.run_id, 2, 0.5, 8, 4, pytest.approx(250.0), "K")
     assert (obs.tail_fraction, obs.t_qm_tail_mean, obs.tail_log) == (
         0.25, pytest.approx(300.0), run.file("log").path)
+
+
+# (how the study's primary measurement differs from a current one of thirty uncorrelated
+# samples, the observation a supported claim rests on beyond OBSERVED, what refuses the
+# claim: (id, reason, and the state and stage observed where they are what refuses it); what
+# the harness states of it: the estimate, its uncertainty, the
+# window and frames sampled, why it states no result, the findings it carries). The numbers
+# are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
+# evidence of the state, nor is another state's label, a deliverable nothing measured, a
+# measurement of another definition, of an earlier run or of the run before it was extended,
+# or a finding left open on its provenance; how many effective samples a claim needs is the
+# approved criteria's, never the gate's
+WITHIN = [
+    ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
+    ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
+     (5.6, 0.2, (0.0, 4.0), 5, "", [])),
+    ({}, {"stage": "settle", "deliverable": "settling"},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "not_production", "resting", "settle")],
+     (None, None, (0.0, 4.0), 5, "not_production", [])),
+    ({}, {"state": "oxidised"},
+     [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound", "oxidised", "sample")],
+     (None, None, (0.0, 4.0), 5, "state_unbound", [])),
+    ({}, {"deliverable": "never"}, [(INCOMPLETE, "unmeasured")],
+     (None, None, None, None, "unmeasured", [])),
+    ({"measured_as": {**SHELL, "cutoff_angstrom": 3.4}}, {},
+     [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"on_run": "sample@ev-earlier"}, {}, [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"extended": True}, {}, [(INCOMPLETE, "other_definition_or_run")],
+     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
+    ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {}, [],
+     (5.6, None, (0.0, 4.0), 5, "", [])),
+    ({"finding": "LEFT_FOR_A_PERSON"}, {}, [(INCOMPLETE, "open_finding")],
+     (5.6, None, (0.0, 4.0), 5, "",
+      [("LEFT_FOR_A_PERSON", "sample", "provenance")])),
+]
+
+
+@pytest.mark.parametrize("study,observed,refused,stated", WITHIN)
+def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
+        ws_ctx, study, observed, refused, stated):
+    from myrmidon.orchestration.report import ClaimVerdict, claim_findings, claim_results
+
+    ws = ws_ctx.workspace
+    _single_state_study(ws_ctx, **study)
+    claims = [ClaimVerdict(**{**PRIMARY, "evidence": {**OBSERVED, **observed}})]
+    found = claim_findings(ws, claims)
+    (result,) = claim_results(ws, claims, {})
+    window = result["window"]
+    assert ([(f.id, f.details["reason"],
+              *(f.details[k] for k in ("state", "stage") if "state" in f.details))
+             for f in found],
+            (result["estimate"], result["uncertainty"],
+             window and (window["start_ps"], window["end_ps"]), result["frames"],
+             result["reason"], [(f["id"], f["stage"], f["source"])
+                                for f in result["findings"]])) == (refused, stated)

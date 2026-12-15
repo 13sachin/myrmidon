@@ -17,7 +17,7 @@ from myrmidon.core.observation import JobState, LiveEvidence, Observation
 from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
 from myrmidon.core.stage_run import StageRun
-from myrmidon.core.study_spec import ComparisonReport, workflows
+from myrmidon.core.study_spec import ComparisonReport, workflow, workflows
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
@@ -670,17 +670,17 @@ def workflow_rows(ws, spec, events, digests=frozenset(), since=None
 
 
 def design_source(spec: SimulationSpec) -> str:
-    """The name the protocol's design goes by beside a calibration's, in a figure's roles
-    and a requirement's details: the field a protocol with no schema states that workflow's
-    design under (``LEGACY_DESIGNS``), else its workflow's kind; "" without a design."""
+    """The design's label in figure roles and requirements, or "" without a design."""
     from myrmidon.core.simulation import LEGACY_DESIGNS
-    from myrmidon.core.study_spec import workflow
 
     held = spec.workflow
     if held is None:
         return ""
+    owner = workflow(held.kind)
+    if owner is not None and owner.design_label:
+        return owner.design_label
     return next((name for name, (kind, _) in LEGACY_DESIGNS.items()
-                 if workflow(kind) is workflow(held.kind)), held.kind)
+                 if workflow(kind) is owner), held.kind)
 
 
 def workflow_figure_roles(ws, spec) -> list[str]:
@@ -1815,15 +1815,13 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
     current = {run.stage: run for run in StageRun.all(ws)}
     cell = bound_measurement(spec, view, counted, digests, since, ref.deliverable,
                              ref.stage, ref.quantity, current.get(ref.stage))
-    design = spec.design_of("qmmm")
-    arms = ({arm for _, arm in _comparison_report().arms_of(spec, ref.stage)}
-            if spec.comparisons else set())
-    if design is not None and design.kind == "single_state":
-        unbound = ("state_unbound" if ref.state != design.state else
-                   "not_production" if ref.stage not in design.production else "")
+    held = workflow(spec.workflow.kind) if spec.workflow is not None else None
+    if held is not None and held.observation_problem is not None:
+        unbound = held.observation_problem(spec, ref.state, ref.stage)
     else:
-        unbound = ("state_unbound" if arms and ref.state not in arms else
-                   "not_production" if design is not None and not arms else "")
+        arms = ({arm for _, arm in _comparison_report().arms_of(spec, ref.stage)}
+                if spec.comparisons else set())
+        unbound = "state_unbound" if arms and ref.state not in arms else ""
     measuring = view.by_id.get(cell["event"])
     out = {"kind": "within_state", "state": ref.state, **cell,
            **({"estimate": None, "uncertainty": None} if unbound else {}),
@@ -2107,7 +2105,7 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     primary = [c for c in claims if c.kind == "primary"]
     of_design = [c for c in primary if design is not None and c.evidence is not None and (
         c.evidence.comparison == design["comparison"] if c.evidence.kind == "contrast"
-        else design["kind"] == "single_state" and c.evidence.state == design["state"]
+        else design["state"] and c.evidence.state == design["state"]
         and (c.evidence.stage, c.evidence.deliverable) in bound)]
     if design is not None and not of_design:
         out.append(Precondition(
@@ -2117,7 +2115,7 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             + (": none of the primary claims' evidence is the design's" if primary else ""),
             suggestion="state the primary claim with evidence of kind "
             + ("within_state, on the design's state and one of its primary deliverables"
-               if design["kind"] == "single_state" else
+               if design["state"] else
                f"contrast, on comparison {design['comparison']}"),
             details={"source_design": named, "design": design["kind"],
                      "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
@@ -2519,10 +2517,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       figure's bytes and the report files' bytes. A measurement made, a report written
       again or a figure replaced gives another digest; a call that reads the study, or
       records what a review said, gives the same.
-    - ``guided``, ``design``: whether the protocol states a guided design, an active-site
-      or a calibration one (``SimulationSpec.guided_design``), or was built from a spec
-      and runs no stage (a study whose workflow stopped before any stage), and the active-site
-      design as it resolves (``resolved_design``), None without one.
+    - ``guided``, ``design``: whether the protocol states a guided design
+      (``SimulationSpec.guided_design``) or was built from a spec and runs no stage,
+      and the workflow's design as it resolves (``resolved_design``), None without one.
     - ``report``: the latest report a call wrote, with its ``path``, its ``files`` by
       their bytes as they stand, and its ``status``: ``absent``; ``changed`` where a file
       is not the bytes that call wrote; ``stale`` where a run was collected, a measurement

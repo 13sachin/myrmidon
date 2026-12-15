@@ -1,3 +1,4 @@
+schema: 2
 protocol: ''
 question: which state holds the contact
 system:
@@ -23,12 +24,14 @@ observables:
   energy:
     property: potential_energy
     over: sampled
-active_site:
-  kind: single_state
-  state: bound
-  production:
-  - sampled
-  primary:
-  - stage: sampled
-    deliverable: energy
-    unit: kJ/mol
+workflow:
+  kind: qmmm
+  design:
+    kind: single_state
+    state: bound
+    production:
+    - sampled
+    primary:
+    - stage: sampled
+      deliverable: energy
+      unit: kJ/mol

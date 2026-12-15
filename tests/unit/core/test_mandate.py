@@ -270,8 +270,9 @@ _APPROVED = {
     "stages": [{"name": "condition", "kind": "molecular_dynamics", "ensemble": "NVE",
                 "steps": 10}, _SAMPLE],
     "observables": {"gap": {"property": "potential_energy", "over": "sample"}},
-    "active_site": {"kind": "single_state", "state": "bound", "production": ["sample"],
-                    "primary": [{"stage": "sample", "deliverable": "gap"}]}}
+    "workflow": {"kind": "qmmm", "design": {
+        "kind": "single_state", "state": "bound", "production": ["sample"],
+        "primary": [{"stage": "sample", "deliverable": "gap"}]}}}
 
 
 def _approved_before_baselines(ws, mandate, **who):
@@ -304,7 +305,8 @@ RESUMED = [
      ("recorded", False, True, [("condition", 10, 20, False)])),
     (_approved_now, {"stages": [*_APPROVED["stages"], {**_SAMPLE, "name": "repeat"}]},
      ("recorded", False, True, [("repeat", None, 100, True)])),
-    (_approved_now, {"active_site": {**_APPROVED["active_site"], "state": "free"}},
+    (_approved_now, {"workflow": {"kind": "qmmm",
+                                  "design": {**_APPROVED["workflow"]["design"], "state": "free"}}},
      ("recorded", True, True, [])),
     (_approved_before_baselines, {"stages": [_APPROVED["stages"][0],
                                              {**_SAMPLE, "steps": 400}]},

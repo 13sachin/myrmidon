@@ -117,11 +117,12 @@ def states(starts, followup=""):
                  "stages": {arm: f"{arm}_{s}" for arm in ARMS},
                  **({"followup": FOLLOWUP["id"]} if s == followup else {})}
                 for s in starts], "allowed_followups": [FOLLOWUP]}},
-        active_site={"kind": "chemical_state_comparison", "comparison": COMPARISON,
-                     "bindings": {f"conformer_{s}": {
-                         arm: {"stage": f"{arm}_{s}", "quantity": "mean",
-                               "deliverable": f"nac_{arm}_conformer_{s}"}
-                         for arm in ARMS} for s in starts}})
+        workflow={"kind": "qmmm", "design": {
+            "kind": "chemical_state_comparison", "comparison": COMPARISON,
+            "bindings": {f"conformer_{s}": {
+                arm: {"stage": f"{arm}_{s}", "quantity": "mean",
+                      "deliverable": f"nac_{arm}_conformer_{s}"}
+                for arm in ARMS} for s in starts}}})
 
 
 PROPOSES = calls("mandate_write", question=QUESTION, ceiling_core_h=100.0)
@@ -439,8 +440,9 @@ ONE_STATE = {
                for donor, name in DONORS.items()},
             "water": [{"of": "water", "name": "OW"}, {"of": "ion", "name": "ZN"}]}},
         "settling_temperature": {"property": "temperature", "over": "settle"}},
-    "active_site": {"kind": "single_state", "state": "zinc_bound", "production": ["bound"],
-                    "primary": [{"stage": "bound", "deliverable": "shell"}]}}
+    "workflow": {"kind": "qmmm", "design": {
+        "kind": "single_state", "state": "zinc_bound", "production": ["bound"],
+        "primary": [{"stage": "bound", "deliverable": "shell"}]}}}
 
 #: the lead's analysis of the one state: the measured deliverables it is handed, the shell
 #: count's standard trace, the water's distance as measured, and how much of the run each

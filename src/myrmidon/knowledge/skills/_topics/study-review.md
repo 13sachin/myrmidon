@@ -13,9 +13,8 @@ what anyone says about it, and changes nothing.
   that none is). `mandate_show` adds each stage's compiled input and price.
 - `study_open` for where the study stands; `file_read` on the system's files and the
   report; `stage_inspect` on a stage that ran.
-- The design the study answers its question by is the protocol's `active_site`: one state
-  (`single_state`), or a signed effect between two arms (`chemical_state_comparison`,
-  `classical_baseline_comparison`); or, for a force-field calibration, its
+- The design the study answers its question by is recorded in the protocol's
+  `workflow.design`; for a force-field calibration, it is the protocol's
   `force_matching`: targets, applicability, endpoint, fitted stages, non-regression bounds
   and grouped split; or, for a screen of ligand poses against a cryo-EM map, its
   `cryoem_pose`: candidates with their refinement and release stages, maps, mask and

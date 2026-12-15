@@ -12,14 +12,9 @@ before anything is priced, its design stands once a run of one of its matched st
 submitted, and one follow-up start is added to it, naming the allowed follow-up it is
 taken under.
 
-A guided active-site study states its design (the QM/MM workflow's model reads it): one
-state characterized by itself, or a signed effect between the arms of a comparison. The
-design is resolved against the completed protocol before anything is priced
-(:func:`resolved_design`): each primary observable binds one declared deliverable on the
-stage that samples it, and a design that does not is refused. It stands, with its primary
-bindings, once a production run it reads was submitted. A comparison stated without a
-design is resolved by the names its measurements were given, and stays unresolved where
-those name nothing on the stage it designates.
+A workflow's design is resolved against the completed protocol before anything is priced
+(:func:`resolved_design`). The workflow checks that the design binds its measurements and
+determines which changes it permits once runs are submitted.
 
 A published protocol's stages are tried in a throwaway study under ``.myrmidon/preview/``,
 removed afterwards so the study's ledger records none of it: a protocol is written from it
@@ -43,7 +38,7 @@ from pathlib import Path
 from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, ValidationError
-from pydantic.json_schema import GenerateJsonSchema, SkipJsonSchema
+from pydantic.json_schema import GenerateJsonSchema
 from pydantic_core import core_schema
 
 from myrmidon.analysis.observables import property_named
@@ -249,7 +244,7 @@ class ProtocolStatement(BaseModel):
     deliverable is (``simulation.observable_of``): the Observable's fields and the
     ``reference_frame`` it is measured from."""
 
-    model_config = ConfigDict(json_schema_extra=_titled_as_its_model)
+    model_config = ConfigDict(extra="forbid", json_schema_extra=_titled_as_its_model)
 
     system_description: str | None = Field(default=None, description="what will be "
                                            "simulated, in words: molecules, force field, "
@@ -269,16 +264,6 @@ class ProtocolStatement(BaseModel):
     comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
         default=None, description="the comparisons between arms the study will draw, by "
         "name, stated before they run")
-    active_site: Annotated[Any, _Design("active_site")] = Field(
-        default=None, description="the design a guided active-site study answers its "
-        "question by, stated before approval. One state: {kind: single_state, state: "
-        "<label>, production: [<coupled stage>], primary: [{stage, deliverable: <an "
-        "observable's name>, quantity, unit}], roles}. A signed effect between two arms: "
-        "{kind: chemical_state_comparison (both arms coupled) | "
-        "classical_baseline_comparison (one coupled arm, one classical), comparison: <a "
-        "comparison's name>, bindings: {<matched start>: {<arm>: {stage, deliverable, "
-        "quantity, unit}}}, expected_sign: positive|negative, meaningful_effect}. A "
-        "deliverable a script measures states its quantity and its stage (over)")
     force_matching: simulation.ForceMatchingDesign | None = Field(
         default=None, description="the design a guided force-field calibration is held to, "
         "stated before any candidate is fitted: {targets: [<moleculetype>], net_charge, "
@@ -300,9 +285,9 @@ class ProtocolStatement(BaseModel):
     criteria: simulation.CriteriaSet | None = Field(
         default=None, description="the criteria set the study's claims are judged against, "
         "as its study spec resolves it")
-    #: the design the study's workflow holds the protocol to, by its kind, as a workflow's
-    #: compiler states it; a call names its design by the field of its kind above
-    workflow: SkipJsonSchema[simulation.WorkflowSection | None] = None
+    workflow: simulation.WorkflowSection | None = Field(
+        default=None, description="the workflow's kind and the design it states before "
+        "approval. Its skill describes the design fields")
 
     def filled(self, **fields) -> ProtocolStatement:
         """The statement with these fields set, as stated from here on."""
@@ -732,16 +717,10 @@ def workflow_design_blocker(spec, baseline):
         return "parallel group membership differs from the approved protocol"
     if current == approved:
         return ""
-    old = approved.get("comparison") or {}
-    previous = {s["id"] for s in old.get("matched_starts", [])}
-    allowed = {f["id"] for f in old.get("allowed_followups", [])}
-    now = current.get("comparison") or {}
-    extra = [s for s in now.get("matched_starts", []) if s["id"] not in previous]
-    if len(extra) == 1 and extra[0].get("followup") in allowed:
-        now["matched_starts"].remove(extra[0])
-        (current.get("design", {}).get("bindings") or {}).pop(extra[0]["id"], None)
-        if current == approved:
-            return ""
+    held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
+    if held is not None and held.comparison_report is not None and (
+            held.comparison_report.matches_approval(current, approved)):
+        return ""
     return "the recorded scientific design differs from its approval"
 
 
@@ -810,93 +789,11 @@ def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
                          if held is not None and held.design_frozen is not None else [])]
 
 
-#: the one refusal of a guided design that does not bind its primary observable
-DESIGN_UNRESOLVED = "ACTIVE_SITE_DESIGN_UNRESOLVED"
-#: what marks a deliverable's name as several things listed in words
-LISTED = (",", ";", "\n")
-
-
-def _named_rows(spec: simulation.SimulationSpec, cid: str, comp: simulation.ComparisonSpec,
-                measured: Sequence[tuple[str, str]], unresolved: list[dict]) -> list[dict]:
-    """The rows of a comparison stated without a design, by the names its measurements
-    were given: per matched start and arm, the deliverable declared, or the measurement
-    recorded (``measured``: name and stage), over the stage that start runs the arm on, as
-    ``<observable>_<arm>_<start>``, else ``<observable>_<arm>``, else ``<observable>``. No
-    other stage is read; a start and arm nothing names stays unresolved."""
-    rows = []
-    for start in comp.matched_starts:
-        for arm in comp.arms:
-            stage = start.stages[arm]
-            on_stage = {name for name, o in spec.observables.items() if o.over == stage} | {
-                name for name, over in measured if over == stage}
-            found = next((name for name in (f"{comp.observable}_{arm}_{start.id}",
-                                            f"{comp.observable}_{arm}", comp.observable)
-                          if name in on_stage), None)
-            if found is None:
-                listed = any(mark in comp.observable for mark in LISTED)
-                unresolved.append({
-                    "reason": "prose_list" if listed else "binding_missing",
-                    "start": start.id, "arm": arm, "stage": stage,
-                    "message": f"comparison {cid}: nothing measured over {stage} is named "
-                    f"for arm {arm} of matched start {start.id} by {comp.observable!r}"})
-                continue
-            rows.append({"start": start.id, "arm": arm, "stage": stage, "deliverable": found,
-                         "quantity": "", "unit": ""})
-    return rows
-
-
-def design_record(rows: list[dict], unresolved: list[dict],
-                  compared: simulation.ComparisonSpec | None, *, kind: str, guided: bool,
-                  state: str = "", comparison: str = "", expected_sign: str | None = None,
-                  meaningful_effect: float | None = None) -> dict:
-    """An evidence design as it resolves, the one record its readers take:
-
-    - ``kind``: the design's, or ``legacy_comparison``; ``guided`` whether it was stated.
-    - ``state``, ``comparison``, ``contrast``, ``expected_sign``, ``meaningful_effect``: of
-      the state or the comparison it answers by ("" or None where it has none);
-      ``meaningful_effect_unit`` the unit its primary measurement is stated in, which the
-      smallest effect is in ("" where nothing declares it).
-    - ``bindings``: per primary measurement its ``start`` and ``arm`` (a single state: ""
-      and the state's label), ``stage``, ``deliverable``, ``quantity`` and ``unit`` ("" where
-      nothing declares them).
-    - ``unresolved``: what keeps it from binding one measurement each, by ``reason`` with
-      its ``message`` and where it is; empty for a design that resolves. A measurement
-      bound more than once is added here."""
-    cells = [(row["stage"], row["deliverable"], row["quantity"]) for row in rows]
-    unresolved += [{"reason": "ambiguous_binding", **row,
-                    "message": f"{row['deliverable']!r} over {row['stage']} is bound more "
-                    "than once: each state, start and arm is read by a measurement of its "
-                    "own"} for row, cell in zip(rows, cells, strict=True)
-                   if cells.count(cell) > 1]
-    return {
-        "kind": kind, "guided": guided, "state": state, "comparison": comparison,
-        "contrast": compared.contrast if compared else "",
-        "expected_sign": expected_sign or (compared.expected_sign if compared else None),
-        "meaningful_effect": meaningful_effect
-        or (compared.meaningful_effect if compared else None),
-        "meaningful_effect_unit": next((row["unit"] for row in rows if row.get("unit")), ""),
-        "bindings": rows, "unresolved": unresolved}
-
-
-def resolved_design(spec: simulation.SimulationSpec, comparison: str = "",
-                    measured: Sequence[tuple[str, str]] = ()) -> dict | None:
-    """The evidence design of a protocol as it resolves on that protocol
-    (``design_record``), never on another stage than the one it designates and never by
-    rewriting it: the guided design it states, as its workflow resolves it
-    (``Workflow.resolved``; ``comparison`` unset, or the comparison that design
-    references), else the comparison named, read by its measurements' names
-    (``_named_rows``; ``measured``: the name and stage of each recorded measurement the
-    protocol does not declare). None for a protocol that states neither."""
+def resolved_design(spec: simulation.SimulationSpec, comparison: str = "") -> dict | None:
+    """The evidence design as its workflow resolves it on the protocol."""
     held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
-    guided = (held.resolved(spec, comparison)
-              if held is not None and held.resolved is not None else None)
-    if guided is not None or comparison not in spec.comparisons:
-        return guided
-    unresolved: list[dict] = []
-    compared = spec.comparisons[comparison]
-    rows = _named_rows(spec, comparison, compared, measured, unresolved)
-    return design_record(rows, unresolved, compared, kind="legacy_comparison", guided=False,
-                         comparison=comparison)
+    return (held.resolved(spec, comparison)
+            if held is not None and held.resolved is not None else None)
 
 
 def _held_calibration(ws, existing: simulation.SimulationSpec | None,
@@ -923,15 +820,11 @@ def _held_calibration(ws, existing: simulation.SimulationSpec | None,
         details={"reason": "design_changed", "fields": changed})]
 
 
-#: what one state's design's reaction roles are resolved under, beside the comparisons'
-ACTIVE_SITE = "active_site"
-
-
 def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
                     ) -> tuple[list[Precondition], dict[str, dict[str, dict]]]:
     """(what keeps the reaction roles stated from being the reaction's, comparison -> arm
-    -> the atoms its roles resolved to): each comparison's roles, and one state's design's
-    (under ``ACTIVE_SITE``, by its state's label), resolved against the system's manifest
+    -> the atoms its roles resolved to): each comparison's roles and the workflow's
+    declared roles, resolved against the system's manifest
     and structure and the topology each arm's stages run on
     (analysis/selection.py::resolve_reaction_roles). A protocol with no built
     system resolves none: nothing of it can run."""
@@ -942,9 +835,9 @@ def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
     stated = {cid: (comp.roles, {arm: [start.stages[arm] for start in comp.matched_starts]
                                  for arm in comp.arms})
               for cid, comp in spec.comparisons.items() if comp.roles is not None}
-    design = spec.design_of("qmmm")
-    if design is not None and getattr(design, "roles", None) is not None:
-        stated[ACTIVE_SITE] = (design.roles, {design.state: design.production})
+    held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
+    if held is not None and held.reaction_roles is not None:
+        stated.update(held.reaction_roles(spec.workflow.design))
     manifest = protocol_manifest(ctx, spec) if stated else None
     if manifest is None:
         return [], {}
@@ -1085,13 +978,18 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if held_design:
         return refused(held_design)
     design = resolved_design(spec)
+    held_workflow = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
+    label = held_workflow.design_label if held_workflow is not None else ""
     if design is not None and design["unresolved"]:
         # nothing is priced for a question no declared measurement answers
         return refused([Precondition(
-            id=DESIGN_UNRESOLVED, needs=["active_site"], message=said.pop("message"),
-            suggestion="protocol_write with active_site binding each production stage, or "
-            "each arm of each matched start, to one observable the protocol declares over "
-            "that stage", details=said) for said in map(dict, design["unresolved"])])
+            id=f"{label.upper() or 'WORKFLOW'}_DESIGN_UNRESOLVED", needs=["workflow"],
+            message=said["message"],
+            suggestion="protocol_write with workflow.design binding each production stage, "
+            "or each arm of each matched start, to one observable the protocol declares over "
+            "that stage",
+            details={k: v for k, v in said.items() if k != "message"})
+            for said in design["unresolved"]])
     from myrmidon.execution.gate import protocol_facts
 
     locks = list(held.locks) if held is not None else []
@@ -1162,7 +1060,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     if roles:
         obs.reaction_roles = roles
     if design is not None:
-        obs.active_site = design
+        setattr(obs, label or "design", design)
     obs.method_context = card.compact()
     obs.method_evidence = card.model_dump(mode="json")
     obs.quiet = {"text"}

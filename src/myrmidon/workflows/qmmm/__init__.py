@@ -16,7 +16,14 @@ from myrmidon.workflows.qmmm.compile import (
     length_origins,
     problems,
 )
-from myrmidon.workflows.qmmm.evidence import GUIDE, figure_roles, resolved
+from myrmidon.workflows.qmmm.evidence import (
+    DESIGN_LABEL,
+    GUIDE,
+    approval_design,
+    figure_roles,
+    reaction_roles,
+    resolved,
+)
 from myrmidon.workflows.qmmm.spec import DESIGN, SPEC, design_lines, undecided
 
 _COMMON = frozenset({
@@ -42,8 +49,11 @@ _KNOWLEDGE = WorkflowKnowledge(Path(__file__).parent, aliases=dict.fromkeys((
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
                     compile_spec=compile_spec, design=DESIGN, design_lines=design_lines,
+                    design_label=DESIGN_LABEL, approval_design=approval_design,
                     design_frozen=design_frozen, figure_roles=figure_roles,
-                    resolved=resolved, guide=GUIDE, phase_tools=_PHASE_TOOLS,
+                    resolved=resolved, reaction_roles=reaction_roles,
+                    observation_problem=comparison.observation_problem,
+                    guide=GUIDE, phase_tools=_PHASE_TOOLS,
                     default_rows=default_rows, length_fields=frozenset((*LENGTHS, COUPLED_STAGES)),
                     length_origins=length_origins, comparison_report=comparison,
                     knowledge=_KNOWLEDGE)

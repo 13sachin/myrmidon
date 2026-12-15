@@ -5,8 +5,13 @@ the roles its figures take, and the skill that teaches the report."""
 from __future__ import annotations
 
 from myrmidon.analysis.observables import OBSERVABLES
-from myrmidon.core.simulation import ComparisonSpec, SimulationSpec
-from myrmidon.orchestration.protocol import LISTED, design_record
+from myrmidon.core.simulation import ComparisonSpec, ReactionRoleSpec, SimulationSpec
+from myrmidon.workflows.qmmm.spec import ComparisonDesign, SingleStateDesign
+
+#: the key used for the resolved design and its evidence alongside other results
+DESIGN_LABEL = "active_site"
+#: what marks a deliverable's name as several things listed in words
+LISTED = (",", ";", "\n")
 
 #: the skill lookup that teaches how a guided QM/MM study is reported
 GUIDE = 'skill_lookup(topic="active-site-qmmm")'
@@ -24,6 +29,56 @@ _MATCHED_FIELDS = frozenset({"property", "target", "reference", "atoms", "pairs"
 def figure_roles(spec) -> list[str]:
     """The figure roles a guided design's report owes: every one of ``FIGURE_ROLES``."""
     return list(FIGURE_ROLES)
+
+
+def design_record(rows: list[dict], unresolved: list[dict],
+                  compared: ComparisonSpec | None, *, kind: str, guided: bool,
+                  state: str = "", comparison: str = "", expected_sign: str | None = None,
+                  meaningful_effect: float | None = None) -> dict:
+    """An evidence design as it resolves, the one record its readers take:
+
+    - ``kind``: the design's, or ``legacy_comparison``; ``guided`` whether it was stated.
+    - ``state``, ``comparison``, ``contrast``, ``expected_sign``, ``meaningful_effect``: of
+      the state or the comparison it answers by ("" or None where it has none);
+      ``meaningful_effect_unit`` the unit its primary measurement is stated in, which the
+      smallest effect is in ("" where nothing declares it).
+    - ``bindings``: per primary measurement its ``start`` and ``arm`` (a single state: ""
+      and the state's label), ``stage``, ``deliverable``, ``quantity`` and ``unit`` ("" where
+      nothing declares them).
+    - ``unresolved``: what keeps it from binding one measurement each, by ``reason`` with
+      its ``message`` and where it is; empty for a design that resolves. A measurement
+      bound more than once is added here."""
+    cells = [(row["stage"], row["deliverable"], row["quantity"]) for row in rows]
+    unresolved += [{"reason": "ambiguous_binding", **row,
+                    "message": f"{row['deliverable']!r} over {row['stage']} is bound more "
+                    "than once: each state, start and arm is read by a measurement of its "
+                    "own"} for row, cell in zip(rows, cells, strict=True)
+                   if cells.count(cell) > 1]
+    return {
+        "kind": kind, "guided": guided, "state": state, "comparison": comparison,
+        "contrast": compared.contrast if compared else "",
+        "expected_sign": expected_sign or (compared.expected_sign if compared else None),
+        "meaningful_effect": meaningful_effect
+        or (compared.meaningful_effect if compared else None),
+        "meaningful_effect_unit": next((row["unit"] for row in rows if row.get("unit")), ""),
+        "bindings": rows, "unresolved": unresolved}
+
+
+def reaction_roles(design: SingleStateDesign | ComparisonDesign
+                   ) -> dict[str, tuple[ReactionRoleSpec, dict[str, list[str]]]]:
+    """The roles of the reaction as stated for one state's production stages."""
+    if design.kind == "single_state" and design.roles is not None:
+        return {DESIGN_LABEL: (design.roles, {design.state: design.production})}
+    return {}
+
+
+def approval_design(protocol: SimulationSpec) -> dict:
+    """The declared design and any comparison its approval holds."""
+    design = protocol.workflow.design
+    compared = protocol.comparisons.get(design.comparison) if isinstance(
+        design, ComparisonDesign) else None
+    return {"design": design.model_dump(mode="json"),
+            "comparison": compared.model_dump(mode="json") if compared else None}
 
 
 def _bound(spec: SimulationSpec, binding,

@@ -2,16 +2,33 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from myrmidon.core.observable import measurement_records
-from myrmidon.core.simulation import SimulationSpec
+from myrmidon.core.simulation import ComparisonSpec, SimulationSpec
 from myrmidon.core.stage_run import StageRun
 from myrmidon.orchestration.position import LedgerView, measured_of, run_positions
 from myrmidon.orchestration.protocol import resolved_design
+from myrmidon.workflows.qmmm.evidence import LISTED, design_record
 
 if TYPE_CHECKING:
     from myrmidon.orchestration.report import ClaimVerdict
+
+
+def matches_approval(current: dict, approved: dict) -> bool:
+    """Whether the only change is the bindings and stages of one approved follow-up."""
+    old = approved.get("comparison") or {}
+    previous = {s["id"] for s in old.get("matched_starts", [])}
+    allowed = {f["id"] for f in old.get("allowed_followups", [])}
+    now = current.get("comparison") or {}
+    extra = [s for s in now.get("matched_starts", []) if s["id"] not in previous]
+    if len(extra) == 1 and extra[0].get("followup") in allowed:
+        now["matched_starts"].remove(extra[0])
+        (current.get("design", {}).get("bindings") or {}).pop(extra[0]["id"], None)
+        if current == approved:
+            return True
+    return False
 
 
 def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
@@ -33,10 +50,65 @@ def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
     return set()
 
 
+def observation_problem(spec: SimulationSpec, state: str, stage: str) -> str:
+    """Why the stage does not sample the stated state under the guided design."""
+    design = spec.workflow.design
+    if design.kind == "single_state":
+        if state != design.state:
+            return "state_unbound"
+        return "" if stage in design.production else "not_production"
+    arms = {arm for _, arm in arms_of(spec, stage)}
+    if not arms:
+        return "not_production"
+    return "" if state in arms else "state_unbound"
+
+
+def _named_rows(spec: SimulationSpec, cid: str, comp: ComparisonSpec,
+                measured: Sequence[tuple[str, str]], unresolved: list[dict]) -> list[dict]:
+    """The rows of a comparison stated without a design, by the names its measurements
+    were given: per matched start and arm, the deliverable declared, or the measurement
+    recorded (``measured``: name and stage), over the stage that start runs the arm on, as
+    ``<observable>_<arm>_<start>``, else ``<observable>_<arm>``, else ``<observable>``. No
+    other stage is read; a start and arm nothing names stays unresolved."""
+    rows = []
+    for start in comp.matched_starts:
+        for arm in comp.arms:
+            stage = start.stages[arm]
+            on_stage = {name for name, o in spec.observables.items() if o.over == stage} | {
+                name for name, over in measured if over == stage}
+            found = next((name for name in (f"{comp.observable}_{arm}_{start.id}",
+                                            f"{comp.observable}_{arm}", comp.observable)
+                          if name in on_stage), None)
+            if found is None:
+                listed = any(mark in comp.observable for mark in LISTED)
+                unresolved.append({
+                    "reason": "prose_list" if listed else "binding_missing",
+                    "start": start.id, "arm": arm, "stage": stage,
+                    "message": f"comparison {cid}: nothing measured over {stage} is named "
+                    f"for arm {arm} of matched start {start.id} by {comp.observable!r}"})
+                continue
+            rows.append({"start": start.id, "arm": arm, "stage": stage, "deliverable": found,
+                         "quantity": "", "unit": ""})
+    return rows
+
+
+def comparison_design(spec: SimulationSpec, cid: str,
+                      measured: Sequence[tuple[str, str]] = ()) -> dict:
+    """Resolve the guided contrast, or bind a declared comparison by measurement names."""
+    guided = resolved_design(spec, cid)
+    if guided is not None:
+        return guided
+    unresolved: list[dict] = []
+    compared = spec.comparisons[cid]
+    rows = _named_rows(spec, cid, compared, measured, unresolved)
+    return design_record(rows, unresolved, compared, kind="legacy_comparison", guided=False,
+                         comparison=cid)
+
+
 def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
                         since) -> dict[str, dict]:
     """Each of the protocol's comparisons as the ledger bears it out, by name. Its arms
-    are read by the design that binds them (``orchestration/protocol.py::resolved_design``):
+    are read by the design that binds them (``comparison_design``):
     the guided design's explicit bindings, else, for a comparison stated without one, the
     measurement named for each arm over the stage that arm runs on; what keeps a binding
     from resolving is ``unresolved``, and no other stage is read in its place.
@@ -95,7 +167,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
     out: dict[str, dict] = {}
     shared: dict = {}  # what every arm's upstream walk reads alike (``lineage_controls``)
     for cid, comp in spec.comparisons.items():
-        design = resolved_design(spec, cid, named)
+        design = comparison_design(spec, cid, named)
         bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
         rows, arms = [], []
         for start in comp.matched_starts:

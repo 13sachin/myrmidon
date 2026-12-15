@@ -189,9 +189,10 @@ def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_
         hamiltonian=Hamiltonian(mm="amber"),
         stages=[Stage(name="em", kind="energy_minimization", restraints=["protein"])],
         observables={"energy": Observable(property="potential_energy", over="em")},
-        active_site=design))
+        workflow={"kind": "qmmm", "design": design} if design is not None else None))
     on_file = yaml.safe_load((ws_ctx.workspace.root / PROTOCOL_FILE).read_text())
-    assert (read_protocol(ws_ctx.workspace), on_file.get("active_site")) == (written, design)
+    assert (read_protocol(ws_ctx.workspace), on_file.get("workflow")) == (
+        written, {"kind": "qmmm", "design": design} if design is not None else None)
 
 
 def _pin(name: str, digit: str) -> dict:
@@ -210,7 +211,7 @@ HELD = {"hamiltonian": {"mm": "amber"}, "system": {"resolved": {"protein": _pin(
 # names, or the question asked, is not what is run; an observable over a stage that states
 # none sets its frames; the guided design says what answers the question, not what is run
 @pytest.mark.parametrize("part,written,stands", [
-    ("active_site", ONE_STATE, True),
+    ("workflow", {"kind": "qmmm", "design": ONE_STATE}, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "sampled"}}, True),
     ("observables", {"energy": {"property": "potential_energy", "over": "md"}}, False),
     ("system", {"selections": {"pocket": {"of": "protein", "residues": ["57"]}},
@@ -501,7 +502,8 @@ def test_an_approval_keeps_each_guided_design_a_protocol_states(active_site, for
 
     spec = SimulationSpec.model_validate({
         "stages": [{"name": "sampled", "kind": "energy_minimization"}],
-        "active_site": active_site, "force_matching": force_matching})
+        "workflow": {"kind": "qmmm", "design": active_site} if active_site else None,
+        "force_matching": force_matching})
     design = spec.guided_design()
     restated = (design or {}).get("force_matching")
     assert (sorted(design) if design is not None else None,
@@ -512,9 +514,8 @@ def test_an_approval_keeps_each_guided_design_a_protocol_states(active_site, for
 LAYOUTS = Path(__file__).parents[2] / "fixtures" / "protocol_layouts"
 
 
-# (a protocol file as it was written before the file stated a schema, by the design it
-# states): it reads to the design an approval kept, the baseline, the stage digest and the
-# review digests it had, each recorded beside it, and a write of it as read is the same bytes
+# Each protocol reads to the stored design, baseline, stage digest and review digests.
+# Writing the protocol as read reproduces the fixture's bytes.
 @pytest.mark.parametrize("name", ["no_design", "single_state", "comparison",
                                   "active_site_with_force_matching", "placement"])
 def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
@@ -540,18 +541,14 @@ def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
     assert (ws.root / PROTOCOL_FILE).read_bytes() == written
 
 
-# (the schema a protocol is written with, the key its workflow's design is then under, what
-# the file is edited to state besides, whether it is read): a file that states no schema
-# names the design by the field of its kind, one written with the schema names it under its
-# workflow section, and both give an approval the same design; a file of a later schema,
-# however the number is spelled, or one stating the designs of two workflows, is refused
-# and left as it is
+# A workflow section gives an approval the same design with or without a schema number.
+# Later schemas and files stating two workflows' designs are refused and left as written.
 @pytest.mark.parametrize("schema,field,edit,read", [
-    (None, "active_site", {}, True),
+    (None, "workflow", {}, True),
     (2, "workflow", {}, True),
     (2, "workflow", {"schema": 3}, False),
     (2, "workflow", {"schema": "3"}, False),
-    (None, "active_site", {"cryoem_pose": _ligand_placement()}, False),
+    (None, "workflow", {"cryoem_pose": _ligand_placement()}, False),
 ])
 def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, field, edit,
                                                               read):
@@ -567,7 +564,8 @@ def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, fi
     path = ws.root / PROTOCOL_FILE
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": [{"name": "sampled", "kind": "energy_minimization"}],
-        "active_site": ONE_STATE, **({"schema": schema} if schema else {})}))
+        "workflow": {"kind": "qmmm", "design": ONE_STATE},
+        **({"schema": schema} if schema else {})}))
     on_file = yaml.safe_load(path.read_text())
     assert (on_file.get("schema"), on_file.get(field) is not None) == (schema, True)
     path.write_text(yaml.safe_dump({**on_file, **edit}, sort_keys=False))

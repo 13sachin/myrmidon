@@ -1,3 +1,4 @@
+schema: 2
 protocol: ''
 question: which state holds the contact
 system:
@@ -49,16 +50,18 @@ comparisons:
         deprot: deprot_a
     expected_sign: negative
     meaningful_effect: 2.5
-active_site:
-  kind: chemical_state_comparison
-  comparison: state
-  bindings:
-    a:
-      prot:
-        stage: prot_a
-        deliverable: prot_energy
-      deprot:
-        stage: deprot_a
-        deliverable: deprot_energy
-  expected_sign: negative
-  meaningful_effect: 2.5
+workflow:
+  kind: qmmm
+  design:
+    kind: chemical_state_comparison
+    comparison: state
+    bindings:
+      a:
+        prot:
+          stage: prot_a
+          deliverable: prot_energy
+        deprot:
+          stage: deprot_a
+          deliverable: deprot_energy
+    expected_sign: negative
+    meaningful_effect: 2.5

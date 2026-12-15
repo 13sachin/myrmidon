@@ -77,7 +77,8 @@ system class each states (`protocol_preview`); unstated, it is `qmmm_covalent_re
 ## Choose the design
 
 The question selects the evidence, before anything is priced. Record the choice as a
-`protocol` decision (`decision_record`) and state it as `protocol_write` `active_site`.
+`protocol` decision (`decision_record`) and state it with `protocol_write` under
+`workflow.design`, with `workflow.kind: qmmm`.
 
 | The question asks | Design (`kind`) | Production it needs |
 |---|---|---|
@@ -152,9 +153,10 @@ the focal site and the question; most pockets have several, in one region.
 
 ## The design, before approval
 
-State the design in `protocol_write` `active_site` with the observables it binds, before
-`mandate_write`; the proposal shows the resolved design beside the prices. Once a
-production of it is submitted it stands as written.
+Use `protocol_write` to state `workflow.kind: qmmm` and the design below as
+`workflow.design`, with the observables it binds, before `mandate_write`. The proposal
+shows the resolved design beside the prices. Once a production run is submitted the
+design stands as written.
 
 - One state names its label, its coupled production stages and, per stage, the primary
   deliverable read over it:

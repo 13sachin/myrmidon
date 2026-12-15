@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.core.simulation import ReactionRoleSpec, SimulationSpec
     from myrmidon.core.tool import ToolContext
     from myrmidon.core.validation import Precondition
     from myrmidon.core.workspace import Workspace
@@ -413,6 +413,7 @@ class ComparisonReport(Protocol):
     def comparison_rows(self, cid: str, drawn: dict) -> tuple[list[str], list]: ...
     def reading(self, c: Any) -> str: ...
     def compact(self, evidence: dict) -> None: ...
+    def matches_approval(self, current: dict, approved: dict) -> bool: ...
 
 
 @dataclass(frozen=True)
@@ -456,6 +457,10 @@ class Workflow:
     evaluate: Callable[[ToolContext], Observation | None] | None = None
     #: what reads the design its studies' protocols state (``SimulationSpec.workflow``)
     design: TypeAdapter | None = None
+    #: The label of the resolved design in protocol results and figure roles.
+    design_label: str = ""
+    #: (protocol) -> the declared design and any associated data the approval holds
+    approval_design: Callable[[SimulationSpec], dict] | None = None
     #: (design, protocol) -> what the design asks of the stage graph that it does not hold
     design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
     #: (design, the indent) -> the lines an approval shows of the design
@@ -469,10 +474,14 @@ class Workflow:
     #: branch alone, and the walk goes on with the others
     terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
     #: (protocol, a comparison's name or "") -> the design as it resolves on the protocol:
-    #: which declared measurement answers each state, or each arm of each matched start
-    #: (``orchestration/protocol.py::design_record``); None where the design does not
-    #: answer the comparison named
+    #: its measurement bindings, or None where the design does not answer the comparison
     resolved: Callable[[SimulationSpec, str], dict | None] | None = None
+    #: (design) -> named reaction roles and their stages by state or arm
+    reaction_roles: Callable[
+        [Any], dict[str, tuple[ReactionRoleSpec, dict[str, list[str]]]]] | None = None
+    #: (protocol, state, stage) -> why the stage cannot support an observation of that state
+    #: (state_unbound, not_production, or "" when the observation is within the design)
+    observation_problem: Callable[[SimulationSpec, str, str], str] | None = None
     #: the skill lookup that teaches how a study of its design is reported
     guide: str = ""
     #: (ws, protocol) -> (what a confined script reads of the design, under the workflow's

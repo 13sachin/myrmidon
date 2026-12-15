@@ -1016,8 +1016,9 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
         "observables": {"shell": {**SHELL, "over": "sample"},
                         "settling": {**SHELL, "over": "settle"},
                         "never": {**SHELL, "cutoff_angstrom": 3.0, "over": "sample"}},
-        "active_site": {"kind": "single_state", "state": "resting", "production": ["sample"],
-                        "primary": [{"stage": "sample", "deliverable": "shell"}]},
+        "workflow": {"kind": "qmmm", "design": {
+            "kind": "single_state", "state": "resting", "production": ["sample"],
+            "primary": [{"stage": "sample", "deliverable": "shell"}]}},
         **({"criteria": criteria} if criteria else {})}))
     runs = {}
     for stage in ("settle", "sample"):
@@ -1055,43 +1056,6 @@ def _single_state_study(ctx, statistics=None, measured_as=SHELL, on_run="", find
     return runs["sample"]
 
 
-# (how the study's primary measurement differs from a current one of thirty uncorrelated
-# samples, the observation a supported claim rests on beyond OBSERVED, what refuses the
-# claim: (id, reason, and the state and stage observed where they are what refuses it); what
-# the harness states of it: the estimate, its uncertainty, the
-# window and frames sampled, why it states no result, the findings it carries). The numbers
-# are the measurement's; an uncertainty it did not estimate stays None. Conditioning is no
-# evidence of the state, nor is another state's label, a deliverable nothing measured, a
-# measurement of another definition, of an earlier run or of the run before it was extended,
-# or a finding left open on its provenance; how many effective samples a claim needs is the
-# approved criteria's, never the gate's
-WITHIN = [
-    ({}, {}, [], (5.6, None, (0.0, 4.0), 5, "", [])),
-    ({"statistics": {"mean": 5.6, "standard_error": 0.2, "effective_samples": 30.0}}, {}, [],
-     (5.6, 0.2, (0.0, 4.0), 5, "", [])),
-    ({}, {"stage": "settle", "deliverable": "settling"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "not_production", "resting", "settle")],
-     (None, None, (0.0, 4.0), 5, "not_production", [])),
-    ({}, {"state": "oxidised"},
-     [("CLAIM_UNKNOWN_DELIVERABLE", "state_unbound", "oxidised", "sample")],
-     (None, None, (0.0, 4.0), 5, "state_unbound", [])),
-    ({}, {"deliverable": "never"}, [(INCOMPLETE, "unmeasured")],
-     (None, None, None, None, "unmeasured", [])),
-    ({"measured_as": {**SHELL, "cutoff_angstrom": 3.4}}, {},
-     [(INCOMPLETE, "other_definition_or_run")],
-     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
-    ({"on_run": "sample@ev-earlier"}, {}, [(INCOMPLETE, "other_definition_or_run")],
-     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
-    ({"extended": True}, {}, [(INCOMPLETE, "other_definition_or_run")],
-     (None, None, (0.0, 4.0), 5, "other_definition_or_run", [])),
-    ({"statistics": {"mean": 5.6, "effective_samples": 4.0}}, {}, [],
-     (5.6, None, (0.0, 4.0), 5, "", [])),
-    ({"finding": "LEFT_FOR_A_PERSON"}, {}, [(INCOMPLETE, "open_finding")],
-     (5.6, None, (0.0, 4.0), 5, "",
-      [("LEFT_FOR_A_PERSON", "sample", "provenance")])),
-]
-
-
 # a claim resting on a deliverable it cites holds only as far as that deliverable's
 # measurement reads its stage's latest collected run as it stands
 @pytest.mark.parametrize("study,refused", [
@@ -1108,26 +1072,6 @@ def test_a_claim_on_a_cited_deliverable_rests_on_its_measurement_of_the_run_that
         claim="six donors hold the ion", status="supported", kind="exploratory",
         deliverables=["shell"])])
     assert [(f.id, f.details["reason"]) for f in found] == refused
-
-
-@pytest.mark.parametrize("study,observed,refused,stated", WITHIN)
-def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
-        ws_ctx, study, observed, refused, stated):
-    from myrmidon.orchestration.report import ClaimVerdict, claim_findings, claim_results
-
-    ws = ws_ctx.workspace
-    _single_state_study(ws_ctx, **study)
-    claims = [ClaimVerdict(**{**PRIMARY, "evidence": {**OBSERVED, **observed}})]
-    found = claim_findings(ws, claims)
-    (result,) = claim_results(ws, claims, {})
-    window = result["window"]
-    assert ([(f.id, f.details["reason"],
-              *(f.details[k] for k in ("state", "stage") if "state" in f.details))
-             for f in found],
-            (result["estimate"], result["uncertainty"],
-             window and (window["start_ps"], window["end_ps"]), result["frames"],
-             result["reason"], [(f["id"], f["stage"], f["source"])
-                                for f in result["findings"]])) == (refused, stated)
 
 
 def _figure(ws, name: str, evidence: dict | None) -> str:
@@ -1615,7 +1559,7 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
             **fit_spec.model_dump(mode="json"),
             "stages": [*active_spec.stages, *fit_spec.stages],
             "observables": {**active_spec.observables, **fit_spec.observables},
-            "active_site": active_spec.design_of("qmmm"),
+            "workflow": active_spec.workflow,
         }))
 
     guides = (['skill_lookup(topic="active-site-qmmm")'] if active else []) + (

@@ -13,7 +13,6 @@ from myrmidon.core.simulation import QMRegion, Scan, SimulationSpec, Stage
 from myrmidon.core.study_spec import CompiledSpec, resname, value_at
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
-from myrmidon.orchestration.protocol import resolved_design
 from myrmidon.orchestration.spec import STATED, arm_files, bare_key, length_keys
 from myrmidon.workflows.qmmm.binding import (
     _atom,
@@ -23,6 +22,7 @@ from myrmidon.workflows.qmmm.binding import (
     _System,
     _unbound,
 )
+from myrmidon.workflows.qmmm.evidence import resolved
 from myrmidon.workflows.qmmm.spec import QMMMSpec, undecided
 
 #: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
@@ -711,24 +711,24 @@ def design_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
 
     def standing(of: SimulationSpec) -> dict:
         stated = of.design_of("qmmm")
-        resolved = resolved_design(of) if stated is not None else None
-        if resolved is None:
+        bound = resolved(of) if stated is not None else None
+        if bound is None:
             return {}
-        return {**{k: resolved[k] for k in ("kind", "state", "comparison", "expected_sign",
-                                            "meaningful_effect")},
+        return {**{k: bound[k] for k in ("kind", "state", "comparison", "expected_sign",
+                                         "meaningful_effect")},
                 "production": getattr(stated, "production", None),
                 "roles": getattr(stated, "roles", None),
-                "bindings": [row for row in resolved["bindings"] if row["start"] in begun]}
+                "bindings": [row for row in bound["bindings"] if row["start"] in begun]}
 
     was, now = standing(existing), standing(spec)
     changed = [k for k, v in was.items() if (now.get(k) or None) != (v or None)]
     if not changed:
         return []
     return [Precondition(
-        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["active_site"],
+        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["workflow"],
         message="a production run the study's design reads was submitted, and this write "
         f"changes its {', '.join(changed)}: what a study measures to answer its question is "
         "stated before it is run",
-        suggestion="protocol_write with active_site as the study holds it (leave it out "
+        suggestion="protocol_write with workflow as the study holds it (leave it out "
         "to keep it); another primary contrast is a design of its own in a new study",
         details={"reason": "design_changed", "fields": changed})]

@@ -768,10 +768,9 @@ PROTOCOL_SCHEMA = 2
 #: the field a protocol written before it stated a schema names a workflow's design by: the
 #: kind whose workflow owns that design, and the key an approval keeps it under
 #: (``SimulationSpec.guided_design``)
-LEGACY_DESIGNS = {"active_site": ("qmmm", "design"),
-                  "cryoem_pose": ("ligand_placement", "cryoem_pose")}
+LEGACY_DESIGNS = {"cryoem_pose": ("ligand_placement", "cryoem_pose")}
 #: the order a protocol written before it stated a schema states its designs in
-_LEGACY_ORDER = ("active_site", "force_matching", "cryoem_pose")
+_LEGACY_ORDER = ("force_matching", "cryoem_pose")
 
 
 class WorkflowSection(_Strict):
@@ -958,21 +957,24 @@ class SimulationSpec(_Strict):
                 else None)
 
     def guided_design(self) -> dict | None:
-        """The guided design as an approval keeps it: the workflow's design as stated,
-        under the key approvals have kept that workflow's by (``LEGACY_DESIGNS``; else, with
-        its kind, under ``workflow``), the comparison it references and the force-matching
-        design, each without what it leaves unset; None for a protocol that states none."""
+        """The design an approval keeps, as the workflow presents it or as stated,
+        and any force-matching design. None for a protocol that states neither."""
         held = self.workflow
         if held is None and self.force_matching is None:
             return None
-        stated = held.model_dump(mode="json") if held is not None else None
-        key = next((key for kind, key in LEGACY_DESIGNS.values()
-                    if held is not None and workflow_of(kind) is workflow_of(held.kind)), "")
-        compared = self.comparisons.get(getattr(held and held.design, "comparison", ""))
-        return pruned({**({key: stated["design"]} if key else {"workflow": stated}),
+        owner = workflow_of(held.kind) if held is not None else None
+        if owner is not None and owner.approval_design is not None:
+            stated = owner.approval_design(self)
+        elif held is not None:
+            body = held.model_dump(mode="json")
+            key = next((key for kind, key in LEGACY_DESIGNS.values()
+                        if workflow_of(kind) is owner), "")
+            stated = {key: body["design"]} if key else {"workflow": body}
+        else:
+            stated = {}
+        return pruned({**stated,
                        "force_matching": self.force_matching.model_dump(mode="json")
-                       if self.force_matching else None,
-                       "comparison": compared.model_dump(mode="json") if compared else None})
+                       if self.force_matching else None})
 
     def simulation_digest(self) -> str:
         """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,
