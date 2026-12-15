@@ -1020,7 +1020,7 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
                 f"order ({', '.join(order)})")]
         return []
     if problem := seed_problem(stage):
-        return [Precondition(id="MANDATE_STAGE", message=problem)]
+        return [Precondition(id="MANDATE_STAGE", message=problem, needs=["stage"])]
     engine = _engine_of(stage)
     if engine is None:
         return [Precondition(id="MANDATE_STAGE_TEMPLATE",
