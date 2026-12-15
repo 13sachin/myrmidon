@@ -33,6 +33,7 @@ from myrmidon.analysis.selection import (
 )
 from myrmidon.analysis.selection import resolve as resolve_reference
 from myrmidon.analysis.viz.scene import read_atom_vectors
+from myrmidon.core.access import workflow_study_context
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.evidence import EvidenceAvailability
 from myrmidon.core.lineage import stage_files
@@ -40,9 +41,8 @@ from myrmidon.core.manifest import ResolvedSelection, read_manifest
 from myrmidon.core.observable import Measurement, MeasurementContext, measurement_records
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import Refused, ToolContext
-from myrmidon.core.validation import Precondition
-from myrmidon.core.workspace import META_FILENAME, PROTOCOL_FILE, Workspace
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.workspace import Workspace
 from myrmidon.engines.file_origin import file_origin, read_sidecar
 from myrmidon.engines.registry import adapter_of_file, topology_format
 from myrmidon_study import CONTEXT_SCHEMA, READS, VECTORS
@@ -427,42 +427,11 @@ def measured_deliverables(ws, spec) -> dict[str, dict]:
     return out
 
 
-def _workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
-    """What the protocol's workflow states of its design for a script, under that
-    workflow's own keys, and the files it hands with it (``Workflow.study_context``): what
-    is sealed and when it opens is the workflow's; nothing where the protocol states no
-    design or its workflow hands a script none."""
-    from myrmidon.core.study_spec import workflow
-
-    section = spec.workflow if spec is not None else None
-    held = workflow(section.kind) if section is not None else None
-    if held is None or held.study_context is None:
-        return {}, []
-    return held.study_context(ws, spec)
-
-
 def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
     """Only the public context goes to a script or figure. The workflow reserves
     ``sealed_files`` for paths withheld from readers."""
-    stated, files = _workflow_context(ws, spec)
+    stated, files = workflow_study_context(ws, spec)
     return {k: v for k, v in stated.items() if k != "sealed_files"}, files
-
-
-def sealed_files(root: Path) -> set[Path]:
-    """The files the study at this read root currently withholds."""
-    if not (root / META_FILENAME).is_file() or not (root / PROTOCOL_FILE).is_file():
-        return set()
-    ws = Workspace.open(root)
-    stated, _ = _workflow_context(ws, read_protocol(ws))
-    return {(ws.root / p).resolve() for p in stated.get("sealed_files", ())}
-
-
-def require_unsealed(ws: Workspace, target: Path) -> None:
-    """Check a resolved file against both the current study and its owning study."""
-    if any(target in sealed_files(root) for root in {ws.root, *target.parents}):
-        raise Refused([Precondition(
-            id="FILE_SEALED", message=f"{target.name} is sealed by this study's workflow",
-            suggestion="read it after the workflow opens it")])
 
 
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:

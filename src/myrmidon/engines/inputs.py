@@ -11,20 +11,25 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from myrmidon.core.access import SessionPolicy, authorize
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.errors import MyrmidonError
 
 
-def resolve_in_ws(ctx: ToolContext, path: str, param: str = "path") -> Path:
+def resolve_in_ws(ctx: ToolContext, path: str, param: str = "path", *,
+                  allow_sealed: bool = False) -> Path:
     """``path`` as given if absolute, else under the study or its project directory
     (``Workspace.resolve``), held to what the session may read (``core/access.py``);
-    raises if it is outside or not there."""
+    raises if it is outside, sealed or absent. Internal readers that open a seal as part
+    of the workflow may set ``allow_sealed``."""
     resolved = ctx.workspace.resolve(path)
-    authorize(SessionPolicy.of(ctx), resolved, "read", named=path, param=param)
+    policy = SessionPolicy.of(ctx)
+    target = authorize(policy, resolved, "read", named=path, param=param)
     if not resolved.exists():
         raise MyrmidonError(f"input file not found: {path}" + _held(ctx, path))
+    if not allow_sealed:
+        require_unsealed(policy, target)
     return resolved
 
 
@@ -55,8 +60,10 @@ def require_input(ctx: ToolContext, param: str, path: str, finding_id: str | Non
     """The file a parameter names, or the blocking finding that says it is missing; a file
     outside what the session may read is refused (``core/access.py``)."""
     resolved = ctx.workspace.resolve(path)
-    authorize(SessionPolicy.of(ctx), resolved, "read", named=path, param=param)
+    policy = SessionPolicy.of(ctx)
+    target = authorize(policy, resolved, "read", named=path, param=param)
     if resolved.exists():
+        require_unsealed(policy, target)
         return resolved, None
     return None, Precondition(
         id=finding_id or f"INPUT_MISSING_{param.upper()}",
@@ -75,17 +82,26 @@ def symlink_component(root: Path, relpath: str) -> Path | None:
     return None
 
 
-def materialize_symlink(link: Path) -> Path:
+def materialize_symlink(policy: SessionPolicy, link: Path) -> Path:
     """Replace ``link`` with a real copy of what it points to (a directory tree
     is copied with symlinks=False). Returns the former target."""
     import shutil
+    from tempfile import TemporaryDirectory
 
     real = link.resolve()
-    link.unlink()
-    if real.is_dir():
-        shutil.copytree(real, link, symlinks=False)
-    else:
-        shutil.copy2(real, link)
+
+    def copy(source, destination):
+        require_unsealed(policy, Path(source).resolve())
+        return shutil.copy2(source, destination)
+
+    with TemporaryDirectory(dir=link.parent) as tmp:
+        staged = Path(tmp) / link.name
+        if real.is_dir():
+            shutil.copytree(real, staged, copy_function=copy)
+            link.unlink()
+        else:
+            copy(real, staged)
+        staged.replace(link)
     return real
 
 

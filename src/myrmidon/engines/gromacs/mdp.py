@@ -14,7 +14,9 @@ import math
 import struct
 from pathlib import Path
 
+from myrmidon.core.access import SessionPolicy, require_unsealed
 from myrmidon.core.contracts import Property, define_kind
+from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.reading import Reading
 from myrmidon.knowledge.catalog import Catalog, canonical, catalog_findings, load
@@ -204,7 +206,7 @@ def density_guided(params: dict[str, str]) -> bool:
     return _says(params, "density_guided_simulation_active", "yes", "true", "on")
 
 
-def density_map_findings(params: dict[str, str], run_dir: Path) -> list[Finding]:
+def density_map_findings(ctx: ToolContext, params: dict[str, str], run_dir: Path) -> list[Finding]:
     """What refuses the reference map a density-guided run reads (its name taken from the
     run's directory, ``reference.mrc`` unset as GROMACS takes it): a header whose MAPC, MAPR
     and MAPS are not 1, 2, 3, which GROMACS reads as if they were, fitting the atoms into a
@@ -217,7 +219,9 @@ def density_map_findings(params: dict[str, str], run_dir: Path) -> list[Finding]
     path = run_dir / name
     if not path.is_file():
         return []
-    header = path.read_bytes()[:224]
+    require_unsealed(SessionPolicy.of(ctx), path.resolve())
+    with path.open("rb") as stream:
+        header = stream.read(224)
     if len(header) < 224:
         return []
     order = struct.unpack_from(">3i" if header[212] == 0x11 else "<3i", header, 64)
