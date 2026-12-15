@@ -6,12 +6,15 @@ import pytest
 from pydantic import ValidationError
 from tests.conftest import COMPLEX_STAGES as STAGES
 from tests.conftest import NVT_STAGE
+from tests.unit.execution.test_fitting import _sealed
 from tests.unit.execution.test_scripts import CONFINED
 from tests.unit.execution.test_scripts import confined_ctx as confined_ctx
 from tests.unit.orchestration.test_protocol import RMSD, _write
 from tests.unit.orchestration.test_protocol import study as study
 from tests.unit.orchestration.test_report import QM_REGION, _figure, _stage
 
+from myrmidon.core.fitting import FitSummary, FrozenEvaluationSummary
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.workflows.force_matching import WORKFLOW
@@ -204,25 +207,36 @@ _POSE = {"observable": "pose", "max_change": 0.5, "unit": "Å", "direction": "ga
 _RELATIVE = {**BOUND_DESIGN, "endpoint": {**BOUND_DESIGN["endpoint"],
                                           "metric": "relative_force_rmse"}}
 
-# A partial write keeps the design. Explicit revisions are recorded even after assembly.
+_DATA = ProvenanceEvent(tool="force_matching_dataset", result=_sealed("d", "x"))
+_FIT = ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
+    fit="fit_001.r0", dataset="d", stage="charges", topology="fit.top"))
+_FROZEN = ProvenanceEvent(tool="force_matching_evaluate", result=FrozenEvaluationSummary(
+    dataset="d", final_sha256=[], selected_fit="fit_001.r0", parent_topology_sha256="p",
+    topology="b/t.top", bundle="b", bundle_files={}, bundle_manifest_sha256="m", final_frames=1))
+_CHANGE = {"workflow": {"kind": "force_matching", "design": _RELATIVE}}
+_PRICED = {**BOUND_DESIGN, "estimates": {"charges": 1.0}}
+_REFUSAL = "FORCE_MATCHING_DESIGN_FROZEN"
+
+# A partial write keeps the design. Once a result stands, only estimates may change.
 HELD_CALIBRATIONS = [
     (None, {"system_description": "the complex, restated"}, None, BOUND_DESIGN),
-    (None, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
-    (False, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
-    (True, {"system_description": "the complex, restated"}, None, BOUND_DESIGN),
-    (True, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
-    (True, {"workflow": None}, None, None),
+    (None, _CHANGE, None, _RELATIVE),
+    (_DATA.model_copy(update={"ok": False}), _CHANGE, None, _RELATIVE),
+    (_DATA, {"system_description": "the complex, restated"}, None, BOUND_DESIGN),
+    pytest.param(_DATA, _CHANGE, _REFUSAL, BOUND_DESIGN, id="endpoint-after-assembly"),
+    pytest.param(_FIT, {"workflow": None}, _REFUSAL, BOUND_DESIGN, id="remove-after-fit"),
     (None, {"criteria": criteria(0.1, [{"observable": "contact", "max_change": 1.0}])},
      "MANDATE_STAGE", BOUND_DESIGN),
-    (True, {"criteria": criteria(0.2, [_POSE])}, None, BOUND_DESIGN),
+    pytest.param(_FROZEN, {"criteria": criteria(0.2, [_POSE])}, _REFUSAL, BOUND_DESIGN,
+                 id="criteria-after-freeze"),
+    (_FROZEN, {"workflow": {"kind": "force_matching", "design": _PRICED}}, None, _PRICED),
 ]
 
 
-@pytest.mark.parametrize("assembled,write,refusal,held", HELD_CALIBRATIONS)
-def test_a_calibration_records_each_explicit_revision(study, assembled, write, refusal, held):
+@pytest.mark.parametrize("record,write,refusal,held", HELD_CALIBRATIONS)
+def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_are_assembled(
+        study, record, write, refusal, held):
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.fitting import DatasetSummary
-    from myrmidon.core.provenance import ProvenanceEvent
 
     ctx, system = study
     ws = ctx.workspace
@@ -230,12 +244,8 @@ def test_a_calibration_records_each_explicit_revision(study, assembled, write, r
     assert _write(ctx, {"stages": STAGES, "criteria": initial,
                         "workflow": {"kind": "force_matching", "design": BOUND_DESIGN},
                         "observables": {"pose": {**RMSD, "over": "production"}}}, system).ok
-    if assembled is not None:
-        dataset = DatasetSummary(
-            name="d", reference="r", trajectory="t", topology="p", coords="c", selection="s",
-            index="i", parameters="m", frames=0, training_frames=[], held_out_frames=[])
-        ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", ok=assembled,
-                                         result=dataset))
+    if record is not None:
+        ws.ledger.append(record)
 
     obs = _write(ctx, write)
 
@@ -265,10 +275,8 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
     from myrmidon.core.fitting import (
         FinalComparison,
         ForceErrors,
-        FrozenEvaluationSummary,
         digest,
     )
-    from myrmidon.core.provenance import ProvenanceEvent
 
     ws = ws_ctx.workspace
     spec = SimulationSpec.model_validate({
@@ -309,11 +317,8 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
     pytest.param([("d", ["x"], True, True)], True, id="scored"),
 ])
 def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx, records, opened):
-    from tests.unit.execution.test_fitting import _sealed
-
     from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
-    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.fitting import FinalComparison, ForceErrors
     from myrmidon.core.simulation import write_protocol
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution.files import FileReadRequest, read_file
@@ -371,10 +376,9 @@ def _fitting_study(ws):
     """A study that fitted a topology: its dataset, a kept and a failed revision, and the
     same pair distance measured over its coupled reference and two classical arms."""
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.fitting import DatasetSummary, FitSummary, ForceErrors
+    from myrmidon.core.fitting import DatasetSummary, ForceErrors
     from myrmidon.core.observable import Measurement, Observable, Quantity
     from myrmidon.core.observation import ToolError
-    from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
 
     fitted = ws.root / "fit" / "fit_001.r0.top"
@@ -473,14 +477,11 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
     from myrmidon.core.fitting import (
         DatasetSummary,
         FinalComparison,
-        FitSummary,
         ForceErrors,
-        FrozenEvaluationSummary,
         ParameterShift,
         ResidualGroup,
     )
     from myrmidon.core.observable import Measurement, MeasurementContext, Observable, Quantity
-    from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.stage_run import StageRun
 
@@ -569,7 +570,6 @@ def _bundle_edited(ws):
 
 def _decided(ws):
     from myrmidon.core.evidence import Basis, StudyDecision
-    from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.workflows.force_matching.evidence import RECOMMENDATION_DECISION
 
     category, subject = RECOMMENDATION_DECISION
@@ -580,9 +580,6 @@ def _decided(ws):
 
 def _decided_then_scored_again(ws):
     """A decision recorded on a candidate, then an evaluation recorded after it."""
-    from myrmidon.core.fitting import FrozenEvaluationSummary
-    from myrmidon.core.provenance import ProvenanceEvent
-
     _decided(ws)
     scored = next(ev for ev in ws.ledger.events()
                   if isinstance(ev.result, FrozenEvaluationSummary))
@@ -717,17 +714,12 @@ def test_a_calibrations_report_owes_its_three_figures_drawn_from_what_was_scored
 
 
 def _refitted(ws):
-    from myrmidon.core.fitting import FitSummary
-    from myrmidon.core.provenance import ProvenanceEvent
-
     ws.ledger.append(ProvenanceEvent(tool="force_matching_fit", result=FitSummary(
         fit="fit_002.r0", dataset="d", stage="charges", topology="fit/fit_002.r0.top")))
 
 
 def _failed_refits(ws):
-    from myrmidon.core.fitting import FitSummary
     from myrmidon.core.observation import ToolError
-    from myrmidon.core.provenance import ProvenanceEvent
 
     for n in range(1, 10):
         ws.ledger.append(ProvenanceEvent(

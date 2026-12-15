@@ -6,8 +6,16 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, PositiveInt, model_validator
 
-from myrmidon.core.fitting import FitStage, SplitRole, digest
+from myrmidon.core.fitting import (
+    DatasetSummary,
+    FitStage,
+    FitSummary,
+    FrozenEvaluationSummary,
+    SplitRole,
+    digest,
+)
 from myrmidon.core.observable import Observable
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec
 from myrmidon.core.study_spec import ArmName, Design, StudySpec
 from myrmidon.core.tool import ToolContext
@@ -172,6 +180,21 @@ def approval(protocol: SimulationSpec) -> dict:
     workflow = protocol.workflow.model_dump(mode="json", exclude={"design": {"estimates"}})
     return {"workflow": workflow,
             "criteria_digest": protocol.criteria.computed_digest()}
+
+
+def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str],
+                  events: tuple[ProvenanceEvent, ...]) -> tuple[list[Precondition], None]:
+    """Hold the design and criteria used by recorded results, excluding cost estimates."""
+    if isinstance(existing, dict) or existing.guided_design() == spec.guided_design():
+        return [], None
+    results = (DatasetSummary, FitSummary, FrozenEvaluationSummary)
+    if not any(ev.ok and isinstance(ev.result, results) for ev in events):
+        return [], None
+    return [Precondition(
+        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["workflow", "criteria"],
+        message="this study already holds results under its calibration design and criteria",
+        suggestion="omit workflow and criteria to keep them, or use a new study for a different "
+        "design or criteria")], None
 
 
 def protocol_checks(ctx: ToolContext, spec: SimulationSpec) -> tuple[list[Precondition], dict]:
