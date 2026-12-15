@@ -1222,8 +1222,7 @@ def _with_run_input(ctx: ToolContext, params, stage, stage_dir: Path,
         kind = rendered_files()[template.renders][0]
         files = {k: resolve_in_ws(ctx, v) for k, v in system.items() if v}
         compiled = engine.compile_run_input(ctx, ctx.workspace.resolve(prepared[kind]), files,
-                                            stage_dir, stage.name, params.max_warn,
-                                            system=held)
+                                            stage_dir, stage.name, params.max_warn, held)
         if compiled is None:
             findings.append(_later(stage.name, later or "the stage's structure or topology is "
                                    "not among the system's files"))

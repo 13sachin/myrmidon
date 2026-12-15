@@ -72,7 +72,7 @@ def test_concurrent_trajectory_publication(ws_ctx, monkeypatch, later_exit, erro
     writing, published, lock = Barrier(2), Event(), Lock()
     paths, existed = [], []
 
-    def join(_ctx, _parts, path, *, continuous):
+    def join(_ctx, _parts, path, continuous):
         with lock:
             number = len(paths)
             paths.append(path)
@@ -111,7 +111,7 @@ def test_trajectory_writer_exception_cleans_its_partial_output(ws_ctx, monkeypat
     run = _run(ws_ctx, _trajectories(2))
     paths = []
 
-    def join(_ctx, _parts, path, *, continuous):
+    def join(_ctx, _parts, path, continuous):
         paths.append(path)
         path.write_bytes(b"partial trajectory")
         raise OSError("writer stopped")

@@ -281,6 +281,20 @@ class ProgressLog:
         self.generation += 1
 
 
+class _SystemManifest(Protocol):
+    def __call__(
+        self,
+        ctx: ToolContext,
+        files: Mapping[str, Path],
+        data_dir: Path | None,
+        context: Context | None,
+        out: Path,
+        residue_map: tuple[Path, Reading[dict[int, str]]] | None = None,
+        *,
+        cached_only: bool = False,
+    ) -> Manifest | None: ...
+
+
 @dataclass(frozen=True)
 class EngineAdapter:
     """One engine as engine-blind code sees it. A capability it does not have stays None."""
@@ -307,10 +321,7 @@ class EngineAdapter:
     #: (ctx, files by kind, the engine's data directory, the interpretation context or None
     #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
     #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
-    #: The optional keyword-only cached_only flag limits the call to reuse.
-    system_manifest: Callable[
-        [ToolContext, Mapping[str, Path], Path | None, Context | None, Path,
-         tuple[Path, Reading[dict[int, str]]] | None], Manifest | None] | None = None
+    system_manifest: _SystemManifest | None = None
     #: renderer name -> (artifact kind, filename suffix)
     renders: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     #: (values, origin of each, header lines) -> the file's text

@@ -129,8 +129,7 @@ def _trajectory(ctx: ToolContext, run: StageRun, out: Joined) -> Joined:
     # Each writer owns its temporary output; only a finished join is published.
     with tempfile.TemporaryDirectory(dir=path.parent, prefix=f".{path.stem}.writing-") as temp:
         writing = Path(temp) / path.name
-        proc = joiner.join_trajectories(ctx, [ws.resolve(a.path) for a in out.parts], writing,
-                                        continuous=True)
+        proc = joiner.join_trajectories(ctx, [ws.resolve(a.path) for a in out.parts], writing, True)
         out.command = list(proc.args)
         if proc.returncode != 0 or not writing.is_file():
             out.error = (f"joining stage {run.stage}'s {len(out.parts)} segments failed "
