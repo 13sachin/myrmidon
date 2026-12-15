@@ -9,9 +9,8 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import replace
 from pathlib import Path
-from typing import Literal
 
 from myrmidon.analysis.inspection import RunInspectRequest, inspect_run
 from myrmidon.analysis.measure import MeasurementSpec, execute_measurement
@@ -22,9 +21,9 @@ from myrmidon.core.lineage import stage_files, stage_preparations
 from myrmidon.core.observation import JobState, Observation, ToolError
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
+from myrmidon.core.study_spec import Advance, workflow
 from myrmidon.core.tool import ToolContext, precheck
 from myrmidon.core.validation import Finding
-from myrmidon.execution.fitting import EvaluationCall, evaluate_frozen
 from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
@@ -236,17 +235,6 @@ def run_through(ctx: ToolContext, params: StageRunRequest, spec, *, rules: Seque
                 ok=True, record=False, walked=lines, job_id=running.job_id, running=stage.name,
                 summary=summary, watch=running.watch)
     return Observation(ok=True, record=False, summary="\n".join(lines), walked=lines)
-
-
-@dataclass(frozen=True)
-class Advance:
-    status: Literal["complete", "running", "needs_operator", "needs_lead", "needs_researcher"]
-    stage: str = ""
-    blocker: str = ""
-    job_ids: tuple[str, ...] = ()
-    watch: dict | None = None
-    submission: str = ""
-    operator_turns: int | None = None
 
 
 def _held_by(stage: str, found: Sequence[Finding]) -> Advance:
@@ -520,45 +508,6 @@ def _recover_stage(ctx, stage, run, state, held):
     state.reconcile_bookings(ws)
     state.save()
     return Advance("running", job_ids=(again.job_id,))
-
-
-def _sealed_evaluation(ctx, spec):
-    """Finish the selected, frozen revision before running its validation arms."""
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.fitting import FrozenEvaluationSummary, digest
-
-    design = spec.design_of("force_matching")
-    if design is None:
-        return None
-    ws = ctx.workspace
-    events = [ev for ev in ws.ledger.events() if isinstance(ev.result, FrozenEvaluationSummary)]
-    identities = {(ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256)
-                  for ev in events}
-    if len(identities) != 1:
-        return Advance("needs_researcher", blocker="the approved design needs one frozen candidate")
-    event = events[-1]
-    result = event.result
-    if result.design_digest and result.design_digest != digest(design.model_dump(mode="json")):
-        return Advance("needs_researcher", blocker="the frozen candidate belongs to another design")
-    bundle = ws.resolve(result.bundle)
-    if any(not (bundle / path).is_file() or sha256_file(bundle / path) != checksum
-           for path, checksum in result.bundle_files.items()):
-        return Advance("needs_researcher", blocker="the frozen bundle has changed")
-    if result.final and event.ok:
-        return None
-    if result.final_sha256:
-        store = existing_jobstore(ws)
-        job = next((j for j in store.list() if j.meta.get("event_id") == event.event_id), None
-                   ) if store else None
-        if not job or not event.ok or collection_recorded(ws, job):
-            return Advance("needs_researcher", blocker="the sealed evaluation has no scored result")
-        observed = job_status_of(ctx, JobStatusRequest(job_id=job.job_id))
-    else:
-        observed = evaluate_frozen(ctx, EvaluationCall(dataset=result.dataset,
-                                                       selected_fit=result.selected_fit))
-    if not observed.ok:
-        return Advance("needs_researcher", blocker=observed.summary)
-    return None if getattr(observed.result, "final", None) else Advance("running")
 
 
 def _followup(ctx, spec, state, baseline, extension):
@@ -1014,9 +963,6 @@ def _advance_once(ctx, mandate_digest, polls):
         if (record.label or "").startswith("stage:") and not ws.ledger.get(
                 record.meta.get("event_id", "")):
             return Advance("needs_researcher", blocker=f"{record.job_id} has no submission event")
-    outstanding = _sealed_evaluation(ctx, spec)
-    if outstanding:
-        return outstanding
     followup = _followup(ctx, spec, state, baseline, extension)
     if followup:
         return Advance("needs_researcher", blocker=followup)
@@ -1024,8 +970,6 @@ def _advance_once(ctx, mandate_digest, polls):
     # its recovery, with no model fix left to spend on it, is that stage's terminal status,
     # kept and recorded: the walk goes on with every other branch, and the stages of its
     # own after it are left unrun (``missing``)
-    from myrmidon.core.study_spec import workflow
-
     owner = workflow(spec.workflow.kind) if spec.workflow is not None else None
     ended = {name for name, held_at in state.progress.items() if held_at.get("ended")}
 
@@ -1106,7 +1050,6 @@ def _advance_once(ctx, mandate_digest, polls):
         return Advance("running")
     # the workflow the pinned spec names evaluates once every stage is walked (its own
     # step, which opens what it seals); a step that fails is the researcher's
-    from myrmidon.core.study_spec import workflow
     from myrmidon.orchestration.spec import pinned_spec
 
     pinned = pinned_spec(ws)
@@ -1114,6 +1057,10 @@ def _advance_once(ctx, mandate_digest, polls):
     evaluated = named.evaluate(ctx) if named is not None and named.evaluate is not None else None
     if evaluated is not None and not evaluated.ok:
         return Advance("needs_researcher", blocker=evaluated.summary)
+    if owner and owner.finish_study:
+        outstanding = owner.finish_study(ctx, spec)
+        if outstanding:
+            return outstanding
     return Advance("complete")
 
 

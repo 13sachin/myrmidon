@@ -6,7 +6,8 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, model_validator
 
-from myrmidon.core.fitting import FitStage
+from myrmidon.core.fitting import DatasetSummary, FitStage
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
@@ -84,3 +85,44 @@ def protocol_checks(ctx: ToolContext, spec: SimulationSpec) -> tuple[list[Precon
         message=f"non-regression observable(s) {', '.join(unknown)} are no observables "
         "of the protocol",
         suggestion="name a protocol observable for each non-regression bound")], {}
+
+
+def design_lines(spec: SimulationSpec, pad: str) -> tuple[list[str], list[dict]]:
+    """The targets, endpoint, bounds and reference split shown at approval."""
+    fm = spec.workflow.design
+    e = fm.endpoint
+    lines = [
+        f"{pad}calibration: {', '.join(fm.targets)} (net charge {fm.net_charge:+d}, "
+        f"multiplicity {fm.multiplicity}), fitting {' then '.join(fm.stages)}; "
+        f"applies to {fm.applicability}",
+        f"{pad}  endpoint: {e.metric} over {e.atoms} ({e.unit}, {e.weighting} weights), "
+        f"reduced by {e.required_improvement:.0%} against the parent on selection",
+        *(f"{pad}  non-regression: {b.observable} moves at most {b.max_change:g}"
+          + (f" {b.unit}" if b.unit else "") + f" ({b.direction})"
+          for b in fm.non_regression)]
+    if fm.split is not None:
+        lines.append(f"{pad}  split: " + "; ".join(
+            f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")
+            for name, g in fm.split.groups.items()))
+    return lines, []
+
+
+def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str],
+                  events: tuple[ProvenanceEvent, ...]) -> tuple[list[Precondition], None]:
+    """The design stands once a reference dataset has been assembled under it."""
+    if isinstance(existing, dict):
+        return [], None
+    old = existing.workflow.design
+    new = spec.design_of(existing.workflow.kind)
+    if old == new or not any(ev.ok and isinstance(ev.result, DatasetSummary) for ev in events):
+        return [], None
+    changed = [k for k in type(old).model_fields
+               if new is None or getattr(new, k) != getattr(old, k)]
+    return [Precondition(
+        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["workflow"],
+        message=f"a reference dataset was assembled under the calibration design, and this "
+        f"write changes its {', '.join(changed)}: what a calibration is judged by is stated "
+        "before its data are seen",
+        suggestion="protocol_write with workflow.design as the study holds it (leave it out "
+        "to keep it); another endpoint is a calibration of its own in a new study",
+        details={"reason": "design_changed", "fields": changed})], None

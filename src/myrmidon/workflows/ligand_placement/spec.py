@@ -19,6 +19,7 @@ from pydantic import (
     model_validator,
 )
 
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import SimulationSpec, posix_path
 from myrmidon.core.study_spec import Atom, StudySpec
 from myrmidon.core.validation import Precondition
@@ -363,8 +364,8 @@ def design_lines(protocol: SimulationSpec, pad: str) -> tuple[list[str], list[di
           + ", ".join(c.release) for name, c in design.candidates.items())], []
 
 
-def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str]
-                  ) -> tuple[list[Precondition], None]:
+def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str],
+                  events: tuple[ProvenanceEvent, ...]) -> tuple[list[Precondition], None]:
     """What refuses a change to the pose screen the study holds: once a run of any
     candidate's stage is submitted (``ran``), its candidates, maps, mask and tolerances
     stand (LIGAND_PLACEMENT_DESIGN_FROZEN), so no candidate is dropped and no tolerance chosen

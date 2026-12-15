@@ -646,7 +646,7 @@ def workflow_change(spec, baseline) -> tuple[str, dict | None]:
         return "", None
     owner = workflow_of(spec.workflow.kind) if spec.workflow else None
     if owner and owner.design_frozen:
-        _, extension = owner.design_frozen(approved, spec, set())
+        _, extension = owner.design_frozen(approved, spec, set(), ())
         if extension:
             return "", extension
     return "the recorded scientific design differs from its approval", None
@@ -654,18 +654,19 @@ def workflow_change(spec, baseline) -> tuple[str, dict | None]:
 
 def _held_design(ws, existing: simulation.SimulationSpec | None,
                  spec: simulation.SimulationSpec) -> list[Precondition]:
-    """Changes the workflow refuses once runs have begun."""
+    """Changes the held workflow refuses given submitted stages and recorded results."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
     if existing is None or existing.workflow is None:
         return []
-    store = existing_jobstore(ws)
-    ran = {run.stage for run in run_positions(LedgerView.read(ws),
-                                              store.list() if store else [])}
     held = workflow_of(existing.workflow.kind)
-    return (held.design_frozen(existing, spec, ran)[0]
-            if held is not None and held.design_frozen is not None else [])
+    if held is None or held.design_frozen is None:
+        return []
+    store = existing_jobstore(ws)
+    view = LedgerView.read(ws)
+    ran = {run.stage for run in run_positions(view, store.list() if store else [])}
+    return held.design_frozen(existing, spec, ran, view.events)[0]
 
 
 def resolved_design(spec: simulation.SimulationSpec) -> dict | None:
@@ -673,30 +674,6 @@ def resolved_design(spec: simulation.SimulationSpec) -> dict | None:
     held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
     return (held.resolved(spec)
             if held is not None and held.resolved is not None else None)
-
-
-def _held_calibration(ws, existing: simulation.SimulationSpec | None,
-                      spec: simulation.SimulationSpec) -> list[Precondition]:
-    """What refuses a change to the calibration design the study holds: once a reference
-    dataset was assembled, its targets, endpoint, stages, bounds and split stand
-    (FORCE_MATCHING_DESIGN_FROZEN), so no endpoint is chosen after the data are seen."""
-    from myrmidon.core.fitting import DatasetSummary
-
-    old = existing.design_of("force_matching") if existing is not None else None
-    new = spec.design_of("force_matching")
-    if old is None or old == new or not any(
-            ev.ok and isinstance(ev.result, DatasetSummary) for ev in ws.ledger.events()):
-        return []
-    changed = [k for k in type(old).model_fields
-               if new is None or getattr(new, k) != getattr(old, k)]
-    return [Precondition(
-        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["workflow"],
-        message=f"a reference dataset was assembled under the calibration design, and this "
-        f"write changes its {', '.join(changed)}: what a calibration is judged by is stated "
-        "before its data are seen",
-        suggestion="protocol_write with workflow.design as the study holds it (leave it out "
-        "to keep it); another endpoint is a calibration of its own in a new study",
-        details={"reason": "design_changed", "fields": changed})]
 
 
 @recorded("protocol_write")
@@ -796,9 +773,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design = [*_held_design(ws, existing, spec),
-                   *_held_calibration(ws, existing, spec)]
-    if held_design:
+    if held_design := _held_design(ws, existing, spec):
         return refused(held_design)
     from myrmidon.execution.gate import protocol_facts
 

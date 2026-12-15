@@ -406,6 +406,17 @@ class WorkflowKnowledge:
 
 
 @dataclass(frozen=True)
+class Advance:
+    status: Literal["complete", "running", "needs_operator", "needs_lead", "needs_researcher"]
+    stage: str = ""
+    blocker: str = ""
+    job_ids: tuple[str, ...] = ()
+    watch: dict | None = None
+    submission: str = ""
+    operator_turns: int | None = None
+
+
+@dataclass(frozen=True)
 class Workflow:
     """What a workflow package provides the framework, as its ``WORKFLOW``: the answers of one
     design kind, each called by the framework layer that owns the act. A hook left None has
@@ -435,6 +446,9 @@ class Workflow:
     figure_roles: Callable[[StudySpec | None, SimulationSpec], list[str]] | None = None
     #: (ctx) -> its own evaluation, run by the walk once every stage is walked
     evaluate: Callable[[ToolContext], Observation | None] | None = None
+    #: Finish the protocol once all stages and live jobs have ended. Return outstanding
+    #: work or a blocker on resume, or None when the study can complete.
+    finish_study: Callable[[ToolContext, SimulationSpec], Advance | None] | None = None
     #: what reads the design its studies' protocols state (``SimulationSpec.workflow``)
     design: TypeAdapter | None = None
     #: What the workflow pins when the researcher approves the protocol.
@@ -446,10 +460,12 @@ class Workflow:
     design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
     #: The approval lines and the planned facts behind them, given the protocol and indent.
     design_lines: Callable[[SimulationSpec, str], tuple[list[str], list[dict]]] | None = None
-    #: Compare a write to the held protocol and submitted stages, or compare the current
-    #: protocol to its signed design. Return refusals and any permitted extension.
-    design_frozen: Callable[[SimulationSpec | dict, SimulationSpec, set[str]],
-                            tuple[list[Precondition], dict | None]] | None = None
+    #: Compare a write to the held protocol, submitted stages and ledger events, or
+    #: compare the current protocol to its signed design with no run history.
+    #: Return refusals and any permitted extension.
+    design_frozen: Callable[
+        [SimulationSpec | dict, SimulationSpec, set[str], tuple[ProvenanceEvent, ...]],
+        tuple[list[Precondition], dict | None]] | None = None
     #: (design, the state of each stage's latest run) -> by branch of the design, its
     #: ``status`` and each of its ``stages``'; a stage of a branch that fails ends that
     #: branch alone, and the walk goes on with the others

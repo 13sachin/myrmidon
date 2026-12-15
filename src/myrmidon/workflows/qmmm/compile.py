@@ -9,6 +9,7 @@ from pathlib import PurePath
 from typing import Any
 
 from myrmidon.core.mandate import LockRule
+from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import QMRegion, Scan, SimulationSpec, Stage
 from myrmidon.core.study_spec import CompiledSpec, resname, value_at
 from myrmidon.core.tool import ToolContext
@@ -829,8 +830,8 @@ def _followup_evidence(ws, identity: dict, trigger: str, record: dict) -> list[s
     return []
 
 
-def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str]
-                  ) -> tuple[list[Precondition], dict | None]:
+def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str],
+                  events: tuple[ProvenanceEvent, ...]) -> tuple[list[Precondition], dict | None]:
     """Check a rewrite against submitted runs, or an extension against signed terms."""
     if isinstance(existing, dict):
         return [], matches_approval(spec.guided_design() or {}, existing)

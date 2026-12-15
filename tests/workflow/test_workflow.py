@@ -1702,10 +1702,10 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     and compared on the selection group and frozen as a portable bundle, its sealed final
     group unopened, all in the session; the proposal pins the parent and the bundle, adds
     paired classical arms from two reserved starts on the bundle and the critic passes it.
-    Approved and resumed: the bundle as frozen is scored once on the sealed final group, the
-    paired runs are measured, the three figures drawn and the report written; a referee shown
-    the three figures approves it. The candidate is recommended: its sealed heavy-atom force
-    error falls by more than the design asks and the contact moves within its bound."""
+    On resumption the walk measures the paired runs and scores the frozen bundle once on
+    the sealed final group. The referee sees all three figures and approves the report.
+    The heavy-atom force error falls by more than the design asks and the contact moves
+    within its bound."""
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
 
@@ -1774,9 +1774,14 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
                       if (job.label or "").startswith("stage:")]
     assert sorted(stage_bookings) == sorted(
         f"stage:{stage}" for stage in ("reserve_a", "reserve_b", *PAIRED))
-    assert [ev.event_id for ev in ws.ledger.events()
+    events = list(ws.ledger.events())
+    assert [ev.event_id for ev in events
             if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final] == [
         final["evaluation"]]
+    scored_at = next(i for i, ev in enumerate(events) if ev.event_id == final["evaluation"])
+    assert {ev.result.deliverable for ev in events[:scored_at]
+            if ev.tool == "observable_measure" and ev.ok} == {
+        "contact", "contact_fitted_a", "contact_parent_b", "contact_fitted_b"}
     refused = [e["tool"] for e in Transcript(eps, episode_id=LEAD_EPISODE).events()
                if e["kind"] == "tool_result" and not e["ok"]]
     assert (opened, proposed.status, proposed.awaits_approval, result.status, result.guide,
