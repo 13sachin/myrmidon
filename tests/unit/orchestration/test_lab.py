@@ -410,6 +410,7 @@ def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, 
 
 def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_backend):
     from myrmidon.orchestration.continuation import Inbox
+    from myrmidon.orchestration.lab import handoff
 
     root = tmp_path / "studies"
     stages = [f"stage{n}" for n in range(1, 10)]
@@ -426,7 +427,7 @@ def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_b
     unknown, _ = _board(ws, root)
     event = planted_measurement(ws, "coordination", mean=5.9, unit="", start_ps=1000.0,
                                 end_ps=5000.0)
-    measured, _ = _board(ws, root)
+    measured, ctx = _board(ws, root)
 
     assert (parked.stages_done, parked.handoff["execution"].source) == (9, last)
     assert (parked.evidence.owed, parked.handoff["evidence"].source) == (
@@ -440,6 +441,9 @@ def test_overnight_handoff_tracks_measurement_and_source(tmp_path, project, no_b
         "", {"mean": 5.9}, {"start_ps": 1000.0, "end_ps": 5000.0, "sampled_ps": 4000.0})
     assert (measured.handoff["evidence"].source, measured.evidence.owed) == (event, [])
     assert measured.handoff["execution"].source == event
+    fields = dict(line[2:].split(": ", 1) for line in handoff(ctx).splitlines()
+                  if line.startswith("- "))
+    assert "workflow" not in measured.handoff and "workflow" not in fields
 
 
 def _report(ws):

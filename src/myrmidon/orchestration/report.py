@@ -2162,7 +2162,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     never written:
 
     - ``digest``: the SHA-256 of ``evidence``, which is the protocol file's hash, the
-      mandate's digest and the guided design as stated (before an approval too); and for
+      mandate's digest and the guided design as stated (before an approval too), with
+      the workflow's bounded record at proposal review where supplied, and for
       ``post_analysis`` also every run of a stage, every measuring event that counts, each
       figure's bytes and the report files' bytes. A measurement made, a report written
       again or a figure replaced gives another digest; a call that reads the study, or
@@ -2185,6 +2186,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       protocol states one, and a study without one has the digest it had before criteria
       existed.
     - The workflow supplies its review evidence and what binds it after analysis.
+      Its optional ``workflow_record`` is shared with the next session's handoff.
       By default this is its full report record under ``workflow_findings``."""
     import hashlib
     import json
@@ -2253,6 +2255,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
         unfinished = False
     if checkpoint == "post_analysis":
         evidence.update(bound)
+    elif findings.get("workflow_record"):
+        evidence["workflow_record"] = findings["workflow_record"]
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import collection_recorded, existing_jobstore
     from myrmidon.orchestration.protocol import workflow_change

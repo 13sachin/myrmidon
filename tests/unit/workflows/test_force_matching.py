@@ -384,7 +384,7 @@ def recorded_calibration(ctx, question):
 
 
 def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
-                       evaluated=True, revision=None) -> str:
+                       evaluated=True, revision=None, freeze_only=False, findings=()) -> str:
     """A guided calibration: a dataset, one charge revision moving one charge, frozen as a
     bundle and scored on the sealed final groups (heavy-atom force error 10.0 for the parent,
     ``candidate`` for it), and the contact measured over the coupled reference and over
@@ -392,7 +392,7 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
     ``fitted`` (a start each). ``revision`` states the fitted revision otherwise (its stage,
     closure, identifiability); ``labelled`` records the evaluation as one written with a
     label per revision. The parent arm of the first start ran and was measured into
-    its data file. Returns the evaluation's event ("" where ``evaluated`` is False)."""
+    its data file. Returns the freeze or evaluation event ("" where neither is recorded)."""
     import numpy as np
     from tests.conftest import planted_segments
 
@@ -437,7 +437,8 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
             ResidualGroup(group="target_heavy", atoms=6, force_rmse=heavy,
                           relative_force_rmse=0.4)])
 
-    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", findings=findings,
+                                     result=DatasetSummary(
         name="d", reference="r.h5", trajectory="r.trr", topology="parent.top", coords="c",
         selection="s", index="i", parameters="m", frames=6, training_frames=[0, 1],
         held_out_frames=[2, 3], held_out=errors(10.0), final_frames=2)))
@@ -452,13 +453,13 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
     if evaluated:
         event = ws.ledger.append(ProvenanceEvent(
             tool="force_matching_evaluate", result=FrozenEvaluationSummary(
-                dataset="d", final_sha256=["x"], selected_fit="fit_001.r0",
+                dataset="d", final_sha256=[] if freeze_only else ["x"], selected_fit="fit_001.r0",
                 parent_topology_sha256="p", topology=f"{BUNDLE}/cand.top", bundle=BUNDLE,
                 bundle_files={"cand.top": sha256_file(top)}, bundle_manifest_sha256="m",
                 final_frames=2, **({"verification": {"fit_001.r0": "underidentified"}}
                                    if labelled else {"revisions": ["fit_001.r0"]}),
-                final=[FinalComparison(group="all", parent=errors(10.0),
-                                       candidate=errors(candidate))]),
+                final=[] if freeze_only else [FinalComparison(
+                    group="all", parent=errors(10.0), candidate=errors(candidate))]),
             outputs=[ArtifactRef.from_path(top, "topology", root=ws.root)]))
     planted_segments(ctx, "parent_a", [{"trajectory": ("parent_a/parent_a.trr", "md")}])
     data = ws.stage("analysis") / "parent_a_contact.npz"
@@ -651,18 +652,62 @@ def _refitted(ws):
         fit="fit_002.r0", dataset="d", stage="charges", topology="fit/fit_002.r0.top")))
 
 
-@pytest.mark.parametrize("then,stands", [(lambda ws: None, True), (_refitted, False),
-                                         (_bundle_edited, False)])
-def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx, then,
-                                                                         stands):
+def _failed_refits(ws):
+    from myrmidon.core.fitting import FitSummary
+    from myrmidon.core.observation import ToolError
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    for n in range(1, 10):
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_fit", ok=False, error=ToolError(code="FM_CLOSURE_FAILED",
+                                                                 message="closure error"),
+            result=FitSummary(fit=f"fit_001.r{n}", parent_fit="fit_001.r0", dataset="d",
+                              stage="bonded", topology="", force_closure_error=0.2)))
+
+
+@pytest.mark.parametrize("freeze_only", [False, True], ids=["scored", "frozen"])
+@pytest.mark.parametrize("then,stands,earlier,latest,changed", [
+    (lambda ws: None, True, 0, ("fit_001.r0", "", True, ""), []),
+    (_refitted, False, 0, ("fit_002.r0", "", True, ""), []),
+    (_bundle_edited, False, 0, ("fit_001.r0", "", True, ""), ["cand.top"]),
+    (_failed_refits, False, 6, ("fit_001.r9", "fit_001.r0", False, "FM_CLOSURE_FAILED"), []),
+])
+def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(
+        ws_ctx, then, stands, earlier, latest, changed, freeze_only):
+    from myrmidon.core.validation import Finding
+    from myrmidon.orchestration.lab import handoff, study_board
     from myrmidon.orchestration.report import review_snapshot
 
-    _calibration_study(ws_ctx)
+    event = _calibration_study(ws_ctx, freeze_only=freeze_only, findings=[
+        Finding(id="REFERENCE_GAP", message="one reference frame missing")])
     before = review_snapshot(ws_ctx, "post_analysis")
+    proposal = review_snapshot(ws_ctx, "pre_spend")
+    record = proposal["evidence"]["workflow_record"]
+    assert study_board(ws_ctx, ws_ctx.workspace.root.parent).handoff["workflow"].source == event
+    data, = record["datasets"]
+    assert (data["name"], data["training_frames"], data["held_out_frames"],
+            data["final_frames"], data["findings"]) == ("d", 2, 2, 2, ["REFERENCE_GAP"])
+    fit, = record["revisions"]
+    assert (fit["fit"], fit["parent_fit"], fit["training"], fit["held_out"]) == (
+        "fit_001.r0", "", None, 8.5)
+    frozen = record["frozen"]
+    assert (frozen["event"], frozen["selected_fit"], frozen["bundle_manifest_sha256"],
+            frozen["bundle_changed"], frozen["scored"]) == (
+        event, fit["fit"], "m", [], not freeze_only)
     then(ws_ctx.workspace)
     after = review_snapshot(ws_ctx, "post_analysis")
     assert (before["calibration"]["decision"],
             after["digest"] == before["digest"]) == (None, stands)
+    current = review_snapshot(ws_ctx, "pre_spend")
+    assert (current["digest"] == proposal["digest"]) is stands
+    lines = dict(line[2:].split(": ", 1) for line in handoff(ws_ctx).splitlines()
+                 if line.startswith("- "))
+    shown = json.loads(lines["workflow"])
+    assert shown == current["evidence"]["workflow_record"]
+    assert shown["earlier_revisions"] == earlier and len(shown["revisions"]) <= 4
+    last = shown["revisions"][-1]
+    assert (last["fit"], last["parent_fit"], last["kept"], last["error"]) == latest
+    assert shown["frozen"]["bundle_changed"] == changed
 
 
 #: a frozen candidate's evaluation as the study's context hands it to a script

@@ -633,6 +633,8 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
             snapshot["criteria"])))
     prompt += "\n\n" + review_section(checkpoint)
     if checkpoint == "pre_spend":
+        if record := snapshot.get("workflow_record"):
+            prompt += "\n\nWorkflow record\n" + json.dumps(record, separators=(",", ":"))
         prompt += _proposal(ctx, CRITIC_OPENING_CHARS - len(prompt))
     if checkpoint == "post_analysis":
         spec = read_protocol(ctx.workspace)

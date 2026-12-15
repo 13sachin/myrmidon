@@ -129,6 +129,18 @@ def _method_bound(name: str) -> tuple[float | None, str]:
     return float(held.value), f"method limit: {method.id} {name} ({cited.locator})"
 
 
+def _force_error(endpoint, errors) -> float | None:
+    if errors is not None and endpoint.atoms == "target_heavy":
+        errors = next((g for g in errors.groups if g.group == "target_heavy"), None)
+    return getattr(errors, endpoint.metric) if errors is not None else None
+
+
+def _bundle_changes(ws, frozen: FrozenEvaluationSummary) -> list[str]:
+    return [path for path, sha in frozen.bundle_files.items()
+            if not (held := ws.root / frozen.bundle / path).is_file()
+            or sha256_file(held) != sha]
+
+
 def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     """The evidence of a guided calibration, its measurements
     beside the bounds they are read against, and the decision recorded on it; None without
@@ -177,9 +189,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     reduced = "(parent - candidate) / parent"
 
     def value(errors) -> float | None:
-        if errors is not None and endpoint.atoms == "target_heavy":
-            errors = next((g for g in errors.groups if g.group == "target_heavy"), None)
-        return getattr(errors, endpoint.metric) if errors is not None else None
+        return _force_error(endpoint, errors)
 
     def reduction(parent, candidate) -> float | None:
         return (parent - candidate) / parent if parent and candidate is not None else None
@@ -223,9 +233,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     else:
         overall = next(c for c in frozen.final if c.group == "all")
         found = reduction(value(overall.parent), value(overall.candidate))
-        changed = [path for path, sha in frozen.bundle_files.items()
-                   if not (held := ws.root / frozen.bundle / path).is_file()
-                   or sha256_file(held) != sha]
+        changed = _bundle_changes(ws, frozen)
         # a record written with a label per revision names its revisions by those labels
         chain = frozen.revisions or list(frozen.verification)
         final = {"evaluation": evaluated.event_id, "selected_fit": frozen.selected_fit,
@@ -397,16 +405,69 @@ def calibration_lines(scored: dict) -> list[str]:
     return lines
 
 
+def _progress(results, endpoint, frozen, changed) -> dict:
+    """Keep the last two datasets and four attempts, counting earlier ones. Event ids
+    lead back to the full split, residuals and bundle in the ledger."""
+    from myrmidon.orchestration.lab import one_line
+
+    datasets = [ev for ev in results if ev.ok and isinstance(ev.result, DatasetSummary)]
+    fits = [ev for ev in results if isinstance(ev.result, FitSummary)]
+    record = {"event": results[-1].event_id, "datasets": [], "revisions": [],
+              "endpoint": {"metric": endpoint.metric, "atoms": endpoint.atoms,
+                           "unit": endpoint.unit if endpoint.metric == "force_rmse" else ""}}
+    for ev in datasets[-2:]:
+        data = ev.result
+        record["datasets"].append({
+            "event": ev.event_id, "name": one_line(data.name, 64),
+            "training_frames": len(data.training_frames),
+            "held_out_frames": len(data.held_out_frames), "final_frames": data.final_frames,
+            "independence": data.independence,
+            "groups": [{"group": one_line(g.group, 64), "role": g.role, "frames": len(g.frames)}
+                       for g in data.groups[:4]], "more_groups": max(0, len(data.groups) - 4),
+            "findings": [one_line(f.id, 64) for f in ev.findings[:4]],
+            "more_findings": max(0, len(ev.findings) - 4)})
+    for ev in fits[-4:]:
+        fit = ev.result
+        record["revisions"].append({
+            "event": ev.event_id, "dataset": one_line(fit.dataset, 64), "fit": fit.fit,
+            "parent_fit": fit.parent_fit, "stage": fit.stage, "kept": ev.ok,
+            "training": _force_error(endpoint, fit.training),
+            "held_out": _force_error(endpoint, fit.held_out),
+            "force_closure_error": fit.force_closure_error,
+            "error": ev.error.code if ev.error else ""})
+    record["earlier_datasets"] = len(datasets) - len(record["datasets"])
+    record["earlier_revisions"] = len(fits) - len(record["revisions"])
+    if frozen:
+        candidate = frozen.result
+        record["frozen"] = {
+            "event": frozen.event_id, "dataset": one_line(candidate.dataset, 64),
+            "selected_fit": candidate.selected_fit, "scored": bool(frozen.ok and candidate.final),
+            "bundle_manifest_sha256": candidate.bundle_manifest_sha256,
+            "bundle_changed": [one_line(path, 100) for path in changed[:4]],
+            "more_changed": max(0, len(changed) - 4)}
+    return record
+
+
 def review_evidence(ws, protocol, events, since) -> tuple[dict, dict, bool]:
-    """The review sees the measurements. Its digest binds every attempt and bundle change."""
+    """Share progress with the next session. Bind every attempt and bundle change after analysis."""
     scored = calibration_evidence(ws, protocol, events, since)
     final = scored["final_force_evaluation"]
+    results = [ev for ev in events if isinstance(
+        ev.result, DatasetSummary | FitSummary | FrozenEvaluationSummary)]
+    frozen = next((ev for ev in reversed(results)
+                   if isinstance(ev.result, FrozenEvaluationSummary)), None)
+    changed = final.get("bundle_changed", [])
+    if frozen and frozen.event_id != final.get("evaluation"):
+        changed = _bundle_changes(ws, frozen.result)
     evidence = {
-        "results": [ev.event_id for ev in events if isinstance(
-            ev.result, DatasetSummary | FitSummary | FrozenEvaluationSummary)],
-        "bundle_manifest_sha256": final.get("bundle_manifest_sha256", ""),
-        "bundle_changed": final.get("bundle_changed", [])}
-    return {"calibration": scored}, {"calibration": evidence}, not final
+        "results": [ev.event_id for ev in results],
+        "bundle_manifest_sha256": frozen.result.bundle_manifest_sha256 if frozen else "",
+        "bundle_changed": changed}
+    findings = {"calibration": scored}
+    if results:
+        findings["workflow_record"] = _progress(results, protocol.workflow.design.endpoint,
+                                                frozen, changed)
+    return findings, {"calibration": evidence}, not final
 
 
 def measured_calibration(ws) -> dict | None:

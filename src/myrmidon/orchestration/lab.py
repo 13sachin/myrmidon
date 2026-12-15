@@ -521,6 +521,11 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
         board.spend = Spend(used=spend.used, booked=spend.total, in_flight=spend.in_flight,
                             ceiling=grant.ceiling_core_h)
     board.handoff = _handoff(board)
+    if record := snapshot.get("workflow_record"):
+        import json
+
+        board.handoff["workflow"] = Line(text=json.dumps(record, separators=(",", ":")),
+                                         source=record["event"])
     board.links = {"study": str(ws.root), "ledger": "myrmidon watch",
                    "report": report["path"] or "myrmidon report",
                    "mandate": "myrmidon plan show"}
@@ -756,13 +761,13 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
     what is owed and open. The question, the mandate (``_mandate_line``), each comparison's
-    planned design (``design_summary``), the stages that ran, the latest first, with how
-    far each got and its end values (``_stages_line``), the jobs not yet
+    planned design (``design_summary``), the workflow's record, the stages that ran, the latest
+    first, with how far each got and its end values (``_stages_line``), the jobs not yet
     collected, the decisions recorded with the reason each states, the review of the
     proposal as the ledger records it (``_review_rows``) and ``review``, the issues of the
     last review as its caller recorded them. Read from the board, so it states what
-    ``study_status`` states; each line holds at most ``HANDOFF_LINE`` characters, the
-    stages', the decisions' and the reviews' ``HANDOFF_DECISIONS``."""
+    ``study_status`` states. The workflow bounds its own record. Other lines hold at most
+    ``HANDOFF_LINE`` characters, the stages', decisions' and reviews' ``HANDOFF_DECISIONS``."""
     from myrmidon.core.mandate import design_summary
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.studies import studies_dir
@@ -779,11 +784,13 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         reviewed = [row.removeprefix("- ") for row in _review_rows(ctx.workspace)]
     # what was declared before the runs first: it is what a line cut to its width keeps
     design = [facts["handoff"] for facts in design_summary(spec)[1]]
+    record = board.handoff.get("workflow")
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {one_line(board.question, HANDOFF_LINE)}",
         f"- mandate: {_mandate_line(ctx, board.spend)}",
         f"- design: {_latest(design, 'mandate_show reads them')}",
+        *([f"- workflow: {record.text}"] if record else []),
         f"- stages: {_stages_line(board.stages)}",
         f"- jobs not collected: {_latest(jobs, 'study_ledger what=runs reads them')}",
         f"- decisions: "
@@ -845,7 +852,7 @@ def render_board(board: StudyBoard) -> str:
         lines[-1] += f" · project allowance {board.allowance_digest[:12]}"
     if board.backend:
         lines.insert(0, f"Backend       {board.backend}")
-    for key in ("execution", "evidence", "conclusion", "decision"):
+    for key in ("execution", "evidence", "workflow", "conclusion", "decision"):
         line = board.handoff.get(key)
         if line is not None:
             lines.append(f"{key.capitalize():<13} {line.text}"
