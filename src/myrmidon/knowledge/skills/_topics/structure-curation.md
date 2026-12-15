@@ -24,6 +24,11 @@ kept or changed.
 
 ## Decisions it surfaces
 
+### Researcher choices for the deposit
+
+- chains
+- a residue's protonation; every mutation
+
 ```text
 a histidine near a metal or in the active site  ──► its tautomer is the researcher's, a
                                                     rename in `mutations`

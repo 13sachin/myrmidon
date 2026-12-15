@@ -3,7 +3,7 @@ name: how-the-harness-works
 metadata:
   myrmidon-kind: study
   myrmidon-question: "What does a study record and who acts when?"
-  myrmidon-uses: "annealing-and-nve-check study-review"
+  myrmidon-uses: "annealing-and-nve-check classical-md study-review"
 ---
 # How the harness works
 
@@ -41,6 +41,14 @@ in a study, which tool reads it, and who acts when.
 - **report**: `report.md` with `report.json`. The harness writes every number, check and figure
   link; you add `claims` (status, evidence, scope, caveats) and `narrative` prose. A report
   is `current` only while no run, measurement or figure came after it.
+
+## Classical MD approval
+
+For the lock fields, read Decisions in `skill_lookup(skill="classical-md")`.
+
+```text
+mandate_write  question · their words as `locks` · ceiling
+```
 
 ## Who acts when (a workflow with a lead)
 

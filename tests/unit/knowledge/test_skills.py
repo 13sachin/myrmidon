@@ -45,7 +45,12 @@ SKILL_LINES = 400
 TOPIC_LINES = 300
 
 SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
+WORKFLOW_FIRST = {"classical-md", "trajectory-analysis"}
+WORKFLOW_FIRST_SECTIONS = [
+    "## Scope", "## Workflow", "## Decisions", "## Topics on demand", "## Reporting",
+]
 TOPIC_LINK = re.compile(r'skill_lookup\(topic="([^"]+)"\)')
+PAGE_LINK = re.compile(r'skill_lookup\((?:skill|topic)="([^"]+)"\)')
 
 # A value that leaked into prose: a number with a physical unit, or a number assigned. A
 # pseudopotential's valence (ZV=10) and an orbital label (2s2p, 3d) are a file's identity,
@@ -89,9 +94,8 @@ def skills() -> list[tuple[str, dict[str, str], str]]:
 
 
 def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools(skills):
-    """Every skill is read the same way: when it is the one, what the researcher decides,
-    the moves, the topics it pulls, what is reported. The tools and stage templates it
-    declares are the registry's, so a renamed tool fails here rather than in a session."""
+    """Each skill keeps its five sections in order and declares tools and stage
+    templates from the registry."""
     import myrmidon.tools as basic
     from myrmidon.knowledge.methods import TemplateStore
 
@@ -101,7 +105,8 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
     offenders = []
     for name, props, body in skills:
         headings = [line for line in body.splitlines() if line.startswith("## ")]
-        if headings != SECTIONS:
+        expected = WORKFLOW_FIRST_SECTIONS if name in WORKFLOW_FIRST else SECTIONS
+        if headings != expected:
             offenders.append(f"{name}: sections {headings}")
         if props["name"] != name:
             offenders.append(f"{name}: frontmatter names {props['name']}")
@@ -114,15 +119,14 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
     assert not offenders, "\n  ".join(offenders)
 
 
-def test_topic_pointers_resolve_and_craft_and_study_topics_have_pointers(skills):
-    """Every pointer resolves. The index offers the booking page."""
+def test_topic_pointers_resolve_and_every_topic_has_a_pointer(skills):
+    """Every topic has a pointer and every topic pointer resolves."""
     shipped = topics()
     named = {t for _, _, body in skills for t in TOPIC_LINK.findall(body)}
     named |= {t for path in shipped.values() for t in TOPIC_LINK.findall(_body(path))}
     over = [f"{n}: {lines} lines, over {TOPIC_LINES}"
             for n, p in shipped.items() if (lines := len(_body(p).splitlines())) > TOPIC_LINES]
-    assert (sorted(named - set(shipped)), sorted(set(shipped) - named - {"booking-compute"}),
-            over) == ([], [], [])
+    assert (sorted(named - set(shipped)), sorted(set(shipped) - named), over) == ([], [], [])
 
 
 def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
@@ -152,7 +156,7 @@ def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
         assert (kind == "task") == (name in tasks), name
         assert question.strip() and question == props["question"], name
         uses = props["uses"].split()
-        assert set(uses) == set(TOPIC_LINK.findall(body)) <= names, name
+        assert set(uses) == set(PAGE_LINK.findall(body)) <= names, name
         assert links.get("uses", "") == ", ".join(uses), name
         assert links.get("study", "") == props["study"], name
         assert not props["study"] or props["study"] in studies, name
@@ -171,6 +175,8 @@ LOOKUPS = [
     # either argument takes either kind, and the words a model looks guidance up by
     ("study-review", "", None, "_topics/study-review.md"),
     ("", "classical-md", None, "classical-md/SKILL.md"),
+    ("trajectory-analysis", "", None, "trajectory-analysis/SKILL.md"),
+    ("", "orientation", None, "_topics/how-the-harness-works.md"),
     ("", "booking-compute", None, "_topics/booking-compute.md"),
 ]
 

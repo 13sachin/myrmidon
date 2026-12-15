@@ -16,10 +16,17 @@ field and of a closed-shell QM region. Read this whenever such a centre is in th
   equilibration. Hold the coordination geometry with positional or distance restraints during
   equilibration, release them in stages, and verify the shell before production or a QM/MM
   handoff.
-- Measure `coordination_number` with its reference group, and read `unique_coordinators`:
-  the same few throughout is a locked shell, many in turn an exchanging one.
 - A prosthetic centre (heme, cluster) needs parameters for its own oxidation and spin state;
   `skill_lookup(topic="ligand-parametrization")` for the classical topology.
+
+## Solvation and metal sites
+
+- Measure `coordination_number` with its reference group, and read `unique_coordinators`:
+  the same few throughout is a locked shell, many in turn an exchanging one.
+
+| Observable | Cutoff and interpretation |
+|---|---|
+| `coordination_number` | its cutoff at the first minimum of the site's `rdf`; a peak height is no coordination number |
 
 ## QM/MM setup
 

@@ -13,6 +13,10 @@ from outside.
 
 ## The chemical state
 
+### Researcher choices for the ligand
+
+- ligand copies, each ligand's state, charge and charge method
+
 ```text
 lookup (CCD, PubChem)          ──► the compound's graph, formula and reference charge
 protonation and tautomer at    ──► from the literature or the researcher; ambiguous (a pKa

@@ -14,10 +14,10 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-kind: task
-  myrmidon-uses: "structure-curation ligand-parametrization snapshot-sampling coordination-and-open-shell membranes-and-polyanions cryo-em-density-guided-md cryo-em-ligand-placement how-the-harness-works"
+  myrmidon-uses: "booking-compute structure-curation ligand-parametrization snapshot-sampling coordination-and-open-shell membranes-and-polyanions cryo-em-density-guided-md cryo-em-ligand-placement how-the-harness-works"
   myrmidon-study: how-the-harness-works
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
-  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
+  myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build protocol_write skill_lookup stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
   myrmidon-protocols: "protein_ligand_complex_in_water qmmm_solvated_solute"
   myrmidon-stages: "gromacs.energy_minimization gromacs.molecular_dynamics"
 ---
@@ -30,19 +30,6 @@ metadata:
   `protein_ligand_complex_in_water`
   for a deposited complex, `qmmm_solvated_solute`'s classical stages for a solute headed
   for QM/MM.
-
-## Decisions
-
-| Whose | What | Where it goes |
-|---|---|---|
-| researcher | a stage's length; temperature; pressure | `production.duration_ps`, `*.temperature_k`, `npt.pressure_bar` |
-| researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
-| researcher | force field and water a topology does not state; a stated box; salt beyond neutrality | words with no lock |
-| researcher | chains, ligand copies, each ligand's state, charge and charge method; a residue's protonation; every mutation | the topics below |
-| researcher | the criterion for "equilibrated" when a verdict is asked | `decision_record` with their words |
-| researcher | how each number is measured when left open: atoms (alike on every side), superposition and reference frame | ask, or state it in the observable |
-| yours | what the conversation left open, from a protocol or the literature | `decision_record` with the source |
-| yours | stages the locks leave open, box, solvent, ions, file names, sampling, ranks | recorded |
 
 ## Workflow
 
@@ -70,7 +57,11 @@ protocol_write system files with kinds · parts with no manifest id as `selectio
                · stages in order: minimisation, restrained equilibration, production
                  (ensemble, temperature, pressure, length, restraints)
                · observables (`rmsd` of the ligand on the backbone, `over` production)
-mandate_write  question · their words as `locks` (column above) · ceiling
+```
+
+For approval to book compute, read `skill_lookup(topic="booking-compute")`.
+
+```text
   ──► approved ──► stage_run stage=<first> through=<last>
   ──► per stage: stage_inspect (step, thermostat, barostat, warnings, files, energy terms)
                  observable_measure deliverable=<name>
@@ -87,6 +78,21 @@ Stop when:
   the engine said;
 - another segment would pass the ceiling, or "equilibrated" has no criterion: the
   researcher's.
+
+## Decisions
+
+| Whose | What | Where it goes |
+|---|---|---|
+| researcher | a stage's length; temperature; pressure | `production.duration_ps`, `*.temperature_k`, `npt.pressure_bar` |
+| researcher | what equilibration holds, by component or group and atoms (heavy unless they say all or backbone) | `nvt.restraints`, `npt.restraints` |
+| researcher | force field and water a topology does not state; a stated box; salt beyond neutrality | words with no lock |
+| researcher | the criterion for "equilibrated" when a verdict is asked | `decision_record` with their words |
+| researcher | how each number is measured when left open: atoms (alike on every side), superposition and reference frame | ask, or state it in the observable |
+| yours | what the conversation left open, from a protocol or the literature | `decision_record` with the source |
+| yours | stages the locks leave open, box, solvent, ions, file names, sampling, ranks | recorded |
+
+For choices about the deposit and ligand, read `skill_lookup(topic="structure-curation")`
+and `skill_lookup(topic="ligand-parametrization")`.
 
 ## Topics on demand
 

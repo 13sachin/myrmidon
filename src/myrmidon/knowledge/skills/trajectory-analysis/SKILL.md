@@ -11,25 +11,18 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-kind: task
-  myrmidon-uses: "snapshot-sampling coordination-and-open-shell membranes-and-polyanions pocket-and-process-metrics active-site-qmmm study-review"
+  myrmidon-uses: "booking-compute coordination-and-open-shell snapshot-sampling membranes-and-polyanions pocket-and-process-metrics active-site-qmmm study-review how-the-harness-works"
   myrmidon-study: how-the-harness-works
   myrmidon-question: "Compare the ligand's geometry in the classical and the QM/MM runs."
-  myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup protocol_write decision_record study_report"
+  myrmidon-tools: "study_open stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup protocol_write decision_record study_report"
   myrmidon-protocols: "qmmm_ligand_in_protein qmmm_solvated_solute protein_ligand_complex_in_water"
 ---
 
 ## Scope
 
 - In: runs the study holds. Out: measurements and the comparisons those runs support.
-- A new or longer run, or a property the runs did not write, is a mandate revision, not
-  analysis.
-
-## Decisions
-
-| Whose | What |
-|---|---|
-| researcher | the question; which atoms and frames answer it; the fit and reference of every geometric measurement; which classical stage is the baseline; what a difference means |
-| yours | the procedure below that fits, adapted; the discard window, fit and atom subset, and every departure from the procedure, in `decision_record` (category `analysis`) |
+- For a new or longer run, or a property the runs did not write, read
+  `skill_lookup(topic="booking-compute")`.
 
 ## Workflow
 
@@ -53,7 +46,7 @@ metadata:
 | equilibration | each series' `progress`, block by block; several quantities together |
 | ligand pose, local geometry | the same reference and fit on both sides; a pocket question fits on the pocket, not the whole backbone; named contacts, `bond_angle` and `dihedral` as series, not a minimum distance alone; `circular_concentration` says how settled a dihedral is |
 | hydrogen bonds | `hydrogen_bonds` on a structure with bonds (the run's .tpr), each bond's occupancy in its table; a distance is a contact, not a bond |
-| solvation, metal sites | `coordination_number`, its cutoff at the first minimum of the site's `rdf`; `unique_coordinators` tells a locked shell from exchanging solvent; a peak height is no coordination number |
+| solvation, metal sites | `skill_lookup(topic="coordination-and-open-shell")` |
 | electronic response | which electronic output the run wrote, for which region; a charged region's dipole depends on its coordinate reference; geometry measures neither charge transfer nor bond order |
 | a reaction, boundary, barrier, spectrum or affinity | a method of its own; a fixed classical topology tracks atom identity, not QM bonds |
 
@@ -62,6 +55,13 @@ Stop when:
 - no offered property or script takes the measurement: state the gap, report no value;
 - a stage the comparison needs has no run or frames: say which; a classical trajectory never
   stands in for a missing coupled one.
+
+## Decisions
+
+| Whose | What |
+|---|---|
+| researcher | the question; which atoms and frames answer it; the fit and reference of every geometric measurement; which classical stage is the baseline; what a difference means |
+| yours | the procedure in [Workflow](#workflow) that fits, adapted; the discard window, fit and atom subset, and every departure from the procedure, in `decision_record` (category `analysis`) |
 
 ## Topics on demand
 
@@ -73,6 +73,7 @@ Stop when:
 | a proton transfer, attack geometry, metal polyhedron, cofactor or ring pucker, a free-energy surface of two coordinates | `skill_lookup(topic="pocket-and-process-metrics")` |
 | an active-site study's comparison across arms and starts, its figures and its claims | `skill_lookup(topic="active-site-qmmm")` |
 | reviewing a study independently, before spend or before its report stands | `skill_lookup(topic="study-review")` |
+| how a study records runs and findings | `skill_lookup(topic="how-the-harness-works")` |
 
 ## Reporting
 
