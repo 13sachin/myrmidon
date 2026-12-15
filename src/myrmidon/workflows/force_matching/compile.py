@@ -19,6 +19,7 @@ from myrmidon.execution.fitting import (
     evaluate_frozen,
     fit_revision,
 )
+from myrmidon.execution.gate import booking_resources
 from myrmidon.orchestration.spec import resolved_criteria
 from myrmidon.workflows.force_matching.spec import ForceMatchingSpec, criteria, undecided
 
@@ -161,7 +162,8 @@ def compile_spec(ctx: ToolContext, spec: ForceMatchingSpec, systems: dict[str, d
     calls = {stage: _fit(spec, stage) for stage in spec.design.stages}
     calls["evaluation"] = EvaluationCall(dataset=spec.design.dataset, selected_fit="")
     protocol["workflow"]["design"]["estimates"] = {
-        name: estimate_core_h(call.sized(ctx).resources(), ctx.config.compute)
+        name: estimate_core_h(booking_resources(ctx, call.sized(ctx).resources(),
+                                                ctx.config.backend), ctx.config.compute)
         for name, call in calls.items()}
     return CompiledSpec(protocol=protocol, mandate={
         "question": spec.aim, "system_files": [archived], **spec.budget.model_dump()})

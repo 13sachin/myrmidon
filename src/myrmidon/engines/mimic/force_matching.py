@@ -409,7 +409,8 @@ def _lj_shifts(directory: Path) -> list[ParameterShift]:
 
 
 def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
-            parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:
+            parent: FitSummary | None, fit_id: str, directory: Path,
+            *, log: Path | None = None) -> Observation:
     """One revision: fm on a copy of the topology it starts from, its written topology rerun
     by GROMACS on every frame, and the revision held to closure, conservation and
     physicality."""
@@ -453,9 +454,9 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     before = read_region(ctx, start, files["coords"], files["selection"])
     after = read_region(ctx, topology, files["coords"], files["selection"])
     reference = reference_forces(files["reference"], after)
-    rerun = partner.rerun_forces(ctx, RerunRequest(topology, files["coords"],
-                                                   files["trajectory"], files["parameters"],
-                                                   directory / "verification", "fitted"))
+    rerun = dataset.rerun(ctx, RerunRequest(
+        topology, files["coords"], files["trajectory"], files["parameters"],
+        directory / "verification", "fitted"), data.frames, log)
     classical = classical_forces(files["coords"], rerun, after.ids)
     position = {atom: i for i, atom in enumerate(after.ids)}
     roles = {role: [position[a] for a in atoms] for role, atoms in data.roles.items()}
@@ -540,7 +541,7 @@ def revision_observation(summary: FitSummary, findings: list[Finding],
 
 
 def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluationSummary,
-                   directory: Path) -> Observation:
+                   directory: Path, *, log: Path | None = None) -> Observation:
     """The parent topology and the frozen candidate's scored once on the sealed final
     frames: the sealed reference and trajectory held to the SHA-256 the dataset recorded
     before either is read (``FM_SEALED_SPLIT_ALTERED``) and the bundle's files to its
@@ -575,8 +576,9 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
     for who, top in (("parent", files["topology"]), ("candidate", candidate)):
         region = read_region(ctx, top, files["coords"], files["selection"])
         reference = reference_forces(h5, region)
-        reruns.append(partner_engine().rerun_forces(ctx, RerunRequest(
-            top, files["coords"], trr, files["parameters"], directory / "final_rerun", who)))
+        reruns.append(dataset.rerun(ctx, RerunRequest(
+            top, files["coords"], trr, files["parameters"], directory / "final_rerun", who),
+            data.final_frames, log))
         classical = classical_forces(files["coords"], reruns[-1], region.ids)
         position = {atom: i for i, atom in enumerate(region.ids)}
         groups = region.groups({role: [position[a] for a in atoms]
@@ -615,6 +617,7 @@ def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
     (``collect_fit``)."""
     import sys
 
+    from myrmidon.core.artifacts import consumed_inputs
     from myrmidon.execution.backend import JobSpec
 
     directory.mkdir(parents=True, exist_ok=True)
@@ -623,10 +626,28 @@ def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
         "root": str(ctx.workspace.root), "directory": str(directory),
         "engines": {k: v.model_dump(mode="json") for k, v in ctx.engines.items()}, **plan},
         indent=1))
+
+    ws = ctx.workspace
+    inputs = consumed_inputs(plan, ws.root, ws.origin)
+    data = plan.get("dataset", {})
+    if frozen := plan.get("frozen"):
+        frames, reruns = data["final_frames"], 2
+        inputs.extend(consumed_inputs({"sealed": list(data["sealed"]),
+                                       "bundle": [str(Path(frozen["bundle"]) / name)
+                                                  for name in frozen["bundle_files"]]},
+                                      ws.root, ws.origin))
+    elif "request" in plan:
+        frames = data["frames"]
+        # The optimizer's trial count is an estimate. Only verification is certain.
+        reruns = RERUNS.get(plan["request"]["stage"], 1)
+    else:
+        frames, reruns = None, 1  # pooling determines the open frame count
     spec = JobSpec(argv=[sys.executable, "-m", "myrmidon.engines.mimic.force_matching",
                          str(written)], cwd=directory, stdout="fit.out", stderr="fit.err",
-                   resources=resources, receipt_inputs=[str(written)])
+                   resources=resources,
+                   receipt_inputs=[str(written), *(str(ws.root / a.path) for a in inputs)])
     return StageJob(spec=spec, kind=JOB_KIND, label=label, summary=summary,
+                    meta={"frames": frames, "reruns": reruns},
                     artifacts=[ArtifactRef.from_path(written, "provenance",
                                                      root=ctx.workspace.root)])
 
@@ -678,17 +699,19 @@ def main(plan_path: str) -> int:
     ctx = ToolContext(config=MyrmidonConfig.load(), workspace=Workspace(Path(plan["root"])),
                       engines={k: EngineInfo(**v) for k, v in plan["engines"].items()})
     directory = Path(plan["directory"])
+    log = directory / "reruns.log"
     frozen = FrozenEvaluationSummary.model_validate(plan["frozen"]) if "frozen" in plan else None
     try:
         if "assemble" in plan:
-            obs = dataset.assemble(ctx, DatasetRequest.model_validate(plan["assemble"]), directory)
+            obs = dataset.assemble(ctx, DatasetRequest.model_validate(plan["assemble"]),
+                                   directory, log=log)
         else:
             data = DatasetSummary.model_validate(plan["dataset"])
-            obs = (evaluate_final(ctx, data, frozen, directory) if frozen is not None
+            obs = (evaluate_final(ctx, data, frozen, directory, log=log) if frozen is not None
                    else run_fit(
                        ctx, FitRequest.model_validate(plan["request"]), data,
                        FitSummary.model_validate(plan["parent"]) if plan["parent"] else None,
-                       plan["fit_id"], directory))
+                       plan["fit_id"], directory, log=log))
     except Refused as exc:  # No data lost: the refusal is the record its collector reads
         stop = exc.findings[0]
         obs = Observation(ok=False, summary=f"{directory.name} refused: {stop.message}",
@@ -708,7 +731,20 @@ def collect_fit(ctx: ToolContext, record, state, exit_code) -> Observation:
     directory = Path(record.spec.cwd)
     written = directory / FIT_RECORD
     if written.is_file():
-        return Observation.model_validate_json(written.read_text())
+        obs = Observation.model_validate_json(written.read_text())
+        coords = next((a.path for a in obs.inputs if a.role == "structure"), None)
+        if obs.ok and coords and not record.meta.get("collected"):
+            from myrmidon.engines.mimic.collect import fit_progress
+            from myrmidon.engines.structure.prepare import atom_count
+            from myrmidon.execution.pace import Pace, record_pace
+
+            rate = fit_progress(record)[0].facts.get("rerun_seconds_per_frame")
+            atoms = atom_count(ctx.workspace.resolve(coords)).value if rate else None
+            if rate and atoms:
+                record_pace(ctx.config.pace_file, Pace(
+                    engine=dataset.METHOD, atoms=atoms, cores=1, s_per_frame=rate.value,
+                    where=f"{ctx.workspace.root.name} {record.job_id}"))
+        return obs
     err = directory / "fit.err"
     plan = json.loads((directory / PLAN).read_text()) if (directory / PLAN).is_file() else {}
     what = ("dataset" if "assemble" in plan else "evaluation" if "frozen" in plan else "fit")

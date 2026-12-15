@@ -177,27 +177,34 @@ def archive_spec(ws, text: str) -> str:
     return ws.relpath(path)
 
 
-def _reused(ws, tool: str, params: dict) -> list | None:
+def _reused(ws, tool: str, params: dict, *, auto_walltime: bool = False) -> list | None:
     """The outputs of the latest recorded call of ``tool`` with exactly these params (an
     unset value and an empty one alike), whose files, those it read and those it wrote,
     still hold the bytes it recorded; None when there is none to reuse. A call that wrote
-    nothing, a job submitted in its place, is never reused, nor one whose input a later
-    step wrote anew (a system built from the selection before a revision)."""
+    nothing is never reused. For a job use the collection, never its launch files."""
     from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.position import LedgerView
 
     def stated(values: dict) -> dict:
-        return {k: v for k, v in values.items() if v not in (None, [], {})}
+        # A collected job can change the pace that sizes its next call.
+        return {k: v for k, v in values.items() if v not in (None, [], {})
+                and not (auto_walltime and k == "walltime_min")}
 
     def held(ref) -> bool:
         path = ws.resolve(ref.path)
         return path.is_file() and sha256_cached(path) == ref.sha256
 
-    for event in reversed(list(ws.ledger.events())):
-        if event.tool != tool or not event.ok or not event.outputs \
-                or stated(event.params) != stated(params):
+    view = LedgerView.read(ws)
+    store = existing_jobstore(ws)
+    submitted = {r.meta.get("event_id") for r in store.list()} if store else set()
+    for event in reversed(view.calls):
+        if event.tool != tool or not event.ok or stated(event.params) != stated(params):
             continue
-        if all(held(ref) for ref in [*event.inputs, *event.outputs]):
-            return event.outputs
+        result = view.collections.get(event.event_id) if event.event_id in submitted else event
+        if result and result.ok and result.outputs and all(
+                held(ref) for ref in [*event.inputs, *result.inputs, *result.outputs]):
+            return result.outputs
     return None
 
 
@@ -218,8 +225,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     deposit fetched and the systems built by the workflow of the design's kind (each step
     reused where a recorded call with the same values left its files as they were), the spec
     revision archived, the protocol and the mandate written.
-    Nothing is booked; a ligand whose parameters are too large to compute in the session
-    stops the build, its job named, for the researcher to state."""
+    A step booked as a job pauses the build until its outputs have been collected."""
     from myrmidon.engines.structure.prepare import FetchPdbRequest, fetch_pdb
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
@@ -241,7 +247,8 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
             recorded = request.sized(ctx) if hasattr(request, "sized") else request
         except Exception:  # noqa: BLE001 — run_step runs such a call as given
             recorded = request
-        held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True))
+        held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True),
+                       auto_walltime=getattr(request, "walltime_min", 0) is None)
         if held is not None:
             result.reused.append(name)
             return held
@@ -249,9 +256,8 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         if not obs.ok or obs.job_id:
             result.step = name
             result.problems.append(f"{field}: {obs.summary}" if not obs.ok else
-                                   f"{field}: its calculation is too large for the session "
-                                   f"and was submitted as job {obs.job_id}; state the files it "
-                                   "writes as the ligand's own parameters (itp, gro)")
+                                   f"{field}: collect job {obs.job_id} with job_status "
+                                   "before resuming the build")
             return None
         return obs.artifacts
 

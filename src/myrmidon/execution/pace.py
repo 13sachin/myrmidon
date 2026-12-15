@@ -47,6 +47,7 @@ class Pace(BaseModel):
     partition: str = ""
     ns_per_day: float | None = None
     s_per_step: float | None = None
+    s_per_frame: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     cutoff_ry: float | None = None  # a QM step's plane-wave cutoff
     #: a QM step's functional, electrons and cell volume; a record without them matches no
     #: QM region (it is kept as measured, never completed from its atoms)

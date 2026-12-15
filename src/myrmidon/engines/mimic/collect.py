@@ -4,6 +4,7 @@ outcome."""
 from __future__ import annotations
 
 import hashlib
+import math
 import re
 from collections import deque
 from pathlib import Path
@@ -47,6 +48,7 @@ from myrmidon.execution.collect import (
     collector,
     output_issue,
     progress,
+    progress_start_evidence,
     read_progress,
 )
 from myrmidon.execution.jobstore import JobRecord
@@ -192,6 +194,71 @@ def _mimic_progress(record: JobRecord) -> tuple[RunProgress, str]:
     if (temp := value.facts.get("T(QM)")) and temp.value is not None:
         parts.append(f"T(QM) {temp.value} K at step {temp.step}")
     return value, " · ".join(parts)
+
+
+_RERUN = re.compile(
+    r"Rerun (parent|candidate|fitted): (\d+) frames in (\d+(?:\.\d+)?(?:[eE][+-]?\d+)?) s")
+
+
+def _fit_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
+    """MiMiCPy has no log reader. Its reference and closure each rerun the whole
+    trajectory, even though the closure statistic uses only the training subset."""
+    value = log.value
+    frames, passes = log.inputs.get("frames"), log.inputs.get("reruns", 1)
+    value.work_unit = "frames"
+    value.steps_requested = frames * passes if frames else None
+    if log.needs_boundary:
+        return
+    for _, line in lines:
+        if line == "Classical reference rerun completed." and passes == 3:
+            done = 1
+        elif line.startswith("GROMACS closure check on ") and passes == 3:
+            done = 2
+        elif match := _RERUN.fullmatch(line):
+            name, count, elapsed = match.groups()
+            frames = frames or int(count)
+            if not frames or int(count) != frames:
+                continue
+            done = 1 if name == "parent" else passes
+            value.steps_requested = frames * passes
+            seconds = float(elapsed)
+            if math.isfinite(seconds) and seconds > 0:
+                value.facts["rerun_seconds_per_frame"] = ProgressFact(
+                    value=seconds / frames, unit="s/frame")
+        else:
+            continue
+        if frames:
+            value.initial_step = 0
+            value.step = value.steps_completed = done * frames
+            value.steps_remaining = value.steps_requested - value.steps_completed
+            value.availability = "measured"
+            value.unavailable_reason = None
+
+
+def fit_logs(record: JobRecord) -> tuple[str, ...]:
+    """The bonded optimizer writes its own log. Timings never change that artifact."""
+    return ("fm.log", "reruns.log") if record.meta.get("reruns") == 3 else ("reruns.log",)
+
+
+def fit_progress(record: JobRecord) -> tuple[RunProgress, str]:
+    source, *extra = fit_logs(record)
+    value = read_progress(record, source, _fit_lines, prepare=lambda r: {
+        key: r.meta[key] for key in ("frames", "reruns") if key in r.meta})
+    for name in extra:
+        if timing := progress_start_evidence(record, name):
+            _fit_lines(ProgressLog(value, inputs=record.meta), list(enumerate(timing.splitlines())))
+    line = (f"{value.steps_completed} of {value.steps_requested} frames rerun"
+            if value.steps_completed is not None else "")
+    return value, line
+
+
+def fit_history(record, *, log_text: str, header: str, offset: int) -> dict:
+    log = ProgressLog(RunProgress(), inputs=record.meta)
+    _fit_lines(log, list(enumerate(log_text.splitlines())))
+    value = log.value
+    return {"available": value.step is not None, "last_step": value.step,
+            "steps_requested": value.steps_requested, "work_unit": value.work_unit,
+            "series": {}, "sample_start": offset}
 
 
 def _walltime_progress(value: RunProgress) -> str:

@@ -41,10 +41,11 @@ from myrmidon.engines.registry import (
     StageText,
     adapter,
 )
-from myrmidon.execution.collect import collector
+from myrmidon.execution.collect import collector, progress
 
 collector("mimic_scan")(batch.collect_scan)
 collector(force_matching.JOB_KIND)(force_matching.collect_fit)
+progress(force_matching.JOB_KIND, sources=collect.fit_logs)(collect.fit_progress)
 # the QM program's input as engine-blind code names it is, here, CPMD's
 declare_alias("qm_input", "cpmd_input")
 
@@ -229,6 +230,9 @@ OBSERVABLE_READERS = {
 
 def _live_sources(record) -> dict:
     """CPMD owns the clock and log. The partner declares its own coordinate files."""
+    if record.meta.get("kind") == force_matching.JOB_KIND:
+        return {"engine": "mimicpy", "log": collect.fit_logs(record)[0],
+                "properties": (), "trajectories": ()}
     log = record.spec.stdout
     if not log or Path(log).name != log or log == "..":
         return {}
@@ -298,7 +302,7 @@ ADAPTER = EngineAdapter(
     name="cpmd",
     pace_readers={"mimic": pace.job_pace},
     observable_reader=OBSERVABLE_READERS.get,
-    live_histories={"mimic": _live_history},
+    live_histories={"mimic": _live_history, force_matching.JOB_KIND: collect.fit_history},
     live_sources=_live_sources,
     log_series=_log_series_of,
     simulate=simulated.simulate,

@@ -9,11 +9,11 @@ import pytest
 FM = Path(__file__).parents[2] / "fixtures" / "force_matching"
 
 
-def _recorded(ws, *fits, frames=0):
+def _recorded(ws, *fits, frames=0, coords="c"):
     from myrmidon.core.fitting import DatasetSummary, FitSummary
     from myrmidon.core.provenance import ProvenanceEvent
 
-    data = DatasetSummary(name="d", reference="r", trajectory="t", topology="p", coords="c",
+    data = DatasetSummary(name="d", reference="r", trajectory="t", topology="p", coords=coords,
                           selection="s", index="i", parameters="m", frames=frames,
                           training_frames=list(range(frames)), held_out_frames=[])
     ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=data))
@@ -38,31 +38,47 @@ def test_a_revision_id_is_never_reused(ws_ctx, fits, parent, expected):
 
 
 # (the dataset's frames, the stage) -> the minutes its reruns are booked for
-@pytest.mark.parametrize("frames,stage,minutes", [(3, "charges", 1), (3, "bonded", 1),
-                                                   (4000, "charges", 4), (4000, "bonded", 11),
-                                                   (4000, "lj", 45)])
-def test_a_fit_is_booked_for_its_reruns_of_the_datasets_frames(ws_ctx, frames, stage, minutes):
+@pytest.mark.parametrize("frames,stage,minutes,measured", [
+    (3, "charges", 1, None), (3, "bonded", 1, None),
+    (4000, "charges", 4, None), (4000, "bonded", 11, None), (4000, "lj", 45, None),
+    (4000, "bonded", 30, 0.1),
+])
+def test_a_fit_is_booked_for_its_reruns_of_the_datasets_frames(ws_ctx, frames, stage, minutes,
+                                                            measured):
+    from myrmidon.engines.registry import force_matcher
     from myrmidon.execution.fitting import FitCall
+    from myrmidon.execution.pace import Pace, record_pace
 
-    _recorded(ws_ctx.workspace, frames=frames)
+    coords = "acetone_equilibrated.gro"
+    shutil.copy(FM / coords, ws_ctx.workspace.root / coords)
+    _recorded(ws_ctx.workspace, frames=frames, coords=coords)
+    if measured:
+        record_pace(ws_ctx.config.pace_file, Pace(engine=force_matcher().method, cores=1,
+                                                  atoms=1528, s_per_frame=measured))
     sized = FitCall(dataset="d", stage=stage, lj_atoms=[1] if stage == "lj" else []).sized(ws_ctx)
     assert sized.resources().walltime_min == minutes
+    assert ("measured" if measured else "estimate") in sized.walltime_basis
 
 
 def test_a_fit_above_the_session_envelope_is_a_job_its_collector_reads(ws_ctx):
     """A fit whose reruns exceed the session is booked as a job; when it ends, the
     observation the job wrote is what its collection records."""
+    from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.fitting import FitSummary
     from myrmidon.core.observation import Observation
     from myrmidon.core.tool import REGISTRY
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.orchestration.spec import _reused
 
     fit = FitSummary(fit="fit_001.r0", dataset="d", stage="bonded", topology="t.top")
 
     def wrote_its_record(spec, outcome) -> int:  # what the fit job leaves when it ends
-        (Path(spec.cwd) / "fit.json").write_text(
-            Observation(ok=True, summary="fitted", result=fit).model_dump_json())
+        path = ws_ctx.workspace.root / fit.topology
+        path.write_text("fitted")
+        written = ArtifactRef.from_path(path, "topology", root=ws_ctx.workspace.root)
+        (Path(spec.cwd) / "fit.json").write_text(Observation(
+            ok=True, summary="fitted", result=fit, artifacts=[written]).model_dump_json())
         return 0
 
     ws_ctx.backend = SimulatedBackend(writers=[wrote_its_record])
@@ -73,8 +89,13 @@ def test_a_fit_above_the_session_envelope_is_a_job_its_collector_reads(ws_ctx):
     record = open_jobstore(ws_ctx.workspace).get(obs.job_id)
     assert (record.meta.get("kind"), record.spec.argv[1:3]) == (
         "force_matching_fit", ["-m", "myrmidon.engines.mimic.force_matching"])
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert _reused(ws_ctx.workspace, event.tool, event.params) is None
     collected = REGISTRY.call("job_status", ws_ctx, {"job_id": obs.job_id, "wait_seconds": 5})
     assert collected.result == fit, collected.summary
+    resumed = _reused(ws_ctx.workspace, event.tool, {**event.params, "walltime_min": 30},
+                      auto_walltime=True)
+    assert [a.path for a in resumed] == [fit.topology]
 
 
 # (the revisions recorded, the dataset and parent a fit names) -> what stops it
@@ -409,3 +430,55 @@ def test_a_candidate_frozen_alone_holds_the_final_groups_for_itself(ws_ctx):
     assert (other.ok, other.error.code, opened) == (False, "FM_CANDIDATE_ALREADY_FROZEN", [])
     assert (scored.ok, bool(scored.job_id), scored.result.final_sha256,
             scored.result.bundle) == (True, True, ["x"], frozen.result.bundle)
+
+
+@pytest.mark.parametrize("reruns,ceiling,driver,attempts", [
+    (1, 25, "advance", 2), (0, 25, "advance", 1), (1, 15, "advance", 1),
+    (1, 25, "tick", 2), (1, 25, "changed", 1),
+])
+def test_a_failed_fit_job_is_replaced_in_a_new_attempt_within_the_recovery_bounds(
+        ws_ctx, reruns, ceiling, driver, attempts):
+    import json
+
+    from tests.conftest import sign, structure_mandate
+
+    from myrmidon.execution.fitting import FitCall, fit_revision, next_fit_id
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend, TimedOut
+    from myrmidon.orchestration.continuation import RECOVERY_FILE, State, tick
+    from myrmidon.orchestration.pipeline import advance, watch_jobs
+
+    ws = ws_ctx.workspace
+    structure_mandate(ws_ctx, reruns=reruns, ceiling_core_h=ceiling)
+    digest = ws.ledger.get(sign(ws_ctx)).mandate
+    (ws.root / "c").write_text("original")
+    _recorded(ws, frames=3)
+    ws_ctx.backend = SimulatedBackend(outcomes=lambda spec: TimedOut(),
+                                      writers=[lambda spec, outcome: 1])
+    first = fit_revision(ws_ctx, FitCall(dataset="d", stage="bonded", walltime_min=600))
+    assert first.ok and first.job_id, first.summary
+    assert watch_jobs(ws_ctx) == (first.job_id,)
+    store = open_jobstore(ws)
+    plan = store.get(first.job_id).spec.cwd / "plan.json"
+    original = plan.read_bytes()
+    if driver == "changed":
+        (ws.root / "c").write_text("edited")
+    for _ in range(6):
+        if driver == "tick":
+            tick(ws_ctx)
+        else:
+            result = advance(ws_ctx)
+    if driver != "tick":
+        assert result.status == "needs_researcher"
+    jobs = store.list()
+    assert len(jobs) == attempts
+    assert len({job.spec.cwd for job in jobs}) == attempts
+    assert plan.read_bytes() == original
+    assert all(json.loads((job.spec.cwd / "plan.json").read_text())["fit_id"] == "fit_001.r0"
+               for job in jobs)
+    assert next_fit_id(ws_ctx, "") == "fit_002.r0"
+    assert all(job.meta["collected"] and job.state == "TIMEOUT" for job in jobs)
+    assert [job.meta["recovery_parent"] for job in jobs[1:]] == [first.provenance_id] * (
+        attempts - 1)
+    state = State(ws.state_dir / RECOVERY_FILE, digest)
+    assert state.reruns.get(first.provenance_id, 0) == attempts - 1

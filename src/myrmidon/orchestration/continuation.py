@@ -31,7 +31,7 @@ import json
 import re
 import uuid
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -44,7 +44,15 @@ from myrmidon.core.evidence import study_decisions
 from myrmidon.core.lineage import COLLECTS
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.simulation import read_protocol
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, contract_of
+from myrmidon.core.tool import (
+    REGISTRY,
+    STEPS,
+    RecoveryAssignment,
+    ToolContext,
+    ToolRegistry,
+    contract_of,
+    run_step,
+)
 from myrmidon.core.workspace import INBOX_FILENAME
 from myrmidon.engines.file_origin import FileCheckRequest, check_file
 from myrmidon.errors import JobNotFoundError
@@ -315,8 +323,8 @@ def claim_operator_turn(ws, digest: str, submission: str) -> bool:
 def tick(ctx: ToolContext, *, wake: Wake | None = None, rerun: Rerun | None = None,
          registry: ToolRegistry = REGISTRY) -> Report:
     """One pass under the approved mandate. Nothing runs without one that holds; a second
-    tick that finds the study locked returns at once saying so. ``rerun`` makes a failed
-    submission's identical rerun; without it, every failure is the agent's to take.
+    tick that finds the study locked returns at once saying so. Repeatable recorded steps
+    supply their own runner. ``rerun`` handles other eligible submissions.
     ``registry`` attaches the study's view to what a tick observes."""
     ws = ctx.workspace
     report = Report()
@@ -373,24 +381,21 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
             continue  # cancelled by a person or by the agent: left as it was
         # a failure the agent collected is the agent's to fix: rerunning it could undo
         # the fix it has already submitted
-        if (rerun is None or failure.collection.params.get("job_id") not in state.collected
-                or not _rerunnable(failure, state, mandate)):
+        job_id = failure.collection.params.get("job_id")
+        again = None
+        if job_id in state.collected:
+            job = open_jobstore(ws).get(job_id)
+            if job.meta.get("repeatable"):
+                again = repeat_step(ctx, job, state, mandate)
+            elif rerun and _rerunnable(failure, state, mandate):
+                prior = failure.submission
+                again = _rerun(ws, state, prior.event_id, failure.collection.event_id,
+                               rerun, ctx, prior.tool, dict(prior.params))
+        if again is None:
             waking.append(failure)
             state.pending.append(failure.collection.event_id)
             continue
-        root = state.chain.get(failure.submission.event_id, failure.submission.event_id)
-        from myrmidon.execution.jobs import RECOVERY_ACTION
-
-        token = RECOVERY_ACTION.set({"root": root, "collection": failure.collection.event_id,
-                                     "kind": "rerun"})
-        try:
-            again = rerun(ctx, failure.submission.tool, dict(failure.submission.params))
-        finally:
-            RECOVERY_ACTION.reset(token)
         if again.ok and getattr(again, "job_id", None) and again.provenance_id:
-            state.reruns[root] = state.reruns.get(root, 0) + 1
-            state.chain[again.provenance_id] = root
-            state.save()
             report.reran.append(f"{failure.submission.tool} as {again.job_id}")
             report.running.append(again.job_id)
             continue
@@ -449,6 +454,47 @@ def transient_failure(record) -> bool:
     return (record.state == JobState.FAILED
             and bool(re.search(r"\bNODE_FAIL\b", record.meta.get("backend_detail") or ""))
             and not changed_receipts(record))
+
+
+def _rerun(ws, state, submission, collection, run, *args):
+    """Charge the chain from the reservation, even when dispatch outlives this pass."""
+    from myrmidon.execution.jobs import RECOVERY_ACTION
+
+    root = state.chain.get(submission, submission)
+    token = RECOVERY_ACTION.set({"root": root, "collection": collection, "kind": "rerun"})
+    try:
+        return run(*args)
+    finally:
+        RECOVERY_ACTION.reset(token)
+        state.reconcile_bookings(ws)
+        state.save()
+
+
+def repeat_step(ctx, job, state: State, mandate) -> Observation | None:
+    """Replay a recorded step under the same approval, once per failed submission.
+
+    The gate checks the assignment again when reserving. The reservation carries the
+    chain so the next driver can recover the count after an interrupted dispatch.
+    """
+    ws = ctx.workspace
+    submission = job.meta["event_id"]
+    prior = ws.ledger.get(submission)
+    collection = ws.ledger.get(job.meta["collection_event"])
+    root = state.chain.get(submission, submission)
+    if (not prior or prior.mandate != mandate.digest or not collection or collection.ok
+            or job.state not in (JobState.FAILED, JobState.TIMEOUT)
+            or state.reruns.get(root, 0) >= mandate.recovery.reruns
+            or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings)
+            or changed_receipts(job)):
+        return None
+    step = STEPS.get(prior.tool)
+    if not step or not step.gate:
+        return None
+    request = step.request_model.model_validate(prior.params)
+    assignment = RecoveryAssignment("", submission, mandate.digest, lambda: (
+        "the deadline passed" if _past_deadline(ws, mandate) else ""))
+    return _rerun(ws, state, submission, collection.event_id, run_step, step,
+                  replace(ctx, recovery=assignment), request, step.fn)
 
 
 def _rerunnable(failure: Failure, state: State, mandate) -> bool:

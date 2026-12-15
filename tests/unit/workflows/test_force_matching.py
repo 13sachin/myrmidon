@@ -140,6 +140,8 @@ def test_a_calibration_spec_compiles_to_its_stage_graph_and_mandate(ws_ctx, star
     assert (mandate.status, mandate.ceiling_core_h) == ("ready", 10)
     assert set(mandate.stage_prices) == {*pairs, *(f"reserve_{s}" for s in starts)}
     assert all(row["core_h"] > 0 for row in mandate.stage_prices.values())
+    for name, price in design.estimates.items():
+        assert f"{name} estimate if booked: {price:g} core-h" in mandate.text
 
 
 @pytest.mark.parametrize("field,value,missing", [

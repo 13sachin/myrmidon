@@ -480,3 +480,40 @@ def test_a_coupled_runs_reference_forces_are_its_force_reference():
 
     assert (segment.file("force_reference").path, segment.file("forces").path) == (
         "02_qmmm/FMTRAJECTORY.json", "02_qmmm/qmmm.trr")
+
+
+@pytest.mark.parametrize("lines,passes,timing,completed", [
+    (49, 3, "", None), (50, 3, "", 3), (128, 3, "", 6),
+    (128, 3, "fitted", 9), (0, 1, "parent", 3), (0, 2, "parent", 3),
+    (0, 2, "candidate", 6),
+])
+def test_a_running_fit_states_the_frames_it_has_rerun(tmp_path, lines, passes, timing, completed):
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.mimic.force_matching import JOB_KIND
+    from myrmidon.engines.registry import live_history, live_sources
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.collect import progress_origin, run_progress
+    from myrmidon.execution.jobstore import JobRecord
+
+    record = JobRecord(job_id="job", backend="local", handle="h", state=JobState.RUNNING,
+                       submitted_at="2000-01-01T00:00:00Z",
+                       spec=JobSpec(argv=["fit"], cwd=tmp_path),
+                       meta={"kind": JOB_KIND, "frames": 3 if passes > 1 else None,
+                             "reruns": passes})
+    record.meta["progress_origin"] = progress_origin(record)
+    fixture = FIXTURES / "force_matching" / "fit_bonded" / "fm.log"
+    text = "".join(fixture.read_text().splitlines(keepends=True)[:lines])
+    (tmp_path / "fm.log").write_text(text)
+    if timing:
+        (tmp_path / "reruns.log").write_text(f"Rerun {timing}: 3 frames in 1.5 s\n")
+    value, _ = run_progress(record, for_watch=True)
+    assert (value.steps_completed, value.steps_requested, value.work_unit) == (
+        completed, 3 * passes, "frames")
+    if timing:
+        assert value.facts["rerun_seconds_per_frame"].value == 0.5
+    assert value.steps_remaining == (3 * passes - completed if completed is not None else None)
+    source = live_sources(record)["log"]
+    assert source == ("fm.log" if passes == 3 else "reruns.log")
+    history = live_history(record, log_text=(tmp_path / source).read_text(), header="", offset=0)
+    assert history["last_step"] == (6 if timing == "fitted" else completed)
+    assert history["available"] == (completed is not None)

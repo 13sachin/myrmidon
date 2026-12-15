@@ -22,7 +22,7 @@ from pathlib import Path
 from myrmidon.config import backend_family
 from myrmidon.core import mandate as mandates
 from myrmidon.core.artifacts import consumed_inputs
-from myrmidon.core.lineage import COLLECTS, submission_findings
+from myrmidon.core.lineage import COLLECTS, named_stage, submission_findings
 from myrmidon.core.provenance import (
     CALL_EVENT,
     CALL_MANDATE,
@@ -105,7 +105,7 @@ def _recovery_refusal(message: str, code: str = "RECOVERY_ASSIGNMENT") -> Refuse
 def recovery_binding(ctx: ToolContext, stage: str | None, *, sizing: bool = False
                      ) -> tuple[ProvenanceEvent, JobRecord]:
     """The assigned stopped submission and its job record, while the assignment stands:
-    the same stage and mandate, and its failure the stage's latest collected attempt."""
+    the same approval and the latest collected failure of the assigned work."""
     from myrmidon.execution.jobs import existing_jobstore
 
     ws = ctx.workspace
@@ -118,18 +118,22 @@ def recovery_binding(ctx: ToolContext, stage: str | None, *, sizing: bool = Fals
         raise _recovery_refusal(
             f"the approved mandate for submission {assignment.submission} changed")
     prior = ws.ledger.get(assignment.submission)
-    if (not prior or not prior.ok or prior.kind != "call" or prior.tool != "stage_run"
-            or prior.params.get("stage") != stage or prior.mandate != assignment.mandate_digest):
+    if (not prior or not prior.ok or prior.kind != "call"
+            or prior.mandate != assignment.mandate_digest
+            or (named_stage(prior) or "") != stage
+            or (stage and prior.params.get("stage") != stage)):
         raise _recovery_refusal(
             f"the approved submission {assignment.submission} for stage {stage} is missing")
     store = existing_jobstore(ws)
-    records = [r for r in store.list() if r.label == f"stage:{stage}"
-               and not r.meta.get("rejected")] if store else []
+    records = [r for r in store.list() if not r.meta.get("rejected")] if store else []
     if any(r.meta.get("recovery_parent") == assignment.submission
            and r.meta.get("mandate") == assignment.mandate_digest for r in records):
         raise _recovery_refusal(f"submission {assignment.submission} already has a replacement")
-    parent = records[-1] if records else None
-    if (parent is None or parent.meta.get("event_id") != assignment.submission
+    parent = next((r for r in records if r.meta.get("event_id") == assignment.submission), None)
+    if (parent is None or parent.spec.attempt_id != parent.job_id
+            or parent.meta.get("submission", {}).get("tool") != prior.tool
+            or (not stage and not parent.meta.get("repeatable"))
+            or next(r for r in reversed(records) if r.label == parent.label) != parent
             or parent.meta.get("mandate") != assignment.mandate_digest
             or not parent.state.terminal
             or not parent.meta.get("collected")):
@@ -156,10 +160,10 @@ def booking_recovery(ctx: ToolContext, tool: str, params: dict) -> JobRecord | N
     assignment = ctx.recovery
     if assignment is None:
         return None
-    if tool != "stage_run":
-        raise _recovery_refusal(f"{tool} is outside the assigned stage submission")
-    stage = params.get("stage")
+    stage = params.get("stage") if assignment.stage else ""
     prior, parent = recovery_binding(ctx, stage)
+    if tool != prior.tool or (not stage and params != prior.params):
+        raise _recovery_refusal(f"{tool} differs from submission {assignment.submission}")
     if params.get("frames", []) != prior.params.get("frames", []):
         raise _recovery_refusal(
             f"the frames for {stage} differ from submission {assignment.submission}")
@@ -213,7 +217,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
         if not CALL_MANDATE.get() and (grant := _allowance(ctx)):
             CALL_MANDATE.set(grant.digest)
         try:
-            booking_recovery(ctx, tool, params.model_dump(mode="json"))
+            booking_recovery(ctx, tool, params.model_dump(mode="json", exclude_none=True))
         except Refused as exc:
             return exc.findings, ["recovery"]
     resources = params.resources()
@@ -222,6 +226,8 @@ def submission_gate(ctx: ToolContext, params, tool: str
         checked.append("placement")
         placement = place(resources, ctx.config.session,
                           after=bool(getattr(params, "after", None)))
+        if placement.in_session and ctx.recovery:
+            return _recovery_refusal("the replacement must be booked as a job").findings, checked
         approval = getattr(params, "needs_approval", None)
         if placement.in_session and callable(approval) and approval() \
                 and not CALL_MANDATE.get():
@@ -257,6 +263,9 @@ def submission_gate(ctx: ToolContext, params, tool: str
             ),
         )], checked
     est, findings = budget_warnings(resources, ctx.config.compute, backend)
+    if basis := getattr(params, "walltime_basis", ""):
+        findings[0].message += f" ({basis})"
+        findings[0].details = {"basis": basis}
     ws = ctx.workspace
     if (old := mandates.schema_refusal(ws)) is not None:
         return [*findings, old], [*checked, "mandate_schema"]

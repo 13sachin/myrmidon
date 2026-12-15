@@ -18,7 +18,7 @@ import tempfile
 from pathlib import Path
 from typing import ClassVar
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.contracts import Contract, Produces, canonical
@@ -37,9 +37,9 @@ from myrmidon.engines.fitting import (
     FitInputs,
     FitRequest,
 )
-from myrmidon.engines.registry import force_matcher
-from myrmidon.execution.backend import Resources
-from myrmidon.execution.gate import submission_gate
+from myrmidon.engines.registry import StageJob, force_matcher
+from myrmidon.execution.backend import Placement, Resources, place
+from myrmidon.execution.gate import recovery_binding, submission_gate
 
 #: the study stage directory datasets and fits are written in
 STAGE = "force_matching"
@@ -257,15 +257,43 @@ def resolved_dataset(ctx: ToolContext, request: DatasetInputs) -> DatasetRequest
     return resolved
 
 
-class DatasetCall(DatasetInputs):
+class _Reruns(BaseModel):
+    """Price classical passes at this system size. The partner runs each on one core."""
+
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
+    SESSION_OK: ClassVar[bool] = True
+    _basis: str = PrivateAttr(default="requested walltime")
+
+    @property
+    def walltime_basis(self) -> str:
+        return self._basis
+
+    def _priced(self, ctx, coords, frames, passes, extra=0):
+        from myrmidon.engines.structure.prepare import atom_count
+        from myrmidon.execution.pace import MARGIN, read_paces
+
+        method = force_matcher().method
+        atoms = atom_count(ctx.workspace.resolve(coords)).value if coords else None
+        pace = next((p for p in read_paces(ctx.config.pace_file)
+                     if p.engine == method and p.s_per_frame and p.atoms == atoms), None)
+        if pace and frames:
+            minutes = math.ceil(frames * passes * pace.s_per_frame * MARGIN / 60)
+            basis = f"measured {pace.s_per_frame:.3g} s/frame on {atoms} atoms ({pace.where})"
+        else:
+            minutes = _rerun_minutes(frames, passes)
+            basis = f"{method} estimate"
+        sized = self.model_copy(update={"walltime_min": minutes + extra})
+        sized._basis = f"{passes} × {frames} frames at {basis}"
+        if extra:
+            sized._basis += f" plus {extra} min for isolation ({method} estimate)"
+        return sized
+
+
+class DatasetCall(DatasetInputs, _Reruns):
     """A dataset request as a call states it: the system files a stage source ran on may be
     left unset. Its parent-force-field rerun of every pooled frame, and the two reruns that
     hold each isolated molecule to the parent's forces, run in the session when they fit its
     envelope, else as a job under the approved mandate."""
-
-    #: the fields this call's cost is computed from
-    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
-    SESSION_OK: ClassVar[bool] = True
 
     topology: str = ""
     coords: str = ""
@@ -291,8 +319,8 @@ class DatasetCall(DatasetInputs):
         coords = ctx.workspace.resolve(request.coords)
         frames = sum(len(mda.Universe(str(coords), str(ctx.workspace.resolve(t))).trajectory)
                      for s in request.sources for t in s.trajectories)
-        minutes = _rerun_minutes(frames, 1) + _rerun_minutes(1, 2 * max(1, len(self.target)))
-        return self.model_copy(update={"walltime_min": minutes})
+        extra = _rerun_minutes(1, 2 * max(1, len(request.target)))
+        return self._priced(ctx, request.coords, frames, 1, extra)
 
 
 def dataset_findings(ctx: ToolContext, request: DatasetCall) -> list:
@@ -309,6 +337,21 @@ def dataset_findings(ctx: ToolContext, request: DatasetCall) -> list:
                                 else "already recorded"),
                              suggestion="name the new dataset otherwise")]
     return []
+
+
+def _book(ctx: ToolContext, job: StageJob, placement: Placement, identity: list,
+          *, artifacts=(), result=None, revision: str = "") -> Observation:
+    """Reserve one attempt. Replacements retain the revision and the resolved inputs."""
+    from myrmidon.execution.jobs import submit_job
+
+    outputs = [*artifacts, *job.artifacts]
+    meta = {**job.meta, "repeatable": digest(identity), "revision": revision}
+    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=meta,
+                           outputs=outputs, result=result, identity_data=identity)
+    return Observation(ok=True, result=result, artifacts=outputs, job_id=submitted.job_id,
+                       command=job.spec.argv, core_h_estimate=submitted.core_h_estimate,
+                       summary=f"{job.summary}: submitted as {submitted.job_id} "
+                       f"({placement.reason}); job_status collects it when it ends")
 
 
 @recorded("force_matching_dataset", requires=_requires, expensive=True, gate=submission_gate,
@@ -335,8 +378,6 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     if unset:
         return failed("FM_SYSTEM_UNSET", f"the dataset's {', '.join(unset)} are neither given "
                       "nor read from a stage source", "name them, or a stage source")
-    from myrmidon.execution.backend import place
-    from myrmidon.execution.jobs import submit_job
 
     ws = ctx.workspace
     directory = ws.run_dir(ws.stage(STAGE), request.name)
@@ -344,12 +385,7 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
     if placement.in_session:
         return engine.assemble(ctx, stated, directory)
     job = engine.assemble_job(ctx, stated, directory, resources)
-    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
-                           outputs=job.artifacts,
-                           identity_data=[stated.model_dump(mode="json")])
-    return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
-                       summary=f"{job.summary}: submitted as {submitted.job_id} "
-                       f"({placement.reason}); job_status collects it when it ends")
+    return _book(ctx, job, placement, [stated.model_dump(mode="json")])
 
 
 def dataset_summary(ctx: ToolContext, name: str) -> DatasetSummary | None:
@@ -391,14 +427,9 @@ def _rerun_minutes(frames: int, reruns: int) -> int:
     return math.ceil(reruns * (cost["per_call"] + frames * cost["per_frame"]) / 60)
 
 
-class FitCall(FitInputs):
+class FitCall(FitInputs, _Reruns):
     """A fit as a call books it: in the session when its reruns fit the envelope, else a
     job under the approved mandate."""
-
-    #: the fields this submission's cost is computed from
-    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
-    #: a fit whose reruns fit the session envelope runs there and books nothing
-    SESSION_OK: ClassVar[bool] = True
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
     cpus_per_task: int = Field(default=1, ge=1)
@@ -417,8 +448,7 @@ class FitCall(FitInputs):
             return self
         data = dataset_summary(ctx, self.dataset)
         frames = data.frames if data is not None else 0
-        return self.model_copy(update={
-            "walltime_min": _rerun_minutes(frames, force_matcher().reruns(self))})
+        return self._priced(ctx, data.coords if data else "", frames, force_matcher().reruns(self))
 
 
 def fit_findings(ctx: ToolContext, request: FitInputs) -> list:
@@ -443,12 +473,11 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     dataset's topology."""
     precheck(ctx, fit_findings(ctx, request))
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.execution.backend import place
-    from myrmidon.execution.jobs import submit_job
 
     data = dataset_summary(ctx, request.dataset)
     parent = fit_summary(ctx, request.parent_fit) if request.parent_fit else None
-    fit_id = next_fit_id(ctx, request.parent_fit)
+    fit_id = (recovery_binding(ctx, "")[1].meta["revision"] if ctx.recovery
+              else next_fit_id(ctx, request.parent_fit))
     ws = ctx.workspace
     directory = ws.run_dir(ws.stage(STAGE), fit_id)
     fields = request.model_dump(include=set(FitInputs.model_fields))
@@ -458,24 +487,17 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
         return force_matcher().fit(ctx, fit, data, parent, fit_id, directory)
     job = force_matcher().fit_job(ctx, fit, data, parent, fit_id, directory,
                                   request.resources())
-    submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
-                           outputs=job.artifacts, identity_data=[data.model_dump(mode="json"),
-                           parent.model_dump(mode="json") if parent else None])
-    return Observation(ok=True, artifacts=job.artifacts, job_id=submitted.job_id,
-                       summary=f"{job.summary}: submitted as {submitted.job_id} "
-                       f"({placement.reason}); job_status collects it when it ends")
+    return _book(ctx, job, placement, [fit.model_dump(mode="json"), data.model_dump(mode="json"),
+                                       parent.model_dump(mode="json") if parent else None],
+                 revision=fit_id)
 
 
-class EvaluationCall(BaseModel):
+class EvaluationCall(_Reruns):
     """The candidate revision selected on the selection groups, frozen as a portable
     topology bundle and scored once beside the parent topology on its dataset's sealed final
     groups. Its two classical reruns of the final frames run in the session when they fit
     its envelope, else as a job under the approved mandate. Frozen alone, it opens nothing:
     the bundle a proposal pins before approval, scored by a later call."""
-
-    #: the fields this call's cost is computed from
-    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cpus_per_task", "walltime_min")
-    SESSION_OK: ClassVar[bool] = True
 
     dataset: str = Field(description="the dataset whose sealed final groups score the "
                          "candidate")
@@ -510,7 +532,7 @@ class EvaluationCall(BaseModel):
             return self
         data = dataset_summary(ctx, self.dataset)
         frames = data.final_frames if data is not None else 0
-        return self.model_copy(update={"walltime_min": _rerun_minutes(frames, 2)})
+        return self._priced(ctx, data.coords if data else "", frames, 2)
 
 
 def evaluation_findings(ctx: ToolContext, request: EvaluationCall) -> list:
@@ -617,8 +639,6 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     precheck(ctx, evaluation_findings(ctx, request))
     from myrmidon.core.lineage import fit_chain, fitted_parent
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.execution.backend import place
-    from myrmidon.execution.jobs import submit_job
 
     ws = ctx.workspace
     engine = force_matcher()
@@ -669,13 +689,9 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     placement = place(request.resources(), ctx.config.session)
     if not placement.in_session:
         job = engine.evaluation_job(ctx, data, frozen, directory, request.resources())
-        submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
-                               outputs=[*artifacts, *job.artifacts], result=frozen,
-                               identity_data=[data.name, frozen.final_sha256, fit.fit, manifest])
-        return Observation(ok=True, result=frozen, artifacts=[*artifacts, *job.artifacts],
-                           job_id=submitted.job_id, summary=f"{job.summary}: submitted as "
-                           f"{submitted.job_id} ({placement.reason}); job_status collects it "
-                           "when it ends")
+        return _book(ctx, job, placement, [data.model_dump(mode="json"),
+                                            frozen.model_dump(mode="json")],
+                     artifacts=artifacts, result=frozen)
     try:
         obs = engine.evaluate(ctx, data, frozen, directory)
     except Exception as exc:  # noqa: BLE001 — frozen, the final groups count as opened

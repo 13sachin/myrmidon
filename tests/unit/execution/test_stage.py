@@ -1045,15 +1045,17 @@ def _record_recovery_parent(ws, stage, inputs, receipts):
     digest = read_mandate(ws).digest
     submission = ws.ledger.append(ProvenanceEvent(
         tool="stage_run", params={"stage": stage}, ok=True, mandate=digest,
-        inputs=inputs))
+        knowledge_refs=[f"stage:{stage}"], command=["engine"], inputs=inputs))
     collection = ws.ledger.append(ProvenanceEvent(
         tool="job_status", ok=False, knowledge_refs=[f"{COLLECTS}{submission}"]))
     store = open_jobstore(ws)
-    job = store.add("simulated", "1", JobSpec(argv=["engine"], cwd=ws.root,
-                                               receipt_inputs=list(receipts)),
-                    label=f"stage:{stage}", meta={"event_id": submission, "mandate": digest,
-                        "collection_event": collection, "collected": True,
-                        "input_hashes": receipts})
+    spec = JobSpec(argv=["engine"], cwd=ws.root, receipt_inputs=list(receipts))
+    job, _ = store.reserve("simulated", spec, f"stage:{stage}", {
+        "event_id": submission, "mandate": digest, "core_h_estimate": 0,
+        "submission": ws.ledger.get(submission).model_dump(mode="json"),
+        "collection_event": collection, "collected": True, "input_hashes": receipts,
+    }, submission, 1, {digest})
+    store.attach(job, "1")
     store.update(job, JobState.FAILED)
     return submission, collection, digest
 

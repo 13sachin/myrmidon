@@ -210,7 +210,8 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 id="RECOVERY_ASSIGNMENT", message=f"booking {label} must replace {parent.label} "
                 "without scheduler dependencies",
                 suggestion="run only the assigned stage")])
-        if spec.resources != StageRunRequest.model_validate(call["params"]).resources():
+        if ctx.recovery.stage and spec.resources != StageRunRequest.model_validate(
+                call["params"]).resources():
             raise Refused([Precondition(
                 id="RECOVERY_ASSIGNMENT", message="booking resources differ from the approved "
                 "replacement's ranks, threads or walltime",
@@ -257,6 +258,12 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     resources = gate.booking_resources(ctx, spec.resources, backend.name)
     if resources is not spec.resources:
         spec = spec.model_copy(update={"resources": resources})
+    if parent and not ctx.recovery.stage and (
+            spec.resources != parent.spec.resources or kind != parent.meta["kind"]
+            or (meta or {}).get("repeatable") != parent.meta["repeatable"]):
+        raise Refused([Precondition(
+            id="RECOVERY_ASSIGNMENT", message="the replacement would run different inputs or "
+            "resources", suggestion="check the original submission and its input files")])
     if validate := getattr(backend, "validate_submission", None):
         validate(spec, after=bool(after))
     store = open_jobstore(ctx.workspace)
@@ -296,7 +303,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                         f"dependency {dependency.job_id} belongs to {dependency.backend}")
                 deps.append(backend.dep_for(dependency.spec, dependency.handle))
             origin = progress_origin(record)
-            declared = registry.live_sources(record) if label.startswith("stage:") else {}
+            declared = registry.live_sources(record)
             frame_sources = declared.get("trajectories", ())
             if origin is not None or frame_sources:
                 store.set_meta(job_id, progress_origin=origin,
@@ -600,12 +607,15 @@ def _tracked_attempt(ws, *, job_id: str, stage: str, verify: bool) -> TrackedAtt
     if not verify:
         return attempt
     event = ws.ledger.get(submission_id) if submission_id else None
-    if (not stage or record.spec.attempt_id != record.job_id or not event or not event.ok
-            or event.kind != "call" or event.tool != "stage_run"
-            or named_stage(event) != stage or event.params.get("stage") != stage
+    submitted = (submit_stage.step.name if stage else
+                 record.meta.get("submission", {}).get("tool"))
+    if (record.spec.attempt_id != record.job_id or not event or not event.ok
+            or event.kind != "call" or submitted != event.tool
+            or (named_stage(event) or "") != stage
+            or (stage and event.params.get("stage") != stage)
             or event.command != record.spec.argv):
         raise StageAttemptError("LIVE_SUBMISSION_MISMATCH",
-                                "job_id does not identify a recorded stage submission")
+                                "job_id does not identify a recorded submission")
     if (not cwd.is_absolute() or cwd != cwd.resolve() or cwd == ws.root.resolve()
             or not cwd.is_relative_to(ws.root.resolve()) or not cwd.is_dir()):
         raise StageAttemptError("LIVE_ATTEMPT_DIRECTORY", "the attempt directory is outside this "
@@ -1252,9 +1262,8 @@ def _scheduler_due(ctx: ToolContext, record: JobRecord) -> bool:
         datetime.now(UTC) - datetime.fromisoformat(last)).total_seconds() >= interval
 
 
-def _watch_digest(record: JobRecord) -> str:
-    if (record.spec.attempt_id == record.job_id
-            and (record.label or "").startswith("stage:")):
+def watch_digest(record: JobRecord) -> str:
+    if record.spec.attempt_id == record.job_id:
         return record.meta.get("mandate") or ""
     return ""
 
@@ -1347,7 +1356,7 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
         calls.append({"observable_measure": {"job_id": job_id, "property": name}})
     calls.append({"job_status": {"job_id": job_id}})
     return _watch_public_value(ws.root, {
-        "stage": record.label.removeprefix("stage:"),
+        "stage": (record.label or "").removeprefix("stage:"),
         "evidence": evidence, "next_calls": calls,
         "incident": {"submission": record.meta.get("event_id"), "paths": paths},
     })
@@ -1391,7 +1400,7 @@ def _status_tick(ctx, store, job_id, *, timeout, deadline):
         state, changed = record.state, False
     if state.terminal or not record.handle:
         return record, changed, None, "", None
-    digest = _watch_digest(record) if store is not None else ""
+    digest = watch_digest(record) if store is not None else ""
     terms = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest) if digest else None
     running = (terms is not None and state is JobState.RUNNING
                and record.meta.get("refresh_status") == "observed")
@@ -1409,7 +1418,7 @@ def _status_tick(ctx, store, job_id, *, timeout, deadline):
         def recheck(sampled):
             nonlocal progress, line, decision, approved
             current = gate.mandates.approved_watch(ctx.workspace, booking_digest=digest)
-            approved = current is not None and _watch_digest(sampled) == digest
+            approved = current is not None and watch_digest(sampled) == digest
             if not approved:
                 return None
             if sampled.meta.get("refresh_status") == "observed":
@@ -1458,7 +1467,7 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest, *, active: bool = 
             timeout = (_STATUS_POLL_S if deadline is None else
                        max(0.001, min(_STATUS_POLL_S, deadline - time.monotonic())))
             prior = store.get(job_id) if store is not None else None
-            if prior is not None and not prior.state.terminal and _watch_digest(prior):
+            if prior is not None and not prior.state.terminal and watch_digest(prior):
                 with store.watch_tick(prior) as owner:
                     if owner:
                         record, moved, progress, line, watch = _status_tick(
@@ -1870,7 +1879,7 @@ def request_cancel(ctx: ToolContext, job_id: str, *, request_key: str, actor: st
                           cancellation_status="refused")
         if watch_event_id is not None:
             if gate.mandates.approved_watch(
-                ctx.workspace, booking_digest=_watch_digest(record)
+                ctx.workspace, booking_digest=watch_digest(record)
             ) is None:
                 obs = failed("JOB_CANCEL_REFUSED",
                              f"{job_id}: this job lacks current approval for its watch terms.",

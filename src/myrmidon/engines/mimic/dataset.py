@@ -18,6 +18,7 @@ import contextlib
 import math
 import re
 import sys
+import time
 from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -428,7 +429,19 @@ def _grouped(request: DatasetRequest, sources: list[_Source],
     return groups, "single_trajectory_blocks" if blocks else "independent_sources"
 
 
-def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Observation:
+def rerun(ctx: ToolContext, request: RerunRequest, frames: int, log: Path | None) -> Path:
+    """Time one classical pass, including its preprocessing, on the job's node."""
+    start = time.monotonic()
+    path = partner_engine().rerun_forces(ctx, request)
+    if log is not None:
+        with log.open("a") as stream:
+            print(f"Rerun {request.name}: {frames} frames in {time.monotonic() - start} s",
+                  file=stream)
+    return path
+
+
+def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
+             *, log: Path | None = None) -> Observation:
     """Assemble the dataset and check its reference state and partition."""
     bound = method()
     lacking = [c for c in NEEDS if c not in ctx.engines["mimicpy"].subcommands]
@@ -514,10 +527,10 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
             id="FM_HIRSHFELD_ZERO", message="every QM atom's Hirshfeld charge in the reference "
             "is zero: a charge fit cannot be restrained toward them",
             suggestion="restrain toward the parent charges (reference_charges: ff_charges)"))
-    rerun = partner_engine().rerun_forces(ctx, RerunRequest(
+    parent_forces = rerun(ctx, RerunRequest(
         topology, files["coords"], pooled_trr, files["parameters"], directory / "parent_rerun",
-        "parent"))
-    classical = classical_forces(files["coords"], rerun, region.ids)
+        "parent"), n_train + n_held, log)
+    classical = classical_forces(files["coords"], parent_forces, region.ids)
     if float(np.sum(reference * classical)) < 0:
         raise refuse("FM_FORCE_SIGN_INVERTED", "the reference forces point against the parent "
                      "force field's on the QM atoms (their summed dot product is negative), as "

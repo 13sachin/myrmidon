@@ -36,6 +36,7 @@ from myrmidon.execution.jobs import (
     run_findings,
     scheduler_poll_s,
     submit_stage,
+    watch_digest,
     watch_records,
 )
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
@@ -951,18 +952,39 @@ def _advance_once(ctx, mandate_digest, polls):
     # before pricing a new stage, including attempts interrupted before ledger append.
     store = existing_jobstore(ws)
     tracked = {r.job_id for s in position(ws).stages for r in s.runs if r.job_id}
-    for record in store.list() if store else ():
-        if (record.job_id in tracked or record.meta.get("rejected")
-                or collection_recorded(ws, record)):
+    jobs = [r for r in store.list() if not r.meta.get("rejected")] if store else []
+    latest = {job.label: job.job_id for job in jobs}
+    running = False
+    for record in jobs:
+        if record.job_id in tracked:
             continue
-        observed = job_status_of(ctx, JobStatusRequest(job_id=record.job_id))
-        if missing := collection_blocker(observed):
-            return Advance("needs_researcher", blocker=missing)
-        if not record.handle and not store.get(record.job_id).handle:
-            return Advance("needs_researcher", blocker=observed.summary)
-        if (record.label or "").startswith("stage:") and not ws.ledger.get(
-                record.meta.get("event_id", "")):
-            return Advance("needs_researcher", blocker=f"{record.job_id} has no submission event")
+        if not collection_recorded(ws, record):
+            # Reconcile a lost handle before bounding active watch polls.
+            observed = job_status_of(ctx, JobStatusRequest(job_id=record.job_id),
+                                     active=bool(record.handle))
+            polls[record.job_id] = observed
+            if missing := collection_blocker(observed):
+                return Advance("needs_researcher", blocker=missing)
+            record = store.get(record.job_id)
+            if not record.handle:
+                return Advance("needs_researcher", blocker=observed.summary)
+            if record.meta.get("event_id") and not ws.ledger.get(record.meta["event_id"]):
+                return Advance("needs_researcher",
+                               blocker=f"{record.job_id} has no submission event")
+        if (record.meta.get("repeatable") and latest[record.label] == record.job_id
+                and record.meta.get("mandate") == held.digest):
+            if not record.state.terminal:
+                running = True
+                continue
+            collection = ws.ledger.get(record.meta["collection_event"])
+            if not collection.ok:
+                again = continuation.repeat_step(ctx, record, state, held)
+                if again and again.ok and again.job_id:
+                    return Advance("running")
+                return Advance("needs_researcher", blocker=again.summary if again else
+                               f"{record.job_id} failed with no authorized rerun")
+    if running:
+        return Advance("running")
     followup = _followup(ctx, spec, state, baseline, extension)
     if followup:
         return Advance("needs_researcher", blocker=followup)
@@ -1098,9 +1120,7 @@ def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...
         return ()
     store = existing_jobstore(ctx.workspace)
     return tuple(job.job_id for job in store.list(pending_only=True)
-                 if job.meta.get("mandate") == held.digest
-                 and job.spec.attempt_id == job.job_id
-                 and (job.label or "").startswith("stage:")) if store else ()
+                 if watch_digest(job) == held.digest) if store else ()
 
 
 def _refresh_view(ctx: ToolContext) -> None:
