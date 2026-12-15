@@ -1,4 +1,4 @@
-"""`--config FILE`: the file is the whole configuration."""
+"""Agent commands and their configuration."""
 
 import pytest
 from typer.testing import CliRunner
@@ -41,6 +41,26 @@ def test_a_config_file_is_read_alone(machine):
 def test_a_missing_config_file_is_an_error_not_the_defaults(tmp_path):
     with pytest.raises(ConfigError, match="not found"):
         MyrmidonConfig.from_file(tmp_path / "nope.toml")
+
+
+@pytest.mark.parametrize("endpoint,allow_provider,expected", [
+    pytest.param("none", True, None, id="provider-bypasses-remembered-endpoint"),
+    pytest.param("", True, "site", id="omission-uses-remembered-endpoint"),
+    pytest.param("none", False, "none", id="role-option-uses-endpoint-name"),
+])
+def test_agent_endpoint(tmp_path, monkeypatch, endpoint, allow_provider, expected):
+    from myrmidon.cli._app import agent_endpoint
+
+    monkeypatch.setenv("MYRMIDON_CONFIG", str(tmp_path / "config.toml"))
+    endpoints = tmp_path / "endpoints.toml"
+    monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(endpoints))
+    monkeypatch.setenv("TEST_ENDPOINT_KEY", "test-key")
+    endpoints.write_text(
+        '[endpoints.site]\napi_base = "https://site.invalid/v1"\nkey_env = "TEST_ENDPOINT_KEY"\n'
+        '[endpoints.none]\napi_base = "https://none.invalid/v1"\nkey_env = "TEST_ENDPOINT_KEY"\n')
+    (tmp_path / "agent.json").write_text('{"endpoint": "site", "model": "served-model"}')
+
+    assert agent_endpoint(endpoint, allow_provider=allow_provider) == expected
 
 
 def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a question")):

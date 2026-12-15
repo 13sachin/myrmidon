@@ -28,7 +28,8 @@ CLIENT_HELP = (f"the agent client to start: {' | '.join(LAUNCHABLE)} (default: t
 MODEL_HELP = "the model to use (default: the one used last on this endpoint)"
 
 
-ENDPOINT_HELP = "a named endpoint from endpoints.toml (default: the one you used last)"
+ENDPOINT_HELP = ("a named endpoint from endpoints.toml, or 'none' to use the model provider "
+                 "directly (default: the one you used last)")
 
 
 CONFIG_HELP = ("read this config file only: no project .myrmidon.toml, no machine "
@@ -119,9 +120,12 @@ def config_file(path: str):
         raise typer.Exit(2) from None
 
 
-def agent_endpoint(endpoint: str) -> str | None:
-    """The endpoint asked for, else the one used last (if still defined), else the only one
-    defined; its key must be set now."""
+def agent_endpoint(endpoint: str, *, allow_provider: bool = True) -> str | None:
+    """Resolve the requested endpoint, then the last configured choice, then a sole endpoint.
+    When allowed, 'none' selects the model provider directly."""
+    if allow_provider and endpoint == "none":
+        return None
+
     from myrmidon.server.agent.session import default_endpoint, load_prefs
     from myrmidon.server.endpoints import EndpointError, get_endpoint, load_endpoints
 

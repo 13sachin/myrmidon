@@ -317,8 +317,10 @@ def agent_workflow(
         runner = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
             critic_model=critic_model, operator_model=operator_model,
-            critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
-            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
+            critic_endpoint=agent_endpoint(critic_endpoint, allow_provider=False)
+            if critic_endpoint else None,
+            operator_endpoint=agent_endpoint(operator_endpoint, allow_provider=False)
+            if operator_endpoint else None,
             spec=Path(spec) if spec and not resume else None)
         result = runner.run(question, resume=resume, reply=reply)
     except MyrmidonError as exc:
