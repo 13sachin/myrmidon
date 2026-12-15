@@ -6,6 +6,39 @@ import copy
 import pytest
 from tests.unit.workflows.test_qmmm import BASELINE, SITE, _with
 
+# (template, scientific digest at each schema). The approval keeps the order of the
+# revision on disk. A placement's earlier digest includes the two empty QM/MM fields.
+QM_ORDER = (["method", "sampling", "measure", "budget"],
+            ["measure", "budget", "method", "sampling"])
+
+
+@pytest.mark.parametrize("template,earlier,current,order", [
+    ("qmmm", "2ac921ae6ff1315a370969d82034044d5b9ee23be9224a88a44c3dddbde2c519",
+     "7ca9c6a9946e0d57a497ad8ca4a1af40ce0048755896a2078be9c92179a2c0e1", QM_ORDER),
+    ("qmmm_comparison", "c4b8568641ba3a60854c143180d2c5d508e3622d711960c9d1dfe11d2c6ff5ae",
+     "13071c48d97424ee2f9daa54a43452e65a4e5a97ea8b5d6982b66e6620c2c7a7", QM_ORDER),
+    ("ligand_placement", "72a62b98b6444ba416d8035078ba45495ff1b91d86125dc556befe9398ee2c6b",
+     "9f759b5cb39e11708c9dc9799e284dcb80924082c5b3331fcf1e478e62d458a1", (["budget"], ["budget"]))])
+def test_a_spec_keeps_the_digest_and_approval_order_of_its_schema(
+        template, earlier, current, order):
+    import yaml
+
+    from myrmidon.core.study_spec import read_spec, scientific_digest, workflow_data
+    from myrmidon.orchestration.spec import spec_rows
+
+    path, = workflow_data("specs", f"{template}.yaml")
+    new = read_spec(path)
+    old = type(new).model_validate({**yaml.safe_load(path.read_text()), "schema": 1})
+    assert (scientific_digest(old), scientific_digest(new)) == (earlier, current)
+
+    def sections(spec):
+        names = (row["field"].partition(".")[0] for row in spec_rows(None, spec))
+        return [name for name in dict.fromkeys(names)
+                if name in {"method", "sampling", "measure", "budget"}]
+
+    assert (sections(old), sections(new)) == order
+
+
 SET = ("criteria.set", "qmmm-reporting@1")
 
 # (the spec's criteria, the lab's preferred set, the criteria rows the approval shows as
@@ -71,7 +104,8 @@ def test_the_approval_shows_the_reason_beside_each_choice():
 @pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])
 def test_length_rows_name_the_chosen_template(protocol):
     from myrmidon.core.study_spec import spec_model
-    from myrmidon.orchestration.spec import DEFAULT, coupled_stages, spec_rows
+    from myrmidon.orchestration.spec import spec_rows
+    from myrmidon.workflows.qmmm.compile import DEFAULT, coupled_stages
 
     data = _with("sampling.protocol", protocol)
     rows = [r for r in spec_rows(None, spec_model(data).model_validate(data))

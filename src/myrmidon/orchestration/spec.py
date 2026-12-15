@@ -10,7 +10,6 @@ covers the design and the measurements the protocol does not hold."""
 from __future__ import annotations
 
 import hashlib
-import re
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -19,7 +18,7 @@ import yaml
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import CriteriaSet, Criterion, Stage
+from myrmidon.core.simulation import CriteriaSet, Criterion
 from myrmidon.core.study_spec import (
     CompiledSpec,
     StudySpec,
@@ -31,51 +30,10 @@ from myrmidon.core.study_spec import (
 )
 from myrmidon.core.tool import ToolContext
 
-#: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
-#: classical conditioning, then the coupled anneal, NVE check, heating, equilibration and
-#: production of a region crossing bonds
-SAMPLED_PROTOCOL = "qmmm_covalent_region"
-#: the spec's names for the stages of the published sequence it sets
-ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "production"}
-#: the classical arm of a classical baseline: a production from the classical equilibration
-CLASSICAL_PRODUCTION = "mm_production"
-#: each stage length a spec states, by the stage word it sets
-LENGTHS = {"sampling.classical.restrained_nvt_ps": "equilibrate_nvt",
-           "sampling.classical.restrained_npt_ps": "equilibrate_npt",
-           "sampling.classical.equilibration_ps": "classical_equilibration",
-           "sampling.classical.production_ps": "classical_production",
-           "sampling.coupled.production_ps": "coupled_production"}
-#: where a spec states the length of a coupled stage before the production
-COUPLED_STAGES = "sampling.coupled.stages"
-STATED, DEFAULT = "stated in the spec", "protocol default"
+STATED = "stated in the spec"
 #: where a workflow package keeps its own criteria sets, and the framework its shared ones,
 #: each as ``<name>@<version>.yaml``
 CRITERIA = "criteria"
-
-
-def sampled_protocol(spec: StudySpec) -> str:
-    """The published sequence the spec's sampling sets: the one it names
-    (``sampling.protocol``), else ``SAMPLED_PROTOCOL``."""
-    named = spec.sampling.protocol if spec.sampling is not None else None
-    return named or SAMPLED_PROTOCOL
-
-
-def published_stages(protocol: str) -> dict[str, Stage]:
-    """The stages of a published sequence, by name; none for a name nothing is published
-    under."""
-    from myrmidon.knowledge.methods import ProtocolStore
-
-    try:
-        return {s.name: s for s in ProtocolStore.default().get(protocol).stages}
-    except KeyError:
-        return {}
-
-
-def coupled_stages(protocol: str = SAMPLED_PROTOCOL) -> dict[str, Stage]:
-    """The coupled stages of a published sequence whose length ``sampling.coupled.stages``
-    states, by name: each before the production, whose length is ``production_ps``."""
-    return {name: s for name, s in published_stages(protocol).items()
-            if s.regime == "qmmm" and name != ROLES["coupled_production"]}
 
 
 def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
@@ -383,41 +341,26 @@ def spec_rows(ctx: ToolContext | None, spec: StudySpec, *, every_criterion: bool
                      "basis": f"\"{lock}\"" if lock else basis, "lock": lock is not None,
                      "reason": ""})
 
+    owner = workflow(spec.design.kind)
+    lengths = owner.length_fields if owner is not None else ()
+
     def walk(path: str, value):
         if value in ({}, []):
             return
-        if isinstance(value, dict) and (path.count(".") < 2 or path == COUPLED_STAGES):
+        if isinstance(value, dict) and (path.count(".") < 2 or path in lengths):
             for key, inner in value.items():
                 walk(f"{path}.{key}", inner)
         else:
-            length = path in LENGTHS or path.startswith(COUPLED_STAGES + ".")
+            length = path in lengths or path.rpartition(".")[0] in lengths
             row(path, value, "researcher", STATED if length else "")
 
     data = spec.model_dump(mode="json", by_alias=True, exclude_none=True,
                            exclude={"aim", "locks", "schema_", "criteria", "reasons"})
     for key, value in data.items():
         walk(key, value)
-    template = sampled_protocol(spec)
-    if spec.method is not None or spec.sampling is not None:  # it runs the coupled stages
-        stated = spec.sampling.coupled.stages if spec.sampling and spec.sampling.coupled else {}
-        for name, stage in coupled_stages(template).items():
-            said = stated[name].model_fields_set if name in stated else set()
-            kept = {"steps", "duration_ps", "annealing_factor"} - said
-            if said & {"steps", "duration_ps"}:
-                kept -= {"steps", "duration_ps"}
-            held = stage.model_dump(mode="json", include=kept, exclude_none=True)
-            # a stage stated in part keeps the rest of the protocol's on rows of their own
-            rows_of = list(held.items()) if name in stated else [(None, held)] * bool(held)
-            for key, value in rows_of:
-                row(".".join(filter(None, [COUPLED_STAGES, name, key])), value, "default",
-                    f"{DEFAULT} ({template})")
-    published = published_stages(template)
-    if spec.sampling is not None and spec.sampling.classical is not None:
-        for path, word in LENGTHS.items():  # a restrained phase the spec leaves to the protocol
-            if word in published and value_at(spec, path) is None:
-                row(path, published[word].duration_ps, "default", f"{DEFAULT} ({template})")
-    if spec.method is not None and spec.method.cutoff_ry is None:
-        row("method.cutoff_ry", None, "default", f"{spec.method.preset} preset")
+    if owner is not None and owner.default_rows is not None:
+        for path, value, basis in owner.default_rows(spec):
+            row(path, value, "default", basis)
     for name in undecided(spec):
         row(name, None, "undecided")
     judged, origin, _ = resolved_criteria(spec, ctx.config.criteria_set if ctx else None)
@@ -498,30 +441,9 @@ def _holds_field(spec: StudySpec, path: str) -> bool:
 
 
 def length_origins(spec: StudySpec, names: list[str]) -> dict[str, str]:
-    """Whether each named stage of the compiled protocol has its length stated in the spec
-    or keeps the protocol's: a stage is read as the published (or design-added) stage it
-    copies, whatever arm prefix or start suffix the copy carries; a stage of no length is
-    left out."""
-    published = published_stages(sampled_protocol(spec))
-    sampling = spec.sampling
-    stated = {ROLES["coupled_production"], CLASSICAL_PRODUCTION}
-    if sampling is not None and sampling.classical is not None:
-        stated.add(ROLES["classical_equilibration"])
-        stated |= {word for path, word in LENGTHS.items()
-                   if word in published and value_at(spec, path) is not None}
-    if sampling is not None and sampling.coupled is not None:
-        stated |= {name for name, held in sampling.coupled.stages.items()
-                   if held.steps or held.duration_ps}
-    bases = sorted([*published, CLASSICAL_PRODUCTION], key=len, reverse=True)
-    out = {}
-    for name in names:
-        base = next((b for b in bases
-                     if re.fullmatch(rf"(?:\w+_)?{re.escape(b)}(?:_s\d+)?", name)), None)
-        if base in stated:
-            out[name] = STATED
-        elif base in published and (published[base].steps or published[base].duration_ps):
-            out[name] = DEFAULT
-    return out
+    """Where the workflow took each compiled stage's length from, where known."""
+    held = workflow(spec.design.kind)
+    return held.length_origins(spec, names) if held and held.length_origins else {}
 
 
 def render_rows(rows: list[dict], detail: bool = False) -> str:

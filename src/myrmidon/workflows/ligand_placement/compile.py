@@ -56,21 +56,14 @@ def stage_words() -> list[str]:
 
 
 def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[str]:
-    """What keeps a ligand placement from compiling, each as ``field: cause``: a QM method, a
-    measurement it does not take (``measures.measure_problems``) or a sampling block it does
-    not run, retries stated outside the evaluation block, and an override on no stage word
-    or setting a length or a key the refinement or the releases set. A regime that
-    simulates the candidates also needs the refinement and releases sections and a pressure
-    for the equilibration; one still undecided or stopping at assessment needs neither."""
+    """What keeps a ligand placement from compiling, each as ``field: cause``: a measurement
+    it does not take, retries stated outside the evaluation block, and an override on no
+    stage word or setting a length or a key the refinement or the releases set. A regime
+    that simulates the candidates also needs the refinement and releases sections and a
+    pressure for the equilibration. One undecided or stopping at assessment needs neither."""
     from myrmidon.orchestration.spec import bare_key, length_keys
 
-    out = []
-    if spec.method is not None:
-        out.append("method: a ligand placement runs no QM region")
-    out += measure_problems(spec)
-    if spec.sampling is not None:
-        out.append(f"sampling: a ligand placement states its lengths in refinement and "
-                   f"releases, its preparation is {PREPARATION}'s")
+    out = measure_problems(spec)
     if spec.budget is not None and "reruns" in spec.budget.model_fields_set:
         out.append("budget.reruns: a ligand placement's retries are "
                    "evaluation.retry_allowance")

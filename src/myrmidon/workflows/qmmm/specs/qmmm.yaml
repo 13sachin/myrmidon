@@ -1,4 +1,4 @@
-schema: 1
+schema: 2
 aim: Which oxygens hold the magnesium of the resting active site?   # prose: compiles to nothing
 system:
   source: {pdb: 2CHE}               # or {structure: x.pdb}, or {files: {structure, topology}}

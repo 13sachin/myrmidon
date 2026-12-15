@@ -1,4 +1,4 @@
-schema: 1
+schema: 2
 aim: Which supplied placement of the ligand does the reserved half-map support, if any?   # prose: compiles to nothing
 system:
   source: {structure: inputs/receptor.pdb}   # the receptor without the ligand, in the maps' frame; or {pdb: <id>}

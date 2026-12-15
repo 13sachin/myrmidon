@@ -3,7 +3,6 @@ is named by its field. Its system is bound to the spec's labels and atoms as the
 them, and a spec on disk that states an older kind name reads as it did."""
 
 import copy
-from functools import cache
 from pathlib import Path
 
 import pytest
@@ -113,7 +112,6 @@ CHECKS = [
     ("method.preset", "b3lyp_nonesuch", {"method.preset"}),
     ("method.region.waters", ["A:HOH999"], {"method.region"}),
     ("measure.shell.over", "nowhere", {"measure.shell.over"}),
-    ("design", {"kind": "calibration", "primary": "shell"}, {"design.kind"}),
     ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
     ("locks", [{"field": "measure.shell.distance", "said": "this cutoff"}], {"locks"}),
     ("locks", [{"field": "system.conditions.temperature_k", "said": "body heat"}], set()),
@@ -144,6 +142,8 @@ CHECKS = [
 
 #: (the comparison, where it differs, the fields named as keeping it from compiling)
 COMPARISONS = [
+    ({k: v for k, v in BASELINE.items() if k not in ("method", "sampling")},
+     "design", {"kind": "calibration", "primary": "salt_bridge"}, {"design.kind"}),
     (BASELINE, "aim", "another question", set()),
     (STATES, "aim", "another question", set()),
     (BASELINE, "design.arms", ["qmmm", "qmmm"], {"design"}),
@@ -209,8 +209,9 @@ EXCHANGED = [("OD1", "OD1", "OD2"), ("OD1", "OD2", "OD1"), ("OD2", "OD1", "OD1")
 
 
 @pytest.mark.parametrize("path,value,fields", CHECKS)
-def test_a_spec_is_held_from_approval_by_each_field_it_cannot_compile(path, value, fields):
-    _held_by(_with(path, value), fields)
+def test_a_spec_is_held_from_approval_by_each_field_it_cannot_compile(
+        ctx, path, value, fields):
+    _held_by(ctx, _with(path, value), fields)
 
 
 #: (where the spec of several contrasts differs, the fields named as keeping it from compiling)
@@ -236,23 +237,15 @@ CONTRAST_CHECKS = [
 @pytest.mark.parametrize("base,path,value,fields", COMPARISONS + [
     (CONTRASTED, *row) for row in CONTRAST_CHECKS])
 def test_a_comparison_is_held_from_approval_by_each_field_it_cannot_compile(
-        base, path, value, fields):
-    _held_by(_with(path, value, base), fields)
+        ctx, base, path, value, fields):
+    _held_by(ctx, _with(path, value, base), fields)
 
 
-@cache
-def _context():
-    from myrmidon.server.mcp_server import build_context
-
-    return build_context()
-
-
-def _held_by(data, fields):
+def _held_by(ctx, data, fields):
     from myrmidon.core.study_spec import spec_errors, spec_model
     from myrmidon.orchestration.spec import spec_problems
 
-    problems = spec_errors(data) or spec_problems(spec_model(data).model_validate(data),
-                                                  _context())
+    problems = spec_errors(data) or spec_problems(spec_model(data).model_validate(data), ctx)
     assert {p.split(": ")[0] for p in problems} == fields, problems
 
 
@@ -290,8 +283,8 @@ def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm
     assert problems == expected
 
 
-#: each template, the older kind name of its shape, and the scientific digest it reads to
-#: under that name
+#: each template, the older kind name of its shape, and the schema 1 scientific digest under
+#: that name
 TEMPLATES = {
     "qmmm": ("site", "8ff81b11c351461ad3afa3ffcace88166d7cb1cb92280f4125060b50a71c080a"),
     "qmmm_comparison": ("comparison",
@@ -316,7 +309,9 @@ def test_a_template_reads_to_the_same_study_under_its_older_kind_name_or_qmmm(te
     read, as_written = (spec_model(d).model_validate(d) for d in (stated, data))
     assert read.model_dump(exclude={"design": {"kind"}}) == as_written.model_dump(
         exclude={"design": {"kind"}})
-    assert kind == "qmmm" or scientific_digest(read) == digest
+    if kind == older:
+        earlier = spec_model(stated).model_validate({**stated, "schema": 1})
+        assert scientific_digest(earlier) == digest
 
 
 def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):

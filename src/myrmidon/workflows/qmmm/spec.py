@@ -22,6 +22,103 @@ class _Spec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Region(_Spec):
+    """The QM region, always as an explicit list: residues, ligands, crystal waters and
+    hetero groups by their deposited labels, its charge and spin multiplicity, and where a
+    residue is cut (``sidechain``: at its C-alpha to C-beta bond, the C-alpha the capped
+    boundary atom)."""
+
+    residues: list[Label] = Field(default_factory=list)
+    ligands: list[Label] = Field(default_factory=list)
+    waters: list[Label] = Field(default_factory=list)
+    hetero: list[Label] = Field(default_factory=list)
+    cuts: Literal["sidechain"] | None = None
+    #: the region's total charge; unset, derived from the topology and the states stated
+    charge: int | None = None
+    multiplicity: int = Field(default=1, ge=1)
+
+    @model_validator(mode="after")
+    def _some(self) -> Region:
+        if not (self.residues or self.ligands or self.waters or self.hetero):
+            raise ValueError("a QM region names at least one residue, ligand, water or hetero "
+                             "group")
+        if self.residues and self.cuts is None:
+            raise ValueError("a region holding residues states where they are cut (cuts)")
+        return self
+
+
+class Pseudopotential(_Spec):
+    """An element's pseudopotential file, as installed, and the angular channels it runs."""
+
+    file: str = Field(min_length=1)
+    lmax: Literal["S", "P", "D", "F"]
+
+
+class Method(_Spec):
+    """The QM method of a coupled design: a published preset (knowledge/methods), its
+    plane-wave cutoff where it differs, a pseudopotential file per element the preset does
+    not cover, and the region."""
+
+    preset: str = Field(min_length=1)
+    cutoff_ry: float | None = Field(default=None, gt=0)
+    pseudopotentials: dict[str, Pseudopotential] = Field(default_factory=dict)
+    region: Region
+
+
+class Classical(_Spec):
+    """The classical sampling's lengths in ps: the equilibration, which holds nothing in
+    place, and before it the two phases that hold the protein's heavy atoms where they
+    start, at constant volume (``restrained_nvt_ps``) and then at constant pressure
+    (``restrained_npt_ps``); a phase not stated keeps the protocol's length."""
+
+    equilibration_ps: float = Field(gt=0)
+    restrained_nvt_ps: float | None = Field(default=None, gt=0)
+    restrained_npt_ps: float | None = Field(default=None, gt=0)
+    #: the classical arm's production, for a classical baseline
+    production_ps: float | None = Field(default=None, gt=0)
+    timestep_fs: float | None = Field(default=None, gt=0)
+
+
+class StageLength(_Spec):
+    """What a coupled stage's setting states: its length, in steps or in simulated time (one
+    of them), and for an annealing stage the factor its velocities are scaled by a step
+    (``annealing_factor``), each kept at the protocol's where not stated."""
+
+    steps: int | None = Field(default=None, ge=1)
+    duration_ps: float | None = Field(default=None, gt=0)
+    annealing_factor: float | None = Field(default=None, gt=0, lt=1)
+
+    @model_validator(mode="after")
+    def _one(self) -> StageLength:
+        if self.steps is not None and self.duration_ps is not None:
+            raise ValueError("give one of steps or duration_ps")
+        if not self.model_fields_set:
+            raise ValueError("give steps, duration_ps or annealing_factor")
+        return self
+
+
+class Coupled(_Spec):
+    production_ps: float = Field(gt=0)
+    timestep_fs: float | None = Field(default=None, gt=0)
+    #: frames of the coupled production whose QM/MM forces a reference calculation writes,
+    #: spread evenly over it, for a later force-matching calibration
+    reference_frames: int | None = Field(default=None, ge=1)
+    #: the length of each coupled stage before the production, by the protocol's name for
+    #: it (``anneal``, ``nve_check``), and an annealing stage's factor; what is not stated
+    #: keeps the protocol's
+    stages: dict[str, StageLength] = Field(default_factory=dict)
+
+
+class Sampling(_Spec):
+    """Lengths in ps; each stage's step count is derived from its length and its step."""
+
+    #: the published sequence the study starts from, its stages and checks; unstated, the
+    #: workflow's own
+    protocol: str | None = Field(default=None, min_length=1, exclude_if=lambda v: v is None)
+    classical: Classical | None = None
+    coupled: Coupled | None = None
+
+
 class Site(_Spec):
     metal: Label | None = None
     ligand: Label | None = None
@@ -185,6 +282,8 @@ class QMMMSpec(StudySpec):
     """A QM/MM study's spec: the framework's fields with the QM/MM design."""
 
     design: QMMMDesign
+    method: Method | None = None
+    sampling: Sampling | None = None
 
     @model_validator(mode="after")
     def _measured(self) -> QMMMSpec:

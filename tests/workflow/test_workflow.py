@@ -763,11 +763,11 @@ def test_a_spec_is_built_reviewed_and_stopped_for_the_approval_that_pins_it(
     from myrmidon.knowledge.methods import MethodStore, TemplateStore, methods_for, templates_for
     from myrmidon.orchestration.spec import (
         compile_spec,
-        coupled_stages,
         pinned_spec,
         spec_problems,
     )
     from myrmidon.workflows.qmmm import SPEC
+    from myrmidon.workflows.qmmm.compile import coupled_stages
 
     ctx, path = deposited_site_ctx, tmp_path / "spec.yaml"
     path.write_text(yaml.safe_dump(SITE_SPEC))

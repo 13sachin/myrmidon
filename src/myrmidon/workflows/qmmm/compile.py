@@ -4,7 +4,9 @@ one), and the protocol and mandate calls over them."""
 
 from __future__ import annotations
 
+import re
 from pathlib import PurePath
+from typing import Any
 
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.simulation import QMRegion, Scan, SimulationSpec, Stage
@@ -12,18 +14,7 @@ from myrmidon.core.study_spec import CompiledSpec, resname, value_at
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
 from myrmidon.orchestration.protocol import resolved_design
-from myrmidon.orchestration.spec import (
-    CLASSICAL_PRODUCTION,
-    COUPLED_STAGES,
-    LENGTHS,
-    ROLES,
-    arm_files,
-    bare_key,
-    coupled_stages,
-    length_keys,
-    published_stages,
-    sampled_protocol,
-)
+from myrmidon.orchestration.spec import STATED, arm_files, bare_key, length_keys
 from myrmidon.workflows.qmmm.binding import (
     _atom,
     _bound_system,
@@ -33,6 +24,105 @@ from myrmidon.workflows.qmmm.binding import (
     _unbound,
 )
 from myrmidon.workflows.qmmm.spec import QMMMSpec, undecided
+
+#: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
+#: classical conditioning, then the coupled anneal, NVE check, heating, equilibration and
+#: production of a region crossing bonds
+SAMPLED_PROTOCOL = "qmmm_covalent_region"
+#: the spec's names for the stages of the published sequence it sets
+ROLES = {"classical_equilibration": "equilibrate", "coupled_production": "production"}
+#: the classical arm of a classical baseline: a production from the classical equilibration
+CLASSICAL_PRODUCTION = "mm_production"
+#: each stage length a spec states, by the stage word it sets
+LENGTHS = {"sampling.classical.restrained_nvt_ps": "equilibrate_nvt",
+           "sampling.classical.restrained_npt_ps": "equilibrate_npt",
+           "sampling.classical.equilibration_ps": "classical_equilibration",
+           "sampling.classical.production_ps": "classical_production",
+           "sampling.coupled.production_ps": "coupled_production"}
+#: where a spec states the length of a coupled stage before the production
+COUPLED_STAGES = "sampling.coupled.stages"
+DEFAULT = "protocol default"
+
+
+def sampled_protocol(spec: QMMMSpec) -> str:
+    """The published sequence the spec's sampling sets: the one it names
+    (``sampling.protocol``), else ``SAMPLED_PROTOCOL``."""
+    named = spec.sampling.protocol if spec.sampling is not None else None
+    return named or SAMPLED_PROTOCOL
+
+
+def published_stages(protocol: str) -> dict[str, Stage]:
+    """The stages of a published sequence, by name; none for a name nothing is published
+    under."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    try:
+        return {s.name: s for s in ProtocolStore.default().get(protocol).stages}
+    except KeyError:
+        return {}
+
+
+def coupled_stages(protocol: str = SAMPLED_PROTOCOL) -> dict[str, Stage]:
+    """The coupled stages of a published sequence whose length ``sampling.coupled.stages``
+    states, by name: each before the production, whose length is ``production_ps``."""
+    return {name: s for name, s in published_stages(protocol).items()
+            if s.regime == "qmmm" and name != ROLES["coupled_production"]}
+
+
+def default_rows(spec: QMMMSpec) -> list[tuple[str, Any, str]]:
+    """Each length, annealing factor and cutoff the study leaves to its protocol or preset."""
+    rows = []
+    template = sampled_protocol(spec)
+    basis = f"{DEFAULT} ({template})"
+    if spec.method is not None or spec.sampling is not None:  # it runs the coupled stages
+        stated = spec.sampling.coupled.stages if spec.sampling and spec.sampling.coupled else {}
+        for name, stage in coupled_stages(template).items():
+            said = stated[name].model_fields_set if name in stated else set()
+            kept = {"steps", "duration_ps", "annealing_factor"} - said
+            if said & {"steps", "duration_ps"}:
+                kept -= {"steps", "duration_ps"}
+            held = stage.model_dump(mode="json", include=kept, exclude_none=True)
+            # a stage stated in part keeps the rest of the protocol's on rows of their own
+            rows_of = list(held.items()) if name in stated else [(None, held)] * bool(held)
+            for key, value in rows_of:
+                path = ".".join(filter(None, [COUPLED_STAGES, name, key]))
+                rows.append((path, value, basis))
+    published = published_stages(template)
+    if spec.sampling is not None and spec.sampling.classical is not None:
+        for path, word in LENGTHS.items():  # a restrained phase the spec leaves to the protocol
+            if word in published and value_at(spec, path) is None:
+                rows.append((path, published[word].duration_ps, basis))
+    if spec.method is not None and spec.method.cutoff_ry is None:
+        rows.append(("method.cutoff_ry", None, f"{spec.method.preset} preset"))
+    return rows
+
+
+def length_origins(spec: QMMMSpec, names: list[str]) -> dict[str, str]:
+    """Whether each named stage of the compiled protocol has its length stated in the spec
+    or keeps the protocol's: a stage is read as the published (or design-added) stage it
+    copies, whatever arm prefix or start suffix the copy carries; a stage of no length is
+    left out."""
+    published = published_stages(sampled_protocol(spec))
+    sampling = spec.sampling
+    stated = {ROLES["coupled_production"], CLASSICAL_PRODUCTION}
+    if sampling is not None and sampling.classical is not None:
+        stated.add(ROLES["classical_equilibration"])
+        stated |= {word for path, word in LENGTHS.items()
+                   if word in published and value_at(spec, path) is not None}
+    if sampling is not None and sampling.coupled is not None:
+        stated |= {name for name, held in sampling.coupled.stages.items()
+                   if held.steps or held.duration_ps}
+    bases = sorted([*published, CLASSICAL_PRODUCTION], key=len, reverse=True)
+    out = {}
+    for name in names:
+        base = next((b for b in bases
+                     if re.fullmatch(rf"(?:\w+_)?{re.escape(b)}(?:_s\d+)?", name)), None)
+        if base in stated:
+            out[name] = STATED
+        elif base in published and (published[base].steps or published[base].duration_ps):
+            out[name] = DEFAULT
+    return out
+
 
 #: the reference calculation over the coupled production's frames, for a calibration
 REFERENCE_FORCES = "reference_forces"

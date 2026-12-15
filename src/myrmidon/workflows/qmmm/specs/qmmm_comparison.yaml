@@ -1,4 +1,4 @@
-schema: 1
+schema: 2
 aim: Does QM/MM polarisation shorten the Asp189-benzamidine salt bridge, against classical MM?
 system:
   source: {pdb: 3PTB}

@@ -199,15 +199,18 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
             dict.fromkeys(candidates, 0.5), dict.fromkeys(candidates))
 
 
-# (the regime, the spec's fields left out, the fields named): a regime that simulates the
-# candidates needs their sections and a pressure; one undecided or site-only needs none
-@pytest.mark.parametrize("regime,omitted,named", [
-    ("R1", ["releases"], ["releases"]),
-    ("R2", ["refinement", "system.conditions.pressure_bar"],
+# (the regime, sections omitted, other fields stated, the fields named). A regime that
+# simulates candidates needs its sections and a pressure. No regime takes QM/MM settings.
+@pytest.mark.parametrize("regime,omitted,extra,named", [
+    ("R1", ["releases"], {}, ["releases"]),
+    ("R2", ["refinement", "system.conditions.pressure_bar"], {},
      ["system.conditions.pressure_bar", "refinement"]),
-    ("R4", ["refinement", "releases", "system.conditions.pressure_bar"], []),
-    (None, ["system.conditions.pressure_bar"], [])])
-def test_a_simulating_regime_needs_its_sections_before_the_build(regime, omitted, named):
+    ("R4", ["refinement", "releases", "system.conditions.pressure_bar"], {}, []),
+    (None, ["system.conditions.pressure_bar"], {}, []),
+    ("R1", [], {"method": None}, ["method"]),
+    ("R1", [], {"sampling": None}, ["sampling"])])
+def test_a_simulating_regime_needs_its_sections_before_the_build(regime, omitted, extra, named):
+    from myrmidon.core.study_spec import spec_errors
     from myrmidon.workflows import ligand_placement
 
     data = yaml.safe_load((Path(ligand_placement.__file__).parent / "specs"
@@ -219,7 +222,9 @@ def test_a_simulating_regime_needs_its_sections_before_the_build(regime, omitted
         for part in parents:
             held = held[part]
         del held[last]
-    found = ligand_placement.problems(ligand_placement.SPEC.model_validate(data))
+    data.update(extra)
+    found = spec_errors(data) or ligand_placement.problems(
+        ligand_placement.SPEC.model_validate(data))
     assert [p.split(": ")[0] for p in found] == named
 
 
