@@ -3,8 +3,16 @@
 import json
 
 import pytest
+from pydantic import ValidationError
 from tests.conftest import FIXTURES
-from tests.unit.orchestration.test_protocol import QMMM_WRITE, RMSD, A, _compared, _write
+from tests.unit.orchestration.test_protocol import (
+    QMMM_WRITE,
+    RMSD,
+    A,
+    _compared,
+    _write,
+    comparison_workflow,
+)
 from tests.unit.orchestration.test_protocol import study as study
 from tests.unit.orchestration.test_report import (
     INCOMPLETE,
@@ -17,11 +25,22 @@ from tests.unit.orchestration.test_report import (
 
 from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY
+from myrmidon.orchestration.protocol import ProtocolStatement
 from myrmidon.workflows.qmmm.comparison import (
+    claim_evidence,
     comparison_design,
     comparison_evidence,
     comparison_rows,
 )
+
+
+@pytest.mark.parametrize("model", [SimulationSpec, ProtocolStatement])
+def test_comparisons_are_not_a_top_level_protocol_field(model):
+    comparisons = _compared([A])["workflow"]["design"]["comparisons"]
+    with pytest.raises(ValidationError) as exc:
+        model.model_validate({"comparisons": comparisons})
+    assert [(e["loc"], e["type"]) for e in exc.value.errors()] == [
+        (("comparisons",), "extra_forbidden")]
 
 
 def _start(name: str, prot: float, deprot: float, independence="independent_conformer",
@@ -44,13 +63,13 @@ def _compared_study(ws, starts: list[dict], effective_samples: float):
     arms = ("prot", "deprot")
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": [_stage(f"{arm}_{s['id']}", "NVT") for s in starts for arm in arms],
-        "comparisons": {"state": {
+        "workflow": comparison_workflow({"state": {
             "hypothesis": "the protonated arm holds the near-attack geometry more often",
             "competing_explanation": "the arms differ by the conformer each started from",
             "observable": "nac", "arms": list(arms),
             "matched_starts": [{"id": s["id"], "independence": s["independence"],
                                 "stages": {arm: f"{arm}_{s['id']}" for arm in arms}}
-                               for s in starts]}}}))
+                               for s in starts]}})}))
     measured = {}
     for s in starts:
         for arm in arms:
@@ -233,18 +252,17 @@ def _designed_study(ws, starts, arms=("thiolate", "thiol"),
             for _, arm, of in cells for step in ("settle", "sample")],
         "observables": {f"reach_{of}": {**REACH, "over": f"sample_{of}"}
                         for _, _, of in cells},
-        "comparisons": {"thiol_state": {
+        "workflow": comparison_workflow({"thiol_state": {
             "hypothesis": "the thiolate sits nearer the carbon it attacks",
             "competing_explanation": "the arms differ by the conformer each started from",
             "observable": "reach", "arms": list(arms), "matched_starts": [
                 {"id": s["id"], "independence": s.get("independence", "independent_conformer"),
                  "stages": {arm: f"{matched_on}_{arm}_{s['id']}" for arm in arms}}
                 for s in starts]}},
-        **({"workflow": _workflow({"kind": kind, "comparison": "thiol_state", **design,
-                                    "bindings": {
-            s["id"]: {arm: {"stage": s.get("bound", {}).get(arm, f"sample_{arm}_{s['id']}"),
-                            "deliverable": f"reach_{arm}_{s['id']}"} for arm in arms}
-            for s in starts}})} if kind else {}),
+            **({"kind": kind, "comparison": "thiol_state", **design, "bindings": {
+                s["id"]: {arm: {"stage": s.get("bound", {}).get(arm, f"sample_{arm}_{s['id']}"),
+                                "deliverable": f"reach_{arm}_{s['id']}"} for arm in arms}
+                for s in starts}} if kind else {})),
         **({"criteria": criteria} if criteria else {})}))
     if before is not None:
         before(ws)
@@ -462,7 +480,7 @@ def test_a_claims_evidence_is_stated_beside_the_criteria_of_its_kind_and_stage(
 
     ws = ws_ctx.workspace
     study(ws_ctx)
-    evidence = comparison_evidence(ws, read_protocol(ws), LedgerView.read(ws), *_counted(ws))
+    evidence = claim_evidence(ws, read_protocol(ws), LedgerView.read(ws), *_counted(ws))
     (result,) = claim_results(ws, [ClaimVerdict(**claim)], evidence)
     assert (result["criteria"], result["measured"]) == (criteria, measured)
 
@@ -584,8 +602,9 @@ def test_claim_controls_follow_each_contrasted_arms_own_lineage(ws_ctx, study, t
     if then is not None:
         then(ws)
     view = LedgerView.read(ws)
-    drawn = comparison_evidence(ws, read_protocol(ws), view, *_counted(ws))
-    stated = {f"{a['start']}/{a['arm']}": a["controls"] for a in drawn["thiol_state"]["arms"]}
+    drawn = claim_evidence(ws, read_protocol(ws), view, *_counted(ws))
+    stated = {f"{a['start']}/{a['arm']}": a["controls"]
+              for a in drawn["thiol_state"]["record"]["arms"]}
     runs = {name: [r.run_id for r in StageRun.all(ws, name)] for name in
             {c["control"]["stage"] for c in stated.values() if c["control"]}}
     (result,) = claim_results(ws, [ClaimVerdict(claim="the arms differ", **CONTRAST)], drawn)
@@ -645,7 +664,7 @@ def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):
     figure = _figure(ws, "observed.png", None)
     event = next(e.event_id for e in ws.ledger.events() if any(a.path == figure for a in e.outputs))
 
-    _, _, record = report.mandate_report(ws_ctx, held)
+    _, _, record, _ = report.mandate_report(ws_ctx, held)
     computation = reporting.comparison_evidence
     calls = []
 
@@ -718,18 +737,22 @@ def _one_state(*primary: dict, **stated) -> dict:
             **stated}
 
 
-def _workflow(design: dict) -> dict:
-    return {"kind": "qmmm", "design": design}
+def _workflow(design: dict, comparisons=None) -> dict:
+    if design["kind"] == "single_state":
+        return {"kind": "qmmm", "design": design}
+    if comparisons is None:
+        comparisons = {"state": COMPARED_PROTOCOL}
+    return comparison_workflow(comparisons, **design)
 
 
 def _designed(design: dict | None, coupled: tuple = ("prot_a", "deprot_a"),
-              measured: dict = RMSD, **stated) -> dict:
+              measured: dict = RMSD, comparisons=None, **stated) -> dict:
     """A protocol_write call of ``_compared([A])`` stating ``design``: classical
     conditioning, then each arm's stage, those in ``coupled`` sampled with the coupled
     Hamiltonian, and ``measured`` declared over each arm's stage as ``primary_<arm>``."""
     call = _compared([A])
     return {**call, "hamiltonian": QMMM_WRITE["hamiltonian"],
-            "workflow": _workflow(design) if design is not None else None,
+            "workflow": _workflow(design, comparisons) if design is not None else None,
             "stages": [{**QMMM_WRITE["stages"][0], "name": s["name"], "starts_from": "npt"}
                        if s["name"] in coupled else s for s in call["stages"]],
             "observables": {f"primary_{arm}": {**measured, "over": f"{arm}_a"}
@@ -748,7 +771,7 @@ def _observables(**arms) -> dict:
             for arm in ARMS}
 
 
-COMPARED_PROTOCOL = _compared([A])["comparisons"]["state"]
+COMPARED_PROTOCOL = _compared([A])["workflow"]["design"]["comparisons"]["state"]
 
 # (a protocol_write call stating a guided design; why the design is refused, by reason; the
 # quantity and unit each primary binding resolved to where it is written). One state needs
@@ -817,9 +840,9 @@ def test_a_guided_design_binds_each_primary_measurement_before_its_protocol_is_w
         study, call, reasons, bound):
     ctx, system = study
     obs = _write(ctx, call, system)
-    resolved = getattr(obs, "active_site", None) or {"bindings": []}
+    resolved = getattr(obs, "design", None) or {"bindings": []}
     assert (sorted({f.details["reason"] for f in obs.findings
-                    if f.id == "ACTIVE_SITE_DESIGN_UNRESOLVED"}),
+                    if f.id == "QMMM_DESIGN_UNRESOLVED"}),
             [(b["quantity"], b["unit"]) for b in resolved["bindings"]],
             read_protocol(ctx.workspace) is None) == (reasons, bound, bool(reasons))
 
@@ -872,7 +895,7 @@ def test_a_guided_design_is_kept_by_a_partial_write_and_stands_once_production_r
 
     assert ((obs.error.code, obs.findings[0].details["fields"]) if not obs.ok else None,
             read_protocol(ws).design_of("qmmm") is not None) == (
-        ("ACTIVE_SITE_DESIGN_FROZEN", frozen) if frozen else None, designed)
+        ("QMMM_DESIGN_FROZEN", frozen) if frozen else None, designed)
 
 
 def _comparison_protocol(observable: str, declared: dict[str, str], shared: bool = False
@@ -888,8 +911,8 @@ def _comparison_protocol(observable: str, declared: dict[str, str], shared: bool
         "stages": [{**stage, "name": f"{arm}_{start}"} for arm in ARMS for start in "ab"],
         "observables": {name: {"property": "potential_energy", "over": over}
                         for name, over in declared.items()},
-        "comparisons": {"state": {**COMPARED_PROTOCOL, "observable": observable,
-                                  "matched_starts": starts, "allowed_followups": []}}})
+        "workflow": comparison_workflow({"state": {**COMPARED_PROTOCOL, "observable": observable,
+                                  "matched_starts": starts, "allowed_followups": []}})})
 
 
 _FULL = {f"nac_{arm}_{start}": f"{arm}_{start}" for arm in ARMS for start in "ab"}
@@ -934,16 +957,17 @@ ATTACKING = {"kind": "nucleophilic_attack", "donor": 2, "acceptor": 3}
     (_compared([A], roles=ATTACK), "state", None, {"prot": ATTACKING, "deprot": ATTACKING}),
     (_compared([A], roles={**ATTACK, "acceptor": "ligand C9"}), "state",
      "REACTION_ROLE_UNRESOLVED", None),
-    (_designed(_one_state(roles=ATTACK), coupled=("prot_a",), comparisons={}), "active_site",
+    (_designed(_one_state(roles=ATTACK), coupled=("prot_a",), comparisons={}), "prot",
      None, {"prot": ATTACKING}),
     (_designed(_one_state(roles={**ATTACK, "acceptor": "ligand C9"}), coupled=("prot_a",),
-               comparisons={}), "active_site", "REACTION_ROLE_UNRESOLVED", None),
+               comparisons={}), "prot", "REACTION_ROLE_UNRESOLVED", None),
 ])
 def test_the_reaction_roles_stated_are_resolved_before_the_protocol_is_written(
         study, call, under, code, resolved):
     ctx, system = study
     obs = _write(ctx, call, system)
-    assert (obs.error.code if obs.error else None, (obs.reaction_roles or {}).get(under),
+    assert (obs.error.code if obs.error else None,
+            (obs.design or {}).get("reaction_roles", {}).get(under),
             read_protocol(ctx.workspace) is None) == (code, resolved, code is not None)
 
 
@@ -967,3 +991,84 @@ def test_a_partial_write_keeps_the_protocols_workflow_section(study, unversioned
 
     on_file = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
     assert (on_file.get("schema"), on_file["workflow"]) == (schema, first["workflow"])
+
+
+_ARMS = [{"kind": "molecular_dynamics", "ensemble": "NVE", "name": name, "duration_ps": 1.0}
+         for name in ("prot_a", "deprot_a")]
+_COMPARISON = {"hypothesis": "the protonated arm holds the near-attack geometry more often",
+               "competing_explanation": "the two arms sample different starting conformers",
+               "observable": "nac", "arms": ["prot", "deprot"],
+               "matched_starts": [{"id": "a", "independence": "independent_conformer",
+                                   "stages": {"prot": "prot_a", "deprot": "deprot_a"}}]}
+
+# (what a comparison states beyond _COMPARISON, whether a protocol of the two arm stages
+# holds it): its arms and matched starts are each named once, every start runs each arm on a
+# stage of the protocol and no two arms on one and states how independent it is, its
+# contrast is between two of its arms, a start is of a follow-up it allows, and its roles
+# name a proton only where one transfers
+_START = _COMPARISON["matched_starts"][0]
+
+COMPARISONS = [
+    ({}, True),
+    ({"contrast": "deprot_minus_prot"}, True),
+    ({"contrast": "prot_minus_apo"}, False),
+    ({"arms": ["prot", "prot"]}, False),
+    ({"arms": ["prot", "deprot", "apo"]}, False),
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a"}}]}, False),
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a", "deprot": "prot_a"}}]},
+     False),
+    ({"matched_starts": [{**_START, "stages": {"prot": "prot_a", "deprot": "deprot_b"}}]},
+     False),
+    ({"matched_starts": [_START] * 2}, False),
+    ({"matched_starts": [{**_START, "followup": "repeat"}]}, False),
+    ({"roles": {"kind": "nucleophilic_attack", "donor": "protein A:195 OG", "acceptor": 12,
+                "proton": "protein A:195 HG"}}, False),
+]
+
+
+@pytest.mark.parametrize("stated,valid", COMPARISONS)
+def test_a_comparison_names_its_arms_once_and_a_stage_for_each_at_every_start(stated, valid):
+    from contextlib import nullcontext
+
+    from pydantic import ValidationError
+
+
+    with nullcontext() if valid else pytest.raises(ValidationError):
+        SimulationSpec.model_validate({"stages": _ARMS, "workflow": comparison_workflow(
+            {"state": {**_COMPARISON, **stated}})})
+
+
+# (the arm stages' lengths, the start's independence, what the comparison declares; the
+# starts by independence, each arm's planned length and unit, the shorter over the longer
+# length, the sign and smallest effect declared): a length in steps beside one in ps has
+# no ratio, and what is not declared is None
+DESIGNS = [
+    ([{"duration_ps": 2.0}, {"duration_ps": 100.0}], "shared_start", {},
+     {"shared_start": ["a"]}, [(2.0, "ps"), (100.0, "ps")], 0.02, (None, None)),
+    ([{"duration_ps": 5.0}, {"duration_ps": 5.0}], "independent_conformer",
+     {"expected_sign": "positive", "meaningful_effect": 0.1},
+     {"independent_conformer": ["a"]}, [(5.0, "ps"), (5.0, "ps")], 1.0, ("positive", 0.1)),
+    ([{"duration_ps": None, "steps": 500}, {"duration_ps": 1.0}], "velocity_seed", {},
+     {"velocity_seed": ["a"]}, [(500, "steps"), (1.0, "ps")], None, (None, None)),
+]
+
+
+@pytest.mark.parametrize("lengths,independence,declared,starts,planned,ratio,effect", DESIGNS,
+                         ids=["shared-unequal-undeclared", "independent-equal-declared",
+                              "an-arm-in-steps"])
+def test_a_comparison_states_its_planned_design_as_facts(lengths, independence, declared,
+                                                         starts, planned, ratio, effect):
+    from myrmidon.workflows.qmmm.spec import comparison_facts
+
+    spec = SimulationSpec.model_validate({
+        "stages": [{**arm, **length} for arm, length in zip(_ARMS, lengths, strict=True)],
+        "workflow": comparison_workflow({"state": {**_COMPARISON, **declared, "matched_starts": [
+            {**_START, "independence": independence}]}})})
+    (facts,) = comparison_facts(spec)
+    assert (facts["comparison"], facts["starts"],
+            [(row["start"], row["arm"], row["stage"]) for row in facts["planned"]],
+            [(row["length"], row["unit"]) for row in facts["planned"]],
+            facts["shorter_over_longer"], (facts["expected_sign"], facts["meaningful_effect"]),
+            facts["competing_explanation"]) == (
+        "state", starts, [("a", "prot", "prot_a"), ("a", "deprot", "deprot_a")], planned,
+        {"a": ratio}, effect, _COMPARISON["competing_explanation"])

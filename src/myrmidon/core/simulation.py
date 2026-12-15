@@ -3,8 +3,7 @@
 One document per study, ``protocol.yaml``: the system (its files, the manifest every
 reference resolves against, its named selections and the atoms each resolved to), the
 Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
-named observables the study measures, the comparisons it draws between arms run from
-matched starts, stated before they run, the design the study's workflow holds it to, read by
+named observables the study measures, the design the study's workflow holds it to, read by
 that workflow's own model, and, for a guided force-field calibration, the endpoint, bounds
 and reference split it is held to. Every stage compiles into
 engine input files (execution/stage.py); every observable resolves to atoms and files
@@ -512,82 +511,6 @@ class ReactionRoleSpec(_Strict):
         return self
 
 
-class MatchedStartSpec(_Strict):
-    """One starting configuration every arm of a comparison is run from: the stage each arm
-    samples from it and how independent it is of the other starts."""
-
-    id: str = Field(min_length=1)
-    independence: Literal["independent_conformer", "velocity_seed", "shared_start"]
-    #: arm -> the stage that samples it from this start
-    stages: dict[str, str]
-    #: the allowed follow-up this start is taken under, which a start added once the
-    #: comparison's runs had begun states; "" for a start of the design as first run
-    followup: str = ""
-
-
-class FollowupSpec(_Strict):
-    """One follow-up a comparison may take once its first runs are read: its name and
-    the result that calls for it."""
-
-    id: str = Field(min_length=1)
-    trigger: str = Field(min_length=1)
-
-
-class ComparisonSpec(_Strict):
-    """A comparison between arms of one study, stated before it is run: the hypothesis and
-    the explanation that competes with it, the observable each arm is measured by, the
-    reacting atoms, the arms, the matched starts each arm is run from, the contrast taken
-    between two arms (``<arm>_minus_<arm>``; unset, the first arm minus the second), the
-    sign expected of it, the smallest effect that matters and the follow-ups it may take."""
-
-    hypothesis: str = Field(min_length=1)
-    competing_explanation: str = Field(min_length=1)
-    #: the measurement each arm is read by: over an arm's stage of a start, a deliverable
-    #: or recorded measurement named ``<observable>`` or ``<observable>_<arm>_<start>``
-    observable: str = Field(min_length=1)
-    roles: ReactionRoleSpec | None = None
-    arms: list[str] = Field(min_length=2)
-    contrast: str = ""
-    matched_starts: list[MatchedStartSpec] = Field(min_length=1)
-    #: the sign expected of the contrast, stated before any arm runs
-    expected_sign: Literal["positive", "negative"] | None = None
-    meaningful_effect: float | None = Field(default=None, gt=0)
-    allowed_followups: list[FollowupSpec] = Field(default_factory=list)
-
-    @model_validator(mode="after")
-    def _design(self) -> ComparisonSpec:
-        said = []
-        if len(set(self.arms)) != len(self.arms):
-            said.append("each arm is named once")
-        self.contrast = self.contrast or f"{self.arms[0]}_minus_{self.arms[1]}"
-        if self.contrast_arms() is None:
-            said.append(f"contrast {self.contrast!r} is <arm>_minus_<arm> over two of "
-                        f"{', '.join(self.arms)}")
-        ids = [start.id for start in self.matched_starts]
-        if len(set(ids)) != len(ids):
-            said.append("each matched start is named once")
-        followups = {f.id for f in self.allowed_followups}
-        for start in self.matched_starts:
-            if set(start.stages) != set(self.arms):
-                said.append(f"matched start {start.id} names a stage for each arm "
-                            f"({', '.join(self.arms)}), not for "
-                            f"{', '.join(start.stages) or 'none'}")
-            elif len(set(start.stages.values())) != len(start.stages):
-                said.append(f"matched start {start.id} runs two arms on one stage")
-            if start.followup and start.followup not in followups:
-                said.append(f"matched start {start.id} is of follow-up {start.followup!r}, "
-                            "which the comparison does not allow")
-        if said:
-            raise ValueError("comparison: " + "; ".join(said))
-        return self
-
-    def contrast_arms(self) -> tuple[str, str] | None:
-        """The two arms the contrast is taken between, the first minus the second; None
-        where it names no two of the comparison's arms."""
-        return next(((a, b) for a in self.arms for b in self.arms
-                     if a != b and self.contrast == f"{a}_minus_{b}"), None)
-
-
 class ForceEndpoint(_Strict):
     """The primary force endpoint a calibration is read by, fixed before any candidate is
     fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
@@ -772,8 +695,6 @@ class SimulationSpec(_Strict):
     hamiltonian: Hamiltonian = Field(default_factory=Hamiltonian)
     stages: list[Stage] = Field(default_factory=list)
     observables: dict[str, Observable] = Field(default_factory=dict)
-    #: the comparisons between arms the study states before it runs them, by name
-    comparisons: dict[str, ComparisonSpec] = Field(default_factory=dict, exclude_if=_unset)
     #: the design the study's workflow holds the protocol to; unset for a protocol a
     #: researcher composes freely
     workflow: WorkflowSection | None = Field(default=None, exclude_if=_unset)
@@ -834,14 +755,9 @@ class SimulationSpec(_Strict):
 
     @model_validator(mode="after")
     def _graph(self, info: ValidationInfo) -> SimulationSpec:
-        names = {s.name for s in self.stages}
         held = workflow_of(self.workflow.kind) if self.workflow is not None else None
         said = [*stage_graph_problems(self.stages),
                 *parameter_set_problems(self.stages, self.system.files),
-                *(f"comparison {cid}: matched start {start.id} runs arm {arm} on "
-                  f"{stage!r}, which is no stage"
-                  for cid, comp in self.comparisons.items() for start in comp.matched_starts
-                  for arm, stage in start.stages.items() if stage not in names),
                 *(held.design_problems(self.workflow.design, self)
                   if held is not None and held.design_problems is not None else [])]
         if said:
@@ -914,15 +830,12 @@ class SimulationSpec(_Strict):
         return (held.design if held is not None and workflow_of(held.kind) is workflow_of(kind)
                 else None)
 
-    def guided_design(self) -> dict | None:
-        """The design an approval keeps, as the workflow presents it or as stated,
-        and any force-matching design. None for a protocol that states neither."""
+    def approval_terms(self) -> dict:
+        """The workflow's approval data and any force-matching design."""
         held = self.workflow
-        if held is None and self.force_matching is None:
-            return None
         owner = workflow_of(held.kind) if held is not None else None
-        if owner is not None and owner.approval_design is not None:
-            stated = owner.approval_design(self)
+        if owner is not None and owner.approval is not None:
+            stated = owner.approval(self)
         elif held is not None:
             body = held.model_dump(mode="json")
             key = next((key for kind, key in LEGACY_DESIGNS.values()
@@ -933,6 +846,12 @@ class SimulationSpec(_Strict):
         return pruned({**stated,
                        "force_matching": self.force_matching.model_dump(mode="json")
                        if self.force_matching else None})
+
+    def guided_design(self) -> dict | None:
+        """The design held fixed by approval, apart from scheduling groups."""
+        terms = self.approval_terms()
+        terms.pop("stage_groups", None)
+        return terms or None
 
     def simulation_digest(self) -> str:
         """The SHA-256 of what is simulated: the system's files, the Hamiltonian, the stages,
@@ -956,40 +875,6 @@ class SimulationSpec(_Strict):
                 "stages": [stage.model_dump(mode="json") for stage in self.stages]}
         text = json.dumps(body, sort_keys=True, separators=(",", ":"))
         return hashlib.sha256(text.encode()).hexdigest()
-
-
-def comparison_facts(spec: SimulationSpec) -> list[dict]:
-    """What each comparison of the protocol plans, as stated before any arm runs:
-    ``starts``, its matched starts by how independent each is; ``planned``, per start and
-    arm the stage and the length it is set to sample (``length`` in ``unit``, ps or steps;
-    None where the stage states neither); ``shorter_over_longer``, per start the shortest
-    planned length over the longest, None where the arms' lengths are not in one unit;
-    ``competing_explanation``; and ``expected_sign`` and ``meaningful_effect``, each as
-    declared, None where the comparison declares none."""
-    facts = []
-    for name, c in spec.comparisons.items():
-        starts: dict[str, list[str]] = {}
-        planned, ratios = [], {}
-        for start in c.matched_starts:
-            starts.setdefault(start.independence, []).append(start.id)
-            rows = []
-            for arm in c.arms:
-                stage = spec.stage(start.stages[arm])
-                length, unit = ((stage.duration_ps, "ps") if stage.duration_ps is not None
-                                else (stage.steps, "steps") if stage.steps is not None
-                                else (None, None))
-                rows.append({"start": start.id, "arm": arm, "stage": stage.name,
-                             "length": length, "unit": unit})
-            lengths = [row["length"] for row in rows]
-            ratios[start.id] = (min(lengths) / max(lengths) if None not in lengths
-                                and len({row["unit"] for row in rows}) == 1 and max(lengths)
-                                else None)
-            planned += rows
-        facts.append({"comparison": name, "starts": starts, "planned": planned,
-                      "shorter_over_longer": ratios, "expected_sign": c.expected_sign,
-                      "meaningful_effect": c.meaningful_effect,
-                      "competing_explanation": c.competing_explanation})
-    return facts
 
 
 def lock_path(path: str) -> tuple[str, str]:

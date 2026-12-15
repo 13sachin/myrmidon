@@ -60,8 +60,8 @@
      ]
     }
    },
-   "matched_starts": [],
    "protocol_sha256": "30aa31442f27eb9cd712af345cf1bfb235700d77e8b9942d77f624f70cc7a4dd",
+   "stage_groups": [],
    "stages": {
     "relaxed": {
      "duration_ps": null,
@@ -157,28 +157,6 @@
  "comparison": {
   "baseline": {
    "design": {
-    "comparison": {
-     "arms": [
-      "prot",
-      "deprot"
-     ],
-     "competing_explanation": "the arms sample different conformers",
-     "contrast": "prot_minus_deprot",
-     "expected_sign": "negative",
-     "hypothesis": "the protonated arm is lower in energy",
-     "matched_starts": [
-      {
-       "id": "a",
-       "independence": "shared_start",
-       "stages": {
-        "deprot": "deprot_a",
-        "prot": "prot_a"
-       }
-      }
-     ],
-     "meaningful_effect": 2.5,
-     "observable": "energy"
-    },
     "design": {
      "bindings": {
       "a": {
@@ -193,6 +171,30 @@
       }
      },
      "comparison": "state",
+     "comparisons": {
+      "state": {
+       "arms": [
+        "prot",
+        "deprot"
+       ],
+       "competing_explanation": "the arms sample different conformers",
+       "contrast": "prot_minus_deprot",
+       "expected_sign": "negative",
+       "hypothesis": "the protonated arm is lower in energy",
+       "matched_starts": [
+        {
+         "id": "a",
+         "independence": "shared_start",
+         "stages": {
+          "deprot": "deprot_a",
+          "prot": "prot_a"
+         }
+        }
+       ],
+       "meaningful_effect": 2.5,
+       "observable": "energy"
+      }
+     },
      "expected_sign": "negative",
      "kind": "chemical_state_comparison",
      "meaningful_effect": 2.5
@@ -204,13 +206,13 @@
      ]
     }
    },
-   "matched_starts": [
-    {
-     "deprot": "deprot_a",
-     "prot": "prot_a"
-    }
+   "protocol_sha256": "26f60e31053880d32b4f6be51934b5a87bb6b368ecaca111004c2613cea8c589",
+   "stage_groups": [
+    [
+     "prot_a",
+     "deprot_a"
+    ]
    ],
-   "protocol_sha256": "58e31197f4d09de5c86d121dc1b628ea421d54624a825c614698d6316d69d5c2",
    "stages": {
     "deprot_a": {
      "duration_ps": 10.0,
@@ -223,28 +225,6 @@
    }
   },
   "guided_design": {
-   "comparison": {
-    "arms": [
-     "prot",
-     "deprot"
-    ],
-    "competing_explanation": "the arms sample different conformers",
-    "contrast": "prot_minus_deprot",
-    "expected_sign": "negative",
-    "hypothesis": "the protonated arm is lower in energy",
-    "matched_starts": [
-     {
-      "id": "a",
-      "independence": "shared_start",
-      "stages": {
-       "deprot": "deprot_a",
-       "prot": "prot_a"
-      }
-     }
-    ],
-    "meaningful_effect": 2.5,
-    "observable": "energy"
-   },
    "design": {
     "bindings": {
      "a": {
@@ -259,6 +239,30 @@
      }
     },
     "comparison": "state",
+    "comparisons": {
+     "state": {
+      "arms": [
+       "prot",
+       "deprot"
+      ],
+      "competing_explanation": "the arms sample different conformers",
+      "contrast": "prot_minus_deprot",
+      "expected_sign": "negative",
+      "hypothesis": "the protonated arm is lower in energy",
+      "matched_starts": [
+       {
+        "id": "a",
+        "independence": "shared_start",
+        "stages": {
+         "deprot": "deprot_a",
+         "prot": "prot_a"
+        }
+       }
+      ],
+      "meaningful_effect": 2.5,
+      "observable": "energy"
+     }
+    },
     "expected_sign": "negative",
     "kind": "chemical_state_comparison",
     "meaningful_effect": 2.5
@@ -287,16 +291,16 @@
    "                a deprot: deprot_energy over deprot_a"
   ],
   "reviews": {
-   "post_analysis": "7da9946e1a4c8665f67186c7a6dcd151108d0c9c783b34a8e155e4e320142ee9",
-   "pre_spend": "1aaa84130d39317942c259274abf4d199a5ddbf3850204a6d2d1fd44aa222183"
+   "post_analysis": "b77041c4440393f0990aad9b1c7a6f6df1fbb61f583eae5fbd40ffff80eff3b9",
+   "pre_spend": "467987b75e5a4537fa9abacc5d63a0886121b54f20ee89e2b388d5efb0df3f4f"
   },
   "simulation_digest": "aa65312599fcb1ce287a7679d1d7e0dde078b54940feeebde5c7a681d5a3d6b8"
  },
  "no_design": {
   "baseline": {
    "design": null,
-   "matched_starts": [],
    "protocol_sha256": "bf8c58189a4fff878a623b79c39d6f63080febfe47c596113c380bfd6da35d6f",
+   "stage_groups": [],
    "stages": {
     "relaxed": {
      "duration_ps": null,
@@ -353,8 +357,8 @@
      "work_map": "maps/half1.mrc"
     }
    },
-   "matched_starts": [],
    "protocol_sha256": "ed04e0bf6e1d7e10771720387e837a7e99d4098897667d7df8416db7e29dd3f0",
+   "stage_groups": [],
    "stages": {
     "A_off": {
      "duration_ps": 10.0,
@@ -444,8 +448,8 @@
      "state": "bound"
     }
    },
-   "matched_starts": [],
    "protocol_sha256": "95cbe78bca4e2792cecbe1576608b02a31c4d62d8f1b30cd721c6409d6185435",
+   "stage_groups": [],
    "stages": {
     "relaxed": {
      "duration_ps": null,

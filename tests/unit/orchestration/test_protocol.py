@@ -352,19 +352,24 @@ def _write(ctx, call: dict, system: dict | None = None):
         {**call, **({"system_files": files} if files else {})}))
 
 
+def comparison_workflow(comparisons: dict, **design) -> dict:
+    return {"kind": "qmmm", "design": {"kind": "comparison", "comparisons": comparisons,
+                                       **design}}
+
+
 def _compared(starts: list[dict], **stated) -> dict:
     """A protocol_write call comparing two arms run from each of ``starts``, each arm of a
     start a production stage of its own, with one follow-up start allowed."""
     return {"stages": [*STAGES[:3], *(
         {**STAGES[3], "name": name, "starts_from": "npt"}
         for start in starts for name in start["stages"].values())],
-        "comparisons": {"state": {
+        "workflow": comparison_workflow({"state": {
             "hypothesis": "the protonated arm holds the near-attack geometry more often",
             "competing_explanation": "the arms differ by the conformer each started from",
             "observable": "nac", "arms": ["prot", "deprot"], "matched_starts": starts,
             "allowed_followups": [{"id": "independent_start",
                                    "trigger": "one paired start is no interval"}],
-            **stated}}}
+            **stated}})}
 
 
 A, C = _matched("a"), _matched("c", followup="independent_start")
@@ -389,7 +394,7 @@ FROZEN = [
      [("COMPARISON_FROZEN", "design_changed")], [""], None),
     (True, [_compared([{**A, "independence": "shared_start"}])],
      [("COMPARISON_FROZEN", "design_changed")], [""], None),
-    (True, [{"comparisons": {}}], [("COMPARISON_FROZEN", "design_changed")], [""], None),
+    (True, [{"workflow": None}], [("COMPARISON_FROZEN", "design_changed")], [""], None),
     (True, [_compared([A, _matched("b")])],
      [("COMPARISON_FROZEN", "design_changed")], [""], None),
     (True, [_compared([A, B]), _compared([A, _matched("b")])],
@@ -421,7 +426,7 @@ def test_a_comparison_stands_once_run_and_takes_one_followup_start(
     held = read_protocol(ws)
     assert ([(obs.error.code, obs.findings[0].details["reason"]) if not obs.ok else None
              for obs in written],
-            [s.followup for s in held.comparisons["state"].matched_starts],
+            [s.followup for s in held.workflow.design.comparisons["state"].matched_starts],
             held.criteria.version if held.criteria else None) == (
         refused, followups, version)
 
@@ -520,5 +525,5 @@ def test_a_ligand_placement_is_kept_by_a_partial_write_and_stands_once_a_candida
 
     assert ((obs.error.code, obs.findings[0].details["fields"]) if not obs.ok else None,
             read_protocol(ws).design_of("ligand_placement")) == (
-        ("CRYOEM_POSE_DESIGN_FROZEN", frozen) if frozen else None,
+        ("LIGAND_PLACEMENT_DESIGN_FROZEN", frozen) if frozen else None,
         CryoEMPoseDesign.model_validate(held))

@@ -605,9 +605,9 @@ def resolve_reaction_roles(ctx: ToolContext, topology: Path, structure: Path,
     def unresolved(reason: str, message: str, suggestion: str, **details) -> Precondition:
         return Precondition(
             id="REACTION_ROLE_UNRESOLVED", message=message, suggestion=suggestion,
-            needs=["comparisons"], details={"reason": reason, "kind": spec.kind, **details})
+            needs=["workflow"], details={"reason": reason, "kind": spec.kind, **details})
 
-    restate = ("protocol_write with comparisons naming one atom of the built system for "
+    restate = ("protocol_write with workflow.design naming one atom of the built system for "
                "each role, as the manifest names its components, residues and atoms")
     stated = {"donor": spec.donor, "acceptor": spec.acceptor,
               **({"proton": spec.proton} if spec.proton is not None else {})}

@@ -23,7 +23,7 @@ from myrmidon.workflows.qmmm.binding import (
     _unbound,
 )
 from myrmidon.workflows.qmmm.evidence import resolved
-from myrmidon.workflows.qmmm.spec import QMMMSpec, undecided
+from myrmidon.workflows.qmmm.spec import ComparisonSpec, NamedComparisons, QMMMSpec, undecided
 
 #: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
 #: classical conditioning, then the coupled anneal, NVE check, heating, equilibration and
@@ -434,7 +434,6 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
     """The published sequence with the spec's lengths, conditions and region; a
     comparison's arms and starts; the measurements; the design; the locks and the recovery
     allowed; and the archived revision pinned."""
-    from myrmidon.core.simulation import ComparisonSpec
     from myrmidon.knowledge.methods import (
         PS_PER,
         ProtocolStore,
@@ -543,12 +542,13 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
         # every measurement over each arm is contrasted and reported, once per contrast:
         # the first contrast under the measurement's name, each further one under
         # <measurement>_<contrast>; the primary of the first is the result
-        out.protocol["comparisons"] = {
+        comparisons = {
             name if held is leading else f"{name}_{held.contrast}": compared(name, held)
             for held in contrasts for name, measure in spec.measure.items()
             if measure.over == "each_arm"}
         stated = {
             "kind": f"{design.mode}_comparison", "comparison": design.primary,
+            "comparisons": comparisons,
             "bindings": {start: {arm: {"stage": read_on[(arm, start)],
                                        "deliverable": f"{design.primary}_{arm}_{start}"}
                                  for arm in design.arms} for start in starts},
@@ -690,20 +690,74 @@ def _build_system(ctx: ToolContext, spec: QMMMSpec, deposit: str, system: str, s
             for role in ("structure", "topology", "index")}
 
 
-def design_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
+#: what of a comparison stands once a run of one of its matched starts was submitted
+_FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
+                 "contrast", "meaningful_effect", "allowed_followups")
+
+
+def _comparisons_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
+                        ) -> list[Precondition]:
+    """Keep each started comparison intact, allowing a single declared follow-up."""
+    proposed = getattr(spec.design_of("qmmm"), "comparisons", {})
+    refusals: list[Precondition] = []
+    for cid, old in getattr(existing.workflow.design, "comparisons", {}).items():
+        begun = [s for s in old.matched_starts if ran & set(s.stages.values())]
+        if not begun:
+            continue
+        new = proposed.get(cid)
+        stated = {s.id: s for s in new.matched_starts} if new is not None else {}
+        held = {s.id: s for s in old.matched_starts}
+        added = [s for s in stated.values() if s.id not in held]
+        changed = [f for f in _FROZEN_FIELDS
+                   if new is None or getattr(new, f) != getattr(old, f)]
+        changed += [f"matched_starts.{s.id}" for s in begun if stated.get(s.id) != s]
+        changed += [f"matched_starts.{s.id}.followup" for s in old.matched_starts
+                    if s not in begun and s.id in stated
+                    and stated[s.id].followup != s.followup]
+        changed += [f"matched_starts.{s.id}" for s in added if not s.followup]
+        if changed:
+            refusals.append(Precondition(
+                id="COMPARISON_FROZEN", needs=["workflow"],
+                message=f"comparison {cid} has runs of its matched start(s) "
+                f"{', '.join(s.id for s in begun)} submitted, and this write changes its "
+                f"{', '.join(changed)}: what a comparison tests is stated before it is run",
+                suggestion=f"protocol_write with workflow.design.comparisons.{cid} as the study "
+                "holds it (leave workflow out to keep it); a matched start is added only with "
+                "its followup naming one of the comparison's allowed_followups ("
+                + (", ".join(f.id for f in old.allowed_followups) or "it allows none")
+                + "), and a new question is a new comparison under another name",
+                details={"comparison": cid, "reason": "design_changed", "fields": changed}))
+            continue
+        if not added:
+            continue
+        before = [s.id for s in old.matched_starts if s.followup and s.id in stated]
+        if len(added) > 1 or before:
+            refusals.append(Precondition(
+                id="COMPARISON_BRANCH_EXHAUSTED", needs=["workflow"],
+                message=f"comparison {cid} takes one follow-up once its runs are submitted, "
+                f"and this write adds {', '.join(s.id for s in added)}"
+                + (f" beside {', '.join(before)}" if before else ""),
+                suggestion="study_report the comparison over the matched starts it has, "
+                "with what remains open as the claim's next_test",
+                details={"comparison": cid, "starts": [s.id for s in added],
+                         "reason": "second_followup"}))
+    return refusals
+
+
+def _bindings_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
                   ) -> list[Precondition]:
     """What refuses a change to the guided design the study holds, given the stages a run
     was submitted of (``ran``): one state's design stands whole once one of its production
     stages ran; a comparison design's kind, comparison, expected sign and smallest effect,
     and the primary bindings of each matched start already run, stand once one of those
-    starts ran (ACTIVE_SITE_DESIGN_FROZEN). A follow-up start binds its own arms."""
+    starts ran (QMMM_DESIGN_FROZEN). A follow-up start binds its own arms."""
     old = existing.design_of("qmmm")
-    if old is None:
+    if old is None or isinstance(old, NamedComparisons):
         return []
     if old.kind == "single_state":
         begun = {""} if ran & set(old.production) else set()
     else:
-        compared = existing.comparisons.get(old.comparison)
+        compared = old.comparisons.get(old.comparison)
         begun = {start.id for start in (compared.matched_starts if compared else [])
                  if ran & set(start.stages.values())}
     if not begun:
@@ -725,10 +779,60 @@ def design_frozen(existing: SimulationSpec, spec: SimulationSpec, ran: set[str]
     if not changed:
         return []
     return [Precondition(
-        id="ACTIVE_SITE_DESIGN_FROZEN", needs=["workflow"],
+        id=f"{existing.workflow.kind.upper()}_DESIGN_FROZEN", needs=["workflow"],
         message="a production run the study's design reads was submitted, and this write "
         f"changes its {', '.join(changed)}: what a study measures to answer its question is "
         "stated before it is run",
         suggestion="protocol_write with workflow as the study holds it (leave it out "
         "to keep it); another primary contrast is a design of its own in a new study",
         details={"reason": "design_changed", "fields": changed})]
+
+
+def matches_approval(current: dict, approved: dict) -> dict | None:
+    """Identify a single permitted addition. Every other signed field must agree."""
+    design = current.get("design", {})
+    cid = design.get("comparison")
+    old = approved.get("design", {}).get("comparisons", {}).get(cid, {})
+    allowed = {f["id"]: f["trigger"] for f in old.get("allowed_followups", [])}
+    previous = {s["id"] for s in old.get("matched_starts", [])}
+    now = design.get("comparisons", {}).get(cid, {})
+    extra = [s for s in now.get("matched_starts", []) if s["id"] not in previous]
+    if len(extra) != 1 or extra[0].get("followup") not in allowed:
+        return None
+    start = extra[0]
+    now["matched_starts"].remove(start)
+    design.get("bindings", {}).pop(start["id"], None)
+    stages = list(start["stages"].values())
+    if current != approved:
+        return None
+    return {"identity": {"comparison": cid, "start": start}, "stages": stages,
+            "trigger": allowed[start["followup"]], "check": _followup_evidence}
+
+
+def _followup_evidence(ws, identity: dict, trigger: str, record: dict) -> list[str]:
+    """Events supporting a recorded decision on a completed pair, or none."""
+    from myrmidon.core.evidence import study_decisions
+
+    evidence = record.get("claim_evidence", {}).get(identity["comparison"], {})
+    arms = [a for a in evidence.get("arms", []) if a["value"] is not None and a["event"]]
+    basis = [a["event"] for a in arms]
+    # Trigger descriptions are scientific judgments. Require the recorded decision
+    # to identify the approved trigger and cite both measured arms of a completed pair.
+    pairs = [{a["event"] for a in arms if a["start"] == row["start"]
+              and a["arm"] in evidence["contrast_arms"]} for row in evidence["per_start"]]
+    for _, decision in study_decisions(ws.ledger.events(), forms=False):
+        if decision.subject != identity["start"]["followup"] or decision.choice != trigger:
+            continue
+        cited = {r.ref for r in decision.basis.references if r.kind == "event"}
+        if any(pair and pair <= cited for pair in pairs):
+            return basis
+    return []
+
+
+def design_frozen(existing: SimulationSpec | dict, spec: SimulationSpec, ran: set[str]
+                  ) -> tuple[list[Precondition], dict | None]:
+    """Check a rewrite against submitted runs, or an extension against signed terms."""
+    if isinstance(existing, dict):
+        return [], matches_approval(spec.guided_design() or {}, existing)
+    return [*_bindings_frozen(existing, spec, ran),
+            *_comparisons_frozen(existing, spec, ran)], None

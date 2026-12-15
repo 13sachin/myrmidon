@@ -50,7 +50,7 @@ CRITERIA = {"gap_exceeds_both_ranges": "abs(left_mean - right_mean) > max(left_r
                                        "of the candidate's frame scores over all its releases"}
 
 
-def figure_roles(spec) -> list[str]:
+def figure_roles(spec, protocol) -> list[str]:
     """The figure roles a placement's report owes: every one of ``FIGURES``, the overlay
     only once ``figures.contour`` is decided; every one for a study that pins no spec."""
     from myrmidon.workflows.ligand_placement.spec import undecided

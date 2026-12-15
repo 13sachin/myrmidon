@@ -6,29 +6,15 @@ from collections.abc import Sequence
 from typing import TYPE_CHECKING
 
 from myrmidon.core.observable import measurement_records
-from myrmidon.core.simulation import ComparisonSpec, SimulationSpec
+from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.stage_run import StageRun
+from myrmidon.core.validation import Precondition
 from myrmidon.orchestration.position import LedgerView, measured_of, run_positions
-from myrmidon.orchestration.protocol import resolved_design
-from myrmidon.workflows.qmmm.evidence import LISTED, design_record
+from myrmidon.workflows.qmmm.evidence import LISTED, design_record, resolved
+from myrmidon.workflows.qmmm.spec import ComparisonSpec, NamedComparisons
 
 if TYPE_CHECKING:
     from myrmidon.orchestration.report import ClaimVerdict
-
-
-def matches_approval(current: dict, approved: dict) -> bool:
-    """Whether the only change is the bindings and stages of one approved follow-up."""
-    old = approved.get("comparison") or {}
-    previous = {s["id"] for s in old.get("matched_starts", [])}
-    allowed = {f["id"] for f in old.get("allowed_followups", [])}
-    now = current.get("comparison") or {}
-    extra = [s for s in now.get("matched_starts", []) if s["id"] not in previous]
-    if len(extra) == 1 and extra[0].get("followup") in allowed:
-        now["matched_starts"].remove(extra[0])
-        (current.get("design", {}).get("bindings") or {}).pop(extra[0]["id"], None)
-        if current == approved:
-            return True
-    return False
 
 
 def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
@@ -37,7 +23,7 @@ def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
     an arm runs on, so a stage continued from an arm's stage is read as that arm. Empty for
     a stage no arm leads to."""
     held: dict[str, set[tuple[str, str]]] = {}
-    for cid, comp in spec.comparisons.items():
+    for cid, comp in getattr(spec.workflow.design, "comparisons", {}).items():
         for start in comp.matched_starts:
             for arm, on in start.stages.items():
                 held.setdefault(on, set()).add((cid, arm))
@@ -59,7 +45,7 @@ def observation_problem(spec: SimulationSpec, state: str, stage: str) -> str:
         return "" if stage in design.production else "not_production"
     arms = {arm for _, arm in arms_of(spec, stage)}
     if not arms:
-        return "not_production"
+        return "" if isinstance(design, NamedComparisons) else "not_production"
     return "" if state in arms else "state_unbound"
 
 
@@ -95,11 +81,11 @@ def _named_rows(spec: SimulationSpec, cid: str, comp: ComparisonSpec,
 def comparison_design(spec: SimulationSpec, cid: str,
                       measured: Sequence[tuple[str, str]] = ()) -> dict:
     """Resolve the guided contrast, or bind a declared comparison by measurement names."""
-    guided = resolved_design(spec, cid)
+    guided = resolved(spec, cid)
     if guided is not None:
         return guided
     unresolved: list[dict] = []
-    compared = spec.comparisons[cid]
+    compared = getattr(spec.workflow.design, "comparisons", {})[cid]
     rows = _named_rows(spec, cid, compared, measured, unresolved)
     return design_record(rows, unresolved, compared, kind="legacy_comparison", guided=False,
                          comparison=cid)
@@ -166,7 +152,7 @@ def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set
              for m in measurement_records(measured_of(ev)) if m.get("stage")]
     out: dict[str, dict] = {}
     shared: dict = {}  # what every arm's upstream walk reads alike (``lineage_controls``)
-    for cid, comp in spec.comparisons.items():
+    for cid, comp in getattr(spec.workflow.design, "comparisons", {}).items():
         design = comparison_design(spec, cid, named)
         bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
         rows, arms = [], []
@@ -421,22 +407,46 @@ def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
                else "")], values
 
 
-def check_reference(spec: SimulationSpec, at: int, c: ClaimVerdict, cid: str, unknown) -> None:
-    """A claim names one declared comparison, consistently in both references."""
+def claim_checks(spec: SimulationSpec, at: int, c: ClaimVerdict, drawn: dict | None,
+                 stages: set[str], view: LedgerView) -> list[Precondition]:
+    """Check the cited state or comparison, then the coverage of a claimed effect."""
+    from myrmidon.orchestration.report import (
+        ObservedState,
+        check_provenance,
+        incomplete_claim,
+        unknown_claim,
+    )
+
+    out: list[Precondition] = []
+    cid = c.evidence_id
+    observed = c.evidence if isinstance(c.evidence, ObservedState) else None
+    if observed and (reason := observation_problem(spec, observed.state, observed.stage)):
+        unknown_claim(out, at, c, observed.deliverable, reason,
+                      f"observes state {observed.state!r} over stage {observed.stage}, "
+                      + ("which samples another state" if reason == "state_unbound"
+                         else "which is none of the design's production stages"),
+                      "bind the observation to the state and production stage named for it",
+                      state=observed.state, stage=observed.stage)
     stated = "name a comparison the protocol states: " + (
-        ", ".join(spec.comparisons) or "it states none")
-    if cid not in spec.comparisons:
-        unknown(at, c, cid, "unknown_comparison", f"draws comparison {cid!r}, which "
+        ", ".join(getattr(spec.workflow.design, "comparisons", {})) or "it states none")
+    if cid and drawn is None:
+        unknown_claim(out, at, c, cid, "unknown_comparison", f"draws comparison {cid!r}, which "
                 "the protocol does not state", stated)
-    if c.comparison and getattr(c.evidence, "comparison", c.comparison) != c.comparison:
-        unknown(at, c, c.comparison, "comparison_mismatch", f"names comparison "
-                f"{c.comparison!r} and rests on the contrast of "
-                f"{c.evidence.comparison!r}", stated)
+    cited = c.evidence if isinstance(c.evidence, str) else getattr(c.evidence, "comparison", "")
+    if c.comparison and cited and cited != c.comparison:
+        unknown_claim(out, at, c, c.comparison, "comparison_mismatch",
+                      f"names comparison {c.comparison!r} and rests on the contrast of "
+                      f"{cited!r}", stated)
 
-
-def check_claim(spec: SimulationSpec, at: int, c: ClaimVerdict, cid: str, drawn: dict | None,
-                guided: dict | None, stages: set[str], held, incomplete) -> None:
-    """Check claims across arms and the binding and coverage of each declared contrast."""
+    if c.status not in ("supported", "refuted"):
+        return out
+    guided = resolved(spec)
+    if guided is not None and c.kind == "primary" and guided["unresolved"] and (
+            observed is not None or (drawn is not None
+                                     and guided["comparison"] not in ("", cid))):
+        incomplete_claim(out, at, c, "", "unresolved_design", "the protocol's guided design does "
+                   "not resolve (" + ", ".join(dict.fromkeys(
+                       u["reason"] for u in guided["unresolved"])) + ")")
     if drawn is None:
         arms: dict[str, set[str]] = {}
         for stage in stages - {""}:
@@ -444,39 +454,40 @@ def check_claim(spec: SimulationSpec, at: int, c: ClaimVerdict, cid: str, drawn:
                 arms.setdefault(of, set()).add(arm)
         for of, cited in arms.items():
             if len(cited) > 1:
-                incomplete(at, c, "", "unbound_cross_arm", "it rests on measurements "
+                incomplete_claim(out, at, c, "", "unbound_cross_arm", "it rests on measurements "
                            f"of arms {', '.join(sorted(cited))} of comparison {of!r} "
                            "and draws no comparison between them", comparison=of)
-        return
+        return out
     if guided is not None and c.kind == "primary" and guided["comparison"] not in ("", cid):
-        incomplete(at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
+        incomplete_claim(out, at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
                    f"and the guided design measures {guided['comparison']!r}",
                    comparison=cid)
-    spec_of = spec.comparisons[cid]
+    spec_of = getattr(spec.workflow.design, "comparisons", {})[cid]
     for arm in drawn["arms"]:
         if arm["value"] is not None and arm["arm"] in spec_of.contrast_arms():
-            held(at, c, arm["deliverable"], arm["stage"])
+            check_provenance(out, view, spec, at, c, arm["deliverable"], arm["stage"])
     of = (f"comparison {cid!r} has {drawn['completed_starts']} of its "
           f"{drawn['attempted_starts']} matched start(s) complete")
     if drawn["unresolved"]:
-        incomplete(at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
+        incomplete_claim(out, at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
                    "measurement to each arm of each matched start ("
                    + ", ".join(dict.fromkeys(u["reason"] for u in drawn["unresolved"]))
                    + ")", comparison=cid)
     if drawn["incomplete_starts"] or not drawn["completed_starts"]:
-        incomplete(at, c, "", "incomplete_comparison", of + ": "
+        incomplete_claim(out, at, c, "", "incomplete_comparison", of + ": "
                    + ", ".join(drawn["incomplete_starts"]) + " lack an arm"
                    + (" (" + ", ".join(drawn["mixed_unit_starts"]) + " state their arms "
                       "in different units)" if drawn["mixed_unit_starts"] else ""),
                    comparison=cid)
+    return out
 
 
-def claim_result(at: int, c: ClaimVerdict, cid: str, drawn: dict, criteria: dict) -> dict:
+def claim_result(cid: str, drawn: dict) -> dict:
     """A contrast beside its criteria, with the control of each arm it draws on."""
-    return {"claim": at, "kind": "contrast", "comparison": cid,
+    return {"kind": "contrast", "comparison": cid,
             "statement": drawn["statement"],
-            "reading": getattr(c.evidence, "reading", "conformers"),
-            "criteria": criteria, "measured": {
+            "reading": "conformers",
+            "measured": {
                 **{k: drawn[k] for k in ("completed_starts", "independent_starts",
                                          "positive_starts", "negative_starts",
                                          "zero_starts", "consistent_direction",
@@ -491,14 +502,23 @@ def claim_result(at: int, c: ClaimVerdict, cid: str, drawn: dict, criteria: dict
                          if a["arm"] in drawn["contrast_arms"]}}
 
 
-def reading(c: ClaimVerdict) -> str:
-    """The scope of a claim that describes the starts as they were made."""
-    return ("the spread across the starts as they were made, not a variation "
-            "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
-            else "")
+def claim_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str], since,
+                   compact: bool = False) -> dict[str, dict]:
+    """The same paired measurements supply both the report and the execution digest."""
+    if not getattr(spec.workflow.design, "comparisons", {}):
+        return {}
+    evidence = comparison_evidence(ws, spec, view, digests, since)
+    items = {cid: {"record": drawn, "rows": comparison_rows(cid, drawn),
+                   "result": claim_result(cid, drawn),
+                   "reading": {"start_spread": "the spread across the starts as they were "
+                               "made, not a variation between conformers"}}
+             for cid, drawn in evidence.items()}
+    if compact:
+        _compact(evidence)
+    return items
 
 
-def compact(evidence: dict) -> None:
+def _compact(evidence: dict) -> None:
     """Keep identities and exceptional arms when a comparison spans many starts."""
     for comparison in evidence.values():
         rows = comparison["arms"]

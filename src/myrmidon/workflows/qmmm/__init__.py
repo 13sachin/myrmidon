@@ -17,14 +17,13 @@ from myrmidon.workflows.qmmm.compile import (
     problems,
 )
 from myrmidon.workflows.qmmm.evidence import (
-    DESIGN_LABEL,
     GUIDE,
-    approval_design,
+    approval,
     figure_roles,
-    reaction_roles,
+    protocol_checks,
     resolved,
 )
-from myrmidon.workflows.qmmm.spec import DESIGN, SPEC, design_lines, undecided
+from myrmidon.workflows.qmmm.spec import DESIGN, SPEC, design_lines, design_problems, undecided
 
 _COMMON = frozenset({
     "study_open", "decision_record", "study_list", "study_attention", "study_status",
@@ -49,11 +48,11 @@ _KNOWLEDGE = WorkflowKnowledge(Path(__file__).parent, aliases=dict.fromkeys((
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
                     compile_spec=compile_spec, design=DESIGN, design_lines=design_lines,
-                    design_label=DESIGN_LABEL, approval_design=approval_design,
+                    design_problems=design_problems, approval=approval,
                     design_frozen=design_frozen, figure_roles=figure_roles,
-                    resolved=resolved, reaction_roles=reaction_roles,
-                    observation_problem=comparison.observation_problem,
+                    resolved=resolved, protocol_checks=protocol_checks,
+                    claim_checks=comparison.claim_checks,
                     guide=GUIDE, phase_tools=_PHASE_TOOLS,
                     default_rows=default_rows, length_fields=frozenset((*LENGTHS, COUPLED_STAGES)),
-                    length_origins=length_origins, comparison_report=comparison,
+                    length_origins=length_origins, claim_evidence=comparison.claim_evidence,
                     knowledge=_KNOWLEDGE)

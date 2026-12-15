@@ -5,11 +5,11 @@ the roles its figures take, and the skill that teaches the report."""
 from __future__ import annotations
 
 from myrmidon.analysis.observables import OBSERVABLES
-from myrmidon.core.simulation import ComparisonSpec, ReactionRoleSpec, SimulationSpec
-from myrmidon.workflows.qmmm.spec import ComparisonDesign, SingleStateDesign
+from myrmidon.core.simulation import SimulationSpec
+from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import Precondition
+from myrmidon.workflows.qmmm.spec import ComparisonSpec, NamedComparisons, SingleStateDesign
 
-#: the key used for the resolved design and its evidence alongside other results
-DESIGN_LABEL = "active_site"
 #: what marks a deliverable's name as several things listed in words
 LISTED = (",", ";", "\n")
 
@@ -26,9 +26,9 @@ _MATCHED_FIELDS = frozenset({"property", "target", "reference", "atoms", "pairs"
                              "identity"})
 
 
-def figure_roles(spec) -> list[str]:
+def figure_roles(spec, protocol) -> list[str]:
     """The figure roles a guided design's report owes: every one of ``FIGURE_ROLES``."""
-    return list(FIGURE_ROLES)
+    return [] if isinstance(protocol.workflow.design, NamedComparisons) else list(FIGURE_ROLES)
 
 
 def design_record(rows: list[dict], unresolved: list[dict],
@@ -64,21 +64,80 @@ def design_record(rows: list[dict], unresolved: list[dict],
         "bindings": rows, "unresolved": unresolved}
 
 
-def reaction_roles(design: SingleStateDesign | ComparisonDesign
-                   ) -> dict[str, tuple[ReactionRoleSpec, dict[str, list[str]]]]:
-    """The roles of the reaction as stated for one state's production stages."""
-    if design.kind == "single_state" and design.roles is not None:
-        return {DESIGN_LABEL: (design.roles, {design.state: design.production})}
-    return {}
+def _reaction_roles(ctx: ToolContext, spec: SimulationSpec
+                    ) -> tuple[list[Precondition], dict[str, dict[str, dict]]]:
+    """(what keeps the reaction roles stated from being the reaction's, comparison -> arm
+    -> the atoms its roles resolved to): each comparison's roles and the workflow's
+    declared roles, resolved against the system's manifest
+    and structure and the topology each arm's stages run on
+    (analysis/selection.py::resolve_reaction_roles). A protocol with no built
+    system resolves none: nothing of it can run."""
+    from myrmidon.analysis.selection import protocol_manifest, resolve_reaction_roles
+    from myrmidon.core.lineage import stage_parameters, system_file
+
+    ws = ctx.workspace
+    stated = {cid: (comp.roles, {arm: [start.stages[arm] for start in comp.matched_starts]
+                                 for arm in comp.arms})
+              for cid, comp in getattr(spec.workflow.design, "comparisons", {}).items()
+              if comp.roles is not None}
+    design = spec.workflow.design
+    if isinstance(design, SingleStateDesign) and design.roles is not None:
+        stated[design.state] = (design.roles, {design.state: design.production})
+    manifest = protocol_manifest(ctx, spec) if stated else None
+    if manifest is None:
+        return [], {}
+    refusals: list[Precondition] = []
+    resolved: dict[str, dict[str, dict]] = {}
+    for cid, (roles, arms) in stated.items():
+        seen: dict[tuple[str, str], object] = {}
+        for arm, names in arms.items():
+            for name in dict.fromkeys(names):
+                topology = stage_parameters(ws, spec, spec.stage(name))[0]
+                structure = system_file(ws, spec, "structure", name)
+                if not (topology and structure):
+                    continue
+                if (topology, structure) not in seen:
+                    seen[topology, structure] = found = resolve_reaction_roles(
+                        ctx, ws.resolve(topology), ws.resolve(structure), manifest,
+                        roles, selections=spec.system.selections)
+                    if isinstance(found, Precondition):
+                        found.details.update(comparison=cid, arm=arm, stage=name)
+                        refusals.append(found)
+                found = seen[topology, structure]
+                if not isinstance(found, Precondition):
+                    resolved.setdefault(cid, {})[arm] = found.model_dump(
+                        exclude_defaults=True)
+    return refusals, resolved
 
 
-def approval_design(protocol: SimulationSpec) -> dict:
-    """The declared design and any comparison its approval holds."""
+def protocol_checks(ctx: ToolContext, spec: SimulationSpec) -> tuple[list[Precondition], dict]:
+    """Bind the primary measurements and any reaction roles before pricing the study."""
+    design = resolved(spec)
+    if design is not None and design["unresolved"]:
+        # nothing is priced for a question no declared measurement answers
+        return [Precondition(
+            id=f"{spec.workflow.kind.upper()}_DESIGN_UNRESOLVED", needs=["workflow"],
+            message=said["message"],
+            suggestion="protocol_write with workflow.design binding each production stage, "
+            "or each arm of each matched start, to one observable the protocol declares over "
+            "that stage",
+            details={k: v for k, v in said.items() if k != "message"})
+            for said in design["unresolved"]], {}
+    checks, roles = _reaction_roles(ctx, spec)
+    return checks, {**(design or {}), **({"reaction_roles": roles} if roles else {})}
+
+
+def approval(protocol: SimulationSpec) -> dict:
+    """Pin the guided design and stage groups eligible for parallel runs.
+
+    Comparisons measured by name alone have no guided primary design to freeze.
+    """
     design = protocol.workflow.design
-    compared = protocol.comparisons.get(design.comparison) if isinstance(
-        design, ComparisonDesign) else None
-    return {"design": design.model_dump(mode="json"),
-            "comparison": compared.model_dump(mode="json") if compared else None}
+    return {"design": None if isinstance(design, NamedComparisons) else design.model_dump(
+                mode="json"),
+            "stage_groups": [list(start.stages.values())
+                             for comp in getattr(design, "comparisons", {}).values()
+                             for start in comp.matched_starts]}
 
 
 def _bound(spec: SimulationSpec, binding,
@@ -205,7 +264,8 @@ def resolved(protocol: SimulationSpec, comparison: str = "") -> dict | None:
     states no such design, or ``comparison`` names another comparison than the one the
     design references."""
     design = protocol.design_of("qmmm")
-    if design is None or comparison not in ("", getattr(design, "comparison", None)):
+    if (design is None or isinstance(design, NamedComparisons)
+            or comparison not in ("", getattr(design, "comparison", None))):
         return None
     unresolved: list[dict] = []
     if design.kind == "single_state":
@@ -235,12 +295,12 @@ def resolved(protocol: SimulationSpec, comparison: str = "") -> dict | None:
                 rows.append(_bound(protocol, binding, where, unresolved))
         compared = None
     else:
-        compared = protocol.comparisons.get(design.comparison)
+        compared = design.comparisons.get(design.comparison)
         if compared is None:
             unresolved.append({
                 "reason": "comparison_unknown", "message": f"the protocol states no "
                 f"comparison {design.comparison!r} ("
-                + (", ".join(protocol.comparisons) or "it states none") + ")"})
+                + (", ".join(design.comparisons) or "it states none") + ")"})
         rows = _compared_rows(protocol, design, compared, unresolved) if compared else []
     return design_record(rows, unresolved, compared, kind=design.kind, guided=True,
                          state=getattr(design, "state", ""),

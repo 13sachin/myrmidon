@@ -528,7 +528,9 @@ def _frontier_study(ctx, *, design="grouped", following=True, ceiling=5000.0):
                          {"path": files["topology"], "kind": "topology"}],
         "hamiltonian": {"mm": "amber"},
         "stages": stages,
-        "comparisons": comparisons,
+        "workflow": {"kind": "qmmm", "design": {"kind": "comparison",
+                                                 "comparisons": comparisons}}
+        if comparisons else None,
         "observables": {f"temperature_{name}_common": {"property": "temperature", "over": name}
                         for name in ("left", "right")},
     }))

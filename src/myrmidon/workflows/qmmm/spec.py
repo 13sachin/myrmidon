@@ -14,7 +14,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
-from myrmidon.core.simulation import ReactionRoleSpec
+from myrmidon.core.simulation import ReactionRoleSpec, SimulationSpec
 from myrmidon.core.study_spec import ArmName, Atom, Label, State, Stated, StudySpec
 
 
@@ -378,6 +378,89 @@ def undecided(spec: QMMMSpec) -> list[str]:
 # --- the design its protocol states ---------------------------------------------------------
 
 
+class MatchedStartSpec(_Spec):
+    """One starting configuration every arm of a comparison is run from: the stage each arm
+    samples from it and how independent it is of the other starts."""
+
+    id: str = Field(min_length=1)
+    independence: Literal["independent_conformer", "velocity_seed", "shared_start"]
+    #: arm -> the stage that samples it from this start
+    stages: dict[str, str]
+    #: the allowed follow-up this start is taken under, which a start added once the
+    #: comparison's runs had begun states; "" for a start of the design as first run
+    followup: str = ""
+
+
+class FollowupSpec(_Spec):
+    """One follow-up a comparison may take once its first runs are read: its name and
+    the result that calls for it."""
+
+    id: str = Field(min_length=1)
+    trigger: str = Field(min_length=1)
+
+
+class ComparisonSpec(_Spec):
+    """A comparison between arms of one study, stated before it is run: the hypothesis and
+    the explanation that competes with it, the observable each arm is measured by, the
+    reacting atoms, the arms, the matched starts each arm is run from, the contrast taken
+    between two arms (``<arm>_minus_<arm>``; unset, the first arm minus the second), the
+    sign expected of it, the smallest effect that matters and the follow-ups it may take."""
+
+    hypothesis: str = Field(min_length=1)
+    competing_explanation: str = Field(min_length=1)
+    #: the measurement each arm is read by: over an arm's stage of a start, a deliverable
+    #: or recorded measurement named ``<observable>`` or ``<observable>_<arm>_<start>``
+    observable: str = Field(min_length=1)
+    roles: ReactionRoleSpec | None = None
+    arms: list[str] = Field(min_length=2)
+    contrast: str = ""
+    matched_starts: list[MatchedStartSpec] = Field(min_length=1)
+    #: the sign expected of the contrast, stated before any arm runs
+    expected_sign: Literal["positive", "negative"] | None = None
+    meaningful_effect: float | None = Field(default=None, gt=0)
+    allowed_followups: list[FollowupSpec] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def _design(self) -> ComparisonSpec:
+        said = []
+        if len(set(self.arms)) != len(self.arms):
+            said.append("each arm is named once")
+        self.contrast = self.contrast or f"{self.arms[0]}_minus_{self.arms[1]}"
+        if self.contrast_arms() is None:
+            said.append(f"contrast {self.contrast!r} is <arm>_minus_<arm> over two of "
+                        f"{', '.join(self.arms)}")
+        ids = [start.id for start in self.matched_starts]
+        if len(set(ids)) != len(ids):
+            said.append("each matched start is named once")
+        followups = {f.id for f in self.allowed_followups}
+        for start in self.matched_starts:
+            if set(start.stages) != set(self.arms):
+                said.append(f"matched start {start.id} names a stage for each arm "
+                            f"({', '.join(self.arms)}), not for "
+                            f"{', '.join(start.stages) or 'none'}")
+            elif len(set(start.stages.values())) != len(start.stages):
+                said.append(f"matched start {start.id} runs two arms on one stage")
+            if start.followup and start.followup not in followups:
+                said.append(f"matched start {start.id} is of follow-up {start.followup!r}, "
+                            "which the comparison does not allow")
+        if said:
+            raise ValueError("comparison: " + "; ".join(said))
+        return self
+
+    def contrast_arms(self) -> tuple[str, str] | None:
+        """The two arms the contrast is taken between, the first minus the second; None
+        where it names no two of the comparison's arms."""
+        return next(((a, b) for a in self.arms for b in self.arms
+                     if a != b and self.contrast == f"{a}_minus_{b}"), None)
+
+
+class NamedComparisons(_Spec):
+    """Comparisons whose measurements are bound by name, without a primary binding."""
+
+    kind: Literal["comparison"]
+    comparisons: dict[str, ComparisonSpec]
+
+
 class PrimaryBinding(_Spec):
     """Where a design's primary observable is measured: a deliverable the protocol
     declares, the stage whose run it is measured over, the quantity of it that is read and
@@ -411,6 +494,7 @@ class ComparisonDesign(_Spec):
     and the smallest effect that matters are stated before any arm runs."""
 
     kind: Literal["chemical_state_comparison", "classical_baseline_comparison"]
+    comparisons: dict[str, ComparisonSpec] = Field(default_factory=dict)
     #: the protocol comparison whose arms, matched starts and contrast this design measures
     comparison: str = Field(min_length=1)
     #: matched start -> arm -> where that arm's primary observable is measured
@@ -420,13 +504,14 @@ class ComparisonDesign(_Spec):
 
 
 #: the evidence design a guided active-site study selects, by its ``kind``
-ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign, Field(discriminator="kind")]
+ActiveSiteDesign = Annotated[SingleStateDesign | ComparisonDesign | NamedComparisons,
+                             Field(discriminator="kind")]
 
 #: reads the design a QM/MM study's protocol states (``SimulationSpec.workflow``)
 DESIGN = TypeAdapter(ActiveSiteDesign)
 
 
-def design_lines(design: SingleStateDesign | ComparisonDesign, pad: str) -> list[str]:
+def _binding_lines(design: SingleStateDesign | ComparisonDesign, pad: str) -> list[str]:
     """The design as an approval shows it: its kind, the state or the comparison it
     answers by, and each primary measurement with the stage it is read over."""
     cells = ([("", b) for b in design.primary] if design.kind == "single_state" else
@@ -442,3 +527,105 @@ def design_lines(design: SingleStateDesign | ComparisonDesign, pad: str) -> list
             if value),
         *(f"{pad}  {where}{b.deliverable}" + (f" [{b.quantity}]" if b.quantity else "")
           + f" over {b.stage}" + (f" ({b.unit})" if b.unit else "") for where, b in cells)]
+
+
+def design_problems(design: ActiveSiteDesign, protocol: SimulationSpec) -> list[str]:
+    """Every matched stage must belong to this protocol."""
+    return [f"comparison {cid}: matched start {start.id} runs arm {arm} on "
+            f"{stage!r}, which is no stage"
+            for cid, comp in getattr(design, "comparisons", {}).items()
+            for start in comp.matched_starts for arm, stage in start.stages.items()
+            if protocol.stage(stage) is None]
+
+
+def comparison_facts(spec: SimulationSpec) -> list[dict]:
+    """What each comparison of the protocol plans, as stated before any arm runs:
+    ``starts``, its matched starts by how independent each is; ``planned``, per start and
+    arm the stage and the length it is set to sample (``length`` in ``unit``, ps or steps;
+    None where the stage states neither); ``shorter_over_longer``, per start the shortest
+    planned length over the longest, None where the arms' lengths are not in one unit;
+    ``competing_explanation``; and ``expected_sign`` and ``meaningful_effect``, each as
+    declared, None where the comparison declares none."""
+    facts = []
+    if isinstance(spec.workflow.design, SingleStateDesign):
+        return facts
+    for name, c in spec.workflow.design.comparisons.items():
+        starts: dict[str, list[str]] = {}
+        planned, ratios = [], {}
+        for start in c.matched_starts:
+            starts.setdefault(start.independence, []).append(start.id)
+            rows = []
+            for arm in c.arms:
+                stage = spec.stage(start.stages[arm])
+                length, unit = ((stage.duration_ps, "ps") if stage.duration_ps is not None
+                                else (stage.steps, "steps") if stage.steps is not None
+                                else (None, None))
+                rows.append({"start": start.id, "arm": arm, "stage": stage.name,
+                             "length": length, "unit": unit})
+            lengths = [row["length"] for row in rows]
+            ratios[start.id] = (min(lengths) / max(lengths) if None not in lengths
+                                and len({row["unit"] for row in rows}) == 1 and max(lengths)
+                                else None)
+            planned += rows
+        facts.append({"comparison": name, "starts": starts, "planned": planned,
+                      "shorter_over_longer": ratios, "expected_sign": c.expected_sign,
+                      "meaningful_effect": c.meaningful_effect,
+                      "competing_explanation": c.competing_explanation})
+        words = design_words(facts[-1])
+        facts[-1]["summary"] = f"{name}: " + "; ".join(words)
+        facts[-1]["handoff"] = f"{name}: " + "; ".join([
+            *reversed(words), *(f"{how.replace('_', ' ')} {', '.join(ids)}"
+                                for how, ids in starts.items())])
+    return facts
+
+
+def design_words(facts: dict) -> list[str]:
+    """One comparison's planned design (``comparison_facts``) as the approval states it:
+    the length each arm is set to sample from each start with the shortest over the
+    longest, and the sign and smallest effect declared, each said to be not declared where
+    the comparison states none."""
+    by_start: dict[str, list[str]] = {}
+    for row in facts["planned"]:
+        length = f"{row['length']:g} {row['unit']}" if row["unit"] else "no length stated"
+        by_start.setdefault(row["start"], []).append(f"{row['arm']} {length}")
+    sampling = []
+    for start, arms in by_start.items():
+        ratio = facts["shorter_over_longer"][start]
+        sampling.append(f"{start}: {', '.join(arms)}" + (
+            f" (shorter over longer {ratio:.3g})" if ratio is not None else ""))
+    return ["planned sampling: " + "; ".join(sampling),
+            "declared before the runs: " + "; ".join(
+                f"{word} {'not declared' if facts[key] is None else facts[key]}"
+                for word, key in (("expected sign", "expected_sign"),
+                                  ("smallest effect that matters", "meaningful_effect")))]
+
+
+def design_lines(spec: SimulationSpec, pad: str) -> tuple[list[str], list[dict]]:
+    """The planned comparisons and any primary bindings shown at approval."""
+    design = spec.workflow.design
+    planned = comparison_facts(spec)
+    lines = []
+    if planned:
+        lines.append(pad + "comparisons:")
+    designs = {facts["comparison"]: facts for facts in planned}
+    for name, c in getattr(design, "comparisons", {}).items():
+        effect = (f", expected sign {c.expected_sign}" if c.expected_sign else "") + (
+            f", smallest effect that matters {c.meaningful_effect:g}"
+            if c.meaningful_effect is not None else "")
+        lines += [
+            f"{pad}  {name}: {c.observable} of arms {', '.join(c.arms)}; contrast "
+            + " minus ".join(c.contrast_arms()) + effect,
+            f"{pad}    hypothesis: {c.hypothesis}",
+            f"{pad}    competing explanation: {c.competing_explanation}",
+            f"{pad}    matched starts: " + "; ".join(
+                f"{s.id} ({s.independence.replace('_', ' ')}"
+                + (f", of follow-up {s.followup}" if s.followup else "") + ": "
+                + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
+                for s in c.matched_starts),
+            *(f"{pad}    {line}" for line in design_words(designs[name])),
+            f"{pad}    follow-ups allowed: " + ("; ".join(
+                f"{f.id} when {f.trigger}"
+                for f in c.allowed_followups) or "none")]
+    if not isinstance(design, NamedComparisons):
+        lines += _binding_lines(design, pad)
+    return lines, planned

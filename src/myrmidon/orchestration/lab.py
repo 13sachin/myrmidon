@@ -505,7 +505,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     board.deliverables = [_deliverable_row(name, rec)
                           for name, rec in digest.get("deliverables", {}).items()]
     board.comparisons = [_comparison_row(name, rec)
-                         for name, rec in digest.get("claim_evidence", {}).items()]
+                         for name, rec in digest.get("claim_evidence", {}).items() if "arms" in rec]
     board.deviations = digest.get("deviations", [])
     board.open_findings = digest.get("open_findings", [])
     board.stages = _stage_rows(ws, view, spec, _stored_jobs(ws) or [], board.open_findings)
@@ -760,15 +760,15 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     """The study as recorded, for the head of the first request of a new session that
     carries it on with none of the earlier sessions' messages; ``situation`` follows it with
     what is owed and open. The question, the mandate (``_mandate_line``), each comparison's
-    planned design (``comparison_facts``), the stages that ran, the latest first, with how
+    planned design (``design_summary``), the stages that ran, the latest first, with how
     far each got and its end values (``_stages_line``), the jobs not yet
     collected, the decisions recorded with the reason each states, the review of the
     proposal as the ledger records it (``_review_rows``) and ``review``, the issues of the
     last review as its caller recorded them. Read from the board, so it states what
     ``study_status`` states; each line holds at most ``HANDOFF_LINE`` characters, the
     stages', the decisions' and the reviews' ``HANDOFF_DECISIONS``."""
-    from myrmidon.core.mandate import design_words
-    from myrmidon.core.simulation import comparison_facts, read_protocol
+    from myrmidon.core.mandate import design_summary
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.core.studies import studies_dir
 
     if ctx.workspace is None:
@@ -782,10 +782,7 @@ def handoff(ctx, review: list[str] | None = None) -> str:
         spec = read_protocol(ctx.workspace)
         reviewed = [row.removeprefix("- ") for row in _review_rows(ctx.workspace)]
     # what was declared before the runs first: it is what a line cut to its width keeps
-    design = [f"{facts['comparison']}: " + "; ".join([
-        *reversed(design_words(facts)),
-        *(f"{how.replace('_', ' ')} {', '.join(ids)}" for how, ids in facts["starts"].items())])
-        for facts in (comparison_facts(spec) if spec else [])]
+    design = [facts["handoff"] for facts in design_summary(spec)[1]]
     return "\n".join([
         "STUDY RECORD (a new session: the messages of earlier sessions are not part of it)",
         f"- question: {one_line(board.question, HANDOFF_LINE)}",

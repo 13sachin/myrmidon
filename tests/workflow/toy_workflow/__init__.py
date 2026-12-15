@@ -10,6 +10,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter
 
 from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.study_spec import CompiledSpec, StudySpec, Workflow
+from myrmidon.core.validation import Precondition
 
 MINIMISE, RELAX = "minimise", "relax"
 #: the figure its report rests on, by the plot a figure's evidence states
@@ -74,15 +75,42 @@ class Relaxed(_Section):
     relax: str
 
 
-def design_problems(design: Relaxed, protocol: SimulationSpec) -> list[str]:
-    came = protocol.starts_from(design.relax) if design.relax in {
-        stage.name for stage in protocol.stages} else None
-    return [] if came is not None and came.name == design.minimise else [
-        f"toy: {design.relax} starts from the minimisation {design.minimise}"]
+def approval(protocol: SimulationSpec) -> dict:
+    design = protocol.workflow.design
+    return {"sequence": [design.minimise, design.relax]}
 
 
-def design_lines(design: Relaxed, pad: str) -> list[str]:
-    return [f"{pad}relaxation: {design.relax}, from the structure {design.minimise} leaves"]
+def protocol_checks(ctx, protocol: SimulationSpec) -> tuple[list[Precondition], dict]:
+    design = protocol.workflow.design
+    parent = protocol.starts_from(design.relax)
+    if parent is None or parent.name != design.minimise:
+        return [Precondition(id="TOY_SEQUENCE", needs=["stages"],
+                             message=f"{design.relax} must start from {design.minimise}")], {}
+    return [], {"steps": protocol.stage(design.relax).steps}
+
+
+def design_lines(protocol: SimulationSpec, pad: str) -> tuple[list[str], list[dict]]:
+    design = protocol.workflow.design
+    return [f"{pad}relaxation: {design.relax}, from the structure {design.minimise} leaves"], []
+
+
+def claim_checks(protocol, at, claim, evidence, stages, view) -> list[Precondition]:
+    if evidence and claim.evidence == evidence["stage"] == protocol.workflow.design.relax:
+        return []
+    return [Precondition(id="TOY_RELAXATION_REQUIRED", needs=["claims"],
+                         message="Cite the recorded relaxation submission",
+                         details={"claim": at, "reason": "missing_relaxation"})]
+
+
+def claim_evidence(ws, protocol, view, digests, since, compact=False) -> dict:
+    stage = protocol.workflow.design.relax
+    event = next((e for e in reversed(view.calls) if e.ok and e.tool == "stage_run"
+                  and e.mandate in digests and e.params.get("stage") == stage), None)
+    if not event:
+        return {}
+    return {stage: {"record": {"stage": stage, "event": event.event_id},
+                    "rows": ([f"- {stage} submitted in {event.event_id}"], []),
+                    "result": {"kind": "submission", "event": event.event_id}}}
 
 
 def report_rows(ws, spec: ToySpec, protocol: SimulationSpec, events, digests, since
@@ -96,11 +124,12 @@ def report_rows(ws, spec: ToySpec, protocol: SimulationSpec, events, digests, si
              for stage, run in held.items()], {"submitted": held})
 
 
-def figure_roles(spec: ToySpec | None) -> list[str]:
+def figure_roles(spec: ToySpec | None, protocol) -> list[str]:
     return [TRACE]
 
 
 WORKFLOW = Workflow(spec=ToySpec, undecided=undecided, problems=problems, build=build,
                     compile_spec=compile_spec, report_rows=report_rows,
                     figure_roles=figure_roles, design=TypeAdapter(Relaxed),
-                    design_problems=design_problems, design_lines=design_lines)
+                    design_lines=design_lines, approval=approval, protocol_checks=protocol_checks,
+                    claim_checks=claim_checks, claim_evidence=claim_evidence)

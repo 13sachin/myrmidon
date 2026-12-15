@@ -1534,7 +1534,7 @@ def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx,
             after["digest"] == before["digest"]) == (None, stands)
 
 
-@pytest.mark.parametrize("designs", ["active_site", "force_matching", "combined"])
+@pytest.mark.parametrize("designs", ["qmmm", "force_matching", "combined"])
 def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, designs):
     from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
     from myrmidon.orchestration.report import (
@@ -1545,7 +1545,7 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
 
     ws = ws_ctx.workspace
     active = designs != "force_matching"
-    calibration = designs != "active_site"
+    calibration = designs != "qmmm"
     if active:
         run = _single_state_study(ws_ctx)
         active_spec = read_protocol(ws)
@@ -1588,7 +1588,7 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
 
     if active:
         by_path = {f["path"]: f for f in after["figures"]}
-        assert [by_path[paths[k]]["roles_by_design"]["active_site"] for k in THREE_FIGURES] == [
+        assert [by_path[paths[k]]["roles_by_design"]["qmmm"] for k in THREE_FIGURES] == [
             "primary", "process", "motif"]
         assert all("force_matching" not in by_path[path]["roles_by_design"]
                    for path in paths.values())
@@ -1599,11 +1599,11 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
             retained = next(f for f in changed["figures"] if f["path"].endswith("/retention.png"))
             assert retained["shows"] == ["contact"]
             assert retained["roles_by_design"] == {
-                "active_site": "motif", "force_matching": "ensemble_retention"}
+                "qmmm": "motif", "force_matching": "ensemble_retention"}
         (ws.root / paths["occupancy"]).write_bytes(b"edited outside the recorded figure call")
         owed = missing()
-        assert owed.keys() == {"active_site"}
-        assert "primary" in owed["active_site"]
+        assert owed.keys() == {"qmmm"}
+        assert "primary" in owed["qmmm"]
     if calibration:
         roles = {f["path"].rpartition("/")[2]: f["roles_by_design"].get("force_matching")
                  for f in after["figures"]}

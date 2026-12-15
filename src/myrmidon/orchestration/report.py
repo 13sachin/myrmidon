@@ -17,13 +17,13 @@ from myrmidon.core.observation import JobState, LiveEvidence, Observation
 from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
 from myrmidon.core.stage_run import StageRun
-from myrmidon.core.study_spec import ComparisonReport, workflow, workflows
+from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
 from myrmidon.engines.facts import companion_values, engine_log, is_run_log, run_values
 from myrmidon.engines.reading import Reading
-from myrmidon.errors import MyrmidonError, UnknownToolError
+from myrmidon.errors import UnknownToolError
 from myrmidon.execution import jobs
 from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.simulated import SimulatedBackend
@@ -199,9 +199,9 @@ def run_values_of(ws, label: str, rec, event_id: str) -> Reading[list]:
                    [*log_read.unread, *beside.unread])
 
 
-def mandate_report(ctx, mandate, data_file: str = "report.json"
-                   ) -> tuple[dict[str, list[str]], list, dict]:
-    """(section -> the harness's lines, the parsed values, the record ``data_file`` states)
+def mandate_report(ctx, mandate, data_file: str = "report.json", *, compact=False
+                   ) -> tuple[dict[str, list[str]], list, dict, dict]:
+    """(section -> the harness's lines, the parsed values, the record and claim evidence)
     for this study's mandate, read from the trace: the deliverables as their measurements
     read them, a row per stage with how far its latest completed run got and its engine's
     headline facts, the system and method, what departed from the approved mandate and how
@@ -329,16 +329,16 @@ def mandate_report(ctx, mandate, data_file: str = "report.json"
               **({"force_matching": fit_record} if fit_record else {}),
               **({kind: pose_record} if pose_record else {}),
               **({"criteria": spec.criteria.model_dump(mode="json")} if spec.criteria else {})}
-    if spec.comparisons:
-        record["claim_evidence"] = _comparison_report().comparison_evidence(
-            ws, spec, view, *_counted(ws))
+    evidence = _claim_evidence(ws, spec, view, compact)
+    if evidence:
+        record["claim_evidence"] = {key: item["record"] for key, item in evidence.items()}
     study_watch_evidence(ws, view.events, s, record)
-    return s, values, record
+    return s, values, record, evidence
 
 
-def ledger_report(ctx, data_file: str = "report.json"
-                  ) -> tuple[dict[str, list[str]], list, dict]:
-    """(section -> the harness's lines, the parsed values, the record ``data_file`` states)
+def ledger_report(ctx, data_file: str = "report.json", *, compact=False
+                  ) -> tuple[dict[str, list[str]], list, dict, dict]:
+    """(section -> the harness's lines, the parsed values, the record and claim evidence)
     for a study no mandate bounds — a structure curated, a trajectory analysed, a crash
     diagnosed, studies compared: its question, what each measuring call stated and each
     figure made, its decisions, and the calls it made, all read from the ledger."""
@@ -362,11 +362,11 @@ def ledger_report(ctx, data_file: str = "report.json"
               "figures": figures, "steps": [e.event_id for e in steps],
               "synthetic": any(e.synthetic for e in steps),
               **({"force_matching": fit_record} if fit_record else {})}
-    if spec.comparisons:
-        record["claim_evidence"] = _comparison_report().comparison_evidence(
-            ws, spec, view, *_counted(ws))
+    evidence = _claim_evidence(ws, spec, view, compact)
+    if evidence:
+        record["claim_evidence"] = {key: item["record"] for key, item in evidence.items()}
     study_watch_evidence(ws, view.events, s, record)
-    return s, values, record
+    return s, values, record, evidence
 
 
 def study_watch_evidence(ws, events, sections: dict, record: dict) -> None:
@@ -655,32 +655,23 @@ CALIBRATION_FIGURE_ROLES = ("parameter_shifts", "final_force_residuals", "ensemb
 
 def workflow_rows(ws, spec, events, digests=frozenset(), since=None
                   ) -> tuple[list[str], dict, str]:
-    """(the Results lines, the record, the kind) of the workflow the pinned spec's kind
-    names, as its own evidence check reads the ledger (``report_rows`` of the record
-    ``core/study_spec.py::workflow`` loads); nothing where the kind names none."""
-    from myrmidon.core.study_spec import workflow
-
+    """The protocol workflow's Results lines and record, given its pinned spec.
+    A study with only a pinned spec uses that spec's workflow."""
     pinned = pinned_spec(ws)
-    kind = getattr(pinned[1].design, "kind", "") if pinned else ""
-    held = workflow(kind) if kind else None
-    if held is None or held.report_rows is None:
+    if not pinned:
+        return [], {}, ""
+    stated = pinned[1].design.kind
+    kind = spec.workflow.kind if spec and spec.workflow else stated
+    held = workflow(kind)
+    if not held or not held.report_rows or workflow(stated) is not held:
         return [], {}, ""
     lines, record = held.report_rows(ws, pinned[1], spec, events, digests, since)
     return lines, record, kind if record else ""
 
 
 def design_source(spec: SimulationSpec) -> str:
-    """The design's label in figure roles and requirements, or "" without a design."""
-    from myrmidon.core.simulation import LEGACY_DESIGNS
-
-    held = spec.workflow
-    if held is None:
-        return ""
-    owner = workflow(held.kind)
-    if owner is not None and owner.design_label:
-        return owner.design_label
-    return next((name for name, (kind, _) in LEGACY_DESIGNS.items()
-                 if workflow(kind) is owner), held.kind)
+    """The registered kind under which the protocol states its design."""
+    return spec.workflow.kind if spec.workflow else ""
 
 
 def workflow_figure_roles(ws, spec) -> list[str]:
@@ -694,7 +685,7 @@ def workflow_figure_roles(ws, spec) -> list[str]:
         return []
     pinned = pinned_spec(ws)
     stated = pinned is not None and workflow(getattr(pinned[1].design, "kind", "")) is held
-    return held.figure_roles(pinned[1] if stated else None)
+    return held.figure_roles(pinned[1] if stated else None, spec)
 
 
 #: the decision a calibration's recommendation is recorded as (``decision_record``): its
@@ -1413,11 +1404,12 @@ class ClaimVerdict(BaseModel):
     comparison: str = Field(default="", exclude_if=lambda v: not v, description="the protocol "
                             "comparison this claim draws, by its name: the claim then "
                             "rests on that comparison's per-start measurements")
-    evidence: Annotated[ObservedState | DeclaredContrast, Field(discriminator="kind")] | None = (
+    evidence: (Annotated[ObservedState | DeclaredContrast, Field(discriminator="kind")]
+               | Annotated[str, Field(min_length=1)] | None) = (
         Field(default=None, exclude_if=lambda v: v is None, description="the evidence this "
               "claim is of, which the harness states the result of: within_state, one "
               "state's measurement over one production stage, described over the interval "
-              "sampled; or contrast, the signed difference a declared comparison measures"))
+              "sampled, a declared contrast, or an evidence id stated by the workflow"))
     scope: str = Field(default="", exclude_if=lambda v: not v, description="what the claim holds "
                        "for: the starts, conformers and conditions sampled")
     competing_explanation: str = Field(default="", exclude_if=lambda v: not v, description="the "
@@ -1425,6 +1417,13 @@ class ClaimVerdict(BaseModel):
                                        "whether the evidence tells them apart")
     next_test: str = Field(default="", exclude_if=lambda v: not v, description="the measurement "
                            "or run that would settle what this claim leaves open")
+
+    @property
+    def evidence_id(self) -> str:
+        """The name of the workflow evidence the claim cites, if any."""
+        if isinstance(self.evidence, str):
+            return self.evidence
+        return self.comparison or getattr(self.evidence, "comparison", "")
 
 
 class StudyReportRequest(BaseModel):
@@ -1791,37 +1790,24 @@ def control_words(controls: dict) -> str:
                else f"no measurement over the requested window ({control['reason']})"))
 
 
-def _comparison_report() -> ComparisonReport:
-    """The workflow that reports declared comparisons, even on a protocol with no design.
-    As for script plots, look across the registered workflows, each once."""
-    for held in workflows():
-        if held.comparison_report is not None:
-            return held.comparison_report
-    raise MyrmidonError("No registered workflow reports the protocol's comparisons")
+def _claim_evidence(ws, spec, view, compact=False) -> dict[str, dict]:
+    """The evidence of the workflow responsible for this protocol alone."""
+    owner = workflow(spec.workflow.kind) if spec.workflow else None
+    return (owner.claim_evidence(ws, spec, view, *_counted(ws), compact)
+            if owner and owner.claim_evidence else {})
 
 
 def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
-                         since, ref: ObservedState) -> dict:
+                         since, ref: ObservedState, unbound: str = "") -> dict:
     """One state's observation as the ledger bears it out: the measurement ``ref`` binds
     (``bound_measurement``) with its state, the findings its stage's provenance left
     unaccepted (``open_findings``) and those its measuring call raised, and a ``statement``
     of the estimate over the interval sampled. ``reason`` says why it states no result: the
-    measurement's own; ``state_unbound`` where the state is not the one the stage samples
-    (the guided design's state, or the arm of a comparison the stage's run belongs to,
-    ``arms_of``); ``not_production`` where a guided design's production does not include
-    the stage, so conditioning is no evidence of the state. With no design and no
-    comparison the state is the claim's own label."""
+    measurement's own or the reason the workflow gave for rejecting the binding."""
     counted = recorded_measurements(view.events, digests, since)
     current = {run.stage: run for run in StageRun.all(ws)}
     cell = bound_measurement(spec, view, counted, digests, since, ref.deliverable,
                              ref.stage, ref.quantity, current.get(ref.stage))
-    held = workflow(spec.workflow.kind) if spec.workflow is not None else None
-    if held is not None and held.observation_problem is not None:
-        unbound = held.observation_problem(spec, ref.state, ref.stage)
-    else:
-        arms = ({arm for _, arm in _comparison_report().arms_of(spec, ref.stage)}
-                if spec.comparisons else set())
-        unbound = "state_unbound" if arms and ref.state not in arms else ""
     measuring = view.by_id.get(cell["event"])
     out = {"kind": "within_state", "state": ref.state, **cell,
            **({"estimate": None, "uncertainty": None} if unbound else {}),
@@ -1855,6 +1841,67 @@ def observation_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: se
 CLAIM_WORDS = 80
 
 
+def _claim_brief(at: int, c: ClaimVerdict) -> str:
+    words = c.claim if len(c.claim) <= CLAIM_WORDS else (
+        c.claim[:CLAIM_WORDS].rsplit(" ", 1)[0] + " …")
+    return f"claim {at + 1} ({words!r})"
+
+
+def unknown_claim(out, at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str,
+                  **stated):
+    out.append(Precondition(
+        id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
+        message=f"{_claim_brief(at, c)} {why}", suggestion=suggestion,
+        details={"claim": at, "deliverable": name, "reason": reason, **stated}))
+
+
+def incomplete_claim(out, at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
+                     stage: str = "", **stated):
+    out.append(Precondition(
+        id="CLAIM_EVIDENCE_INCOMPLETE", needs=["claims"],
+        message=f"{_claim_brief(at, c)} is stated as {c.status}; "
+                + (f"deliverable {deliverable!r} {why}" if deliverable else why),
+        suggestion='skill_lookup(topic="study-review") says how a claim is read against '
+                   "the approved criteria",
+        details={"claim": at, "deliverable": deliverable, "reason": reason,
+                 **({"stage": stage} if stage else {}),
+                 **stated}))
+
+
+def check_provenance(out, view, spec, at: int, c: ClaimVerdict, name: str, over: str):
+    # a measurement that states no stage may rest on any: every stage's findings hold it
+    left = (open_findings(view, spec, over) if over else
+            [(s.name, f) for s in spec.stages for f in _stage_findings(view, s.name)])
+    if left:
+        incomplete_claim(out, at, c, name, "open_finding", (
+            f"is measured over stage {over}, whose provenance" if over
+            else "states no stage, and the study's stages") + " left " + ", ".join(
+                       f"{st}:{f.id}" if st != over else f.id for st, f in left)
+                   + " unaccepted", stage=left[0][0])
+
+
+def _check_binding(spec, view, digests, since, at, claim, item):
+    """Use the same cited measurements and stages for the gate and the reported result."""
+    recorded = {name: _ledger_measurement(name, view.events, digests, since)
+                for name in claim.deliverables if name not in spec.observables}
+    owner = workflow(spec.workflow.kind) if spec.workflow else None
+    if not owner or not owner.claim_checks:
+        checks = []
+        if claim.evidence_id and not item:
+            unknown_claim(checks, at, claim, claim.evidence_id, "unknown_evidence",
+                          f"cites unknown evidence {claim.evidence_id!r}",
+                          "cite evidence the study records")
+        return recorded, checks
+    stages = {claim.evidence.stage} if isinstance(claim.evidence, ObservedState) else set()
+    for name in claim.deliverables:
+        if name in recorded:
+            stages.update(m.get("stage") or "" for m in recorded[name])
+        else:
+            stages.add(spec.observables[name].over)
+    return recorded, owner.claim_checks(spec, at, claim, item["record"] if item else None,
+                                        stages, view)
+
+
 def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     """Each claim held to the evidence the study records for it: a deliverable it cites
     that neither the protocol names nor the ledger records as a measurement, a comparison
@@ -1870,7 +1917,7 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     comparison the claim draws, and the measurement an observation binds
     (``observation_evidence``).
 
-    The workflow checks claims that cite a comparison or measurements across its arms.
+    The workflow checks the claim against its evidence and the stages it cites.
     The approved criteria stand beside the measurements in ``claim_results``.
 
     A finding cites its claim by number and its first ``CLAIM_WORDS`` characters; one of an
@@ -1879,37 +1926,9 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     spec = read_protocol(ws) or SimulationSpec()
     view = LedgerView.read(ws)
     digests, since = _counted(ws)
-    drawn_by = [c.comparison or getattr(c.evidence, "comparison", "") for c in claims]
-    comparisons = _comparison_report() if spec.comparisons or any(drawn_by) else None
-    evidence = (comparisons.comparison_evidence(ws, spec, view, digests, since)
-                if comparisons and any(drawn_by) else {})
-    guided = resolved_design(spec)
+    evidence = _claim_evidence(ws, spec, view) if any(c.evidence_id for c in claims) else {}
     current = {run.stage: run for run in StageRun.all(ws)}
     out: list[Precondition] = []
-
-    def brief(at: int, c: ClaimVerdict) -> str:
-        words = c.claim if len(c.claim) <= CLAIM_WORDS else (
-            c.claim[:CLAIM_WORDS].rsplit(" ", 1)[0] + " …")
-        return f"claim {at + 1} ({words!r})"
-
-    def unknown(at: int, c: ClaimVerdict, name: str, reason: str, why: str, suggestion: str,
-                **stated):
-        out.append(Precondition(
-            id="CLAIM_UNKNOWN_DELIVERABLE", needs=["claims"],
-            message=f"{brief(at, c)} {why}", suggestion=suggestion,
-            details={"claim": at, "deliverable": name, "reason": reason, **stated}))
-
-    def incomplete(at: int, c: ClaimVerdict, deliverable: str, reason: str, why: str,
-                   stage: str = "", comparison: str = "", **stated):
-        out.append(Precondition(
-            id="CLAIM_EVIDENCE_INCOMPLETE", needs=["claims"],
-            message=f"{brief(at, c)} is stated as {c.status}; "
-                    + (f"deliverable {deliverable!r} {why}" if deliverable else why),
-            suggestion='skill_lookup(topic="study-review") says how a claim is read against '
-                       "the approved criteria",
-            details={"claim": at, "deliverable": deliverable, "reason": reason,
-                     **({"stage": stage} if stage else {}),
-                     **({"comparison": comparison} if comparison else {}), **stated}))
 
     def unbound(at: int, c: ClaimVerdict, observed: dict):
         """The observation's measurement gives no one number: the quantity the claim's
@@ -1923,90 +1942,60 @@ def claim_findings(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             for q in m.get("quantities", [])
             if (q.get("statistics") or {}).get("mean", (q.get("statistics") or {}).get(
                 "value")) is not None))
-        incomplete(at, c, name, "quantity_unbound", "states "
+        incomplete_claim(out, at, c, name, "quantity_unbound", "states "
                    + (f"the quantit{'y' if len(states) == 1 else 'ies'} {', '.join(states)}"
                       if states else "no quantity")
                    + f" over stage {observed['stage']}, and the claim's evidence names "
                    + (f"quantity {named!r}" if named else "none of them"),
                    stage=observed["stage"], quantity=named, quantities=states)
 
-    def held(at: int, c: ClaimVerdict, name: str, over: str):
-        # a measurement that states no stage may rest on any: every stage's findings hold it
-        left = (open_findings(view, spec, over) if over else
-                [(s.name, f) for s in spec.stages for f in _stage_findings(view, s.name)])
-        if left:
-            incomplete(at, c, name, "open_finding", (
-                f"is measured over stage {over}, whose provenance" if over
-                else "states no stage, and the study's stages") + " left " + ", ".join(
-                           f"{st}:{f.id}" if st != over else f.id for st, f in left)
-                       + " unaccepted", stage=left[0][0])
-
-    for at, (c, cid) in enumerate(zip(claims, drawn_by, strict=True)):
-        recorded = {name: _ledger_measurement(name, view.events, digests, since)
-                    for name in c.deliverables if name not in spec.observables}
+    for at, c in enumerate(claims):
+        drawn = evidence.get(c.evidence_id)
+        ref = c.evidence if isinstance(c.evidence, ObservedState) else None
+        recorded, checks = _check_binding(spec, view, digests, since, at, c, drawn)
         for name, cited in recorded.items():
             if not cited:
-                unknown(at, c, name, "unknown", f"cites {name!r}, which the protocol does "
-                        "not name as a deliverable and the ledger does not record as a "
-                        "measurement", "cite deliverables by their protocol names: "
-                        + (", ".join(spec.observables) or "the protocol names none")
-                        + "; a recorded measurement by its name, stage:name or event id")
-        if cid and comparisons:
-            comparisons.check_reference(spec, at, c, cid, unknown)
-        observed = (observation_evidence(ws, spec, view, digests, since, c.evidence)
-                    if getattr(c.evidence, "kind", "") == "within_state" else None)
-        if observed and observed["reason"] in ("state_unbound", "not_production"):
-            unknown(at, c, observed["deliverable"], observed["reason"],
-                    f"observes state {observed['state']!r} over stage {observed['stage']}, "
-                    + ("which samples another state" if observed["reason"] == "state_unbound"
-                       else "which is none of the design's production stages"),
-                    "bind the observation to the state and the production stage the "
-                    "protocol's design or comparison names for it",
-                    state=observed["state"], stage=observed["stage"])
+                unknown_claim(out, at, c, name, "unknown", f"cites {name!r}, which the protocol "
+                              "does not name as a deliverable and the ledger does not record as a "
+                              "measurement", "cite deliverables by their protocol names: "
+                              + (", ".join(spec.observables) or "the protocol names none")
+                              + "; a recorded measurement by its name, stage:name or event id")
+        out.extend(checks)
         if c.status not in ("supported", "refuted"):
             continue
-        drawn = evidence.get(cid)
-        if not c.deliverables and drawn is None and observed is None:
-            incomplete(at, c, "", "no_deliverable", "it rests on no deliverable")
-        stages = {observed["stage"]} if observed else set()
+        if not c.deliverables and drawn is None and ref is None:
+            incomplete_claim(out, at, c, "", "no_deliverable", "it rests on no deliverable")
         for name in c.deliverables:
             if name in recorded:
                 for m in recorded[name]:
-                    held(at, c, name, m.get("stage") or "")
-                stages |= {m.get("stage") or "" for m in recorded[name]}
+                    check_provenance(out, view, spec, at, c, name, m.get("stage") or "")
                 continue
             d = spec.observables[name]
-            stages.add(d.over)
             ev = deliverable_measurement(name, d, view.events, digests, since)
             if ev is None:
-                incomplete(at, c, name, "unmeasured", "was not measured")
+                incomplete_claim(out, at, c, name, "unmeasured", "was not measured")
                 continue
             stated_by = measured_of(ev)
             if d.property and (stated_by.get("observable_digest", d.digest()) != d.digest()
                                or off_run(current.get(d.over), stated_by, ev.event_id,
                                           view.order)):
-                incomplete(at, c, name, "other_definition_or_run", "was measured as another "
-                           "definition, or on another run of its stage, than the ones that "
-                           "stand")
-            held(at, c, name, d.over)
-        if observed and observed["reason"] == "quantity_unbound":
+                incomplete_claim(out, at, c, name, "other_definition_or_run", "was measured as "
+                                 "another definition, or on another run of its stage, than the "
+                                 "ones that stand")
+            check_provenance(out, view, spec, at, c, name, d.over)
+        if ref is None or any(f.details.get("reason") for f in checks):
+            continue
+        observed = observation_evidence(ws, spec, view, digests, since, ref)
+        if observed["reason"] == "quantity_unbound":
             unbound(at, c, observed)
-        elif observed and observed["reason"] in ("unmeasured", "other_definition_or_run"):
-            incomplete(at, c, observed["deliverable"], observed["reason"], {
+        elif observed["reason"] in ("unmeasured", "other_definition_or_run"):
+            incomplete_claim(out, at, c, observed["deliverable"], observed["reason"], {
                 "unmeasured": "was not measured over stage " + observed["stage"],
                 "other_definition_or_run": "was measured as another definition, or on another "
                 "run of its stage, than the ones that stand"}[
                     observed["reason"]], stage=observed["stage"])
-        elif observed and not observed["reason"]:
-            held(at, c, observed["deliverable"], observed["stage"])
-        if guided is not None and c.kind == "primary" and guided["unresolved"] and (
-                observed is not None or (drawn is not None
-                                         and guided["comparison"] not in ("", cid))):
-            incomplete(at, c, "", "unresolved_design", "the protocol's guided design does "
-                       "not resolve (" + ", ".join(dict.fromkeys(
-                           u["reason"] for u in guided["unresolved"])) + ")")
-        if comparisons:
-            comparisons.check_claim(spec, at, c, cid, drawn, guided, stages, held, incomplete)
+        elif not observed["reason"]:
+            check_provenance(out, view, spec, at, c, observed["deliverable"], observed["stage"])
     return out
 
 
@@ -2103,20 +2092,18 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     design, named = resolved_design(spec), design_source(spec)
     bound = {(row["stage"], row["deliverable"]) for row in design["bindings"]} if design else ()
     primary = [c for c in claims if c.kind == "primary"]
-    of_design = [c for c in primary if design is not None and c.evidence is not None and (
-        c.evidence.comparison == design["comparison"] if c.evidence.kind == "contrast"
-        else design["state"] and c.evidence.state == design["state"]
-        and (c.evidence.stage, c.evidence.deliverable) in bound)]
+    of_design = [c for c in primary if design and (
+        (c.evidence.state == design.get("state")
+         and (c.evidence.stage, c.evidence.deliverable) in bound)
+        if isinstance(c.evidence, ObservedState) else
+        c.evidence and c.evidence_id == design.get("comparison"))]
     if design is not None and not of_design:
         out.append(Precondition(
             id="WORKFLOW_PRIMARY_CLAIM_MISSING", needs=["claims"],
             message="the protocol's design is " + design["kind"].replace("_", " ")
             + ", and no primary claim rests on it"
             + (": none of the primary claims' evidence is the design's" if primary else ""),
-            suggestion="state the primary claim with evidence of kind "
-            + ("within_state, on the design's state and one of its primary deliverables"
-               if design["state"] else
-               f"contrast, on comparison {design['comparison']}"),
+            suggestion="state the primary claim with the evidence the design binds",
             details={"source_design": named, "design": design["kind"],
                      "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
     view = LedgerView.read(ws)
@@ -2341,35 +2328,39 @@ def claim_results(ws, claims: list[ClaimVerdict], evidence: dict[str, dict]) -> 
         runs.setdefault(done.stage, []).append(done)
     out, shared = [], {}  # ``shared``: what each claim's upstream walk reads alike
     for at, c in enumerate(claims):
-        cid = c.comparison or getattr(c.evidence, "comparison", "")
-        kind = getattr(c.evidence, "kind", "")
+        cid = c.evidence_id
+        item = evidence.get(cid)
+        kind = getattr(c.evidence, "kind", "") or (item["result"]["kind"] if item else "")
         stage = getattr(c.evidence, "stage", None)
         governing = spec.criteria.governing(spec.stage(stage),
-                                            kind or "contrast") if spec.criteria else {}
+                                            kind) if spec.criteria else {}
         criteria = {name: held.value for name, held in governing.items()}
-        if kind == "within_state":
-            observed = observation_evidence(ws, spec, view, digests, since, c.evidence)
+        if isinstance(c.evidence, ObservedState):
+            _, checks = _check_binding(spec, view, digests, since, at, c, item)
+            reason = next((f.details["reason"] for f in checks if f.details.get("reason")), "")
+            observed = observation_evidence(ws, spec, view, digests, since, c.evidence, reason)
             out.append({"claim": at, **observed, "criteria": criteria,
                         "measured": {"effective_samples": observed["effective_samples"]},
                         "controls": {c.evidence.state: lineage_controls(
                             ws, spec, view, runs, stage, shared)}})
-        elif cid in evidence:
-            out.append(_comparison_report().claim_result(at, c, cid, evidence[cid], criteria))
+        elif item:
+            result = {"claim": at, **item["result"], "criteria": criteria}
+            if reading := getattr(c.evidence, "reading", ""):
+                result["reading"] = reading
+            out.append(result)
     return out
 
 
 def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
                 results: list[dict] = ()) -> tuple[list[str], list]:
     """(the Answer lines, their values): each claim as a block of a few lines, the primary
-    ones first — the claim and its status, what its comparison's evidence bears out
-    (``comparison_rows``; a comparison's rows, values and upstream evidence are stated once,
-    under the first claim that cites it, which each later one names) or its observation's
+    ones first — the claim and its status, the workflow's rows, values and upstream
+    evidence (stated once under the first claim that cites it) or its observation's
     sentence (``results``, of ``claim_results``), the approved criteria that govern its
     evidence and the measured facts beside them, each arm's or state's upstream evidence
     (``control_words``), the deliverables it rests on, then its
     scope, competing explanation, next test and caveats where given."""
     lines, values, seen = [], [], {}
-    comparisons = _comparison_report() if evidence else None
     observed = {r["claim"]: r["statement"] for r in results if r["kind"] == "within_state"}
     judged = {r["claim"]: "; ".join(f"{name} = {criterion_value(value)}" for name, value in
                                     r["criteria"].items()) or "no approved criterion"
@@ -2383,7 +2374,7 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
         return "not estimated" if value is None else criterion_value(value)
 
     measured = {r["claim"]: "; ".join(f"{name} = {fact(value)}"
-                                      for name, value in r["measured"].items())
+                                      for name, value in r.get("measured", {}).items())
                 for r in results}
     upstream = {r["claim"]: "; ".join(f"{held}: {control_words(controls)}"
                                       for held, controls in r.get("controls", {}).items())
@@ -2391,12 +2382,12 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     for at, c in sorted(enumerate(claims), key=lambda found: found[1].kind != "primary"):
         lines.append(f"**{' '.join(c.claim.split())}** — {c.status}"
                      + (f" ({c.kind})" if c.kind != "primary" else ""))
-        cid = c.comparison or getattr(c.evidence, "comparison", "")
+        cid = c.evidence_id
         first = seen.get(cid)
         if first is not None:
             lines.append(f"- evidence: as stated under \"{' '.join(first.claim.split())}\"")
-        elif comparisons and cid in evidence:
-            rows, stated = comparisons.comparison_rows(cid, evidence[cid])
+        elif cid in evidence:
+            rows, stated = evidence[cid]["rows"]
             lines += rows
             values += stated
             seen[cid] = c
@@ -2404,7 +2395,8 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
             ("observed", observed.get(at, "")), ("approved criteria", judged.get(at, "")),
             ("measured", measured.get(at, "")),
             ("upstream", "" if first is not None else upstream.get(at, "")),
-            ("reading", comparisons.reading(c) if comparisons else ""),
+            ("reading", evidence.get(cid, {}).get("reading", {}).get(
+                getattr(c.evidence, "reading", ""), "")),
             ("rests on", ", ".join(c.deliverables)), ("scope", c.scope),
             ("competing explanation", c.competing_explanation), ("next test", c.next_test),
             ("caveats", "; ".join(c.caveats))) if text]
@@ -2424,7 +2416,7 @@ def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> d
     if mandate is None:
         return {}
     spec = read_protocol(ws) or SimulationSpec()
-    record = mandate_report(ctx, mandate)[2]
+    record = mandate_report(ctx, mandate, compact=compact)[2]
     view = LedgerView.read(ws)
     record["runs"] = [
         {"run_id": run.run_id, "stage": run.stage, "status": run.status,
@@ -2438,8 +2430,6 @@ def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> d
         for stage in spec.stages for source, finding in open_findings(view, spec, stage.name)]
     record["operator_events"] = [eid for eid in operator_events if eid in view.by_id]
     record["figures"] = figure_references(ws, spec, view, *_counted(ws))
-    if compact and "claim_evidence" in record:
-        _comparison_report().compact(record["claim_evidence"])
     return record
 
 
@@ -2612,10 +2602,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "bundle_changed": final.get("bundle_changed", [])}
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import collection_recorded, existing_jobstore
-    from myrmidon.orchestration.protocol import workflow_design_blocker
+    from myrmidon.orchestration.protocol import workflow_change
 
     held = holding(ws)
-    blocker = (workflow_design_blocker(spec, approved_protocol(ws, held)) if held
+    blocker = (workflow_change(spec, approved_protocol(ws, held))[0] if held
                else why_not_holding(ws))
     store = existing_jobstore(ws)
     jobs = store.list() if store else []
@@ -2699,9 +2689,9 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest, *,
     mandate = read_mandate(ws)
     path = ws.root / params.output
     sidecar = path.with_suffix(".json")
-    sections, values, record = (mandate_report(ctx, mandate, sidecar.name)
-                                if mandate is not None else ledger_report(ctx, sidecar.name))
-    drawn = record.get("claim_evidence", {})
+    sections, values, record, drawn = (
+        mandate_report(ctx, mandate, sidecar.name) if mandate is not None
+        else ledger_report(ctx, sidecar.name))
     results = claim_results(ws, params.claims, drawn)
     sections["answer"], answered = answer_rows(params.claims, drawn, results)
     values += answered

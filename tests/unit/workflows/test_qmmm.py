@@ -417,11 +417,11 @@ def _compiled(ctx, data) -> dict:
 
 
 def test_each_contrast_compiles_to_its_own_comparison(ws_ctx):
-    protocol = _compiled(ws_ctx, CONTRASTED)["protocol"]
+    design = _compiled(ws_ctx, CONTRASTED)["protocol"]["workflow"]["design"]
     stated = {(c["observable"], c["contrast"], c["hypothesis"], c.get("expected_sign"),
                c.get("meaningful_effect"), bool(c.get("allowed_followups")))
-              for c in protocol["comparisons"].values()}
-    assert (sorted(protocol["comparisons"]), protocol["workflow"]["design"]["comparison"]) == (
+              for c in design["comparisons"].values()}
+    assert (sorted(design["comparisons"]), design["comparison"]) == (
         ["bond", "bond_anion_minus_neutral", "ch", "ch_anion_minus_neutral"], "bond")
     assert stated == {
         ("bond", "cation_minus_neutral", "a positive charge shortens it", "negative", None, True),

@@ -380,11 +380,9 @@ def _blocks(ws, spec, baseline):
         raise ValueError("parallel group membership differs from the approved protocol")
     names = [s.name for s in spec.stages]
     candidates = list(explicit.values())
-    approved = baseline.get("matched_starts", [])
-    for comparison in spec.comparisons.values():
-        for start in comparison.matched_starts:
-            if start.stages in approved:
-                candidates.append(list(start.stages.values()))
+    approved = baseline.get("stage_groups", [])
+    candidates.extend(group for group in spec.approval_terms().get("stage_groups", [])
+                      if group in approved)
     blocks = {}
     for members in candidates:
         indices = sorted(names.index(n) for n in members)
@@ -563,53 +561,25 @@ def _sealed_evaluation(ctx, spec):
     return None if getattr(observed.result, "final", None) else Advance("running")
 
 
-def _followup(ctx, spec, state, baseline):
-    from myrmidon.core.evidence import study_decisions
+def _followup(ctx, spec, state, baseline, extension):
     from myrmidon.orchestration.report import execution_digest
 
-    chosen = [(cid, start) for cid, comparison in spec.comparisons.items()
-              for start in comparison.matched_starts if start.followup
-              and start.stages not in baseline.get("matched_starts", [])]
-    if not chosen:
+    if not extension:
         return ""
-    if len(chosen) > 1:
-        return "only one additional matched start can run"
-    cid, start = chosen[0]
-    identity = {"comparison": cid, "start": start.model_dump(mode="json")}
-    # the follow-up this mandate reserved, under the key the study's state was written with
+    identity, trigger = extension["identity"], extension["trigger"]
     previous = next((held for key, held in state.progress.items()
                      if key.endswith(".followup")), None)
     if previous and previous["identity"] != identity:
         return "another follow-up was already reserved"
-    approved = baseline.get("design") or {}
-    comparison = approved.get("comparison") or {}
-    allowed = {f["id"]: f["trigger"] for f in comparison.get("allowed_followups", [])}
-    if cid != (approved.get("design") or {}).get("comparison") or start.followup not in allowed:
-        return "the requested follow-up has no approved trigger"
     record = execution_digest(ctx, compact=False)
-    evidence = record.get("claim_evidence", {}).get(cid, {})
-    trigger = allowed[start.followup]
-    arms = [a for a in evidence.get("arms", []) if a["value"] is not None and a["event"]]
-    basis = [a["event"] for a in arms]
-    # Trigger descriptions are scientific judgments. Require the recorded decision
-    # to identify the approved trigger and cite both measured arms of a completed pair.
-    pairs = [{a["event"] for a in arms if a["start"] == row["start"]
-              and a["arm"] in evidence["contrast_arms"]} for row in evidence["per_start"]]
-    confirmed = False
-    for _, decision in study_decisions(ctx.workspace.ledger.events(), forms=False):
-        if decision.subject != start.followup or decision.choice != trigger:
-            continue
-        cited = {r.ref for r in decision.basis.references if r.kind == "event"}
-        if any(pair and pair <= cited for pair in pairs):
-            confirmed = True
-            break
-    if not confirmed:
-        return "the follow-up needs a decision citing both measured arms for its approved trigger"
+    basis = extension["check"](ctx.workspace, identity, trigger, record)
+    if not basis:
+        return "the follow-up needs a decision citing evidence for its approved trigger"
     from myrmidon.execution.accounting import estimate_core_h
 
     # Include newly declared prerequisites; size each remaining booking with the
     # same prepared files, layout and walltime that its submission gate will use.
-    members = set(start.stages.values()) | {s.name for s in spec.stages
+    members = set(extension["stages"]) | {s.name for s in spec.stages
                                            if s.name not in baseline["stages"]}
     cost = 0.0
     for at in position(ctx.workspace).stages:
@@ -1006,9 +976,10 @@ def _advance_once(ctx, mandate_digest, polls):
     spec = read_protocol(ws)
     if spec is None:
         return Advance("needs_researcher", blocker="approved study has no protocol")
-    from myrmidon.orchestration.protocol import workflow_design_blocker
+    from myrmidon.orchestration.protocol import workflow_change
     baseline = mandates.approved_protocol(ws, held)
-    if changed := workflow_design_blocker(spec, baseline):
+    changed, extension = workflow_change(spec, baseline)
+    if changed:
         return Advance("needs_researcher", blocker=changed)
     state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
     inbox = continuation.Inbox(ws.root)
@@ -1046,7 +1017,7 @@ def _advance_once(ctx, mandate_digest, polls):
     outstanding = _sealed_evaluation(ctx, spec)
     if outstanding:
         return outstanding
-    followup = _followup(ctx, spec, state, mandates.approved_protocol(ws, held))
+    followup = _followup(ctx, spec, state, baseline, extension)
     if followup:
         return Advance("needs_researcher", blocker=followup)
     # a stage of a branch of the workflow's design (``Workflow.terminal``) that failed past

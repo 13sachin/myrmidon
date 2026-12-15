@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 import yaml
 from pydantic import (
@@ -41,7 +41,7 @@ if TYPE_CHECKING:
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observation import Observation
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import ReactionRoleSpec, SimulationSpec
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.tool import ToolContext
     from myrmidon.core.validation import Precondition
     from myrmidon.core.workspace import Workspace
@@ -396,26 +396,6 @@ class WorkflowBuild:
     artifacts: dict[str, ArtifactRef] = field(default_factory=dict)
 
 
-class ComparisonReport(Protocol):
-    """How a workflow reads its claim evidence, including on protocols without a spec.
-    The report supplies the ledger view and its structural checks for cited measurements.
-    The workflow owns the evidence rules, the Answer rows and the compact digest."""
-
-    def comparison_evidence(self, ws: Workspace, spec: SimulationSpec, view: Any,
-                            digests: set[str], since: Any) -> dict[str, dict]: ...
-    def arms_of(self, spec: SimulationSpec, stage: str) -> set[tuple[str, str]]: ...
-    def check_reference(self, spec: SimulationSpec, at: int, c: Any, cid: str,
-                        unknown: Callable) -> None: ...
-    def check_claim(self, spec: SimulationSpec, at: int, c: Any, cid: str, drawn: dict | None,
-                    guided: dict | None, stages: set[str], held: Callable,
-                    incomplete: Callable) -> None: ...
-    def claim_result(self, at: int, c: Any, cid: str, drawn: dict, criteria: dict) -> dict: ...
-    def comparison_rows(self, cid: str, drawn: dict) -> tuple[list[str], list]: ...
-    def reading(self, c: Any) -> str: ...
-    def compact(self, evidence: dict) -> None: ...
-    def matches_approval(self, current: dict, approved: dict) -> bool: ...
-
-
 @dataclass(frozen=True)
 class WorkflowKnowledge:
     """The package directory holding a workflow's skills, topics and published protocols."""
@@ -451,37 +431,39 @@ class Workflow:
     report_rows: Callable[
         [Workspace, StudySpec, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
         tuple[list[str], dict]] | None = None
-    #: (spec; None for a study that pins none) -> the figure roles its report owes
-    figure_roles: Callable[[StudySpec | None], list[str]] | None = None
+    #: (pinned spec or None, protocol) -> the figure roles its report owes
+    figure_roles: Callable[[StudySpec | None, SimulationSpec], list[str]] | None = None
     #: (ctx) -> its own evaluation, run by the walk once every stage is walked
     evaluate: Callable[[ToolContext], Observation | None] | None = None
     #: what reads the design its studies' protocols state (``SimulationSpec.workflow``)
     design: TypeAdapter | None = None
-    #: The label of the resolved design in protocol results and figure roles.
-    design_label: str = ""
-    #: (protocol) -> the declared design and any associated data the approval holds
-    approval_design: Callable[[SimulationSpec], dict] | None = None
+    #: What the workflow pins when the researcher approves the protocol.
+    approval: Callable[[SimulationSpec], dict] | None = None
+    #: Refusals and the resolved design data to show on a successful write.
+    protocol_checks: Callable[[ToolContext, SimulationSpec],
+                              tuple[list[Precondition], dict]] | None = None
     #: (design, protocol) -> what the design asks of the stage graph that it does not hold
     design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
-    #: (design, the indent) -> the lines an approval shows of the design
-    design_lines: Callable[[Any, str], list[str]] | None = None
-    #: (the protocol held, the protocol stated, the stages a run was submitted of) -> what
-    #: refuses the change to the design, once runs it reads began
-    design_frozen: Callable[[SimulationSpec, SimulationSpec, set[str]],
-                            list[Precondition]] | None = None
+    #: The approval lines and the planned facts behind them, given the protocol and indent.
+    design_lines: Callable[[SimulationSpec, str], tuple[list[str], list[dict]]] | None = None
+    #: Compare a write to the held protocol and submitted stages, or compare the current
+    #: protocol to its signed design. Return refusals and any permitted extension.
+    design_frozen: Callable[[SimulationSpec | dict, SimulationSpec, set[str]],
+                            tuple[list[Precondition], dict | None]] | None = None
     #: (design, the state of each stage's latest run) -> by branch of the design, its
     #: ``status`` and each of its ``stages``'; a stage of a branch that fails ends that
     #: branch alone, and the walk goes on with the others
     terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
-    #: (protocol, a comparison's name or "") -> the design as it resolves on the protocol:
-    #: its measurement bindings, or None where the design does not answer the comparison
-    resolved: Callable[[SimulationSpec, str], dict | None] | None = None
-    #: (design) -> named reaction roles and their stages by state or arm
-    reaction_roles: Callable[
-        [Any], dict[str, tuple[ReactionRoleSpec, dict[str, list[str]]]]] | None = None
-    #: (protocol, state, stage) -> why the stage cannot support an observation of that state
-    #: (state_unbound, not_production, or "" when the observation is within the design)
-    observation_problem: Callable[[SimulationSpec, str, str], str] | None = None
+    #: The design as it resolves on the protocol, where it binds measurements.
+    resolved: Callable[[SimulationSpec], dict | None] | None = None
+    #: (protocol, claim index, claim, evidence record, cited stages, ledger view)
+    #: -> reasons the claim cannot stand, including any unbound observation.
+    claim_checks: Callable[[SimulationSpec, int, Any, dict | None, set[str], Any],
+                           list[Precondition]] | None = None
+    #: (workspace, protocol, ledger view, approved digests, since, compact) -> by id,
+    #: the evidence record, rows (Answer lines and values), result and optional readings.
+    claim_evidence: Callable[[Workspace, SimulationSpec, Any, set[str], Any, bool],
+                             dict[str, dict]] | None = None
     #: the skill lookup that teaches how a study of its design is reported
     guide: str = ""
     #: (ws, protocol) -> (what a confined script reads of the design, under the workflow's
@@ -502,9 +484,6 @@ class Workflow:
     length_fields: frozenset[str] = frozenset()
     #: (spec, stage names) -> where each compiled stage's length comes from
     length_origins: Callable[[StudySpec, list[str]], dict[str, str]] | None = None
-    #: Evidence, claim checks and Answer rows for the protocol's declared comparisons.
-    #: These can also be stated without a workflow design or a pinned study spec.
-    comparison_report: ComparisonReport | None = None
     #: Published material available to every session.
     knowledge: WorkflowKnowledge | None = None
 

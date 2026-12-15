@@ -34,7 +34,7 @@ from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
-from myrmidon.core.simulation import CriteriaSet, comparison_facts, read_protocol
+from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.workspace import PROTOCOL_FILE
@@ -636,10 +636,9 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
         prompt += _proposal(ctx, CRITIC_OPENING_CHARS - len(prompt))
     if checkpoint == "post_analysis":
         spec = read_protocol(ctx.workspace)
-        planned = [f"- {facts['comparison']}: " + "; ".join(mandates.design_words(facts))
-                   for facts in (comparison_facts(spec) if spec is not None else [])]
+        planned = ["- " + row["summary"] for row in mandates.design_summary(spec)[1]]
         if planned:
-            prompt += "\n\nEach comparison as planned before the runs:\n" + "\n".join(planned)
+            prompt += "\n\nDesign as planned before the runs:\n" + "\n".join(planned)
         prompt += "\n\n" + _DIGEST_IN_BRIEF + json.dumps(digest_summary(
             digest if digest is not None else execution_digest(ctx)), default=str)
         prompt += standing_report(ctx, snapshot["report"]["path"], written=True)

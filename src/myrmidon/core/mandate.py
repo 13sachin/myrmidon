@@ -52,7 +52,6 @@ from myrmidon.core.simulation import (
     Pin,
     SimulationSpec,
     _Strict,
-    comparison_facts,
     constraint_words,
     field_value,
     file_hash,
@@ -484,19 +483,19 @@ def why_not_holding(ws) -> str:
 
 def protocol_baseline(ws) -> dict | None:
     """The study's protocol as an approval keeps it, read from the file as it is now: the
-    hash of its bytes (``protocol_sha256``), the guided design with the comparison it
-    references (``design``; None where it states none) and each stage's planned length
+    hash of its bytes (``protocol_sha256``), the approved stage groups, the guided design
+    (``design``; None where it states none) and each stage's planned length
     (``stages``: name -> ``steps`` and ``duration_ps``). None without a protocol."""
     spec = read_protocol(ws)
     if spec is None:
         return None
-    design = spec.guided_design()
+    design = spec.approval_terms()
+    stage_groups = design.pop("stage_groups", [])
     if groups := spec.parallel_groups():
         design = {**(design or {}), "parallel_groups": groups}
     return {"protocol_sha256": file_hash(ws, PROTOCOL_FILE) or "",
-            "design": design,
-            "matched_starts": [start.stages for comp in spec.comparisons.values()
-                               for start in comp.matched_starts],
+            "design": design or None,
+            "stage_groups": stage_groups,
             "stages": {s.name: {"steps": s.steps, "duration_ps": s.duration_ps}
                        for s in spec.stages}}
 
@@ -805,25 +804,10 @@ def _keys(keys: dict[str, Any]) -> str:
     return ", ".join(f"{k} {constraint_words(v)}" for k, v in keys.items())
 
 
-def design_words(facts: dict) -> list[str]:
-    """One comparison's planned design (``comparison_facts``) as the approval states it:
-    the length each arm is set to sample from each start with the shortest over the
-    longest, and the sign and smallest effect declared, each said to be not declared where
-    the comparison states none."""
-    by_start: dict[str, list[str]] = {}
-    for row in facts["planned"]:
-        length = f"{row['length']:g} {row['unit']}" if row["unit"] else "no length stated"
-        by_start.setdefault(row["start"], []).append(f"{row['arm']} {length}")
-    sampling = []
-    for start, arms in by_start.items():
-        ratio = facts["shorter_over_longer"][start]
-        sampling.append(f"{start}: {', '.join(arms)}" + (
-            f" (shorter over longer {ratio:.3g})" if ratio is not None else ""))
-    return ["planned sampling: " + "; ".join(sampling),
-            "declared before the runs: " + "; ".join(
-                f"{word} {'not declared' if facts[key] is None else facts[key]}"
-                for word, key in (("expected sign", "expected_sign"),
-                                  ("smallest effect that matters", "meaningful_effect")))]
+def design_summary(spec: SimulationSpec | None, pad: str = "") -> tuple[list[str], list[dict]]:
+    """The workflow's approval lines and planned facts."""
+    owner = workflow(spec.workflow.kind) if spec and spec.workflow else None
+    return owner.design_lines(spec, pad) if owner and owner.design_lines else ([], [])
 
 
 def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
@@ -831,12 +815,8 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
     """The protocol as the approval shows it: the system and its parts, how the energy is
     computed, the stages in physical words with their prices, the observables with what
     their stages write for them (``comp``: what the compile said of them; the atoms a
-    reference with no name resolved to only with ``detail``), and each
-    comparison the protocol states: its observable, arms and contrast, its hypothesis and
-    the explanation that competes with it, its matched starts with how independent each is
-    and the stage each arm runs on, and the follow-ups it allows; then the guided design,
-    where it states one: the state or comparison it answers by and the deliverable each
-    production stage or arm is read by. ``concise`` is the researcher's screen: the method's
+    reference with no name resolved to only with ``detail``), and the workflow's design.
+    ``concise`` is the researcher's screen: the method's
     evidence without its validation block, a QM region the stage before stated said once,
     and no deliverable's measuring call."""
     lines = [f"PROTOCOL      {spec.protocol or '(no published protocol named)'}",
@@ -893,30 +873,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
                          + ", ".join(f"{k} {json.dumps(v)}" for k, v in d.params.items()))
         if (detail or (d.pairs and not concise)) and measured.get(name):
             lines.append(f"{pad}      → {measured[name]}")
-    if spec.comparisons:
-        lines.append(pad + "comparisons:")
-    designs = {facts["comparison"]: facts for facts in comparison_facts(spec)}
-    for name, c in spec.comparisons.items():
-        effect = (f", expected sign {c.expected_sign}" if c.expected_sign else "") + (
-            f", smallest effect that matters {c.meaningful_effect:g}"
-            if c.meaningful_effect is not None else "")
-        lines += [
-            f"{pad}  {name}: {c.observable} of arms {', '.join(c.arms)}; contrast "
-            + " minus ".join(c.contrast_arms()) + effect,
-            f"{pad}    hypothesis: {c.hypothesis}",
-            f"{pad}    competing explanation: {c.competing_explanation}",
-            f"{pad}    matched starts: " + "; ".join(
-                f"{s.id} ({s.independence.replace('_', ' ')}"
-                + (f", of follow-up {s.followup}" if s.followup else "") + ": "
-                + ", ".join(f"{arm} on {stage}" for arm, stage in s.stages.items()) + ")"
-                for s in c.matched_starts),
-            *(f"{pad}    {line}" for line in design_words(designs[name])),
-            f"{pad}    follow-ups allowed: " + ("; ".join(
-                f"{f.id} when {f.trigger}"
-                for f in c.allowed_followups) or "none")]
-    held = workflow(spec.workflow.kind) if spec.workflow is not None else None
-    if held is not None and held.design_lines is not None:
-        lines += held.design_lines(spec.workflow.design, pad)
+    lines += design_summary(spec, pad)[0]
     fm = spec.force_matching
     if fm is not None:
         e = fm.endpoint
@@ -1172,6 +1129,6 @@ def view(ws, mandate: Mandate | None, comp=None, spent=None, detail: bool = Fals
                                    if d.by != "researcher" and not old], ""),
         "approved": mandate.digest in approved_digests(ws),
         "review": review,
-        "design_facts": comparison_facts(spec) if spec is not None else [],
+        "design_facts": design_summary(spec)[1],
         "blocked": blocked,
     }

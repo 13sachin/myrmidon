@@ -6,12 +6,6 @@ The protocol (core/simulation.py) is what is simulated. A protocol written again
 researcher's bounds (orchestration/mandate.py) leaves the approval standing; one that breaks
 a lock or the pinned system is refused, its change the researcher's revision.
 
-A comparison the protocol states (core/simulation.py::ComparisonSpec) is held to what it
-was when its runs began: the atoms it says react are resolved against the built system
-before anything is priced, its design stands once a run of one of its matched starts was
-submitted, and one follow-up start is added to it, naming the allowed follow-up it is
-taken under.
-
 A workflow's design is resolved against the completed protocol before anything is priced
 (:func:`resolved_design`). The workflow checks that the design binds its measurements and
 determines which changes it permits once runs are submitted.
@@ -269,9 +263,6 @@ class ProtocolStatement(BaseModel):
         default=None, description="what physically happens, stage by stage, in order")
     observables: dict[str, dict] | None = Field(
         default=None, description="what the report will contain, by name, in physical terms")
-    comparisons: dict[str, simulation.ComparisonSpec] | None = Field(
-        default=None, description="the comparisons between arms the study will draw, by "
-        "name, stated before they run")
     force_matching: simulation.ForceMatchingDesign | None = Field(
         default=None, description="the design a guided force-field calibration is held to, "
         "stated before any candidate is fitted: {targets: [<moleculetype>], net_charge, "
@@ -476,7 +467,7 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
              ) -> ProtocolStatement:
     """The call over the protocol the study holds: the fields it states, the held protocol's
     for the rest; the parts read from the system files only while the files stay, and the
-    stages, with the observables, the comparisons and the guided design over them, only
+    stages, with the observables and the guided design over them, only
     while the call names no other published protocol to take them from; the calibration
     design, which names no stage, always."""
     s = held.system
@@ -492,8 +483,7 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if "system_files" in stated or other
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
-                             "observables": observables,
-                             "comparisons": held.comparisons}),
+                             "observables": observables}),
         **({} if other or _restated(params, held) else {"workflow": held.workflow}),
         "force_matching": held.force_matching, "criteria": held.criteria}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
@@ -709,98 +699,43 @@ def _record_charges(ctx: ToolContext, spec: simulation.SimulationSpec,
                  "region's atoms, as the system's manifest holds them"}] if source else []}}))
 
 
-#: what of a comparison stands once a run of one of its matched starts was submitted
-_FROZEN_FIELDS = ("hypothesis", "competing_explanation", "observable", "roles", "arms",
-                 "contrast", "meaningful_effect", "allowed_followups")
-
-
-def workflow_design_blocker(spec, baseline):
-    """Match the signed design, retaining the one declared extension's new bindings."""
+def workflow_change(spec, baseline) -> tuple[str, dict | None]:
+    """What stops the walk, and any extension the approved design permits."""
     if not baseline:
-        return "the protocol has no recorded approval baseline"
+        return "the protocol has no recorded approval baseline", None
     approved = dict(baseline.get("design") or {})
-    current = spec.guided_design() or {}
-    groups = approved.pop("parallel_groups", {})
-    if groups != spec.parallel_groups():
-        return "parallel group membership differs from the approved protocol"
-    if current == approved:
-        return ""
-    held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
-    if held is not None and held.comparison_report is not None and (
-            held.comparison_report.matches_approval(current, approved)):
-        return ""
-    return "the recorded scientific design differs from its approval"
+    if approved.pop("parallel_groups", {}) != spec.parallel_groups():
+        return "parallel group membership differs from the approved protocol", None
+    if (spec.guided_design() or {}) == approved:
+        return "", None
+    owner = workflow_of(spec.workflow.kind) if spec.workflow else None
+    if owner and owner.design_frozen:
+        _, extension = owner.design_frozen(approved, spec, set())
+        if extension:
+            return "", extension
+    return "the recorded scientific design differs from its approval", None
 
 
-def _held_comparisons(ws, existing: simulation.SimulationSpec | None,
-                      spec: simulation.SimulationSpec
-                      ) -> list[Precondition]:
-    """What refuses the protocol's comparisons. A comparison the study holds stands as
-    written once a run of one of its matched starts was submitted: its ``_FROZEN_FIELDS``,
-    each matched start already run and the follow-up any held start states are not changed
-    or removed, and a start is added only as a follow-up, naming in its ``followup`` one
-    the comparison allows (COMPARISON_FROZEN). A comparison takes one follow-up start: a second, or
-    several at once, is refused (COMPARISON_BRANCH_EXHAUSTED). What a follow-up costs is
-    the mandate's ceiling's to hold, where every run is priced."""
+def _held_design(ws, existing: simulation.SimulationSpec | None,
+                 spec: simulation.SimulationSpec) -> list[Precondition]:
+    """Changes the workflow refuses once runs have begun."""
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.orchestration.position import LedgerView, run_positions
 
-    if existing is None or not (existing.comparisons or existing.workflow):
+    if existing is None or existing.workflow is None:
         return []
     store = existing_jobstore(ws)
     ran = {run.stage for run in run_positions(LedgerView.read(ws),
                                               store.list() if store else [])}
-    refusals: list[Precondition] = []
-    for cid, old in existing.comparisons.items():
-        begun = [s for s in old.matched_starts if ran & set(s.stages.values())]
-        if not begun:
-            continue
-        new = spec.comparisons.get(cid)
-        stated = {s.id: s for s in new.matched_starts} if new is not None else {}
-        held = {s.id: s for s in old.matched_starts}
-        added = [s for s in stated.values() if s.id not in held]
-        changed = [f for f in _FROZEN_FIELDS
-                   if new is None or getattr(new, f) != getattr(old, f)]
-        changed += [f"matched_starts.{s.id}" for s in begun if stated.get(s.id) != s]
-        changed += [f"matched_starts.{s.id}.followup" for s in old.matched_starts
-                    if s not in begun and s.id in stated
-                    and stated[s.id].followup != s.followup]
-        changed += [f"matched_starts.{s.id}" for s in added if not s.followup]
-        if changed:
-            refusals.append(Precondition(
-                id="COMPARISON_FROZEN", needs=["comparisons"],
-                message=f"comparison {cid} has runs of its matched start(s) "
-                f"{', '.join(s.id for s in begun)} submitted, and this write changes its "
-                f"{', '.join(changed)}: what a comparison tests is stated before it is run",
-                suggestion=f"protocol_write with comparisons.{cid} as the study holds it "
-                "(leave comparisons out to keep it); a matched start is added only with "
-                "its followup naming one of the comparison's allowed_followups ("
-                + (", ".join(f.id for f in old.allowed_followups) or "it allows none")
-                + "), and a new question is a new comparison under another name",
-                details={"comparison": cid, "reason": "design_changed", "fields": changed}))
-            continue
-        if not added:
-            continue
-        before = [s.id for s in old.matched_starts if s.followup and s.id in stated]
-        if len(added) > 1 or before:
-            refusals.append(Precondition(
-                id="COMPARISON_BRANCH_EXHAUSTED", needs=["comparisons"],
-                message=f"comparison {cid} takes one follow-up once its runs are submitted, "
-                f"and this write adds {', '.join(s.id for s in added)}"
-                + (f" beside {', '.join(before)}" if before else ""),
-                suggestion="study_report the comparison over the matched starts it has, "
-                "with what remains open as the claim's next_test",
-                details={"comparison": cid, "starts": [s.id for s in added],
-                         "reason": "second_followup"}))
-    held = workflow_of(existing.workflow.kind) if existing.workflow is not None else None
-    return [*refusals, *(held.design_frozen(existing, spec, ran)
-                         if held is not None and held.design_frozen is not None else [])]
+    held = workflow_of(existing.workflow.kind)
+    return (held.design_frozen(existing, spec, ran)[0]
+            if held is not None and held.design_frozen is not None else [])
 
 
-def resolved_design(spec: simulation.SimulationSpec, comparison: str = "") -> dict | None:
+def resolved_design(spec: simulation.SimulationSpec) -> dict | None:
     """The evidence design as its workflow resolves it on the protocol."""
     held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
-    return (held.resolved(spec, comparison)
+    return (held.resolved(spec)
             if held is not None and held.resolved is not None else None)
 
 
@@ -826,51 +761,6 @@ def _held_calibration(ws, existing: simulation.SimulationSpec | None,
         suggestion="protocol_write with force_matching as the study holds it (leave it out "
         "to keep it); another endpoint is a calibration of its own in a new study",
         details={"reason": "design_changed", "fields": changed})]
-
-
-def _reaction_roles(ctx: ToolContext, spec: simulation.SimulationSpec
-                    ) -> tuple[list[Precondition], dict[str, dict[str, dict]]]:
-    """(what keeps the reaction roles stated from being the reaction's, comparison -> arm
-    -> the atoms its roles resolved to): each comparison's roles and the workflow's
-    declared roles, resolved against the system's manifest
-    and structure and the topology each arm's stages run on
-    (analysis/selection.py::resolve_reaction_roles). A protocol with no built
-    system resolves none: nothing of it can run."""
-    from myrmidon.analysis.selection import protocol_manifest, resolve_reaction_roles
-    from myrmidon.core.lineage import stage_parameters, system_file
-
-    ws = ctx.workspace
-    stated = {cid: (comp.roles, {arm: [start.stages[arm] for start in comp.matched_starts]
-                                 for arm in comp.arms})
-              for cid, comp in spec.comparisons.items() if comp.roles is not None}
-    held = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
-    if held is not None and held.reaction_roles is not None:
-        stated.update(held.reaction_roles(spec.workflow.design))
-    manifest = protocol_manifest(ctx, spec) if stated else None
-    if manifest is None:
-        return [], {}
-    refusals: list[Precondition] = []
-    resolved: dict[str, dict[str, dict]] = {}
-    for cid, (roles, arms) in stated.items():
-        seen: dict[tuple[str, str], object] = {}
-        for arm, names in arms.items():
-            for name in dict.fromkeys(names):
-                topology = stage_parameters(ws, spec, spec.stage(name))[0]
-                structure = system_file(ws, spec, "structure", name)
-                if not (topology and structure):
-                    continue
-                if (topology, structure) not in seen:
-                    seen[topology, structure] = found = resolve_reaction_roles(
-                        ctx, ws.resolve(topology), ws.resolve(structure), manifest,
-                        roles, selections=spec.system.selections)
-                    if isinstance(found, Precondition):
-                        found.details.update(comparison=cid, arm=arm, stage=name)
-                        refusals.append(found)
-                found = seen[topology, structure]
-                if not isinstance(found, Precondition):
-                    resolved.setdefault(cid, {})[arm] = found.model_dump(
-                        exclude_defaults=True)
-    return refusals, resolved
 
 
 @recorded("protocol_write")
@@ -908,7 +798,6 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         system_description=params.system_description or "",
         system_files=params.system_files or [], selections=params.selections or {},
         protocol=params.protocol or "", stages=params.stages or [],
-        comparisons=params.comparisons or {},
         observables={name: {**d, "property": property_named(d["property"])}
                      if d.get("property") else d
                      for name, d in (params.observables or {}).items()}))
@@ -959,7 +848,7 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages, comparisons=params.comparisons, workflow=params.workflow,
+            stages=stages, workflow=params.workflow,
             force_matching=params.force_matching, criteria=params.criteria,
             # a study keeps the layout its protocol file was first written in
             schema=existing.schema_version if existing is not None
@@ -981,23 +870,10 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
         return incoherent(said)
     if (refusal := unsupported_scan(spec.stages)) is not None:
         return refusal
-    held_design = [*_held_comparisons(ws, existing, spec),
+    held_design = [*_held_design(ws, existing, spec),
                    *_held_calibration(ws, existing, spec)]
     if held_design:
         return refused(held_design)
-    design = resolved_design(spec)
-    held_workflow = workflow_of(spec.workflow.kind) if spec.workflow is not None else None
-    label = held_workflow.design_label if held_workflow is not None else ""
-    if design is not None and design["unresolved"]:
-        # nothing is priced for a question no declared measurement answers
-        return refused([Precondition(
-            id=f"{label.upper() or 'WORKFLOW'}_DESIGN_UNRESOLVED", needs=["workflow"],
-            message=said["message"],
-            suggestion="protocol_write with workflow.design binding each production stage, "
-            "or each arm of each matched start, to one observable the protocol declares over "
-            "that stage",
-            details={k: v for k, v in said.items() if k != "message"})
-            for said in design["unresolved"]])
     from myrmidon.execution.gate import protocol_facts
 
     locks = list(held.locks) if held is not None else []
@@ -1013,9 +889,11 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     unresolved, manifest_view = _bind(ctx, spec)
     if unresolved:  # every stage and measurement reads these atoms: nothing binds without them
         return incoherent([*mandates.lock_findings(spec, locks), *unresolved])
-    unreactive, roles = _reaction_roles(ctx, spec)
-    if unreactive:  # a comparison over atoms that are not the reaction's measures nothing
-        return refused(unreactive)
+    owner = workflow_of(spec.workflow.kind) if spec.workflow else None
+    checks, data = (owner.protocol_checks(ctx, spec)
+                    if owner and owner.protocol_checks else ([], {}))
+    if checks:
+        return refused(checks)
     reading = protocol_facts(ctx, spec)
     facts = reading.value
     findings = [*reading.findings("system"), *(Finding.model_validate(f) for f in
@@ -1065,10 +943,8 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
     obs.findings = findings + [Finding(id="MANDATE_NOTE", message=m) for m in comp.notes]
     obs.facts = [read, *(what for _, what in derived.values())] if read or derived else []
     obs.manifest = manifest_view
-    if roles:
-        obs.reaction_roles = roles
-    if design is not None:
-        setattr(obs, label or "design", design)
+    if data:
+        obs.design = data
     obs.method_context = card.compact()
     obs.method_evidence = card.model_dump(mode="json")
     obs.quiet = {"text"}

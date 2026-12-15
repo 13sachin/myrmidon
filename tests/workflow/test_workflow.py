@@ -108,16 +108,16 @@ def states(starts, followup=""):
                  "ensemble": "NVE", "steps": 10, "qm_region": REGION} for arm, s in cells],
         observables={f"nac_{arm}_conformer_{s}": {"tool": "script_run", "over": f"{arm}_{s}"}
                      for arm, s in cells},
-        comparisons={COMPARISON: {
-            "hypothesis": "the protonated lysine holds the substrate in a near-attack "
-            "geometry more of the time", "observable": "nac", "arms": list(ARMS),
-            "competing_explanation": "the starting conformer, not the lysine's state, sets "
-            "the geometry", "matched_starts": [
-                {"id": f"conformer_{s}", "independence": "independent_conformer",
-                 "stages": {arm: f"{arm}_{s}" for arm in ARMS},
-                 **({"followup": FOLLOWUP["id"]} if s == followup else {})}
-                for s in starts], "allowed_followups": [FOLLOWUP]}},
         workflow={"kind": "qmmm", "design": {
+            "comparisons": {COMPARISON: {
+                "hypothesis": "the protonated lysine holds the substrate in a near-attack "
+                "geometry more of the time", "observable": "nac", "arms": list(ARMS),
+                "competing_explanation": "the starting conformer, not the lysine's state, sets "
+                "the geometry", "matched_starts": [
+                    {"id": f"conformer_{s}", "independence": "independent_conformer",
+                     "stages": {arm: f"{arm}_{s}" for arm in ARMS},
+                     **({"followup": FOLLOWUP["id"]} if s == followup else {})}
+                    for s in starts], "allowed_followups": [FOLLOWUP]}},
             "kind": "chemical_state_comparison", "comparison": COMPARISON,
             "bindings": {f"conformer_{s}": {
                 arm: {"stage": f"{arm}_{s}", "quantity": "mean",
@@ -1049,14 +1049,15 @@ def test_reversed_implicit_contrast_cannot_resume_the_old_comparison(ws_ctx, tmp
     WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                    critic_completion_fn=scripted(says("approve")), spec=path).run(aim)
     sign(ctx)
-    before = read_protocol(ctx.workspace).comparisons["hold"].contrast_arms()
+    before = read_protocol(ctx.workspace).workflow.design.comparisons["hold"].contrast_arms()
     path.write_text(yaml.safe_dump({**BASELINE_SPEC, "design": {
         **BASELINE_SPEC["design"], "arms": BASELINE_SPEC["design"]["arms"][::-1]}}))
     result = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                             critic_completion_fn=scripted(says("approve")), spec=path
                             ).run(aim, resume=True)
     ws = ctx.workspace
-    assert (before, read_protocol(ws).comparisons["hold"].contrast_arms(), result.status,
+    after = read_protocol(ws).workflow.design.comparisons["hold"].contrast_arms()
+    assert (before, after, result.status,
             result.awaits_approval, [e for e in ws.ledger.events() if e.tool == "stage_run"]
             ) == (("qmmm", "mm"), ("mm", "qmmm"), "needs_researcher", True, [])
 
@@ -1111,7 +1112,7 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     protocol, mandate = read_protocol(ws), mandates.read_mandate(ws)
     stages = {s.name: s for s in protocol.stages}
     mm, reference = stages["mm_production"], stages["reference_forces"]
-    comparison = protocol.comparisons["hold"]
+    comparison = protocol.workflow.design.comparisons["hold"]
     measured = sorted(e.params.get("deliverable") for e in ws.ledger.events()
                       if e.tool == "observable_measure" and e.ok)
     assert (mm.regime, mm.starts_from, mm.duration_ps) == ("mm", "equilibrate", 2)
@@ -1122,14 +1123,14 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
             len(comparison.allowed_followups)) == (
         ["qmmm", "mm"], [{"qmmm": "production", "mm": "mm_production"}], 1)
     assert {name: (len(c.allowed_followups), c.matched_starts[0].independence, c.expected_sign)
-            for name, c in protocol.comparisons.items()} == {
+            for name, c in protocol.workflow.design.comparisons.items()} == {
         "hold": (1, "shared_start", "negative"), "donors": (0, "shared_start", "negative")}
     assert start_lineage(protocol, ["production", "mm_production"], ["qmmm", "mm"]) == {
         "branches_from": "equilibrate",
         "conditioning": {"qmmm": ["anneal", "nve_check", "heat", "equilibrate_qmmm"], "mm": []}}
     # the approval view states what each comparison plans: the shared start, the coupled
     # arm's window beside the classical one's, and that no smallest effect is declared
-    from myrmidon.core.simulation import comparison_facts
+    from myrmidon.workflows.qmmm.spec import comparison_facts
 
     facts = mandates.view(ws, mandate)["design_facts"]
     assert facts == comparison_facts(protocol)
@@ -1400,10 +1401,11 @@ def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_ea
     from tests.unit.orchestration.test_lab import _inspected
 
     from myrmidon.core import mandate as mandates
-    from myrmidon.core.simulation import comparison_facts, read_protocol
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.core.studies import studies_dir
     from myrmidon.orchestration.lab import handoff, stage_end_text, study_board
     from myrmidon.server.agent.workflow import CRITIC_OPENING_CHARS, check_values, last_review
+    from myrmidon.workflows.qmmm.spec import comparison_facts, design_words
 
     finding, opened, asked = "both arms share one start", [], []
 
@@ -1416,7 +1418,7 @@ def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_ea
     ws = ctx.workspace
     facts = comparison_facts(read_protocol(ws))
     assert mandates.view(ws, mandates.read_mandate(ws))["design_facts"] == facts
-    assert facts and all(words in opened[0] for f in facts for words in mandates.design_words(f))
+    assert facts and all(words in opened[0] for f in facts for words in design_words(f))
     assert {f["meaningful_effect"] for f in facts} == {None}
     _inspected(ws, "anneal", {"final_temperature_k": 12.5, "qm_atoms": 14})
     _inspected(ws, "nve_check", {"eclassic_drift_ha_per_ps": 2.5e-05, "half_span_ps": None})
@@ -1444,7 +1446,7 @@ def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_ea
         stage_end_text(rows[name]) in values for name in ("anneal", "nve_check"))
     ran_last = [row for row in after.values() if row.reached != "not run"][-1]
     assert analysis.startswith(later) and stage_end_text(ran_last) in later
-    assert all(mandates.design_words(f)[1] in later for f in facts)
+    assert all(design_words(f)[1] in later for f in facts)
     assert len(opened) == 2 and len(opened[1]) < CRITIC_OPENING_CHARS
 
 
@@ -2443,7 +2445,7 @@ def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_pa
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.observable import Observable, ScriptMeasurements
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import read_protocol, write_protocol
+    from myrmidon.core.simulation import WorkflowSection, read_protocol, write_protocol
     from myrmidon.core.study_spec import spec_model
     from myrmidon.core.tool import REGISTRY
     from myrmidon.core.workspace import Workspace
@@ -2468,13 +2470,14 @@ def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_pa
         "criteria": criteria,
         "observables": {f"nac_{arm}_{s}": Observable(tool="script_run", over=f"sample_{arm}_{s}")
                         for s in starts for arm in arms},
-        "comparisons": {COMPARISON: {
-            "hypothesis": "the protonated lysine holds the near-attack geometry longer",
-            "competing_explanation": "the starting conformer sets the geometry",
-            "observable": "nac", "arms": list(arms), "contrast": "prot_minus_deprot",
-            "matched_starts": [{"id": s, "independence": "independent_conformer",
-                                "stages": {arm: f"sample_{arm}_{s}" for arm in arms}}
-                               for s in starts]}}}))
+        "workflow": WorkflowSection(kind="qmmm", design={
+            "kind": "comparison", "comparisons": {COMPARISON: {
+                "hypothesis": "the protonated lysine holds the near-attack geometry longer",
+                "competing_explanation": "the starting conformer sets the geometry",
+                "observable": "nac", "arms": list(arms), "contrast": "prot_minus_deprot",
+                "matched_starts": [{"id": s, "independence": "independent_conformer",
+                                    "stages": {arm: f"sample_{arm}_{s}" for arm in arms}}
+                                   for s in starts]}}})}))
 
     def ran(stage: str, log: str = "", reads: str = "") -> tuple[str, str]:
         """A run of ``stage`` submitted on ``reads`` and collected with its coupled log:
@@ -2521,6 +2524,7 @@ def test_a_fresh_lead_and_referee_reconstruct_the_same_comparison(ws_ctx, tmp_pa
     assert all(len(json.dumps(sent)) <= RESULT_BUDGET.limit for sent, _ in pages)
     record = json.loads("".join(page for _, page in pages))
     assert record == json.loads((ws.root / "report.json").read_text())
+    assert not record["deviations"]
     fresh = replace(ws_ctx, workspace=Workspace.open(ws.root))
 
     (result,) = record["claim_results"]

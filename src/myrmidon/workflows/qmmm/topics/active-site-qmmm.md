@@ -167,8 +167,8 @@ design stands as written.
    "primary": [{"stage": "qmmm_production", "deliverable": "metal_donor_distance"}]}
   ```
   A binding adds `quantity` (and its `unit`) where the deliverable holds several.
-- A comparison design names a `comparisons` entry and binds, for each matched start, each
-  arm to the deliverable that measures the primary observable over that arm's stage. State
+- A comparison design names a `workflow.design.comparisons` entry and binds each
+  arm of each matched start to the deliverable that measures it on that stage. State
   `expected_sign` where the hypothesis gives the contrast a direction and
   `meaningful_effect` where a smallest effect matters; both stand with the design.
 
@@ -205,7 +205,8 @@ The comparison a comparison design names:
 - Every observable the question names is declared once per arm, `<observable>_<arm>_<start>`
   over that arm's stage, on the same atoms; `observable` is that stem.
 - No key but these and `meaningful_effect` (`contrast`, `roles` and `meaningful_effect`
-  may be left out); for one state, coupled against its classical baseline:
+  may be left out). Set `comparisons` inside the design above to this mapping for one
+  state, coupled against its classical baseline.
 
   ```json
   {"pocket_geometry": {

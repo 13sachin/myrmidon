@@ -1,8 +1,10 @@
 """A workflow of another distribution carries a study from its spec to a refereed report."""
 
 import json
+import sys
 from pathlib import Path
 
+import pytest
 import yaml
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
 
@@ -28,8 +30,23 @@ study.save_figure(figure, "relaxation.png", evidence={
 """
 
 
+@pytest.fixture(autouse=True)
+def installed_workflows(tmp_distribution, monkeypatch):
+    """Set up discovery before the workspace fixture registers tools."""
+    from myrmidon import workflows
+
+    monkeypatch.setattr(workflows, "BUILT_IN", {
+        k: v for k, v in workflows.BUILT_IN.items() if not v.startswith("myrmidon.workflows.qmmm:")
+    })
+    monkeypatch.setitem(sys.modules, "myrmidon.workflows.qmmm", None)
+    tmp_distribution({"myrmidon.workflows": {"toy": "toy_workflow:WORKFLOW"}},
+                     {f"toy_workflow/{path.relative_to(TOY)}": path.read_text()
+                      for path in TOY.rglob("*") if path.suffix in (".py", ".yaml")})
+
+
+@pytest.mark.parametrize("with_claim", [False, True], ids=["rows", "relaxation-claim"])
 def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
-        ws_ctx, tmp_path, tmp_distribution):
+        ws_ctx, tmp_path, with_claim):
     """A workflow no framework module names, registered by a distribution's entry point, is
     found by its kind with the starting spec it ships; its spec is validated by its own
     model and its undecided field listed; decided, the spec compiles to a protocol stating
@@ -43,10 +60,8 @@ def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
     from myrmidon.core.study_spec import spec_model, undecided, workflow, workflow_data
     from myrmidon.engines import process
     from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.report import ClaimVerdict, claim_findings, claim_results
 
-    tmp_distribution({"myrmidon.workflows": {"toy": "toy_workflow:WORKFLOW"}},
-                     {f"toy_workflow/{path.relative_to(TOY)}": path.read_text()
-                      for path in TOY.rglob("*") if path.suffix in (".py", ".yaml")})
     ctx, ws = ws_ctx, ws_ctx.workspace
     ctx.config.sandbox.mode = "off"
     planted_complex(ctx)
@@ -71,20 +86,22 @@ def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
     assert proposed.awaits_approval, (proposed.status, proposed.blocker)
     written = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
     protocol = read_protocol(ws)
-    design = protocol.design_of("toy")
+    assert protocol.guided_design() == {"sequence": ["minimise", "relax"]}
     assert (written["schema"], written["workflow"], [stage.name for stage in protocol.stages],
-            set(held.design_lines(design, "")) <= {
+            set(held.design_lines(protocol, "")[0]) <= {
                 line.strip() for line in mandates.protocol_lines(protocol)}) == (
         PROTOCOL_SCHEMA, {"kind": "toy", "design": {"minimise": "minimise", "relax": "relax"}},
         ["minimise", "relax"], True)
 
     sign(ctx)
+    claim = {"claim": "Relaxation was submitted", "status": "supported", "evidence": "relax"}
+    claims = [claim] if with_claim else []
     result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps,
         lead_completion_fn=scripted(
             FakeMessage(tool_calls=[FakeToolCall("script_run", {"code": FIGURE,
                                                                "walltime_min": 2})]),
-            FakeMessage(tool_calls=[FakeToolCall("study_report", {"claims": []})]),
+            FakeMessage(tool_calls=[FakeToolCall("study_report", {"claims": claims})]),
             FakeMessage(content="Done.")),
         critic_completion_fn=scripted(APPROVES)).run(stated["aim"], resume=True)
 
@@ -99,3 +116,17 @@ def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
     assert (record["toy"], rows, [figure["role"] for figure in record["figures"]],
             set(lines) <= set((ws.root / "report.md").read_text().splitlines())) == (
         rows, {"submitted": {"minimise": True, "relax": True}}, ["relaxation_trace"], True)
+
+    evidence = record["claim_evidence"]["relax"]
+    assert ws.ledger.get(evidence["event"]).params["stage"] == evidence["stage"] == "relax"
+    assert record.get("claim_results", []) == [
+        {"claim": 0, "kind": "submission", "event": evidence["event"], "criteria": {}}
+        for _ in claims]
+    if with_claim:
+        assert evidence["event"] in (ws.root / "report.md").read_text()
+        unbound = ClaimVerdict(**{**claim, "evidence": {
+            "kind": "within_state", "state": "warm", "stage": "relax", "deliverable": "heat"}})
+        refused = claim_findings(ws, [unbound])
+        result, = claim_results(ws, [unbound], {})
+        assert ([f.id for f in refused], result["reason"], result["estimate"]) == (
+            ["TOY_RELAXATION_REQUIRED"], "missing_relaxation", None)
