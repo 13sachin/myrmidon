@@ -507,12 +507,17 @@ def workflow_data(folder: str, pattern: str) -> list[Path]:
     return sorted(path for root in roots for path in (root / folder).glob(pattern))
 
 
+def _design_kind(data: Any) -> str | None:
+    design = data.get("design") if isinstance(data, dict) else None
+    kind = design.get("kind") if isinstance(design, dict) else None
+    return kind if isinstance(kind, str) else None
+
+
 def spec_model(data: Any) -> type[StudySpec]:
     """The spec model data is validated by: the workflow's of the design kind it states,
     else the framework's."""
-    design = data.get("design") if isinstance(data, dict) else None
-    kind = design.get("kind") if isinstance(design, dict) else None
-    held = workflow(kind) if isinstance(kind, str) else None
+    kind = _design_kind(data)
+    held = workflow(kind) if kind is not None else None
     return held.spec if held is not None else StudySpec
 
 
@@ -555,6 +560,9 @@ def undecided(spec: StudySpec) -> list[str]:
 def spec_errors(data: Any) -> list[str]:
     """Each field the data states wrongly, by its dotted path, with the cause; none for a
     valid spec."""
+    kind = _design_kind(data)
+    if kind is not None and workflow(kind) is None:
+        return [f"design.kind: no workflow answers {kind}"]
     try:
         spec_model(data).model_validate(data)
     except ValidationError as exc:

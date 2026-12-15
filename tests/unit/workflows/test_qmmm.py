@@ -112,6 +112,7 @@ CHECKS = [
     ("method.preset", "b3lyp_nonesuch", {"method.preset"}),
     ("method.region.waters", ["A:HOH999"], {"method.region"}),
     ("measure.shell.over", "nowhere", {"measure.shell.over"}),
+    ("design", {"kind": "calibration", "primary": "shell"}, {"design.kind"}),
     ("locks", [{"field": "method.preset", "said": "this method"}], {"locks"}),
     ("locks", [{"field": "measure.shell.distance", "said": "this cutoff"}], {"locks"}),
     ("locks", [{"field": "system.conditions.temperature_k", "said": "body heat"}], set()),
@@ -142,8 +143,6 @@ CHECKS = [
 
 #: (the comparison, where it differs, the fields named as keeping it from compiling)
 COMPARISONS = [
-    ({k: v for k, v in BASELINE.items() if k not in ("method", "sampling")},
-     "design", {"kind": "calibration", "primary": "salt_bridge"}, {"design.kind"}),
     (BASELINE, "aim", "another question", set()),
     (STATES, "aim", "another question", set()),
     (BASELINE, "design.arms", ["qmmm", "qmmm"], {"design"}),
