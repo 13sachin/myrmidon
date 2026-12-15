@@ -120,23 +120,28 @@ def config_file(path: str):
         raise typer.Exit(2) from None
 
 
-def agent_endpoint(endpoint: str, *, allow_provider: bool = True) -> str | None:
-    """Resolve the requested endpoint, then the last configured choice, then a sole endpoint.
-    When allowed, 'none' selects the model provider directly."""
-    if allow_provider and endpoint == "none":
-        return None
-
+def agent_endpoint(endpoint: str) -> str | None:
+    """Resolve the requested choice, then the last choice, then a sole endpoint.
+    The reserved name 'none' selects the model provider directly."""
     from myrmidon.server.agent.session import default_endpoint, load_prefs
-    from myrmidon.server.endpoints import EndpointError, get_endpoint, load_endpoints
+    from myrmidon.server.endpoints import (
+        DIRECT_PROVIDER,
+        EndpointError,
+        get_endpoint,
+        load_endpoints,
+    )
 
-    last = load_prefs().endpoint
-    name = endpoint or (last if last in load_endpoints() else None) or default_endpoint()
-    if name:
-        try:
+    name = endpoint or load_prefs().endpoint
+    if name == DIRECT_PROVIDER:
+        return DIRECT_PROVIDER
+    try:
+        if not endpoint:
+            name = name if name in load_endpoints() else default_endpoint()
+        if name:
             get_endpoint(name).key()
-        except EndpointError as exc:
-            typer.echo(str(exc))
-            raise typer.Exit(2) from None
+    except EndpointError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
     return name
 
 

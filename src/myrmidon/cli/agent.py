@@ -23,6 +23,7 @@ from myrmidon.cli._app import (
     loop_context,
 )
 from myrmidon.client_registry import REGISTRY
+from myrmidon.server.endpoints import DIRECT_PROVIDER
 
 
 def launch_client(prompt: str = "", model: str = "", continue_: bool = False,
@@ -202,7 +203,8 @@ def _workflow_usage(directory, runner, result):
                            ("critic", [v.episode_id for v in result.critic_verdicts]),
                            ("operator", [e.episode_id for e in result.operator_episodes])):
         model = getattr(runner, name)
-        row = dict(model=model.model, endpoint=model.endpoint, calls=0, episodes=0,
+        endpoint = None if model.endpoint == DIRECT_PROVIDER else model.endpoint
+        row = dict(model=model.model, endpoint=endpoint, calls=0, episodes=0,
                    prompt_tokens=0, completion_tokens=0, new_tokens=0, cached_tokens=0)
         for episode_id in dict.fromkeys(sessions):
             events = Transcript(directory, episode_id=episode_id).events()
@@ -260,9 +262,11 @@ def agent_workflow(
     model: str = typer.Option("", "--model", "-m", help=MODEL_HELP),
     endpoint: str = typer.Option("", "--endpoint", "-e", help=ENDPOINT_HELP),
     critic_model: str = typer.Option("", help="model for both independent reviews"),
-    critic_endpoint: str = typer.Option("", help="endpoint for both independent reviews"),
+    critic_endpoint: str = typer.Option("", help="endpoint for both independent reviews, or "
+                                        "'none' to use the model provider directly"),
     operator_model: str = typer.Option("", help="model for a stopped stage's diagnostic"),
-    operator_endpoint: str = typer.Option("", help="endpoint for a stopped stage's diagnostic"),
+    operator_endpoint: str = typer.Option("", help="endpoint for a stopped stage's diagnostic, "
+                                          "or 'none' to use the model provider directly"),
     max_turns: int = typer.Option(40),
     study: str = typer.Option("", "--study", help="study to work in (default: active)"),
     config: str = typer.Option("", "--config", help=CONFIG_HELP),
@@ -317,10 +321,8 @@ def agent_workflow(
         runner = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
             critic_model=critic_model, operator_model=operator_model,
-            critic_endpoint=agent_endpoint(critic_endpoint, allow_provider=False)
-            if critic_endpoint else None,
-            operator_endpoint=agent_endpoint(operator_endpoint, allow_provider=False)
-            if operator_endpoint else None,
+            critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
+            operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,
             spec=Path(spec) if spec and not resume else None)
         result = runner.run(question, resume=resume, reply=reply)
     except MyrmidonError as exc:
@@ -377,7 +379,9 @@ def agent_model(model: str, endpoint: str | None, remember: bool = True) -> str:
     from myrmidon.server.agent.session import load_prefs, save_prefs
 
     prefs = load_prefs()
-    chosen = model or (prefs.model if prefs.endpoint == endpoint else None)
+    previous_endpoint = None if prefs.endpoint == DIRECT_PROVIDER else prefs.endpoint
+    current_endpoint = None if endpoint == DIRECT_PROVIDER else endpoint
+    chosen = model or (prefs.model if previous_endpoint == current_endpoint else None)
     if not chosen:
         typer.echo("no model chosen: pass --model (`myrmidon endpoints --json` lists what each "
                    "endpoint serves)")

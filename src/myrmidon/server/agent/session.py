@@ -11,6 +11,7 @@ from pydantic import BaseModel
 
 from myrmidon.core.studies import SESSIONS_DIRNAME as SESSIONS_DIR
 from myrmidon.server.agent.loop import AgentLoop
+from myrmidon.server.endpoints import DIRECT_PROVIDER
 
 
 @dataclass(frozen=True)
@@ -62,6 +63,8 @@ def build_loop(ctx, model: str, endpoint=None, registry=None, completion_fn=None
     profile = loop_kwargs.get("tool_profile", ctx.config.tool_profile)
     if profile in ("critic", "operator"):
         loop_kwargs.setdefault("opening", None)
+    if endpoint == DIRECT_PROVIDER:
+        endpoint = None
     connection = name = None
     if endpoint:
         if isinstance(endpoint, str):

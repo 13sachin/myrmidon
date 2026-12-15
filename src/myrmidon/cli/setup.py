@@ -306,9 +306,16 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
         ensure_secret_line,
         load_endpoints,
         secrets_path,
+        validate_endpoint_name,
         write_endpoint,
     )
     from myrmidon.server.launch import PREFERRED, wired_here
+
+    try:
+        validate_endpoint_name(endpoint)
+    except EndpointError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(2) from None
 
     def ask(prompt: str, default: str) -> str:
         if yes:

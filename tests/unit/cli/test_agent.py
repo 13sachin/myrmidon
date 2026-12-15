@@ -43,24 +43,36 @@ def test_a_missing_config_file_is_an_error_not_the_defaults(tmp_path):
         MyrmidonConfig.from_file(tmp_path / "nope.toml")
 
 
-@pytest.mark.parametrize("endpoint,allow_provider,expected", [
-    pytest.param("none", True, None, id="provider-bypasses-remembered-endpoint"),
-    pytest.param("", True, "site", id="omission-uses-remembered-endpoint"),
-    pytest.param("none", False, "none", id="role-option-uses-endpoint-name"),
+@pytest.mark.parametrize("endpoint,prefs,model,expected", [
+    pytest.param("none", {"endpoint": "site"}, "direct-model", "none",
+                 id="provider-bypasses-remembered-endpoint"),
+    pytest.param("", {"endpoint": "site"}, "", "site", id="omission-uses-remembered-endpoint"),
+    pytest.param("none", {"endpoint": None}, "", "none", id="provider-reuses-legacy-model"),
+    pytest.param("", {"endpoint": None}, "served-model", "site",
+                 id="legacy-null-uses-sole-endpoint"),
+    pytest.param("", {}, "served-model", "site", id="legacy-omission-uses-sole-endpoint"),
+    pytest.param("site", {"endpoint": "none"}, "served-model", "site",
+                 id="named-endpoint-overrides-remembered-provider"),
 ])
-def test_agent_endpoint(tmp_path, monkeypatch, endpoint, allow_provider, expected):
+def test_agent_endpoint(tmp_path, monkeypatch, endpoint, prefs, model, expected):
+    import json
+
     from myrmidon.cli._app import agent_endpoint
+    from myrmidon.cli.agent import agent_model
 
     monkeypatch.setenv("MYRMIDON_CONFIG", str(tmp_path / "config.toml"))
     endpoints = tmp_path / "endpoints.toml"
     monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(endpoints))
     monkeypatch.setenv("TEST_ENDPOINT_KEY", "test-key")
     endpoints.write_text(
-        '[endpoints.site]\napi_base = "https://site.invalid/v1"\nkey_env = "TEST_ENDPOINT_KEY"\n'
-        '[endpoints.none]\napi_base = "https://none.invalid/v1"\nkey_env = "TEST_ENDPOINT_KEY"\n')
-    (tmp_path / "agent.json").write_text('{"endpoint": "site", "model": "served-model"}')
+        '[endpoints.site]\napi_base = "https://site.invalid/v1"\nkey_env = "TEST_ENDPOINT_KEY"\n')
+    (tmp_path / "agent.json").write_text(json.dumps({**prefs, "model": "remembered-model"}))
 
-    assert agent_endpoint(endpoint, allow_provider=allow_provider) == expected
+    chosen = agent_endpoint(endpoint)
+    assert chosen == expected
+    assert agent_model(model, chosen) == (model or "remembered-model")
+    assert agent_endpoint("") == expected
+    assert agent_model("", agent_endpoint("")) == (model or "remembered-model")
 
 
 def _scripted_run(monkeypatch, tmp_path, args, *replies, command=("run", "a question")):
@@ -191,12 +203,18 @@ def test_workflow_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_p
 
 
 @pytest.mark.parametrize("overrides,critic,operator", [
-    ([], ("fake", "lead"), ("fake", "lead")),
-    (["--critic-model", "referee", "--operator-endpoint", "alternate"],
-     ("referee", "lead"), ("fake", "alternate")),
-    (["--critic-endpoint", "alternate", "--operator-model", "recovery"],
-     ("fake", "alternate"), ("recovery", "lead")),
-], ids=["defaults", "critic-model-and-operator-endpoint", "critic-endpoint-and-operator-model"])
+    pytest.param([], ("fake", "lead"), ("fake", "lead"), id="defaults"),
+    pytest.param(["--critic-model", "referee", "--operator-endpoint", "alternate"],
+                 ("referee", "lead"), ("fake", "alternate"),
+                 id="critic-model-and-operator-endpoint"),
+    pytest.param(["--critic-endpoint", "alternate", "--operator-model", "recovery"],
+                 ("fake", "alternate"), ("recovery", "lead"),
+                 id="critic-endpoint-and-operator-model"),
+    pytest.param(["--critic-endpoint", "none"], ("fake", None), ("fake", "lead"),
+                 id="critic-uses-provider"),
+    pytest.param(["--operator-endpoint", "none"], ("fake", "lead"), ("fake", None),
+                 id="operator-uses-provider"),
+])
 def test_workflow_role_overrides_and_telemetry(
         monkeypatch, ws_ctx, tmp_path, overrides, critic, operator):
     import json
@@ -215,7 +233,7 @@ def test_workflow_role_overrides_and_telemetry(
     monkeypatch.setenv("TEST_ALTERNATE_KEY", "scripted-alternate-key")
     seen = []
 
-    def model(model, messages, tools, *, api_base, **kwargs):
+    def model(model, messages, tools, *, api_base=None, **kwargs):
         seen.append((model, api_base))
         if len(seen) == 2:
             return FakeResponse(FakeMessage(tool_calls=[FakeToolCall("doctor", {})]))
@@ -227,7 +245,7 @@ def test_workflow_role_overrides_and_telemetry(
     assert out.exit_code == 0, out.output
     first = json.loads(out.output)
     assert first["status"] == "completed"
-    routed_critic = (critic[0], f"https://{critic[1]}.invalid/v1")
+    routed_critic = (critic[0], f"https://{critic[1]}.invalid/v1" if critic[1] else None)
     lead = ("fake", "https://lead.invalid/v1")
     assert seen == [lead, *([routed_critic] * 3), lead, routed_critic]
     assert [v["checkpoint"] for v in first["verdicts"]] == [
