@@ -285,12 +285,13 @@ def submission_gate(ctx: ToolContext, params, tool: str
                     resources.model_dump(mode="json", exclude_none=True), backend,
                     expect=lock_expectations(ctx, spec, held))], checked
     checked.append("mandate")
+    reason = mandates.why_not_holding(ws)
+    if ctx.operator_events is None:
+        reason += "; or the researcher sets a project allowance with myrmidon allowance"
     return [*(w for w in findings if w.id != "COMPUTE_ESTIMATE"),
             Theirs(
                 id="MANDATE_ABSENT",
-                message=f"not submitted: the job needs {est:g} core-h, and "
-                f"{mandates.why_not_holding(ws)}; or the researcher sets a project allowance "
-                "with myrmidon allowance",
+                message=f"not submitted: the job needs {est:g} core-h, and {reason}",
                 suggestion="protocol_write the stages, then mandate_write with the question "
                 "and the ceiling; say its cost and digest and end the turn: the researcher "
                 "approves it")

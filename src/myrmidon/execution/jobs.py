@@ -874,16 +874,14 @@ def spent_under_mandates(workspace, digests: set[str], backend,
 
 def approval_spend(workspace, held, backend, compute, *, others_only=False) -> Spend:
     """Charge all revisions of the approval, across studies for a project allowance."""
-    from myrmidon.core.studies import iter_workspaces
-    from myrmidon.core.workspace import Workspace, of_project
+    from myrmidon.core.workspace import Workspace
 
     if not isinstance(held, gate.mandates.Allowance):
         return spent_under_mandates(workspace, gate.mandates.approved_digests(workspace),
                                     backend, compute)
     grants = gate.mandates.allowances(workspace)
     digests = {grant.digest for grant in grants}
-    studies = {path.resolve() for root in {grant.studies_root for grant in grants}
-               for path in iter_workspaces(root) if of_project(path, workspace.origin)}
+    studies = gate.mandates.allowance_studies(workspace, grants)
     if workspace.root not in studies:
         raise ValueError("the study is outside the project's recorded studies")
     if others_only:
@@ -1288,9 +1286,10 @@ def _watch_sample(ctx, record, digest, terms, progress, *, pending_stop):
 def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
     ws = ctx.workspace
     job_id = record.job_id
-    held = gate.mandates.spend_approval(ws)
-    if held is None or held.digest != record.meta.get("mandate"):
-        held = None
+    digest = record.meta.get("mandate")
+    held = gate.mandates.read_mandate(ws)
+    if held is None or held.digest != digest:
+        held = next((a for a in gate.mandates.allowances(ws) if a.digest == digest), None)
     allowance = isinstance(held, gate.mandates.Allowance)
     evidence = {**decision.evidence, "provisional": True, "observed_at": now.isoformat(),
                 "rules": terms.model_dump(mode="json", exclude_none=True),

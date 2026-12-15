@@ -225,10 +225,23 @@ def allowances(ws) -> list[Allowance]:
     return approved if any(ws.root.is_relative_to(a.studies_root) for a in approved) else []
 
 
+def allowance_studies(ws, grants: list[Allowance]) -> set[Path]:
+    """The listed studies whose bookings count against the project allowance."""
+    from myrmidon.core.studies import iter_workspaces
+    from myrmidon.core.workspace import of_project
+
+    return {path.resolve() for root in {grant.studies_root for grant in grants}
+            for path in iter_workspaces(root) if of_project(path, ws.origin)}
+
+
 def project_allowance(ws) -> Allowance | None:
-    """The project's fallback only where no approved study mandate holds."""
+    """Only listed studies without a mandate or any prior approval may use the allowance."""
+    if ws is None or (ws.root / MANDATE_FILE).exists():
+        return None
     grants = allowances(ws)
-    return grants[-1] if grants and not holding(ws) else None
+    if not grants or any(event.tool == APPROVE_EVENT for event in ws.ledger.events()):
+        return None
+    return grants[-1] if ws.root in allowance_studies(ws, grants) else None
 
 
 class Mandate(_Strict):
@@ -339,7 +352,7 @@ def researcher_locks(ws) -> list[LockRule]:
     engine's check or a compile defers to as theirs, passed down to it as its rules; empty
     without a mandate."""
     mandate = read_mandate(ws)
-    return list(mandate.locks) if mandate and mandate.locks and not project_allowance(ws) else []
+    return list(mandate.locks) if mandate is not None else []
 
 
 def schema_refusal(ws) -> Precondition | None:

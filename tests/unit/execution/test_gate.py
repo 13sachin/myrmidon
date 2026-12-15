@@ -174,18 +174,36 @@ def _grant(ctx, ceiling=10, largest=1):
     return grant
 
 
-def _outside_mandate(ctx, **limits):
+def _outside_mandate(ctx):
     (ctx.workspace.root / mandates.MANDATE_FILE).unlink()
-    return _grant(ctx, **limits)
 
 
-def _draft(ctx, **limits):
+def _draft(ctx):
+    mandate = mandates.read_mandate(ctx.workspace)
+    assert mandate.status == "ready" and not mandates.approvals(ctx.workspace)
+    return mandate
+
+
+def _revised(ctx):
+    mandates.record_approval(ctx.workspace, _draft(ctx), approver="researcher", via="terminal")
     _unapproved(ctx)
-    return _grant(ctx, **limits)
+
+
+def _needs_input(ctx):
+    mandates.write_mandate(ctx.workspace, _draft(ctx).model_copy(update={"status": "needs_input"}))
+
+
+def _unlisted(ctx, name):
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.orchestration.study import render_status
+
+    grant = _grant(ctx)
+    ctx.workspace = Workspace.create(grant.studies_root / name, name, origin=grant.project)
+    assert render_status(ctx.workspace)
 
 
 def _workflow(ctx):
-    _outside_mandate(ctx)
+    _grant(ctx)
     ctx.operator_events = lambda: []
 
 
@@ -254,12 +272,15 @@ def _foreign_run_input(ctx):
         GROMACS_FIXTURES / "dump_s_acetone.out").read_text())
 
 
-#: what is done to the study after its mandate is approved and before the call
+#: what is done to the study before the call
 EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
-         "allowance": _outside_mandate, "workflow": _workflow,
+         "allowance": _grant, "workflow": _workflow,
+         "deleted": lambda ctx: (_outside_mandate(ctx), _grant(ctx)),
+         "hidden": lambda ctx: _unlisted(ctx, ".x"),
+         "nested": lambda ctx: _unlisted(ctx, ctx.workspace.root.name + "/nested"),
          "both": lambda ctx: _grant(ctx, ceiling=0),
-         "small_job": lambda ctx: _outside_mandate(ctx, largest=0.01),
-         "small_project": lambda ctx: _outside_mandate(ctx, ceiling=0.01),
+         "small_job": lambda ctx: _grant(ctx, largest=0.01),
+         "small_project": lambda ctx: _grant(ctx, ceiling=0.01),
          "protocol_gone": lambda ctx: (ctx.workspace.root / "protocol.yaml").unlink(),
          "mdp_by_hand": _edited_by_hand, "foreign_structure": _foreign_structure,
          "hand_written_mdp": _compiled_from_a_hand_written_mdp,
@@ -282,10 +303,15 @@ EVALUATE = {"dataset": "d", "selected_fit": "fit_001.r0"}
 # or run input no recorded call built from it). An evaluation on sealed final groups opens
 # them only under an approved mandate, in the session too; freezing its candidate does not.
 GATE = [
-    ("supplied", [], {}, "allowance", ("stage", SUPPLIED), "ALLOWANCE_WITHIN", "info"),
-    ("supplied", [], {}, "small_job", ("stage", SUPPLIED), "ALLOWANCE_MAX_JOB", "warn"),
-    ("supplied", [], {}, "small_project", ("stage", SUPPLIED), "ALLOWANCE_CEILING", "warn"),
-    ("supplied", [], {}, "workflow", ("stage", SUPPLIED), "MANDATE_ABSENT", "warn"),
+    *(("bare", [], {}, edit, ("script", {**GLUE, "walltime_min": 30}), code, severity)
+      for edit, code, severity in [
+          ("allowance", "ALLOWANCE_WITHIN", "info"),
+          ("small_job", "ALLOWANCE_MAX_JOB", "warn"),
+          ("small_project", "ALLOWANCE_CEILING", "warn"),
+          ("workflow", "MANDATE_ABSENT", "warn"),
+          ("hidden", "MANDATE_ABSENT", "warn"),
+          ("nested", "MANDATE_ABSENT", "warn")]),
+    ("supplied", [], {}, "deleted", ("stage", SUPPLIED), "MANDATE_ABSENT", "warn"),
     ("supplied", [], {}, "both", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
     ("supplied", [], {"locks": [{"said": "one step", "target": "supplied",
                                  "keys": {"&CPMD/MAXSTEP": 1}}]}, "both",
@@ -339,7 +365,7 @@ GATE = [
                 "keys": {"nstcalcenergy": 50}}]},
      "none", ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
 ]
-STUDIES = {"supplied": "supplied_study", "complex": "approved_complex"}
+STUDIES = {"bare": "ws_ctx", "supplied": "supplied_study", "complex": "approved_complex"}
 REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run"),
             "evaluate": (EvaluationCall, "force_matching_evaluate")}
 
@@ -352,12 +378,13 @@ def test_the_gate_books_only_what_the_approved_mandate_carries(
     for stage, extra, switches in prepared:
         _prepared(ctx, request.getfixturevalue("complex_system"), switches, stage=stage,
                   **extra)
-    held = mandates.read_mandate(ws)
-    held = mandates.write_mandate(ws, held.model_copy(update={
-        **revised, "locks": [*held.locks, *(mandates.LockRule.model_validate(rule)
-                                            for rule in revised.get("locks", []))]}))
-    mandates.record_approval(ws, held, approver="researcher", via="terminal")
+    if held := mandates.read_mandate(ws):
+        held = mandates.write_mandate(ws, held.model_copy(update={
+            **revised, "locks": [*held.locks, *(mandates.LockRule.model_validate(rule)
+                                                for rule in revised.get("locks", []))]}))
+        mandates.record_approval(ws, held, approver="researcher", via="terminal")
     EDITS[edit](ctx)
+    ws = ctx.workspace
     model, tool = REQUESTS[call[0]]
     params = model.model_validate(call[1]).sized(ctx)
     # the registry binds the call to the mandate an approval holds, as it does
@@ -435,14 +462,16 @@ def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, made_for, st
     assert (str(found.value) if found else None) == (str(counted) if read else None)
 
 
-@pytest.mark.parametrize("program,person,ceiling,approve", [
-    ("gromacs", None, 100, _outside_mandate), ("mimic", None, 100, _outside_mandate),
-    ("gromacs", "researcher", 0, _outside_mandate), ("gromacs", None, 100, _draft),
+@pytest.mark.parametrize("program,person,ceiling,edit,refusal", [
+    ("gromacs", None, 100, _outside_mandate, None),
+    ("mimic", None, 100, _outside_mandate, None),
+    ("gromacs", "researcher", 0, _outside_mandate, None),
+    ("gromacs", None, 100, _draft, "MANDATE_ABSENT"),
+    ("gromacs", None, 100, _revised, "MANDATE_ABSENT"),
+    ("gromacs", None, 100, _needs_input, "MANDATE_ABSENT"),
 ])
 def test_project_jobs_share_spend_and_keep_their_approval(
-        project, ws_ctx, program, person, ceiling, approve):
-    from tests.conftest import prepare_and_run
-
+        project, ws_ctx, monkeypatch, program, person, ceiling, edit, refusal):
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution.jobs import approval_spend, existing_jobstore
     from myrmidon.orchestration.lab import study_board
@@ -450,10 +479,21 @@ def test_project_jobs_share_spend_and_keep_their_approval(
     from myrmidon.orchestration.position import position
 
     ctx, ws = ws_ctx, ws_ctx.workspace
-    stage = _length_study(ctx, program, {"steps": ENGINES[program][3]}, None)
-    grant = approve(ctx, ceiling=ceiling, largest=100)
+    # Use the same prepared systems without the fixture's automatic approval.
+    with monkeypatch.context() as draft:
+        draft.setattr(mandates, "record_approval", lambda *args, **kwargs: None)
+        stage = _length_study(ctx, program, {"steps": ENGINES[program][3]}, None)
+    edit(ctx)
+    grant = _grant(ctx, ceiling=ceiling, largest=100)
     ctx.person = person
-    _, run = prepare_and_run(ctx, stage, walltime_min=1, cores=2)
+    assert REGISTRY.call("stage_prepare", ctx, {"stage": stage}).ok
+    run = REGISTRY.call("stage_run", ctx, {"stage": stage, "walltime_min": 1, "cores": 2})
+    if refusal:
+        assert not run.ok and run.error.code == refusal
+        assert existing_jobstore(ws) is None
+        assert all(subject.category != "allowance" for subject in position(ws).subjects)
+        return
+    assert run.ok, run.summary
     job, = existing_jobstore(ws).list()
     assert job.meta["mandate"] == ws.ledger.get(run.provenance_id).mandate == grant.digest
     assert watch_jobs(ctx) == (job.job_id,)

@@ -245,7 +245,7 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         return offered
 
     if incident == "watch-without-budget":
-        monkeypatch.setattr(pipeline, "spent_under_mandates",
+        monkeypatch.setattr(pipeline, "approval_spend",
                             lambda *args: Spend(used=held.ceiling_core_h))
     reservation = pipeline.reserve_operator(
         ws_ctx, pipeline.Advance("needs_operator", "nvt"), held.digest)

@@ -2695,7 +2695,7 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
     from myrmidon.execution.backend import JobStatus
     from myrmidon.execution.jobs import JobStatusRequest, job_status_of
 
-    mandate, _ = structure_mandate(ws_ctx, watch={"wake_qm_temperature": {
+    mandate, pinned = structure_mandate(ws_ctx, watch={"wake_qm_temperature": {
         "reference": "fixed", "reference_k": 300.0, "deviation_k": 20.0,
         "consecutive_samples": 2,
     }})
@@ -2721,6 +2721,8 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
         sample = read(record, for_watch=for_watch)
         if for_watch:
             assert job_status_of(ws_ctx, request).watch is None
+            if first_step == 2:  # the pin changes after the watch terms were read
+                pinned.write_text("changed system\n")
         return sample
 
     monkeypatch.setattr(collect, "run_progress", read_with_passive_poll)
@@ -2741,6 +2743,8 @@ def test_passive_polls_leave_new_temperature_samples_for_the_active_driver(
 
     wake = active.watch["pending"]
     assert wake["terms"] == ["wake_qm_temperature"]
+    assert wake["evidence"]["rules_source"] == "mandate"
+    assert wake["evidence"]["core_h_remaining"] == 9
     assert wake["evidence"]["temperature"]["consecutive_samples"] == 2
     assert wake["evidence"]["temperature"]["step"] == second_batch[-1]
 

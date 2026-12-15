@@ -553,6 +553,7 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
         allowances,
         approvals,
         compute_digest,
+        project_allowance,
         read_mandate,
     )
     from myrmidon.core.simulation import read_protocol
@@ -570,7 +571,7 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     current = compute_digest(ws, mandate) if mandate is not None else None
     grants = allowances(ws)
     allowance_digests = {a.digest for a in grants}
-    grant = grants[-1] if grants and current not in digests else None
+    grant = project_allowance(ws) if grants else None
     spec = read_protocol(ws)
     observables = spec.observables if spec is not None else {}
     measurements = measurement_positions(events, observables, digests, since, mandate, ws)
