@@ -1,0 +1,46 @@
+schema: 2
+aim: Do fitted charges reduce the force error without shifting the solute-water contact?
+system:
+  # Prepared parent system in the same atom order as the reference runs.
+  source:
+    files:
+      topology: inputs/acetone_equilibrated.top
+      structure: inputs/acetone_equilibrated.gro
+      index: inputs/index.ndx
+  model: {force_field: amber}
+  conditions: {temperature_k: 300}
+design:
+  kind: force_matching
+  primary: contact
+  applicability: acetone in water
+  qm_region: [ACT]                 # molecule types in the reference region
+  targets: [ACT]
+  net_charge: 0
+  multiplicity: 1
+  endpoint: {metric: force_rmse, atoms: target_heavy}
+  stages: [charges]                # fit in order and freeze the last revision
+  sources:                         # collected stages of another study of this project
+    - {study: reference, stage: sample_a, group: a}
+    - {study: reference, stage: sample_b, group: b}
+    - {study: reference, stage: sample_c, group: c}
+  split:
+    groups:
+      a: {role: training}
+      b: {role: selection}
+      c: {role: final}
+sampling:
+  starts: [a, b]                   # reserve each start once for both arms
+  reserve_steps: 5000
+  arm_steps: 50000
+measure:
+  contact:
+    property: pair_distance
+    pairs: {carbonyl_water: [4, 11]}  # one-based atom numbers of the prepared system
+    over: each_arm
+criteria:
+  set: force-matching@1
+  overrides:                       # example judgements to replace for this study
+    required_improvement: 0.01
+    non_regression:
+      - {observable: contact, max_change: 0.5, direction: either, unit: Å}
+budget: {ceiling_core_h: 10, reruns: 1, model_fixes: 2}

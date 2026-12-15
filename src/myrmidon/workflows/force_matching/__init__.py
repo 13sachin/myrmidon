@@ -7,14 +7,17 @@ from pydantic import TypeAdapter
 from myrmidon.core.fitting import DatasetSummary, FitSummary
 from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.force_matching import evidence
+from myrmidon.workflows.force_matching.compile import build, compile_spec, problems
 from myrmidon.workflows.force_matching.evaluation import finish_study
 from myrmidon.workflows.force_matching.spec import (
     ForceMatchingDesign,
+    ForceMatchingSpec,
     approval,
     design_lines,
     design_problems,
     protocol_checks,
     step_inputs,
+    undecided,
 )
 
 _COMMON = frozenset({
@@ -34,7 +37,9 @@ _PHASE_TOOLS = {
     "report": _WRITING,
 }
 
-WORKFLOW = Workflow(design=TypeAdapter(ForceMatchingDesign), approval=approval,
+WORKFLOW = Workflow(spec=ForceMatchingSpec, undecided=undecided, problems=problems,
+                    build=build, compile_spec=compile_spec,
+                    design=TypeAdapter(ForceMatchingDesign), approval=approval,
                     protocol_checks=protocol_checks, step_inputs=step_inputs,
                     design_lines=design_lines,
                     design_problems=design_problems, finish_study=finish_study,

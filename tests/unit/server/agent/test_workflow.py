@@ -20,7 +20,11 @@ from tests.unit.orchestration.test_report import (
 )
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, HTTPError, scripted
 from tests.unit.server.agent.test_transcript import Provider
-from tests.unit.workflows.test_force_matching import _calibration_figures, _calibration_study
+from tests.unit.workflows.test_force_matching import (
+    _calibration_figures,
+    _calibration_study,
+    recorded_calibration,
+)
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol, write_protocol
@@ -580,8 +584,7 @@ def test_a_current_draft_cannot_bypass_an_unfinished_approved_stage(
 def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
     ws = ws_ctx.workspace
     eps = tmp_path / "eps"
-    structure_mandate(ws_ctx)
-    evaluation = _calibration_study(ws_ctx)
+    evaluation = recorded_calibration(ws_ctx, QUESTION)
     for stage in read_protocol(ws).stages:
         if stage.name != "parent_a":
             planted_segments(ws_ctx, stage.name, [
@@ -599,7 +602,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
     def rescore(*args, **kwargs):
         pytest.fail("the sealed evaluation is already recorded")
 
-    monkeypatch.setattr(pipeline, "evaluate_frozen", rescore, raising=False)
+    monkeypatch.setattr("myrmidon.workflows.force_matching.evaluation.evaluate_frozen", rescore)
 
     def evaluations():
         return [event.event_id for event in ws.ledger.events()

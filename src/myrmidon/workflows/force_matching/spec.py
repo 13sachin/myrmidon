@@ -4,13 +4,22 @@ from __future__ import annotations
 
 from typing import Literal
 
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, Field, PositiveInt, model_validator
 
-from myrmidon.core.fitting import FitStage, digest
+from myrmidon.core.fitting import FitStage, SplitRole, digest
+from myrmidon.core.observable import Observable
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec
+from myrmidon.core.study_spec import ArmName, Design, StudySpec
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
-from myrmidon.engines.fitting import DatasetInputs, FitInputs, GroupedSplit, ReferenceState
+from myrmidon.engines.fitting import (
+    DatasetInputs,
+    DatasetSource,
+    FitInputs,
+    GroupedSplit,
+    ReferenceState,
+    SplitGroup,
+)
 from myrmidon.execution.fitting import EvaluationCall
 
 
@@ -48,7 +57,7 @@ class CalibrationCriteria(BaseModel, extra="forbid", allow_inf_nan=False):
         return self
 
 
-class ForceMatchingDesign(BaseModel, extra="forbid"):
+class _Calibration(BaseModel, extra="forbid"):
     """The molecules, reference state, scope, force endpoint and ordered fit stages.
     Without a grouped split the trailing frames of each source are held out."""
 
@@ -58,13 +67,71 @@ class ForceMatchingDesign(BaseModel, extra="forbid"):
     applicability: str = Field(min_length=1)
     endpoint: ForceEndpoint
     stages: list[FitStage] = Field(min_length=1)
-    split: GroupedSplit | None = None
+    sources: list[DatasetSource] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
-    def _once(self) -> ForceMatchingDesign:
+    def _once(self) -> _Calibration:
         if len(set(self.stages)) != len(self.stages):
             raise ValueError("name each fit stage once")
         return self
+
+
+class ForceMatchingDesign(_Calibration):
+    split: GroupedSplit | None = None
+    estimates: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+
+class _Group(SplitGroup):
+    role: SplitRole | None = None
+
+
+class _Split(GroupedSplit):
+    groups: dict[str, _Group]
+
+
+class _Design(_Calibration, Design):
+    kind: Literal["force_matching"]
+    qm_region: list[str] = Field(min_length=1)
+    endpoint: ForceEndpoint | None = None
+    split: _Split | None = None
+    lj_atoms: list[PositiveInt] = Field(default_factory=list)
+
+    @property
+    def dataset(self) -> str:
+        """A changed state or split cannot reuse an assembly under earlier choices.
+        These inputs reach the recorded step through the protocol, outside its call."""
+        inputs = self.model_dump(mode="json", include={"net_charge", "multiplicity", "split"})
+        return f"reference_{digest(inputs)[:12]}"
+
+
+class _Sampling(BaseModel, extra="forbid"):
+    starts: list[ArmName] = Field(min_length=1)
+    reserve_steps: PositiveInt
+    arm_steps: PositiveInt
+
+
+class ForceMatchingSpec(StudySpec):
+    """A prepared system, coupled stage sources and one chain of revisions to freeze."""
+
+    schema_: Literal[2] = Field(alias="schema")
+    design: _Design
+    sampling: _Sampling
+    measure: dict[str, Observable]
+
+
+def undecided(spec: ForceMatchingSpec) -> list[str]:
+    """Choices still needed for a sealed comparison and paired validation."""
+    design = spec.design
+    out = ["design.endpoint"] if design.endpoint is None else []
+    if not design.split:
+        out.append("design.split")
+    else:
+        out.extend(f"design.split.groups.{name}.role"
+                   for name, group in design.split.groups.items() if not group.role)
+    stated = spec.criteria.overrides if spec.criteria else {}
+    out.extend(f"criteria.overrides.{name}" for name in ("required_improvement", "non_regression")
+               if stated.get(name) is None)
+    return out
 
 
 def criteria(held: CriteriaSet) -> CalibrationCriteria:
@@ -102,7 +169,9 @@ def design_problems(design: ForceMatchingDesign, spec: SimulationSpec) -> list[s
 
 def approval(protocol: SimulationSpec) -> dict:
     """Bind the candidate to both the design and the resolved criteria."""
-    return {"workflow": protocol.workflow.model_dump(mode="json"),
+    # Machine-dependent estimates are added after freezing.
+    workflow = protocol.workflow.model_dump(mode="json", exclude={"design": {"estimates"}})
+    return {"workflow": workflow,
             "criteria_digest": protocol.criteria.computed_digest()}
 
 
@@ -131,6 +200,9 @@ def design_lines(spec: SimulationSpec, pad: str) -> tuple[list[str], list[dict]]
         f"multiplicity {fm.multiplicity}), fitting {' then '.join(fm.stages)}; "
         f"applies to {fm.applicability}",
         f"{pad}  endpoint: {e.metric} over {e.atoms} ({units}{e.weighting} weights)"]
+    lines.extend(f"{pad}  {source.group}: {source.label()}" for source in fm.sources)
+    lines.extend(f"{pad}  {step} estimate if booked: {price:g} core-h"
+                 for step, price in fm.estimates.items())
     if fm.split is not None:
         lines.append(f"{pad}  split: " + "; ".join(
             f"{name} {g.role}" + (f" (conformer {g.conformer})" if g.conformer else "")

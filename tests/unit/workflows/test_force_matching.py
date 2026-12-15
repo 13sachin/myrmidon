@@ -76,6 +76,105 @@ CALIBRATION = {"targets": ["LIG"], "net_charge": -1,
 _BOUND = {"observable": "contact", "max_change": 0.1, "direction": "loss"}
 
 
+def calibration_spec():
+    import yaml
+
+    path = WORKFLOW.knowledge.root / "specs" / "force_matching.yaml"
+    return yaml.safe_load(path.read_text())
+
+
+@pytest.mark.parametrize("starts,stages", [
+    (["a", "b"], ["charges"]),
+    (["third"], ["charges", "bonded"]),
+])
+def test_a_calibration_spec_compiles_to_its_stage_graph_and_mandate(ws_ctx, starts, stages):
+    import shutil
+
+    from tests.conftest import GROMACS_FIXTURES, compiles
+    from tests.unit.execution.test_fitting import FM
+
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+
+    stated = calibration_spec()
+    stated["sampling"]["starts"] = starts
+    stated["design"]["stages"] = stages
+    spec = spec_model(stated).model_validate(stated)
+    assert not spec_problems(spec, ws_ctx)
+    ws = ws_ctx.workspace
+    parent = spec.system.source.files
+    shutil.copytree(FM, ws.root / "inputs")
+    shutil.copytree(FM / "fit_charges", ws.root / "bundle")
+    fitted = {"topology": "bundle/resp_acetone_equilibrated.top"}
+    compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    archived = archive_spec(ws, spec.model_dump_json(by_alias=True))
+    out = compile_spec(ws_ctx, spec, {"": parent, "fitted": fitted}, archived)
+    assert not out.problems
+    written = write_study_protocol(ws_ctx, ProtocolStatement.model_validate(out.protocol))
+    assert written.ok, written.summary
+    protocol = read_protocol(ws)
+    design = protocol.workflow.design
+    assert (protocol.schema_version, protocol.workflow.kind, design.stages) == (
+        2, "force_matching", stages)
+    assert [(s.study, s.stage, s.group) for s in design.sources] == [
+        ("reference", f"sample_{k}", k) for k in "abc"]
+    assert {g: v.role for g, v in design.split.groups.items()} == {
+        "a": "training", "b": "selection", "c": "final"}
+    assert set(design.estimates) == {*stages, "evaluation"}
+    assert all(price > 0 for price in design.estimates.values())
+    pairs = {f"{arm}_{s}": (f"reserve_{s}", f"pair_{s}",
+                             fitted["topology"] if arm == "fitted" else "")
+             for s in starts for arm in ("parent", "fitted")}
+    assert {s.name: (s.starts_from, s.parallel_group, s.parameters_from)
+            for s in protocol.stages if s.parallel_group} == pairs
+    assert {s.name: s.steps for s in protocol.stages} == {
+        **{f"reserve_{s}": 5000 for s in starts}, **{stage: 50000 for stage in pairs}}
+    assert {o.over for o in protocol.observables.values()} == set(pairs)
+    assert protocol.observables["contact"].pairs == {"carbonyl_water": (4, 11)}
+    assert len({o.digest() for o in protocol.observables.values()}) == 1
+    assert out.mandate["system_files"] == [archived]
+    mandate = write_mandate(ws_ctx, MandateStatement.model_validate(out.mandate))
+    assert mandate.ok, mandate.summary
+    assert (mandate.status, mandate.ceiling_core_h) == ("ready", 10)
+    assert set(mandate.stage_prices) == {*pairs, *(f"reserve_{s}" for s in starts)}
+    assert all(row["core_h"] > 0 for row in mandate.stage_prices.values())
+
+
+@pytest.mark.parametrize("field,value,missing", [
+    ("design.endpoint", None, True),
+    ("design.split", None, True),
+    ("design.split.groups.c.role", None, True),
+    ("criteria.overrides.non_regression", None, True),
+    ("criteria.overrides.required_improvement", None, True),
+    ("design.targets", ["OTHER"], False),
+    ("sampling.starts", ["a", "a"], False),
+    ("measure.contact.over", "reference", False),
+    ("criteria.overrides.required_improvement", 1.5, False),
+    ("design.sources", [{"study": "", "stage": "sample", "group": "a"}], False),
+    ("design.split.groups", {"a": {"role": "training"}, "b": {"role": "selection"},
+                             "c": {"role": "selection"}}, False),
+    ("criteria.overrides.non_regression", [_BOUND | {"observable": "absent"}], False),
+])
+def test_a_calibration_spec_that_cannot_compile_says_which_field(field, value, missing):
+    from myrmidon.core.study_spec import spec_model, undecided
+    from myrmidon.orchestration.spec import spec_problems, spec_rows
+
+    stated = calibration_spec()
+    node = stated
+    *path, key = field.split(".")
+    for part in path:
+        node = node[part]
+    node[key] = value
+    spec = spec_model(stated).model_validate(stated)
+    problems = [problem.split(": ")[0] for problem in spec_problems(spec)]
+    assert field in problems
+    assert (field in undecided(spec)) == missing
+    assert set(undecided(spec)) <= {row["field"] for row in spec_rows(None, spec)
+                                    if row["origin"] == "undecided"}
+
+
 # (the calibration design stated, whether it holds): each fit stage and each bounded
 # observable is named once
 @pytest.mark.parametrize("stated,valid", [
@@ -262,6 +361,24 @@ PAIRED_DESIGN = {"targets": ["LIG"], "net_charge": 0, "applicability": "one liga
 _CONTACT = {"observable": "contact", "max_change": 0.2, "direction": "gain", "unit": "Å"}
 CONTACT = {"property": "pair_distance", "pairs": {"contact": [1, 2]}}
 BUNDLE = "fm/final/bundle"
+
+
+def recorded_calibration(ctx, question):
+    """Pin the specification of the already scored study for synthesis on resume."""
+    from myrmidon.orchestration.mandate import MandateStatement, write_mandate
+    from myrmidon.orchestration.spec import archive_spec
+
+    stated = calibration_spec()
+    stated["aim"] = question
+    stated["design"].update(PAIRED_DESIGN, qm_region=["LIG"])
+    stated["sampling"].update(reserve_steps=10, arm_steps=10)
+    stated["measure"]["contact"] = {**CONTACT, "over": "each_arm"}
+    stated["criteria"]["overrides"].update(required_improvement=0.1, non_regression=[_CONTACT])
+    archived = archive_spec(ctx.workspace, json.dumps(stated))
+    written = write_mandate(ctx, MandateStatement(
+        question=question, system_files=[archived], **stated["budget"]))
+    assert written.ok, written.summary
+    return _calibration_study(ctx)
 
 
 def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,

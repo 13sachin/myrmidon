@@ -1575,20 +1575,8 @@ ACETONE = {"topology": f"{HELD}/acetone_equilibrated.top",
            "structure": f"{HELD}/acetone_equilibrated.gro"}
 CALIBRATION_QUESTION = ("Do acetone's charges fitted to its QM/MM forces in water improve on "
                         "the parent charges without moving the water nearest its carbonyl?")
-#: the carbonyl oxygen's distance to the first water's oxygen (1-based atom serials)
-CONTACT = {"property": "pair_distance", "pairs": {"carbonyl_water": [4, 11]}}
-#: the calibration design: charges alone, cut the heavy-atom force error on the sealed
-#: final groups by a hundredth, the contact may move by half an ångström at most; three
-#: reference groups, one per role
-CALIBRATION = {"targets": ["ACT"], "net_charge": 0, "applicability": "acetone in water",
-               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse"},
-               "stages": ["charges"],
-               "split": {"groups": {"training": {"role": "training"},
-                                    "selection": {"role": "selection"},
-                                    "final": {"role": "final"}}}}
-#: each reference group's window of the recorded frames, the final group's sealed
-WINDOWS = {"training": {"end_frame": 2}, "selection": {"end_frame": 1},
-           "final": {"burn_in_frames": 2}}
+#: the windows of the recorded reference, one per source stage
+WINDOWS = {"a": {"end_frame": 2}, "b": {"end_frame": 1}, "c": {"burn_in_frames": 2}}
 #: the carbonyl-water distance (Å) each paired classical run holds, from reserved starts a
 #: and b: the fitted arm moves it by a tenth and a twentieth
 PAIRED = {"parent_a": 3.0, "fitted_a": 3.1, "parent_b": 3.2, "fitted_b": 3.25}
@@ -1610,17 +1598,34 @@ def calibration_ctx(ws_ctx, engine):
     as the program it is, unconfined."""
     import shutil
 
-    import h5py
     from tests.conftest import GROMACS_FIXTURES, compiles
+    from tests.unit.execution.test_fitting import SUBMITTED
 
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.workspace import Workspace
     from myrmidon.engines import process
 
-    root = ws_ctx.workspace.root / HELD
-    shutil.copytree(FM, root)
-    for group in WINDOWS:
-        shutil.copy(root / "reference.h5", root / f"{group}.h5")
-        with h5py.File(root / f"{group}.h5", "r+") as f:
-            f.attrs["group"] = group
+    ws = ws_ctx.workspace
+    shutil.copytree(FM, ws.root / HELD)
+    source = Workspace.create(ws.root.parent / "reference", "reference", origin=ws.origin)
+    shutil.copytree(FM, source.root / HELD)
+    inputs = [ArtifactRef.from_path(source.root / HELD / name, role, root=source.root)
+              for role, name in {**SUBMITTED, "mdp": "reference.mdp"}.items()]
+    for i, group in enumerate(WINDOWS):
+        stage = f"sample_{group}"
+        run = source.stage(stage)
+        reference, trajectory = run / "FMTRAJECTORY.json", run / "reference.trr"
+        reference.write_bytes((FM / reference.name).read_bytes() + b"\n" * i)
+        shutil.copy(FM / trajectory.name, trajectory)
+        submission = source.ledger.append(ProvenanceEvent(
+            tool="stage_run", params={"stage": stage}, knowledge_refs=[f"stage:{stage}"],
+            inputs=inputs))
+        source.ledger.append(ProvenanceEvent(
+            tool="job_status", knowledge_refs=[f"collects:{submission}"], outputs=[
+                ArtifactRef.from_path(reference, "fm_reference", root=source.root),
+                ArtifactRef.from_path(trajectory, "trajectory", root=source.root)]))
+    engine.answer("mimicpy", "json2h5", writes={"-o": FM / "reference.h5"})
     ws_ctx.config.sandbox.mode = "off"
     ws_ctx.engines["mimicpy"].subcommands = ["json2h5", "fmcheck", "fm", "compare-top", "fitlj"]
     engine.answer("mimicpy", "fmcheck", stdout=(FM / "fmcheck_aligned.out").read_text())
@@ -1638,28 +1643,6 @@ def calibration_ctx(ws_ctx, engine):
         process.run(None, name, argv, cwd, env=env, timeout=timeout) if name == "script"
         else engine(name, argv, cwd, stdin, env, timeout))
     return ws_ctx
-
-
-def calibrates(fitted: str = ""):
-    """The lead's protocol: the acetone system, classical arms from reserved starts a and b
-    on the parent topology and, once a candidate is frozen, on its bundled topology
-    (``fitted``, a system file of its own), the carbonyl-water contact over each, and the
-    calibration design."""
-    arms = ("parent", "fitted") if fitted else ("parent",)
-    md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
-    return calls(
-        "protocol_write", hamiltonian={"mm": "amber"},
-        workflow={"kind": "force_matching", "design": CALIBRATION},
-        system_files=[{"path": ACETONE["structure"], "kind": "structure"},
-                      {"path": ACETONE["topology"], "kind": "topology"},
-                      *([{"path": fitted, "kind": "topology"}] if fitted else [])],
-        stages=[*({"name": f"reserve_{s}", **md} for s in "ab"),
-                *({"name": f"{arm}_{s}", **md, "starts_from": f"reserve_{s}",
-                   **({"parallel_group": f"pair_{s}"} if fitted else {}),
-                   **({"parameters_from": fitted} if arm == "fitted" else {})}
-                  for s in "ab" for arm in arms)],
-        observables={("contact" if (arm, s) == ("parent", "a") else f"contact_{arm}_{s}"):
-                     {**CONTACT, "over": f"{arm}_{s}"} for s in "ab" for arm in arms})
 
 
 def paired_runs(ctx, monkeypatch) -> None:
@@ -1703,54 +1686,44 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     the sealed final group. The referee sees all three figures and approves the report.
     The heavy-atom force error falls by more than the design asks and the contact moves
     within its bound."""
+    import yaml
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
-    from tests.unit.workflows.test_force_matching import criteria
+    from tests.unit.workflows.test_force_matching import calibration_spec
 
-    from myrmidon.core.fitting import FrozenEvaluationSummary
-    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.fitting import DatasetSummary, FrozenEvaluationSummary
+    from myrmidon.core.mandate import read_mandate
     from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.orchestration.spec import pinned_spec
     from myrmidon.workflows.force_matching.evidence import FIGURE_ROLES, GUIDE
 
     eps = tmp_path / "eps"
     ws = calibration_ctx.workspace
-    # The researcher supplies the resolved criteria. The lead cannot set them by tool.
-    bounds = [{"observable": "contact", "max_change": 0.5, "direction": "either", "unit": "Å"}]
-    write_protocol(ws, SimulationSpec(criteria=criteria(0.01, bounds)))
+    path = tmp_path / "spec.yaml"
+    stated = calibration_spec()
+    stated["aim"] = CALIBRATION_QUESTION
+    stated["sampling"].update(reserve_steps=10, arm_steps=10)
+    groups = stated["design"]["split"]["groups"]
+    for source in stated["design"]["sources"]:
+        group = source["group"]
+        source.update(WINDOWS[group], group=groups[group]["role"])
+    stated["design"]["split"]["groups"] = {g["role"]: g for g in groups.values()}
+    path.write_text(yaml.safe_dump(stated))
+    engine.then("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
     done = FakeMessage(content="Done.")
-
-    def reruns(message, *wrote):
-        """``message``, once the classical reruns its call makes write ``wrote`` in turn."""
-        def step(messages):
-            engine.answer("gromacs", "mdrun", writes={"-o": wrote[0]})
-            for trajectory in wrote[1:]:
-                engine.then("gromacs", "mdrun", writes={"-o": trajectory})
-            return message
-        return step
-
-    def frozen(messages):
-        """The protocol with the fitted arms on the topology the candidate was frozen as."""
-        (evaluated,) = [ev for ev in ws.ledger.events() if ev.tool == "force_matching_evaluate"]
-        return calibrates(evaluated.result.topology)
-
     proposed = WorkflowRunner(
-        "fake", calibration_ctx, transcript_dir=eps,
-        lead_completion_fn=led(
-            calls("skill_lookup", skill="force-matching"), calibrates(),
-            calls("force_matching_dataset", name="reference", topology=ACETONE["topology"],
-                  coords=ACETONE["structure"], selection=f"{HELD}/sele.dat",
-                  index=f"{HELD}/index.ndx", parameters=f"{HELD}/reference.mdp", sources=[
-                      {"references": [f"{HELD}/{group}.h5"],
-                       "trajectories": [f"{HELD}/reference.trr"],
-                       "qm_input": f"{HELD}/reference.inp", "group": group, **window}
-                      for group, window in WINDOWS.items()]),
-            reruns(calls("force_matching_fit", dataset="reference", stage="charges"),
-                   FM / "fit_charges" / "verification.trr"),
-            calls("force_matching_evaluate", dataset="reference", selected_fit="fit_001.r0",
-                  freeze_only=True),
-            frozen, calls("mandate_write", question=CALIBRATION_QUESTION, ceiling_core_h=10.0),
-            done),
+        "fake", calibration_ctx, transcript_dir=eps, spec=path, lead_completion_fn=scripted(),
         critic_completion_fn=scripted(says("approve"))).run(CALIBRATION_QUESTION)
+    assert proposed.awaits_approval, proposed.blocker
+    assert ws.resolve(pinned_spec(ws)[0]).read_bytes() == path.read_bytes()
+    (assembled,) = [ev.result for ev in ws.ledger.events() if isinstance(ev.result, DatasetSummary)]
+    assert [(g.source, g.role) for g in assembled.groups] == [
+        ("reference/sample_a", "training"), ("reference/sample_b", "selection"),
+        ("reference/sample_c", "final")]
+    (frozen,) = [ev.result for ev in ws.ledger.events()
+                 if isinstance(ev.result, FrozenEvaluationSummary)]
+    assert {ACETONE["topology"], frozen.topology} <= {
+        pin.path for pin in read_mandate(ws).system_pins}
     # nothing opened the sealed final group before the review and the approval
     opened = [ev.event_id for ev in ws.ledger.events()
               if isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final_sha256]
@@ -1762,7 +1735,8 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     referee = Referee()
     result = WorkflowRunner(
         "fake", calibration_ctx, transcript_dir=eps, images=True,
-        lead_completion_fn=led(calls("script_run", code=FIGURES, walltime_min=2),
+        lead_completion_fn=led(calls("skill_lookup", skill="force-matching"),
+                               calls("script_run", code=FIGURES, walltime_min=2),
                                calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(CALIBRATION_QUESTION, resume=True)
 
