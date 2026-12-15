@@ -177,6 +177,55 @@ def approve(
                      accept_review=accept_review)
 
 
+@app.command("allowance", rich_help_panel=PANEL_WORK)
+def allowance(
+    core_h: float = typer.Option(..., "--core-h", help="Project ceiling in billed core-hours."),
+    max_job_core_h: float = typer.Option(..., "--max-job-core-h",
+                                         help="Largest single booking in billed core-hours."),
+    reruns: int | None = typer.Option(None, "--reruns", min=0),
+    deadline_h: float | None = typer.Option(None, "--deadline-h", min=0,
+                                           help="Recovery deadline in hours from approval."),
+    watch: str | None = typer.Option(None, "--watch", help="Watch terms as JSON, {} for off."),
+) -> None:
+    """Approve a standing allowance for jobs outside a study mandate in this project."""
+    import getpass
+    import json
+    import math
+    import os
+
+    import myrmidon
+    from myrmidon.cli._app import studies_root_path
+    from myrmidon.core.mandate import Allowance, Recovery, WatchTerms, watch_view
+    from myrmidon.core.studies import project_dir
+
+    if inside_agent() or not os.isatty(0):
+        typer.echo("refused: approve the project allowance at a terminal outside the agent")
+        raise typer.Exit(2)
+    if deadline_h is not None and not math.isfinite(deadline_h):
+        raise typer.BadParameter("give a finite recovery deadline in hours")
+    try:
+        recovery = Recovery(deadline_h=deadline_h)
+        if reruns is not None:
+            recovery.reruns = reruns
+        if watch is not None:
+            recovery.watch = WatchTerms.model_validate_json(watch)
+        grant = Allowance(project=project_dir(), studies_root=studies_root_path().resolve(),
+                          ceiling_core_h=core_h, max_job_core_h=max_job_core_h, recovery=recovery)
+    except ValueError as exc:
+        raise typer.BadParameter(str(exc)) from None
+    typer.echo(f"Project {grant.project} · studies under {grant.studies_root}\n"
+               f"Ceiling {core_h:g} core-h including past allowance spend, "
+               f"at most {max_job_core_h:g} core-h per job.\n"
+               f"Recovery: {recovery.reruns} reruns, {recovery.model_fixes} model fixes, "
+               f"deadline {str(deadline_h) + ' h' if deadline_h else 'none'}.\n"
+               f"Watch: {json.dumps(watch_view(grant))}\nDigest {grant.digest}")
+    if not typer.confirm("Approve this project allowance until changed?", default=False):
+        raise typer.Exit(1)
+    event = grant.approve(approver=getpass.getuser(), origin=_origin(),
+                          myrmidon_version=myrmidon.__version__)
+    typer.echo(f"{event}: approved project allowance {grant.digest[:12]}")
+
+
 def _agent_wake(ctx, model: str, endpoint: str):
     """The wake of a study under a mandate: the agent itself, on the native loop, with the
     same tools, gate and ledger as a session; None without a model, so a tick that needs
@@ -241,7 +290,7 @@ def tick_cmd(
                    f"{ctx.workspace.state_dir}/tick.log 2>&1")
         return
     wake = _agent_wake(ctx, model, endpoint)
-    held = mandates.holding(ctx.workspace)
+    held = mandates.spend_approval(ctx.workspace)
     watches = {}
     while True:
         report = tick(ctx, wake=wake, rerun=lambda c, tool, params: REGISTRY.call(

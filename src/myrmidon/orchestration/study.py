@@ -304,9 +304,9 @@ def statusline(ws: Workspace) -> str:
 def render_status(ws: Workspace, *, view=None, environment=None, environment_findings=(),
                   compute=None) -> str:
     """Render the study's recorded evidence without polling jobs or reading this view."""
-    from myrmidon.core.mandate import approvals, read_mandate
+    from myrmidon.core.mandate import project_allowance, read_mandate
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.execution.jobs import spent_under_mandates
+    from myrmidon.execution.jobs import approval_spend
     from myrmidon.orchestration.position import position, position_details
 
     ledger = LedgerView.read(ws)
@@ -323,10 +323,11 @@ def render_status(ws: Workspace, *, view=None, environment=None, environment_fin
              "This file is a derived view of recorded evidence.", "",
              "## Request and ceiling", "",
              mandate.question if mandate else ws.meta.get('description', 'Request not recorded.')]
-    if mandate is not None:
-        spent = spent_under_mandates(ws, {a.digest for a in approvals(ws)}, None, compute)
-        ceiling = mandate.ceiling_core_h
-        lines += [f"Ceiling: {ceiling:g} core-h", f"Used: {spent.used:g} core-h",
+    if approval := project_allowance(ws) or mandate:
+        spent = approval_spend(ws, approval, None, compute)
+        ceiling = approval.ceiling_core_h
+        scope = "Ceiling" if approval is mandate else "Project allowance"
+        lines += [f"{scope}: {ceiling:g} core-h", f"Used: {spent.used:g} core-h",
                   f"In flight: {spent.in_flight:g} core-h",
                   f"Left: {ceiling - spent.total:g} core-h",
                   "Used includes bookings for ended jobs whose billing is unknown."]

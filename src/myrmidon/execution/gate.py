@@ -6,14 +6,16 @@ out. A job runs under the
 researcher's approved mandate (core/mandate.py) and within its ceiling, less what the
 study's ended jobs under it were billed and its jobs in flight booked, over the protocol as it
 stands (core/simulation.py) held to the researcher's locks and the pinned system; outside
-one, only a person's own call submits it.
+one, the project's allowance bounds spend, or a person books the job themselves.
 """
 
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 from collections.abc import Collection
+from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -31,6 +33,7 @@ from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, re
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
+from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
 from myrmidon.execution.accounting import budget_warnings
 from myrmidon.execution.backend import JobState, Resources, SubmissionRejected, place
@@ -50,14 +53,46 @@ def request_identity(*, legacy_backend: str | None = None) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
-def booking_limit(ctx: ToolContext) -> tuple[float, set[str]]:
-    held = mandates.holding(ctx.workspace)
-    if not held and not CALL_MANDATE.get() and ctx.person:
-        return float("inf"), set()  # a person accepted booking outside a mandate
-    if not held or held.digest != CALL_MANDATE.get():
-        raise Refused([Theirs(id="MANDATE_ABSENT", message="no current approval for this booking",
-                             suggestion="ask the researcher to approve the current mandate")])
-    return held.ceiling_core_h, mandates.approved_digests(ctx.workspace)
+def _allowance(ctx: ToolContext) -> mandates.Allowance | None:
+    # A workflow has its own approval, including the calls its lead and operator make.
+    if ctx.operator_events is not None:
+        return None
+    from myrmidon.core.studies import other_project
+
+    grant = mandates.project_allowance(ctx.workspace)
+    return grant if grant and (ctx.person or not other_project(ctx.workspace.origin)) else None
+
+
+@contextmanager
+def booking_limit(ctx: ToolContext):
+    """Recheck the approval at reservation. Serialize project charges across study stores
+    on the approval ledger itself, which also serializes a person's changes to the terms."""
+    ws = ctx.workspace
+    held = mandates.holding(ws)
+    digest = CALL_MANDATE.get()
+    if held and held.digest == digest:
+        yield held.ceiling_core_h, mandates.approved_digests(ws), None
+        return
+    if not held and not digest and ctx.person:
+        yield float("inf"), set(), None
+        return
+    if not held and digest and _allowance(ctx):
+        with (Path(ws.origin) / ALLOWANCE_FILE).open() as ledger:
+            fcntl.flock(ledger, fcntl.LOCK_EX)
+            grant = _allowance(ctx)
+            if grant and grant.digest == digest:
+                from myrmidon.execution.jobs import approval_spend
+
+                if ctx.person:
+                    yield float("inf"), set(), None
+                    return
+                # SQLite charges this study under its writer lock, after matching retries.
+                others = approval_spend(ws, grant, None, ctx.config.compute, others_only=True)
+                digests = {a.digest for a in mandates.allowances(ws)}
+                yield grant.ceiling_core_h - others.total, digests, grant.refusal
+                return
+    raise Refused([Theirs(id="MANDATE_ABSENT", message="no current approval for this booking",
+                         suggestion="ask the researcher to approve the current mandate")])
 
 
 def _recovery_refusal(message: str, code: str = "RECOVERY_ASSIGNMENT") -> Refused:
@@ -76,7 +111,7 @@ def recovery_binding(ctx: ToolContext, stage: str | None, *, sizing: bool = Fals
     assignment = ctx.recovery
     if assignment is None or not assignment.submission or stage != assignment.stage:
         raise _recovery_refusal(f"stage {stage!r} is outside the assigned recovery")
-    held = mandates.holding(ws)
+    held = mandates.holding(ws) or _allowance(ctx)
     if (held is None or held.digest != assignment.mandate_digest
             or (not sizing and CALL_MANDATE.get() != assignment.mandate_digest)):
         raise _recovery_refusal(
@@ -172,7 +207,10 @@ def submission_gate(ctx: ToolContext, params, tool: str
     from it, by the ledger) and the researcher's locks, on the protocol as it stands and on
     the files written for it (core/lineage.py); without a scheduler, also to the cores the
     machine has."""
+    grant = None
     if ctx.recovery is not None:
+        if not CALL_MANDATE.get() and (grant := _allowance(ctx)):
+            CALL_MANDATE.set(grant.digest)
         try:
             booking_recovery(ctx, tool, params.model_dump(mode="json"))
         except Refused as exc:
@@ -222,10 +260,10 @@ def submission_gate(ctx: ToolContext, params, tool: str
     if (old := mandates.schema_refusal(ws)) is not None:
         return [*findings, old], [*checked, "mandate_schema"]
     # the registry found the approved mandate this call is made under, if one holds
-    held = mandates.read_mandate(ws) if CALL_MANDATE.get() else None
+    held = grant or (mandates.read_mandate(ws) if CALL_MANDATE.get() else _allowance(ctx))
+    if isinstance(held, mandates.Allowance):
+        CALL_MANDATE.set(held.digest)
     if held is not None and held.digest == CALL_MANDATE.get():
-        checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
-        spec = read_protocol(ws)
         params_json = params.model_dump(mode="json", exclude_none=True)
         inputs = consumed_inputs(params_json, ws.root, ws.origin)
         identity = [tool, held.digest, params_json, [(a.path, a.sha256) for a in inputs]]
@@ -234,6 +272,11 @@ def submission_gate(ctx: ToolContext, params, tool: str
             if runs and runs[-1].segments:
                 identity.append(runs[-1].segments[-1].collection)
         _REQUEST.set((CALL_EVENT.get(), identity))
+        if isinstance(held, mandates.Allowance):
+            checked.append("project_allowance")
+            return list(_within(ctx, held, est, findings)), checked
+        checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
+        spec = read_protocol(ws)
         return [*_within(ctx, held, est, findings), *protocol_findings(ws, spec, held),
                 *extension_findings(ctx, spec, held, params, tool, inputs),
                 *_unknown_slurm_route(resources, backend, held),
@@ -246,7 +289,8 @@ def submission_gate(ctx: ToolContext, params, tool: str
             Theirs(
                 id="MANDATE_ABSENT",
                 message=f"not submitted: the job needs {est:g} core-h, and "
-                f"{mandates.why_not_holding(ws)}",
+                f"{mandates.why_not_holding(ws)}; or the researcher sets a project allowance "
+                "with myrmidon allowance",
                 suggestion="protocol_write the stages, then mandate_write with the question "
                 "and the ceiling; say its cost and digest and end the turn: the researcher "
                 "approves it")
@@ -445,27 +489,44 @@ def manifest_facts(ctx: ToolContext, spec: SimulationSpec) -> dict:
     return facts
 
 
-def _within(ctx: ToolContext, held: mandates.Mandate, est: float, findings: list[Finding]):
-    """The price against what the mandate has left: the ceiling less what ended jobs were
-    billed and jobs in flight booked. Its ceiling is the researcher's approval of the
-    spend, so the machine's approval threshold has no say under it; the machine's hard
-    limit and the fit still do."""
-    from myrmidon.execution.jobs import existing_jobstore, spent_under_mandates
+def _reserved(ws):
+    from myrmidon.execution.jobs import existing_jobstore
 
-    ws = ctx.workspace
-    spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
-                                 ctx.config.compute)
-    ceiling = held.ceiling_core_h
-    left = round(ceiling - spent.total, 3)
-    yield from findings
-    if est > left and (key := request_identity()) and (store := existing_jobstore(ws)):
+    if (key := request_identity()) and (store := existing_jobstore(ws)):
         # The reservation checks the input receipts and any extra charge atomically.
         for record in store.list():
             saved = record.meta.get("request_key")
             if saved and not record.meta.get("rejected") and (
                 saved == key or saved == request_identity(legacy_backend=record.backend)
             ):
-                return
+                return True
+    return False
+
+
+def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
+            findings: list[Finding]):
+    """The price against what the mandate has left: the ceiling less what ended jobs were
+    billed and jobs in flight booked. Its ceiling is the researcher's approval of the
+    spend, so the machine's approval threshold has no say under it; the machine's hard
+    limit and the fit still do."""
+    from myrmidon.execution.jobs import approval_spend
+
+    ws = ctx.workspace
+    spent = approval_spend(ws, held, ctx.backend, ctx.config.compute)
+    ceiling = held.ceiling_core_h
+    left = round(ceiling - spent.total, 3)
+    yield from findings
+    if isinstance(held, mandates.Allowance):
+        if refusal := held.refusal(est, left):
+            if not _reserved(ws):
+                yield refusal
+            return
+        yield Finding(id="ALLOWANCE_WITHIN",
+                      message=f"{est:g} core-h under project allowance {held.digest[:12]} "
+                      f"({left - est:g} of {ceiling:g} core-h left after it)")
+        return
+    if est > left and _reserved(ws):
+        return
     if est > left:
         yield Theirs(
             id="MANDATE_CEILING",

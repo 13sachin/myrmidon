@@ -29,13 +29,13 @@ from myrmidon.execution.jobs import (
     WALK_SECONDS,
     JobStatusRequest,
     StageRunRequest,
+    approval_spend,
     collection_recorded,
     existing_jobstore,
     job_status_of,
     left_a_restart,
     run_findings,
     scheduler_poll_s,
-    spent_under_mandates,
     submit_stage,
     watch_records,
 )
@@ -658,7 +658,7 @@ def _watch_recovery_blocker(ctx, held, state, submission):
     if state.reruns.get(root, 0) >= held.recovery.reruns:
         return "the assigned mandate has no retry allowance for this attempt"
     ws = ctx.workspace
-    spent = spent_under_mandates(ws, mandates.approved_digests(ws), None, ctx.config.compute)
+    spent = approval_spend(ws, held, None, ctx.config.compute)
     if spent.used + spent.in_flight >= held.ceiling_core_h:
         return "the assigned mandate has no remaining compute allowance"
     return ""
@@ -675,7 +675,7 @@ def operator_blocker(ctx, mandate_digest, stage, submission, *, preparing=False,
                      walltime_min=None):
     """Recheck a reserved diagnostic under the tick lock immediately before its action."""
     ws = ctx.workspace
-    held = mandates.holding(ws)
+    held = mandates.spend_approval(ws)
     if not held or held.digest != mandate_digest or continuation._past_deadline(ws, held):
         return "the assigned mandate, pinned inputs or deadline changed"
     inbox = continuation.Inbox(ws.root)
@@ -895,7 +895,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
     if lock is None:
         return None
     try:
-        held = mandates.holding(ws)
+        held = mandates.spend_approval(ws)
         if held is None or held.digest != mandate_digest or continuation._past_deadline(ws, held):
             return None
         state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE, held.digest)
@@ -957,7 +957,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
             earlier_stages.append({"stage": earlier.name,
                                    "attempts": [_incident_attempt(ws, view, jobs, r)
                                                 for r in relevant]})
-        spent = spent_under_mandates(ws, mandates.approved_digests(ws), None, ctx.config.compute)
+        spent = approval_spend(ws, held, None, ctx.config.compute)
         remaining = round(held.ceiling_core_h - spent.used - spent.in_flight, 3)
         root = state.chain.get(run.submission, run.submission)
         if reserved is None:
@@ -1174,7 +1174,7 @@ def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...
     """Live bookings under the current approved watch, for a client polling independently."""
     if ctx.workspace is None or ctx.backend is None:
         return ()
-    held = mandates.holding(ctx.workspace)
+    held = mandates.spend_approval(ctx.workspace)
     if (not held or mandates.watch_terms(held) is None
             or (digest is not None and held.digest != digest)):
         return ()

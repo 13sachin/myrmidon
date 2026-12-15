@@ -161,6 +161,34 @@ def approved_complex(ws_ctx, complex_system):
     return ws_ctx
 
 
+@pytest.fixture
+def project(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    return tmp_path
+
+
+def _grant(ctx, ceiling=10, largest=1):
+    grant = mandates.Allowance(project=ctx.workspace.origin, studies_root=ctx.workspace.root.parent,
+                               ceiling_core_h=ceiling, max_job_core_h=largest)
+    grant.approve(approver="researcher", origin="terminal", myrmidon_version="")
+    return grant
+
+
+def _outside_mandate(ctx, **limits):
+    (ctx.workspace.root / mandates.MANDATE_FILE).unlink()
+    return _grant(ctx, **limits)
+
+
+def _draft(ctx, **limits):
+    _unapproved(ctx)
+    return _grant(ctx, **limits)
+
+
+def _workflow(ctx):
+    _outside_mandate(ctx)
+    ctx.operator_events = lambda: []
+
+
 def _unapproved(ctx):
     """A revision written over the approved mandate, which no one approved."""
     ws = ctx.workspace
@@ -228,6 +256,10 @@ def _foreign_run_input(ctx):
 
 #: what is done to the study after its mandate is approved and before the call
 EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
+         "allowance": _outside_mandate, "workflow": _workflow,
+         "both": lambda ctx: _grant(ctx, ceiling=0),
+         "small_job": lambda ctx: _outside_mandate(ctx, largest=0.01),
+         "small_project": lambda ctx: _outside_mandate(ctx, ceiling=0.01),
          "protocol_gone": lambda ctx: (ctx.workspace.root / "protocol.yaml").unlink(),
          "mdp_by_hand": _edited_by_hand, "foreign_structure": _foreign_structure,
          "hand_written_mdp": _compiled_from_a_hand_written_mdp,
@@ -250,6 +282,14 @@ EVALUATE = {"dataset": "d", "selected_fit": "fit_001.r0"}
 # or run input no recorded call built from it). An evaluation on sealed final groups opens
 # them only under an approved mandate, in the session too; freezing its candidate does not.
 GATE = [
+    ("supplied", [], {}, "allowance", ("stage", SUPPLIED), "ALLOWANCE_WITHIN", "info"),
+    ("supplied", [], {}, "small_job", ("stage", SUPPLIED), "ALLOWANCE_MAX_JOB", "warn"),
+    ("supplied", [], {}, "small_project", ("stage", SUPPLIED), "ALLOWANCE_CEILING", "warn"),
+    ("supplied", [], {}, "workflow", ("stage", SUPPLIED), "MANDATE_ABSENT", "warn"),
+    ("supplied", [], {}, "both", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
+    ("supplied", [], {"locks": [{"said": "one step", "target": "supplied",
+                                 "keys": {"&CPMD/MAXSTEP": 1}}]}, "both",
+     ("stage", SUPPLIED), "MANDATE_DECISION", "block"),
     ("supplied", [], {}, "none", ("stage", SUPPLIED), "MANDATE_WITHIN", "info"),
     ("supplied", [], {"ceiling_core_h": 0.0001}, "none", ("stage", SUPPLIED),
      "MANDATE_CEILING", "warn"),
@@ -306,7 +346,7 @@ REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "
 
 @pytest.mark.parametrize("study,prepared,revised,edit,call,code,severity", GATE)
 def test_the_gate_books_only_what_the_approved_mandate_carries(
-        request, study, prepared, revised, edit, call, code, severity):
+        request, project, study, prepared, revised, edit, call, code, severity):
     ctx = request.getfixturevalue(STUDIES[study])
     ws = ctx.workspace
     for stage, extra, switches in prepared:
@@ -395,13 +435,87 @@ def test_a_stage_reads_the_qm_atoms_its_own_partition_wrote(ws_ctx, made_for, st
     assert (str(found.value) if found else None) == (str(counted) if read else None)
 
 
+@pytest.mark.parametrize("program,person,ceiling,approve", [
+    ("gromacs", None, 100, _outside_mandate), ("mimic", None, 100, _outside_mandate),
+    ("gromacs", "researcher", 0, _outside_mandate), ("gromacs", None, 100, _draft),
+])
+def test_project_jobs_share_spend_and_keep_their_approval(
+        project, ws_ctx, program, person, ceiling, approve):
+    from tests.conftest import prepare_and_run
+
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.jobs import approval_spend, existing_jobstore
+    from myrmidon.orchestration.lab import study_board
+    from myrmidon.orchestration.pipeline import watch_jobs
+    from myrmidon.orchestration.position import position
+
+    ctx, ws = ws_ctx, ws_ctx.workspace
+    stage = _length_study(ctx, program, {"steps": ENGINES[program][3]}, None)
+    grant = approve(ctx, ceiling=ceiling, largest=100)
+    ctx.person = person
+    _, run = prepare_and_run(ctx, stage, walltime_min=1, cores=2)
+    job, = existing_jobstore(ws).list()
+    assert job.meta["mandate"] == ws.ledger.get(run.provenance_id).mandate == grant.digest
+    assert watch_jobs(ctx) == (job.job_id,)
+    assert not position(ws).stages[0].prior_mandate
+    board = study_board(ctx, ws.root.parent)
+    assert board.stages[0].allowance_digest == board.allowance_digest == grant.digest
+    assert board.spend.ceiling == ceiling
+    cost = job.meta["core_h_estimate"]
+    assert cost > 0
+    ctx.workspace = Workspace.create(ws.root.parent / "other", "other", origin=project)
+    revised = _grant(ctx, ceiling=cost + 0.01)
+    assert approval_spend(ctx.workspace, revised, None, ctx.config.compute).in_flight == cost
+    ctx.person = None
+    refused = REGISTRY.call("script_run", ctx, {"code": "pass", "walltime_min": 30})
+    assert not refused.ok and refused.error.code == "ALLOWANCE_CEILING"
+    assert next(f.details["remaining_core_h"] for f in refused.findings
+                if f.id == refused.error.code) == 0.01
+    assert existing_jobstore(ctx.workspace) is None
+
+
+def test_two_studies_cannot_reserve_the_same_remaining_core_hours(project, ws_ctx):
+    from concurrent.futures import ThreadPoolExecutor
+    from dataclasses import replace
+    from threading import Barrier
+
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.backend import JobSpec, Resources
+    from myrmidon.execution.jobs import approval_spend, submit_job
+
+    grant = _grant(ws_ctx, ceiling=1)
+    other = Workspace.create(ws_ctx.workspace.root.parent / "other", "other", origin=project)
+    ready = Barrier(2)
+
+    def reserve(ws):
+        ctx = replace(ws_ctx, workspace=ws, person=None)
+        spec = JobSpec(argv=["test"], cwd=ws.root, resources=Resources(walltime_min=60))
+        CALL_MANDATE.set(grant.digest)
+        ready.wait(timeout=10)
+        try:
+            submit_job(ctx, spec, kind="script", label="test")
+        except Refused as exc:
+            return exc.findings[0].id
+        return "submitted"
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        assert sorted(pool.map(reserve, [ws_ctx.workspace, other])) == [
+            "ALLOWANCE_CEILING", "submitted"]
+    assert approval_spend(other, grant, None, ws_ctx.config.compute).in_flight == 1
+
+
+@pytest.mark.parametrize("allowance,approval", [
+    (False, "MANDATE_ABSENT"), (True, "ALLOWANCE_MAX_JOB"),
+])
 @pytest.mark.parametrize(("backend", "local"), [
     ("local", True),
     ("psij-local", True),
     ("slurm", False),
     ("psij-slurm", False),
 ])
-def test_backend_families_share_compute_limits(ws_ctx, backend, local):
+def test_backend_families_share_compute_limits(
+        project, ws_ctx, backend, local, allowance, approval):
     from myrmidon.config import ComputeDefaults, MyrmidonConfig, PartitionCompute, SlurmDefaults
 
     partitions = {} if local else {
@@ -414,12 +528,18 @@ def test_backend_families_share_compute_limits(ws_ctx, backend, local):
         compute=ComputeDefaults(cores_per_node=8, node_exclusive=False,
                                 partitions=partitions, block_core_h=10),
     )
-    findings, checks = submission_gate(
-        ws_ctx, ScriptRequest(ntasks=12, walltime_min=30), "script_run")
+    if allowance:
+        _grant(ws_ctx)
+    token = CALL_MANDATE.set("")
+    try:
+        findings, checks = submission_gate(
+            ws_ctx, ScriptRequest(ntasks=12, walltime_min=30), "script_run")
+    finally:
+        CALL_MANDATE.reset(token)
     assert ("machine_fit" in checks) is local
     assert {finding.id for finding in findings} == (
-        {"LOCAL_OVERSUBSCRIBED", "MANDATE_ABSENT"} if local else
-        {"COMPUTE_BUDGET_EXCEEDED", "WALLTIME_EXCEEDS_PARTITION_LIMIT", "MANDATE_ABSENT"})
+        {"LOCAL_OVERSUBSCRIBED", approval, *({"COMPUTE_ESTIMATE"} if allowance else set())}
+        if local else {"COMPUTE_BUDGET_EXCEEDED", "WALLTIME_EXCEEDS_PARTITION_LIMIT", approval})
 
 
 @pytest.mark.parametrize("backend", ["slurm", "psij-slurm"])

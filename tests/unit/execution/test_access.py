@@ -31,6 +31,7 @@ WRITE_TARGETS = [("../elsewhere.txt", "FILE_OUTSIDE_STUDY"),
                  ("out/x.itp", "FILE_OUTSIDE_STUDY"),
                  ("mandate.yaml", "FILE_IS_MANDATE"),
                  (".myrmidon/jobs.json", "FILE_IS_RECORD"),
+                 ("project/.myrmidon/allowance.jsonl", "FILE_IS_RECORD"),
                  ("02_run/ff/x.itp", "FILE_THROUGH_SYMLINK"),
                  ("02_run/em.mdp", None)]
 

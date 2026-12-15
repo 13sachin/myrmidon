@@ -47,7 +47,7 @@ from pydantic_core import PydanticCustomError
 from myrmidon.core import simulation
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.evidence import study_decisions
-from myrmidon.core.provenance import ProvenanceEvent
+from myrmidon.core.provenance import ProvenanceEvent, ProvenanceLedger
 from myrmidon.core.simulation import (
     Pin,
     SimulationSpec,
@@ -67,8 +67,8 @@ from myrmidon.core.simulation import (
     stage_words,
 )
 from myrmidon.core.study_spec import workflow
-from myrmidon.core.validation import Finding, Locks, Precondition
-from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
+from myrmidon.core.validation import Finding, Locks, Precondition, Theirs
+from myrmidon.core.workspace import ALLOWANCE_FILE, MANDATE_FILE, PROTOCOL_FILE
 from myrmidon.text import YAML_LOADER
 
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -164,6 +164,71 @@ class Recovery(_Strict):
     model_fixes: int = 2
     deadline_h: float | None = None
     watch: WatchTerms | None = None
+
+
+class Allowance(_Strict):
+    """The project's standing spend approval. Changing its terms never clears past spend."""
+
+    project: Path
+    studies_root: Path
+    ceiling_core_h: float = Field(ge=0, allow_inf_nan=False)
+    max_job_core_h: float = Field(gt=0, allow_inf_nan=False)
+    recovery: Recovery = Field(default_factory=Recovery)
+    approved_at: datetime | None = Field(default=None, exclude=True)
+
+    @property
+    def digest(self) -> str:
+        return hashlib.sha256(json.dumps(self.model_dump(mode="json"), sort_keys=True)
+                              .encode()).hexdigest()
+
+    def refusal(self, estimate: float, left: float) -> Theirs | None:
+        single = estimate > self.max_job_core_h
+        if not single and estimate <= left:
+            return None
+        limit = (f"single-job limit is {self.max_job_core_h:g}" if single
+                 else f"project ceiling is {self.ceiling_core_h:g}")
+        return Theirs(
+            id="ALLOWANCE_MAX_JOB" if single else "ALLOWANCE_CEILING",
+            message=f"not submitted: the job needs {estimate:g} core-h, the {limit} core-h "
+            f"and the project allowance has {left:g} core-h left",
+            details={"remaining_core_h": left, "estimate_core_h": estimate,
+                     "max_job_core_h": self.max_job_core_h, "ceiling_core_h": self.ceiling_core_h},
+            suggestion="book less or ask the researcher to change the project allowance")
+
+    def approve(self, *, approver: str, origin: str, myrmidon_version: str) -> str:
+        ledger = ProvenanceLedger(self.project / ALLOWANCE_FILE)
+        ledger.path.parent.mkdir(exist_ok=True)
+        return ledger.append(ProvenanceEvent(
+            tool="allowance_approve", mandate=self.digest, myrmidon_version=myrmidon_version,
+            params={"allowance": self.model_dump(mode="json"), "digest": self.digest,
+                    "approver": approver, "origin": origin, "via": "terminal"}))
+
+
+def allowances(ws) -> list[Allowance]:
+    """Verified project approvals, oldest first. Only the last authorizes new work."""
+    if not ws or not ws.origin:
+        return []
+    project = Path(ws.origin)
+    ledger = ProvenanceLedger(project / ALLOWANCE_FILE)
+    approved = []
+    try:
+        for event in ledger.events():
+            if event.tool == "allowance_approve" and event.ok and event.kind == "call":
+                grant = Allowance.model_validate(event.params.get("allowance"))
+                if (grant.project != project or grant.digest != event.mandate
+                        or grant.digest != event.params.get("digest")):
+                    return []
+                grant.approved_at = event.timestamp
+                approved.append(grant)
+    except (ValueError, OSError):
+        return []
+    return approved if any(ws.root.is_relative_to(a.studies_root) for a in approved) else []
+
+
+def project_allowance(ws) -> Allowance | None:
+    """The project's fallback only where no approved study mandate holds."""
+    grants = allowances(ws)
+    return grants[-1] if grants and not holding(ws) else None
 
 
 class Mandate(_Strict):
@@ -274,7 +339,7 @@ def researcher_locks(ws) -> list[LockRule]:
     engine's check or a compile defers to as theirs, passed down to it as its rules; empty
     without a mandate."""
     mandate = read_mandate(ws)
-    return list(mandate.locks) if mandate is not None else []
+    return list(mandate.locks) if mandate and mandate.locks and not project_allowance(ws) else []
 
 
 def schema_refusal(ws) -> Precondition | None:
@@ -353,14 +418,19 @@ def holding(ws) -> Mandate | None:
     return mandate if mandate.digest in approved_digests(ws) else None
 
 
-def watch_terms(mandate: Mandate) -> WatchTerms | None:
+def spend_approval(ws) -> Mandate | Allowance | None:
+    """The approval for a job or its recovery. The workflow walk requires holding(ws)."""
+    return holding(ws) or project_allowance(ws)
+
+
+def watch_terms(mandate: Mandate | Allowance) -> WatchTerms | None:
     """The terms a mandate's jobs are watched under: its own, the defaults when it states
     none, None when it turns every term off."""
     terms = DEFAULT_WATCH if mandate.recovery.watch is None else mandate.recovery.watch
     return terms if any(value not in (None, False) for value in dict(terms).values()) else None
 
 
-def watch_view(mandate: Mandate) -> dict:
+def watch_view(mandate: Mandate | Allowance) -> dict:
     """The terms in force as JSON, ``{}`` when every term is off."""
     terms = watch_terms(mandate)
     return terms.model_dump(mode="json", exclude_none=True) if terms is not None else {}
@@ -368,7 +438,7 @@ def watch_view(mandate: Mandate) -> dict:
 
 def approved_watch(ws, *, booking_digest: str) -> WatchTerms | None:
     """Watch terms from the current verified approval when it also authorized the booking."""
-    held = holding(ws)
+    held = spend_approval(ws)
     return watch_terms(held) if held is not None and held.digest == booking_digest else None
 
 

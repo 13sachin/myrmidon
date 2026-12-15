@@ -20,6 +20,7 @@ STATE_DIRNAME = ".myrmidon"  # job store, run scratch, `run` transcripts — not
 #: the one directory of a study a session writes with its own tools (scripts, notes, scratch
 #: files); everything else in a study is written by the harness
 WORKSPACE_DIRNAME = "workspace"
+ALLOWANCE_FILE = Path(STATE_DIRNAME) / "allowance.jsonl"
 MANDATE_FILE = "mandate.yaml"
 #: what is simulated and how (core/simulation.py)
 PROTOCOL_FILE = "protocol.yaml"

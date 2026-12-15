@@ -224,7 +224,9 @@ class JobStore:
 
     def reserve(self, backend, spec, label, meta, key, ceiling, digests, *,
                 legacy_key: Callable[[str], str | tuple[str, ...]] | None = None,
-                recovery_parent: JobRecord | None = None) -> tuple[str, bool]:
+                recovery_parent: JobRecord | None = None,
+                allowance_limit: Callable[[float, float], Theirs | None] | None = None
+                ) -> tuple[str, bool]:
         """Resolve existing reservations and charge a new attempt in one transaction."""
         with self._write() as conn:
             if recovery_parent is not None:
@@ -301,6 +303,8 @@ class JobStore:
                         if (m := json.loads(raw or "{}")).get("mandate") in digests)
             left = round(ceiling - spent, 3)
             estimate = meta["core_h_estimate"]
+            if allowance_limit and (refusal := allowance_limit(estimate, left)):
+                raise Refused([refusal])
             if estimate > left:
                 raise Refused([Theirs(id="MANDATE_CEILING", message=(
                     f"job needs {estimate:g} core-h and the mandate has {left:g} left"),

@@ -222,7 +222,6 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                 suggestion="verify the stage inputs before submitting again")])
     if hashes:
         meta = {**(meta or {}), "input_hashes": hashes, **({"after": after} if after else {})}
-    ceiling, digests = booking_limit(ctx)
     request_key = request_identity()
     shared_receipts = None
     if request_key:
@@ -270,10 +269,11 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             synthetic=ctx.workspace.ledger.synthetic(artifacts.values(), outputs))
         reservation["submission"] = event.model_dump(mode="json", exclude_none=True)
         reservation["submission"]["event_id"] = event.event_id
-    job_id, owner = store.reserve(
-        backend.name, spec, label, reservation, key, ceiling, digests,
-        legacy_key=legacy_key, recovery_parent=parent,
-    )
+    with booking_limit(ctx) as (ceiling, digests, allowance_limit):
+        job_id, owner = store.reserve(
+            backend.name, spec, label, reservation, key, ceiling, digests,
+            legacy_key=legacy_key, recovery_parent=parent, allowance_limit=allowance_limit,
+        )
     record = store.get(job_id)
     if owner:
         from myrmidon.execution.collect import live_frame_origins, progress_origin
@@ -872,6 +872,28 @@ def spent_under_mandates(workspace, digests: set[str], backend,
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
 
 
+def approval_spend(workspace, held, backend, compute, *, others_only=False) -> Spend:
+    """Charge all revisions of the approval, across studies for a project allowance."""
+    from myrmidon.core.studies import iter_workspaces
+    from myrmidon.core.workspace import Workspace, of_project
+
+    if not isinstance(held, gate.mandates.Allowance):
+        return spent_under_mandates(workspace, gate.mandates.approved_digests(workspace),
+                                    backend, compute)
+    grants = gate.mandates.allowances(workspace)
+    digests = {grant.digest for grant in grants}
+    studies = {path.resolve() for root in {grant.studies_root for grant in grants}
+               for path in iter_workspaces(root) if of_project(path, workspace.origin)}
+    if workspace.root not in studies:
+        raise ValueError("the study is outside the project's recorded studies")
+    if others_only:
+        studies.remove(workspace.root)
+    charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute)
+               for path in studies]
+    return Spend(round(sum(c.used for c in charges), 3),
+                 round(sum(c.in_flight for c in charges), 3))
+
+
 def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     """A stage_run call with what it leaves to the harness filled: the files the ledger says
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
@@ -1266,14 +1288,16 @@ def _watch_sample(ctx, record, digest, terms, progress, *, pending_stop):
 def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
     ws = ctx.workspace
     job_id = record.job_id
-    held = gate.mandates.read_mandate(ws)
+    held = gate.mandates.spend_approval(ws)
     if held is None or held.digest != record.meta.get("mandate"):
         held = None
+    allowance = isinstance(held, gate.mandates.Allowance)
     evidence = {**decision.evidence, "provisional": True, "observed_at": now.isoformat(),
                 "rules": terms.model_dump(mode="json", exclude_none=True),
                 # the researcher states watch terms in the mandate, or the defaults apply
                 "rules_source": None if held is None else
-                "defaults" if held.recovery.watch is None else "mandate",
+                "defaults" if held.recovery.watch is None else
+                "allowance" if allowance else "mandate",
                 "unavailable": decision.unavailable,
                 "prior_decisions": [{"event_id": entry["event"]["event_id"], **entry["decision"]}
                                     for entry in prior if entry.get("decision")]}
@@ -1306,8 +1330,7 @@ def _watch_trigger(ctx, record, status, terms, progress, decision, prior, now):
         evidence["evidence_age_s"] = max(0, age_s)
         evidence["progress"] = {**evidence["progress"], **details, "source": paths["log"]}
     if held is not None:
-        spent = spent_under_mandates(ws, gate.mandates.approved_digests(ws), None,
-                                     ctx.config.compute)
+        spent = approval_spend(ws, held, None, ctx.config.compute)
         evidence["core_h_remaining"] = round(held.ceiling_core_h - spent.total, 3)
     calls = [{"stage_inspect": {"job_id": job_id, "detail": "recent"}}]
     properties = declared.get("properties", ())

@@ -28,6 +28,7 @@ from typing import Literal
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import (
+    ALLOWANCE_FILE,
     META_FILENAME,
     STUDY_RECORDS,
     STUDY_VIEWS,
@@ -100,7 +101,8 @@ def is_record(study: Path, path: Path) -> bool:
     """Whether ``path``, resolved, is one of the study's records or inside its state
     directory: no file tool writes it."""
     target = path.resolve()
-    return any(target.is_relative_to(record) for record in records(study))
+    return target.parts[-2:] == ALLOWANCE_FILE.parts or any(
+        target.is_relative_to(record) for record in records(study))
 
 
 def _inside(policy: SessionPolicy, target: Path, operation: Operation) -> bool:

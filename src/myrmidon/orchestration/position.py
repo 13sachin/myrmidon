@@ -550,6 +550,7 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     """One read-only study position, shared by tool results and derived status views."""
     from myrmidon.core.mandate import (
         MANDATE_FILE,
+        allowances,
         approvals,
         compute_digest,
         read_mandate,
@@ -567,6 +568,9 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     digests = {a.digest for a in signed}
     since = min((a.timestamp for a in signed if a.timestamp), default=None)
     current = compute_digest(ws, mandate) if mandate is not None else None
+    grants = allowances(ws)
+    allowance_digests = {a.digest for a in grants}
+    grant = grants[-1] if grants and current not in digests else None
     spec = read_protocol(ws)
     observables = spec.observables if spec is not None else {}
     measurements = measurement_positions(events, observables, digests, since, mandate, ws)
@@ -597,7 +601,10 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
                 state, source = latest.state, latest.source_event
                 if latest.job_id:
                     state += f' (job {latest.job_id})'
-                if latest.mandate and latest.mandate != current:
+                if latest.mandate in allowance_digests:
+                    prior = grant is None or latest.mandate != grant.digest
+                    state += f'; project allowance {latest.mandate[:12]}'
+                elif latest.mandate and latest.mandate != current:
                     prior = True
                     state += '; prior mandate'
             # a failed call is of the stage it names in its refs, else of its parameter: a
@@ -656,8 +663,14 @@ def position(ws, view: LedgerView | None = None) -> StudyPosition:
     else:
         state = 'approved'
     approval = next((a for a in reversed(signed) if mandate and a.digest == mandate.digest), None)
-    subjects.append(PositionSubject('mandate', state, approval.event_id if approval else None,
-                                    category='mandate', identity=current or ''))
+    if grant:
+        subjects.append(PositionSubject(
+            'project allowance', f'{grant.digest[:12]} ({grant.ceiling_core_h:g} core-h, '
+            f'at most {grant.max_job_core_h:g} per job)', None,
+            category='allowance', identity=grant.digest))
+    if not grant or mandate is not None:
+        subjects.append(PositionSubject('mandate', state, approval.event_id if approval else None,
+                                        category='mandate', identity=current or ''))
     by_id = view.by_id
     subjects = [replace(s, identity=s.identity + _event_identity(by_id.get(s.source_event)))
                 for s in subjects]

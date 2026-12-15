@@ -161,7 +161,8 @@ RECENT_CALLS = 15
 SENSED_BYTES = 1_000_000
 
 #: what the gate refuses that only the researcher can grant
-THEIRS = ("MANDATE_CEILING", "MANDATE_SYSTEM", "MANDATE_DECISION", "MANDATE_ABSENT")
+THEIRS = ("MANDATE_CEILING", "MANDATE_SYSTEM", "MANDATE_DECISION", "MANDATE_ABSENT",
+          "ALLOWANCE_MAX_JOB", "ALLOWANCE_CEILING")
 CONTINUE = Option(id="continue",
                   text="wake the agent once more under the mandate as it stands")
 STOP = Option(id="stop", text="leave the study where it is")
@@ -319,7 +320,7 @@ def tick(ctx: ToolContext, *, wake: Wake | None = None, rerun: Rerun | None = No
     ``registry`` attaches the study's view to what a tick observes."""
     ws = ctx.workspace
     report = Report()
-    mandate = mandates.holding(ws)
+    mandate = mandates.spend_approval(ws)
     if mandate is None:
         report.blocked = mandates.why_not_holding(ws) or "this study has no approved mandate"
         return report
@@ -359,10 +360,13 @@ def _pass(ctx, mandate, state: State, report: Report, wake, rerun, registry) -> 
     # failures a wake has yet to take, from an earlier tick that parked them, first
     waking = _failures(ws, state.pending)
     announced = len(waking)  # the failures already put to a wake or the researcher
-    since = _approved_at(ws)
+    allowance = isinstance(mandate, mandates.Allowance)
+    since = mandate.approved_at if allowance else _approved_at(ws)
     for failure in _failures(ws, state.handled, new=True):
         state.handled.append(failure.collection.event_id)
         state.save()  # handled once, even if the tick dies inside the rerun
+        if allowance and failure.submission.mandate != mandate.digest:
+            continue
         if since is not None and _stamp(failure.collection.timestamp) < since:
             continue  # failed before any mandate: the session that saw it dealt with it
         if failure.state == JobState.CANCELLED and not failure.submission.params.get("after"):
@@ -493,24 +497,31 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str]) -> str:
     priced and every decision the ledger records, where each stage stands, what ended since
     the last turn, and for a failure its log's last lines, what its engine says of its text
     inputs and where a diagnosis starts."""
-    from myrmidon.execution.jobs import spent_under_mandates
+    from myrmidon.execution.jobs import approval_spend
     from myrmidon.orchestration.position import LedgerView, position
     from myrmidon.orchestration.protocol import compiled
 
     ws = ctx.workspace
     events = list(ws.ledger.events())
     by_id = {e.event_id: e for e in events}
-    spent = spent_under_mandates(ws, mandates.approved_digests(ws), ctx.backend,
-                                 ctx.config.compute)
+    spent = approval_spend(ws, mandate, ctx.backend, ctx.config.compute)
     spec = read_protocol(ws)
     decided = [d for _, d in study_decisions(events)]
+    if isinstance(mandate, mandates.Allowance):
+        locks = []
+        approval = (f"Project allowance {mandate.digest[:12]}: "
+                    f"{mandate.ceiling_core_h - spent.total:g} core-h left, "
+                    f"at most {mandate.max_job_core_h:g} core-h per job.")
+    else:
+        locks = mandate.locks
+        approval = mandates.render(mandate, spec, comp=compiled(ctx, spec, locks), spent=spent,
+                                   detail=True, decided=decided)
     lines = [
         f"You are carrying on the study at {ws.root} unattended; it is open. No person is "
         "present: what its approved mandate does not grant — a bigger ceiling, a different "
         "system, a decision of the researcher's — is not yours. Say it and end the turn; "
         "it is put to them.",
-        "", mandates.render(mandate, spec, comp=compiled(ctx, spec, mandate.locks), spent=spent,
-                            detail=True, decided=decided), "",
+        "", approval, "",
         f"Where each stage stands: {position(ws, LedgerView(events)).study}", "",
         "The study's last calls:"]
     lines += [*trace_lines(events, RECENT_CALLS), ""]
@@ -531,7 +542,7 @@ def compose(ctx, mandate, waking: list[Failure], unseen: list[str]) -> str:
         for art in failure.submission.inputs:
             if art.size_bytes > SENSED_BYTES:
                 continue
-            check = check_file(ctx, FileCheckRequest(path=art.path), rules=mandate.locks)
+            check = check_file(ctx, FileCheckRequest(path=art.path), rules=locks)
             seen = [f.message for f in check.findings]
             if seen:
                 lines += [f"What its engine says of {art.path}:",
@@ -671,10 +682,13 @@ def _approved_at(ws) -> datetime | None:
 
 def _past_deadline(ws, mandate) -> bool:
     hours = mandate.recovery.deadline_h
-    approved = [a for a in mandates.approvals(ws) if a.digest == mandate.digest]
-    if not hours or not approved or approved[-1].timestamp is None:
+    if isinstance(mandate, mandates.Allowance):
+        stamp = mandate.approved_at
+    else:
+        approved = [a for a in mandates.approvals(ws) if a.digest == mandate.digest]
+        stamp = approved[-1].timestamp if approved else None
+    if not hours or stamp is None:
         return False
-    stamp = approved[-1].timestamp
     if stamp.tzinfo is None:
         stamp = stamp.replace(tzinfo=UTC)
     return (datetime.now(UTC) - stamp).total_seconds() > hours * 3600
@@ -705,7 +719,7 @@ def _read_answers(inbox: Inbox, state: State) -> None:
 def progress(ws) -> str:
     """One line on the continuation under the approved mandate, from its files: reruns,
     fix wakes against the mandate's, the last wake. Empty before any tick acted."""
-    mandate = mandates.holding(ws)
+    mandate = mandates.spend_approval(ws)
     path = ws.state_dir / RECOVERY_FILE
     if mandate is None or not path.is_file():
         return ""

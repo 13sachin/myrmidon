@@ -398,6 +398,7 @@ class StageRow(BaseModel):
     name: str
     kind: str
     reached: str
+    allowance_digest: str = Field(default="", exclude_if=lambda value: not value)
     target: str
     checks: list[str] = Field(default_factory=list)
     source: str | None = None
@@ -458,6 +459,7 @@ class StudyBoard(StudyCard):
     #: The configured adapter for this session. Older boards omit it.
     backend: str = Field(default="", exclude_if=lambda name: not name)
     mandate_digest: str = ""
+    allowance_digest: str = Field(default="", exclude_if=lambda value: not value)
     #: whether a simulated run wrote any of the study's evidence
     synthetic: bool = False
     handoff: dict[str, Line] = Field(default_factory=dict)
@@ -479,9 +481,9 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     ``review_snapshot``), read once with no backend to ask, so nothing is polled."""
     from dataclasses import replace
 
-    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.mandate import project_allowance, read_mandate
     from myrmidon.core.simulation import read_protocol
-    from myrmidon.execution.jobs import watch_records
+    from myrmidon.execution.jobs import approval_spend, watch_records
     from myrmidon.orchestration.report import execution_digest, review_snapshot
 
     ws = ctx.workspace
@@ -517,6 +519,11 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     board.spend = Spend(used=digest.get("core_h_used"), booked=digest.get("core_h_booked"),
                         in_flight=digest.get("core_h_in_flight"),
                         ceiling=digest.get("core_h_ceiling"))
+    if grant := project_allowance(ws):
+        board.allowance_digest = grant.digest
+        spend = approval_spend(ws, grant, None, ctx.config.compute)
+        board.spend = Spend(used=spend.used, booked=spend.total, in_flight=spend.in_flight,
+                            ceiling=grant.ceiling_core_h)
     board.handoff = _handoff(board)
     board.links = {"study": str(ws.root), "ledger": "myrmidon watch",
                    "report": report["path"] or "myrmidon report",
@@ -529,10 +536,12 @@ def _stage_rows(ws: Workspace, view: LedgerView, spec, jobs: list, findings: lis
     """Each protocol stage's latest run, its target length, as its checks the codes its
     collection surfaced and the open findings it raised (``open_findings``), and what the
     inspection of its run that stands states of its end."""
+    from myrmidon.core.mandate import allowances
     from myrmidon.core.stage_run import StageRun
     from myrmidon.orchestration.report import stage_end
 
     rows = []
+    grants = {a.digest for a in allowances(ws)}
     latest = {r.stage: r for r in run_positions(view, jobs)}
     stands = {r.stage: r for r in StageRun.all(ws)}
     for stage in spec.stages if spec is not None else []:
@@ -543,6 +552,7 @@ def _stage_rows(ws: Workspace, view: LedgerView, spec, jobs: list, findings: lis
                            if t)
         rows.append(StageRow(name=stage.name, kind=stage.kind,
                              reached=run.state if run is not None else NOT_RUN,
+                             allowance_digest=run.mandate if run and run.mandate in grants else "",
                              target=target, checks=list(dict.fromkeys(
                                  [*(run.findings if run else ()),
                                   *(f["id"] for f in findings
@@ -838,6 +848,8 @@ def render_board(board: StudyBoard) -> str:
     """The selected backend and the study's recorded state."""
     lines = [board.question or board.name, f"{board.path} · {board.state}"
              + (f" · mandate {board.mandate_digest}" if board.mandate_digest else "")]
+    if board.allowance_digest:
+        lines[-1] += f" · project allowance {board.allowance_digest[:12]}"
     if board.backend:
         lines.insert(0, f"Backend       {board.backend}")
     for key in ("execution", "evidence", "conclusion", "decision"):
@@ -850,6 +862,8 @@ def render_board(board: StudyBoard) -> str:
                                             for i in board.attention]
     if board.stages:
         lines += ["", "STAGES"] + [f"  {s.name:<16} {s.reached}"
+                                   + (f" · project allowance {s.allowance_digest[:12]}"
+                                      if s.allowance_digest else "")
                                    + (f" · {s.target}" if s.target else "")
                                    + (f" · {', '.join(s.checks)}" if s.checks else "")
                                    + (f" · {said}" if (said := stage_end_text(s)) else "")

@@ -67,6 +67,34 @@ def test_a_signature_on_the_digest_read_records_the_approval(written):
         0, obs.digest, json.loads(signed.output)["event"])
 
 
+LIMITS = ["--core-h", "10", "--max-job-core-h", "2"]
+
+
+@pytest.mark.parametrize("args,answer,agent,terminal,code", [
+    (LIMITS, "y", False, True, 0),
+    (LIMITS, "n", False, True, 1),
+    (LIMITS, "y", True, True, 2),
+    (LIMITS, "y", False, False, 2),
+    (["--core-h", "10"], "y", False, True, 2),
+    (["--max-job-core-h", "2"], "y", False, True, 2),
+])
+def test_only_a_person_can_approve_the_project_allowance(
+        cli_env, tmp_path, monkeypatch, args, answer, agent, terminal, code):
+    from myrmidon.core.workspace import Workspace
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("os.isatty", lambda fd: terminal)
+    for client in CLIENTS.values():
+        if client.nested_env:
+            monkeypatch.setenv(client.nested_env, "agent" if agent else "")
+    result = CliRunner().invoke(app, ["allowance", *args], input=answer + "\n")
+    ws = Workspace.create(cli_env / "study", "study", origin=tmp_path)
+    expected = mandates.Allowance(project=tmp_path, studies_root=cli_env,
+                                  ceiling_core_h=10, max_job_core_h=2)
+    assert (result.exit_code, [a.digest for a in mandates.allowances(ws)]) == (
+        code, [expected.digest] if code == 0 else [])
+
+
 def test_a_reply_after_an_approved_watch_stop_has_no_effect(ws_ctx, monkeypatch, tmp_path):
     ws = ws_ctx.workspace
     (ws.stage("input") / "conf.gro").write_text("acetone in water\n")

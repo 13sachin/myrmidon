@@ -31,7 +31,7 @@ TERMINAL_TOOLS = ("terminal", "execute_code")
 #: A shell spelling of the approval, the person's act: `myrmidon approve` however the
 #: words are tokenised (a shell line, a list of words, `python -m myrmidon.cli`). Reading
 #: the ledger or the source is not the act and passes.
-SHELL_APPROVAL = re.compile(r"\bmyrmidon(?:\.cli)?\b[^\w\n]*\bapprove\b")
+SHELL_APPROVAL = re.compile(r"\bmyrmidon(?:\.cli)?\b[^\w\n]*\b(?:approve|allowance)\b")
 VIA = ("--via", "hermes-plugin")
 
 TERMINAL_VERB = (
