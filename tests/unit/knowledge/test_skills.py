@@ -12,8 +12,11 @@ and it may state a physical regime where the `## ` section stating it cites the 
 
 from __future__ import annotations
 
+import ast
 import re
+from inspect import getsource
 from pathlib import Path
+from textwrap import dedent
 
 import pytest
 
@@ -111,14 +114,15 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
     assert not offenders, "\n  ".join(offenders)
 
 
-def test_every_topic_a_skill_names_ships_and_every_topic_is_named(skills):
-    """Every topic has a pointer and every pointer resolves."""
+def test_topic_pointers_resolve_and_craft_and_study_topics_have_pointers(skills):
+    """Every pointer resolves. The index offers the booking page."""
     shipped = topics()
     named = {t for _, _, body in skills for t in TOPIC_LINK.findall(body)}
     named |= {t for path in shipped.values() for t in TOPIC_LINK.findall(_body(path))}
     over = [f"{n}: {lines} lines, over {TOPIC_LINES}"
             for n, p in shipped.items() if (lines := len(_body(p).splitlines())) > TOPIC_LINES]
-    assert (sorted(named - set(shipped)), sorted(set(shipped) - named), over) == ([], [], [])
+    assert (sorted(named - set(shipped)), sorted(set(shipped) - named - {"booking-compute"}),
+            over) == ([], [], [])
 
 
 def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
@@ -167,6 +171,7 @@ LOOKUPS = [
     # either argument takes either kind, and the words a model looks guidance up by
     ("study-review", "", None, "_topics/study-review.md"),
     ("", "classical-md", None, "classical-md/SKILL.md"),
+    ("", "booking-compute", None, "_topics/booking-compute.md"),
 ]
 
 
@@ -175,6 +180,20 @@ def test_a_skill_or_topic_read_is_hashed_into_the_call(ctx, skill, topic, code, 
     obs = REGISTRY.call("skill_lookup", ctx, {"skill": skill, "topic": topic})
     assert (obs.error.code if obs.error else None) == code, obs.summary
     assert [a.path.endswith(read) for a in obs.inputs] == ([True] if read else [])
+
+
+def test_booking_topic_names_refusals_defined_by_the_gate():
+    from myrmidon.core.mandate import Allowance
+    from myrmidon.execution.gate import submission_gate
+
+    path = topics()["booking-compute"]
+    assert read_skill_properties(path)["kind"] == "booking"
+    codes = set(re.findall(r"^- `([A-Z_]+)`", _body(path), re.M))
+    assert codes == {"MANDATE_ABSENT", "ALLOWANCE_MAX_JOB", "ALLOWANCE_CEILING"}
+    defined = {node.value for source in (submission_gate, Allowance.refusal)
+               for node in ast.walk(ast.parse(dedent(getsource(source))))
+               if isinstance(node, ast.Constant) and isinstance(node.value, str)}
+    assert codes <= defined
 
 
 def test_a_text_longer_than_a_result_is_read_in_parts_and_a_name_unknown_lists_both_kinds(ctx):
