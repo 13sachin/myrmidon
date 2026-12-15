@@ -42,9 +42,11 @@ class Port(Protocol):
 
 
 def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: Input = None,
-        env: dict[str, str] | None = None, timeout: float = 600) -> Completed:
+        env: dict[str, str] | None = None, timeout: float = 600,
+        cpus: frozenset[int] | None = None) -> Completed:
     """Run ``argv`` (its first word the engine's binary) in ``cwd`` (the current directory
-    when None) and wait for it.
+    when None) and wait for it, held to the processors ``cpus`` when given, every process
+    it starts too.
 
     ``engine`` names what the binary is: an engine (``gromacs``, ``mimicpy``, ``acpype``,
     ``obabel``), ``git``, or the researcher's ``script``. Raises ``subprocess.TimeoutExpired``
@@ -59,10 +61,14 @@ def run(ctx, engine: str, argv: list, cwd: Path | None = None, stdin: Input = No
     # a byte that is not UTF-8 (an engine's log, a script's output) is read as a stand-in
     # character, never a failure of the call. The call runs as a process group of its own,
     # so a timeout ends whatever it started too (acpype's sqm, a script's children)
+    import os
+
+    held = (lambda: os.sched_setaffinity(0, cpus)) if cpus else None
     with subprocess.Popen(argv, cwd=cwd, env=env, start_new_session=True,  # noqa: S603
                           stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          encoding="utf-8", errors="replace") as proc:
+                          encoding="utf-8", errors="replace",
+                          preexec_fn=held) as proc:  # noqa: PLW1509
         try:
             out, err = proc.communicate(stdin, timeout=timeout)
         except subprocess.TimeoutExpired as exc:

@@ -51,7 +51,15 @@ from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
-from myrmidon.execution.backend import JobSpec, JobState, Placement, Resources, confined, place
+from myrmidon.execution.backend import (
+    JobSpec,
+    JobState,
+    Placement,
+    Resources,
+    confined,
+    place,
+    session_cpus,
+)
 from myrmidon.execution.collect import collector
 from myrmidon.execution.gate import submission_gate
 from myrmidon.execution.jobs import refresh, submit_job
@@ -969,15 +977,17 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
 def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
                     inputs: list[ArtifactRef], placement: Placement,
                     **common) -> Observation:
-    """The script run here and now, bounded by the envelope's minutes, with no job record:
-    the ledger event is its whole record."""
+    """The script run here and now, bounded by the envelope's minutes and held to its
+    cores, with no job record: the ledger event is its whole record, naming the envelope."""
     ws = ctx.workspace
     cwd = Path(spec.cwd)
-    limit = ctx.config.session.max_minutes
+    envelope = ctx.config.session
+    limit = envelope.max_minutes
     killed = None
+    started = time.monotonic()
     try:  # the researcher's program, run through the process port as an engine's is
         proc = process.run(ctx, "script", confined(spec), cwd, env={**os.environ, **spec.env},
-                           timeout=limit * 60)
+                           timeout=limit * 60, cpus=session_cpus(envelope))
         (cwd / spec.stdout).write_text(proc.stdout)
         (cwd / spec.stderr).write_text(proc.stderr)
         exit_code = proc.returncode
@@ -989,6 +999,7 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         exit_code, state = None, JobState.FAILED
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
+    wall_s = round(time.monotonic() - started, 3)
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
                                 ws.root, results=params.results, links=common.pop("links"),
                                 study=CONTEXT_ENV in spec.env,
@@ -1004,7 +1015,9 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         f"{label} ran in the session: {len(collected.artifacts)} output artifact(s) in "
         f"{ws.relpath(cwd)}; booked nothing ({placement.reason}).",
         job_id="", state=state.value, exit_code=exit_code, command=argv, inputs=inputs,
-        core_h_estimate=0.0, placement="session", **common)
+        core_h_estimate=0.0, placement="session", wall_s=wall_s,
+        session_envelope=envelope.model_dump(include={"max_cores", "max_minutes"}),
+        refs=[envelope.ref()], **common)
 
 
 @recorded("script_run", expensive=True, gate=submission_gate)
