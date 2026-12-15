@@ -11,6 +11,7 @@ import pytest
 import myrmidon
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.study_spec import workflow, workflows
+from myrmidon.engines.discovery import EngineInfo
 from myrmidon.tools.profiles import by_name, exposed, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
@@ -98,15 +99,22 @@ CHANGES_A_STUDY = {"protocol_write", "mandate_write", "stage_prepare", "stage_ru
                    "decision_record", "system_build", "ligand_parametrize", "qm_region"}
 
 
-def test_only_the_operator_dispatch_exposes_the_operator_stage_actions(registry):
-    stage_actions = {"stage_prepare", "stage_run"}
+STAGE_ACTIONS = {"stage_prepare", "stage_run"}
+FITTING_TOOLS = {"force_matching_dataset", "force_matching_fit", "force_matching_evaluate"}
 
-    def names(profile, **kwargs):
-        return {s.name for s in exposed(registry, {}, profile, **kwargs)}
 
-    assert stage_actions <= names("operator", operator_dispatch=True)
-    assert stage_actions.isdisjoint(names("operator"))
-    assert stage_actions <= names("study")
+@pytest.mark.parametrize("profile,dispatch,engines,tools,visible", [
+    pytest.param("operator", True, (), STAGE_ACTIONS, STAGE_ACTIONS, id="operator-dispatch"),
+    pytest.param("operator", False, (), STAGE_ACTIONS, set(), id="operator-profile"),
+    pytest.param("study", False, (), STAGE_ACTIONS, STAGE_ACTIONS, id="study-profile"),
+    pytest.param("study", False, ("gromacs", "mimicpy"), FITTING_TOOLS, FITTING_TOOLS,
+                 id="single-task-without-a-study"),
+])
+def test_a_profile_exposes_its_tools_without_a_study(registry, profile, dispatch, engines,
+                                                   tools, visible):
+    available = {name: EngineInfo(name=name, available=True) for name in engines}
+    names = {s.name for s in exposed(registry, available, profile, operator_dispatch=dispatch)}
+    assert names & tools == visible
 
 
 def test_the_critic_profile_reads_a_study_and_changes_nothing(registry):
@@ -179,7 +187,6 @@ def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
 @pytest.mark.parametrize("phase", sorted(EVERY))
 def test_a_workflows_phase_set_replaces_the_default_for_its_studies(ws_ctx, kind, omitted, phase):
     from myrmidon.core.mandate import Mandate, Pin, write_mandate
-    from myrmidon.engines.discovery import EngineInfo
     from myrmidon.orchestration.spec import archive_spec
     from myrmidon.server.agent.loop import AgentLoop
 

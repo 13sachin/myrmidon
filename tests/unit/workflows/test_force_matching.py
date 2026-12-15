@@ -20,6 +20,14 @@ from myrmidon.core.tool import REGISTRY
 from myrmidon.workflows.force_matching import WORKFLOW
 from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
 
+# Minimal tool calls and the refusals that show they reached their recorded steps.
+FITTING_DISPATCH = {
+    "force_matching_dataset": ({"name": "reference", "sources": [{"stage": "nvt"}]}, "refused"),
+    "force_matching_evaluate": ({"dataset": "absent", "selected_fit": "fit_001.r0"},
+                                "gate_refused"),
+    "force_matching_fit": ({"dataset": "absent", "stage": "charges"}, "gate_refused"),
+}
+
 
 def _spec(**overrides):
     from myrmidon.core.study_spec import StudySpec

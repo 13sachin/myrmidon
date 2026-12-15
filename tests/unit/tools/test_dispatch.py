@@ -5,6 +5,7 @@ owner; a loud refusal from the step itself proves the call reached it."""
 from pathlib import Path
 
 import pytest
+from tests.unit.workflows.test_force_matching import FITTING_DISPATCH
 
 import myrmidon.tools as basic
 from myrmidon.core.tool import REGISTRY, STEPS
@@ -35,10 +36,7 @@ DISPATCH = {
     "file_check": ({"path": T}, OK),
     "file_read": ({"path": T}, OK),
     "file_write": ({"path": "notes.txt", "content": "x"}, OK),
-    "force_matching_dataset": ({"name": "reference", "sources": [{"stage": "nvt"}]}, REFUSED),
-    "force_matching_evaluate": ({"dataset": "absent", "selected_fit": "fit_001.r0"},
-                                "gate_refused"),
-    "force_matching_fit": ({"dataset": "absent", "stage": "charges"}, "gate_refused"),
+    **FITTING_DISPATCH,
     "gmx_editconf": ({"structure": S, "box_type": "cubic", "distance_nm": 1.0}, REFUSED),
     "gmx_genion": ({"topology": T, "structure": S}, REFUSED),
     "gmx_genrestr": ({"structure": S, "group": "2", "force_constants": [1000, 1000, 1000],

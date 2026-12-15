@@ -508,6 +508,9 @@ class Workflow:
     length_origins: Callable[[StudySpec, list[str]], dict[str, str]] | None = None
     #: Published material available to every session.
     knowledge: WorkflowKnowledge | None = None
+    #: Modules that publish tools to the registry for any session. Each import path maps
+    #: to the import path of the framework tool module it follows, or None to append.
+    tool_modules: Mapping[str, str | None] = field(default_factory=dict)
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``

@@ -50,4 +50,5 @@ WORKFLOW = Workflow(spec=ForceMatchingSpec, undecided=undecided, problems=proble
                     figure_roles=evidence.figure_roles, figure_role=evidence.figure_role,
                     study_context=evidence.study_context, plots=evidence.plots,
                     guide=evidence.GUIDE, phase_tools=_PHASE_TOOLS,
-                    knowledge=WorkflowKnowledge(Path(__file__).parent))
+                    knowledge=WorkflowKnowledge(Path(__file__).parent),
+                    tool_modules={f"{__name__}.tools": "myrmidon.tools.qmmm"})
