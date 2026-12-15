@@ -31,7 +31,7 @@ from myrmidon.engines.qm import (
     ResolvedBoundary,
     SelectionEvidence,
 )
-from myrmidon.engines.registry import qm_partitioner
+from myrmidon.engines.registry import compiled_seed, qm_partitioner
 
 
 def resolved(request: PartitionRequest, resolution: QMSelection) -> PartitionRequest:
@@ -168,7 +168,7 @@ def open_chemistry(ws: Workspace, stages: list[Stage], rules: list,
     """Ask the partition capability about chemistry the generated stages and the researcher's
     lock ``rules`` leave open."""
     engine = qm_partitioner()
-    generated = [stage for stage in stages if not (stage.seed and stage.seed.compiled)]
+    generated = [stage for stage in stages if not compiled_seed(stage)]
     return (engine.open_chemistry(ws, generated, rules, selected_for)
             if engine else RegionQuestions())
 
@@ -216,7 +216,7 @@ def region_charges(ctx: ToolContext, spec: SimulationSpec, rules: list,
     asked: list[str] = []
     made: dict[str, tuple[int, str]] = {}
     for stage in spec.stages:
-        if stage.seed and stage.seed.compiled:  # its QM region is its own CPMD input's
+        if compiled_seed(stage):  # its QM region is its own CPMD input's
             continue
         region = stage.qm_region
         path = f"{stage.name}.qm_region.charge"

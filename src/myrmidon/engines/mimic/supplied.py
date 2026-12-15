@@ -8,13 +8,13 @@ from pathlib import Path
 
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.mimic.cpmd_input import parse_cpmd
-from myrmidon.engines.registry import SpliceResult
+from myrmidon.engines.registry import SpliceResult, compiled_seed
 
 
 def coupled_seed(stage) -> bool:
     """Whether a stage is a compiled seed with a CPMD input: the coupled run it transports."""
     seed = getattr(stage, "seed", None)
-    return seed is not None and seed.compiled and seed.deck("cpmd_input") is not None
+    return seed is not None and compiled_seed(stage) and seed.deck("cpmd_input") is not None
 
 
 def supplied_files(ctx, stage) -> tuple[dict[str, Path], list[Finding], dict]:

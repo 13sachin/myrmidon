@@ -61,7 +61,14 @@ from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import STATE_DIRNAME
 from myrmidon.engines import registry
 from myrmidon.engines.inputs import resolve_in_ws
-from myrmidon.engines.registry import Layout, StageJob, adapter_with, run_kinds
+from myrmidon.engines.registry import (
+    Layout,
+    StageJob,
+    adapter_with,
+    compiled_seed,
+    run_kinds,
+    seed_problem,
+)
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import gate, receipt
@@ -942,7 +949,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     # a compiled seed's layout is its own to fit: no smaller one is compiled for it
     capacity = [Precondition(id="STAGE_LAYOUT_CAPACITY", needs=["cores"], message=(
         f"stage {stage.name}'s layout takes {found.cores} cores, given {cores}"))
-                ] if found.cores > cores and stage.seed and stage.seed.compiled else []
+                ] if found.cores > cores and compiled_seed(stage) else []
     minutes, why = params.walltime_min, ""
     if minutes is None and not _unpriced(stage):  # nothing it runs has a pace
         minutes, why = engine.size_walltime(ctx, stage, files, found, found.cores,
@@ -1012,6 +1019,8 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
                 message=f"{params.through} comes before {params.stage} in the protocol's "
                 f"order ({', '.join(order)})")]
         return []
+    if problem := seed_problem(stage):
+        return [Precondition(id="MANDATE_STAGE", message=problem)]
     engine = _engine_of(stage)
     if engine is None:
         return [Precondition(id="MANDATE_STAGE_TEMPLATE",
@@ -1020,7 +1029,7 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
                              suggestion="the engine's binary in the machine config "
                              "(myrmidon doctor)")]
     files = {k: ctx.workspace.resolve(v) for k, v in params.inputs.items()}
-    if (stage.seed is not None and stage.seed.compiled
+    if (compiled_seed(stage)
             and (params.continue_run or params.extend_ps or params.snapshot or params.frames)):
         return [Precondition(id="SEED_TRANSFORMATION_UNAVAILABLE",
             suggestion="no continuation, extension, snapshot or frame overrides; a revised "
@@ -1202,7 +1211,7 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
 
 def _unpriced(stage) -> bool:
     """A stage no template prices: an engine task, or a compiled seed."""
-    return stage.kind == "task" or (stage.seed is not None and stage.seed.compiled)
+    return stage.kind == "task" or compiled_seed(stage)
 
 
 class JobRequest(BaseModel):

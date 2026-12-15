@@ -25,6 +25,7 @@ from myrmidon.core.simulation import read_protocol
 from myrmidon.core.tool import REGISTRY, ToolContext, books, recorded
 from myrmidon.core.validation import Finding
 from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.engines.registry import compiled_seed
 from myrmidon.execution.jobs import Spend, spent_under_mandates
 from myrmidon.execution.qm_region import open_chemistry, region_charges
 from myrmidon.orchestration.protocol import (
@@ -101,7 +102,7 @@ def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
     known |= set(told)
     # a compiled seed's decks are read by the engines whose run inputs they are
     compiled = {s.name: running_adapter(s).name for s in stages or []
-                if s.seed and s.seed.compiled and running_adapter(s) is not None}
+                if compiled_seed(s) and running_adapter(s) is not None}
     catalogs = {}
     for engine in engines():
         try:
@@ -236,7 +237,7 @@ def _unread_dropped(spec: simulation.SimulationSpec, locks: list) -> list[str]:
     said = []
     for at, path, item, _ in unread_locks(spec, locks, TemplateStore.default()):
         on, _ = simulation.lock_path(path)
-        if any(s.seed and s.seed.compiled and (on == "*" or s.name == on)
+        if any(compiled_seed(s) and (on == "*" or s.name == on)
                for s in spec.stages):
             continue
         rule = locks[at]
@@ -366,7 +367,7 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     questions = []
     if params.ceiling_core_h is None:
         questions.append("How many core-hours may this study book at most?")
-    seeded = spec is not None and any(s.seed and s.seed.compiled for s in spec.stages)
+    seeded = spec is not None and any(compiled_seed(s) for s in spec.stages)
     if not params.system_files and not (spec and spec.system.files) and not seeded:
         questions.append("Which files are the system to simulate?")
     asked, chemistry_findings = _questions(ctx, spec, locks)

@@ -54,23 +54,6 @@ def test_supplied_destinations(destinations, valid):
 
 
 
-@pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "NVE"},
-                                     {"starts_from": "previous"}, {"parameters_from": "other"},
-                                     {"qm_region": {"components": ["solute"], "charge": 0}}])
-def test_a_compiled_seed_does_not_silently_transform_its_bundle(fields):
-    from pydantic import ValidationError
-
-    from myrmidon.core.simulation import Stage
-
-    stage = {"name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
-        {"source": "a", "destination": "a", "role": "cpmd_input"},
-        {"source": "b", "destination": "b", "role": "tpr"}]}}
-    with pytest.raises(ValidationError):
-        Stage.model_validate({**stage, **fields, "kind": "molecular_dynamics" if "steps" in fields
-                              or "ensemble" in fields else "task"})
-
-
-
 def test_empty_boundary_schema_preserves_legacy_body_and_explicit_pairs_roundtrip():
     from myrmidon.core.simulation import QMRegion
 
@@ -82,46 +65,6 @@ def test_empty_boundary_schema_preserves_legacy_body_and_explicit_pairs_roundtri
     assert specified.model_dump(mode="json")["boundaries"] == [
         {key: {**value, "residue": ""} for key, value in pair.items()}]
     assert specified.charge is None and specified.multiplicity is None
-
-
-DECK = {"source": "run.mdp", "destination": "run.mdp", "role": "mdp"}
-TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
-
-
-# (a stage's kind, its seed's files, what else it carries; whether a mandate can hold it)
-@pytest.mark.parametrize("kind, files, extra, valid", [
-    ("task", [DECK], {}, True),
-    ("energy_minimization", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {},
-     True),
-    ("task", [{**DECK, "role": "companion"}], {}, False),
-    ("energy_minimization", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
-    ("task", [DECK, TPR], {}, False),
-    ("task", [TPR], {}, True),
-    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}],
-     {"regime": "qmmm", "qm_region": {"components": ["ligand"]}}, False),
-    ("task", [TPR], {"regime": "qmmm"}, False),
-    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}], {}, False),
-    ("single_point_calculation", [TPR], {"temperature_k": 300}, False),
-    ("task", [TPR, {**DECK, "role": "qm_input", "destination": "a.inp"}], {"regime": "qmmm"},
-     True),
-    ("task", [{**DECK, "role": "qm_input", "destination": "a.inp"},
-              {**DECK, "role": "cpmd_input", "destination": "b.inp"}], {"regime": "qmmm"},
-     False),
-], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
-        "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed",
-        "coupled_regime_without_a_cpmd_input", "classical_regime_with_a_cpmd_input",
-        "a_term_its_files_state", "coupled_regime_with_a_qm_input", "two_qm_inputs"])
-def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kind, files,
-                                                                              extra, valid):
-    from contextlib import nullcontext
-
-    from pydantic import ValidationError
-
-    from myrmidon.core.simulation import Stage
-
-    with nullcontext() if valid else pytest.raises(ValidationError):
-        Stage.model_validate({"name": "s", "kind": kind, "seed": {"files": files}, **extra})
-
 
 
 @pytest.mark.parametrize("lmax", [{"C": "p"}, {"C": "X"}])

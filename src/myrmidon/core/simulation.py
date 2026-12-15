@@ -327,35 +327,13 @@ class SuppliedFile(_Strict):
         return self
 
 
-#: a QM program's input as a seed supplies it: ``qm_input``, which the QM engine declares
-#: the kind it reads as (core/contracts.py::declare_alias), or that engine's own kind
-QM_DECKS = ("qm_input", "cpmd_input")
-#: the engine files a seed may supply, by their file kind: a deck a stage's file is compiled
-#: on (mdp, a QM input), or a compiled run input (tpr) that takes the mdp's place
-SEED_ROLES = ("mdp", *QM_DECKS, "tpr")
-
-
 class StageSeed(_Strict):
-    """A researcher's own engine files for a stage, each pinned: a deck (role ``mdp`` or
-    ``cpmd_input``, at most one each) the stage's file is compiled on, the harness still
-    partitioning the QM region and compiling the run input; a compiled run input (``tpr``, in
-    the mdp's place), with which the seed is a compiled system (``compiled``) the harness
-    transports, a CPMD input beside it complete with its atoms and coupling; a file of role
-    ``companion`` (an index, a reference structure, a PLUMED input) is placed beside the run
-    under its destination."""
+    """A researcher's own files for a stage, each pinned and placed under its destination."""
 
     files: list[SuppliedFile] = Field(min_length=1)
 
     @model_validator(mode="after")
-    def _roles(self) -> StageSeed:
-        roles = [file.role for file in self.files]
-        if any(role not in (*SEED_ROLES, "companion") for role in roles):
-            raise ValueError(f"a seed's files are {', '.join(SEED_ROLES)} or companion")
-        if (any(roles.count(role) > 1 for role in SEED_ROLES)
-                or sum(role in QM_DECKS for role in roles) > 1):
-            raise ValueError("a seed holds at most one deck of each engine")
-        if "mdp" in roles and "tpr" in roles:
-            raise ValueError("a seed's tpr is compiled from an mdp: supply one or the other")
+    def _destinations(self) -> StageSeed:
         names = [file.destination for file in self.files]
         if len(set(names)) != len(names) or any(
                 other.startswith(name + "/") for name in names for other in names):
@@ -373,11 +351,6 @@ class StageSeed(_Strict):
         kind, or ``companion:<destination>``."""
         return (canonical(file.role) if file.role != "companion"
                 else f"companion:{file.destination}")
-
-    @property
-    def compiled(self) -> bool:
-        """Whether the seed carries its own compiled system: a tpr, transported as approved."""
-        return self.deck("tpr") is not None
 
     @property
     def companions(self) -> list[SuppliedFile]:
@@ -435,23 +408,8 @@ class Stage(_Strict):
         said = []
         if self.name in LOCKABLE:
             said.append(f"a stage is not named after a field ({self.name})")
-        if self.kind == "task" and (self.seed is None or not any(
-                self.seed.deck(role) for role in SEED_ROLES)):
-            said.append("a task states its engine operation in a seed's deck (mdp or a "
-                        "QM input)")
-        if self.seed and self.seed.compiled:
-            if self.starts_from or self.parameters_from:
-                said.append("a compiled seed carries its own initialization and parameters")
-            if self.qm_region is not None:
-                said.append("a compiled seed's QM region is its own CPMD input's")
-            coupled = any(self.seed.deck(role) is not None for role in QM_DECKS)
-            if coupled != (self.regime != "mm"):
-                said.append("a compiled seed is coupled exactly when it carries a CPMD input "
-                            f"beside its tpr; this one is {self.regime}")
-            stated = [k for k in COMPILED_TERMS if getattr(self, k) is not None]
-            if stated or self.restraints:
-                said.append("a compiled seed states its operation in its own files: "
-                            f"{', '.join(stated or ['restraints'])} cannot be held to it")
+        if self.kind == "task" and self.seed is None:
+            said.append("a task states its engine operation in a seed's deck")
         if self.annealing_factor is not None and (self.kind != "molecular_dynamics"
                                                   or self.ensemble is not None):
             said.append("annealing_factor scales the velocities of a molecular_dynamics "
@@ -469,7 +427,7 @@ class Stage(_Strict):
         if self.ensemble == "NPT" and self.pressure_bar is None:
             said.append("NPT holds a pressure: pressure_bar")
         if (self.regime in ("qmmm", "qm") and self.qm_region is None
-                and not (self.seed and self.seed.compiled)):
+                and self.seed is None):
             said.append(f"a {self.regime} stage names its QM region: qm_region")
         if self.fit_mode is not None and self.kind != "force_matching":
             said.append("fit_mode says what a force_matching stage moves")

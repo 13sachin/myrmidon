@@ -43,8 +43,10 @@ from myrmidon.engines.registry import (
     adapter,
     adapter_with,
     adapters,
+    compiled_seed,
     qm_partitioner,
     rendered_files,
+    seed_problem,
 )
 from myrmidon.execution.qm_region import partition_region, preparation_request
 from myrmidon.execution.seed import (
@@ -947,7 +949,9 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
         return _refused(f"the protocol names no stage {params.stage!r}"
                         + (f"; its stages: {names}" if names else ""),
                         "MANDATE_STAGE_UNKNOWN", [])
-    if stage.seed is not None and stage.seed.compiled:
+    if problem := seed_problem(stage):
+        return failed("MANDATE_STAGE", problem)
+    if compiled_seed(stage):
         if candidate is not None:
             return failed("RECOVERY_COMPILE_UNAVAILABLE",
                           f"stage {stage.name} uses a compiled seed",

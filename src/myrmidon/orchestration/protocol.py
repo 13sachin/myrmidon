@@ -37,7 +37,14 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Annotated, Any
 
-from pydantic import BaseModel, ConfigDict, Field, GetJsonSchemaHandler, ValidationError
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    GetJsonSchemaHandler,
+    ValidationError,
+)
 from pydantic.json_schema import GenerateJsonSchema
 from pydantic_core import core_schema
 
@@ -57,6 +64,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import compiled_seed, validate_stage_seed
 from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 from myrmidon.execution.qm_region import open_chemistry, region_charges
 
@@ -257,7 +265,7 @@ class ProtocolStatement(BaseModel):
         default=None, description="how the energy is computed: MM, QM and their coupling")
     protocol: str | None = Field(default=None, description="the published sequence "
                                  "followed, as <id>@v<N>")
-    stages: list[simulation.Stage] | None = Field(
+    stages: list[Annotated[simulation.Stage, AfterValidator(validate_stage_seed)]] | None = Field(
         default=None, description="what physically happens, stage by stage, in order")
     observables: dict[str, dict] | None = Field(
         default=None, description="what the report will contain, by name, in physical terms")
@@ -1105,6 +1113,7 @@ def _seed_sources(ctx, params, existing):
     for stage in params.stages:
         prior = held.get(stage.name)
         if stage.seed:
+            validate_stage_seed(stage)
             stage = stage.model_copy(update={"seed": stage.seed.model_copy(update={
                 "files": _pinned(ctx, stage.seed.files, prior.seed.files
                                  if prior is not None and prior.seed else [])})})
@@ -1126,7 +1135,7 @@ def _system_views(ctx: ToolContext, params: ProtocolStatement
     if "topology" not in files:
         return [], None
     engines = {a.name: a for stage in params.stages
-               if not (stage.seed and stage.seed.compiled)
+               if not compiled_seed(stage)
                and (a := running_adapter(stage)) is not None
                and a.system_view is not None}
     wrote: list[ArtifactRef] = []

@@ -664,7 +664,7 @@ def _supplied_identity(ws, stage, params: dict) -> list:
 
 
 def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: dict,
-                        backend: str, expect=None) -> list:
+                        backend: str, expect=None, *, compiled_stages: frozenset[str]) -> list:
     """What stops a job under ``mandate`` over the protocol ``spec`` (None: the study states
     none): an input that does not come from its pinned system (``MANDATE_SYSTEM``), or a
     value that is not what the researcher locked (``MANDATE_DECISION``), read from the job's
@@ -674,7 +674,8 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     (None: no stage the protocol names), must hold for the
     researcher's locks: ``({key: (constraint, said, must_set)}, what cannot be
     compiled)``, ``must_set`` when leaving the key unset breaks the lock too. Every
-    other value is the model's. Empty when it may run."""
+    other value is the model's. The gate supplies the names of stages whose seed is a compiled
+    system of its own. Empty when it may run."""
     from myrmidon.core.artifacts import consumed_inputs
     from myrmidon.core.mandate import fitted_pins
     from myrmidon.core.validation import Finding, Precondition
@@ -682,8 +683,8 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     # the approved system: its files, the files of this stage's compiled seed, which is a
     # system of its own, by their pins, and its one frozen force-matching candidate's
     stage = spec.stage(params.get("stage")) if spec is not None else None
-    seeded = [f for f in stage.seed.files if f.pin is not None] \
-        if stage is not None and stage.seed is not None and stage.seed.compiled else []
+    compiled = stage is not None and stage.seed is not None and stage.name in compiled_stages
+    seeded = [f for f in stage.seed.files if f.pin is not None] if compiled else []
     system = ({p.sha256 for p in mandate.system_pins} | {f.pin.sha256 for f in seeded}
               | fitted_pins(ws, mandate))
     names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
@@ -691,7 +692,7 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     inputs = consumed_inputs(params, ws.root, ws.origin)
     lin = lineage(ws)
     findings: list[Finding] = []
-    if stage is not None and stage.seed is not None and stage.seed.compiled:
+    if compiled:
         findings += _supplied_identity(ws, stage, params)
     followed, reached = [], False
     for ref in inputs:
@@ -718,7 +719,7 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     files = lin.parameter_files(tool, inputs)
     if expect is not None:
         findings += _locked(lin, ws, files, expect)
-    findings += _unattributed(lin, ws, spec, mandate, tool, backend, files)
+    findings += _unattributed(lin, ws, mandate, tool, backend, files, compiled_stages)
     for decision in mandate.locks:
         of_stage = spec is not None and spec.stage(decision.target) is not None
         for key, constraint in decision.keys.items():
@@ -875,8 +876,8 @@ def _decided(lin: Lineage, ws, target: str, key: str, tool: str, params: dict,
         yield path, value, ""
 
 
-def _unattributed(lin: Lineage, ws, spec, mandate, tool: str, backend: str,
-                  files: list[tuple[str, str, str]]) -> list:
+def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
+                  files: list[tuple[str, str, str]], compiled_stages: frozenset[str]) -> list:
     """A parameter file no input set is known for, held to the decisions aimed at sets: a
     key it sets must meet at least one of the constraints decided for that key, since the
     file may be any stage's; two stages' decisions on one key never contradict it. One
@@ -890,9 +891,8 @@ def _unattributed(lin: Lineage, ws, spec, mandate, tool: str, backend: str,
              and d.target.partition("@")[0] not in (backend, *backend_choices())]
     findings = []
     for path, sha, kind in files:
-        stage = spec.stage(lin.stage_of(path, sha)) if spec is not None else None
-        if not aimed or lin.rendered_from(path, sha) or (stage and stage.seed
-                                                         and stage.seed.compiled):
+        if (not aimed or lin.rendered_from(path, sha)
+                or lin.stage_of(path, sha) in compiled_stages):
             continue
         file = ws.resolve(path)
         try:

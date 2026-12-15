@@ -9,14 +9,17 @@ import json
 from typing import Annotated, Any, Literal
 
 from pydantic import (
+    AfterValidator,
     AliasChoices,
     BaseModel,
     BeforeValidator,
     ConfigDict,
     Field,
+    GetJsonSchemaHandler,
     WithJsonSchema,
 )
 from pydantic.json_schema import SkipJsonSchema
+from pydantic_core import core_schema
 
 from myrmidon.analysis.observables import schema_words
 from myrmidon.core import mandate as mandates
@@ -33,6 +36,7 @@ from myrmidon.core.observable import (
 )
 from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext, tool
+from myrmidon.engines.registry import adapters, validate_stage_seed
 from myrmidon.orchestration.mandate import (
     MandateShowRequest,
     MandateStatement,
@@ -93,11 +97,47 @@ class StageIn(simulation.Stage):
         default_factory=list)
     qm_region: QMRegionIn | None = None
 
+    @classmethod
+    def __get_pydantic_json_schema__(cls, schema: core_schema.CoreSchema,
+                                     handler: GetJsonSchemaHandler) -> dict:
+        stated = handler(schema)
+        stage = handler.resolve_ref_schema(stated)
+        seed = handler.resolve_ref_schema(stage["properties"]["seed"]["anyOf"][0])
+        seed["description"] = _seed_description()
+        return stated
+
     def stage(self) -> simulation.Stage:
         """The stage as the protocol holds it, its kind as the call spelled it."""
         dumped = self.model_dump()
         dumped["kind"] = self._kind_as_written or dumped["kind"]
         return simulation.Stage.model_validate(dumped)
+
+
+def _seed_description() -> str:
+    companion = ("a file of role\n"
+                 "``companion`` (an index, a reference structure, a PLUMED input) is placed "
+                 "beside the run\nunder its destination.")
+    engines = adapters()
+    compiler = next((engine for engine in engines if engine.compiled_input_kind), None)
+    quantum = next((engine for engine in engines if engine.qm is not None
+                    and engine.run_input_kinds), None)
+    compiled = compiler.compiled_input_kind if compiler is not None else ""
+    decks = [role for role in compiler.run_input_kinds if role != compiled] if compiler else []
+    if quantum is None or len(decks) != 1:
+        roles = ", ".join(sorted({role for engine in engines for role in engine.seed_roles}))
+        inputs = f"role: {roles}, or {companion}" if roles else companion
+        return f"A researcher's own files for a stage, each pinned: {inputs}"
+    deck = decks[0]
+    qm_deck = quantum.run_input_kinds[0]
+    return (
+        f"A researcher's own engine files for a stage, each pinned: a deck (role ``{deck}`` or\n"
+        f"``{qm_deck}``, at most one each) the stage's file is compiled on, the harness still\n"
+        f"partitioning the QM region and compiling the run input; a compiled run input "
+        f"(``{compiled}``, in\n"
+        f"the {deck}'s place), with which the seed is a compiled system (``compiled``) the "
+        "harness\n"
+        f"transports, a {quantum.name.upper()} input beside it complete with its atoms "
+        f"and coupling; {companion}")
 
 
 class SystemFileIn(BaseModel):
@@ -162,7 +202,7 @@ class ProtocolWriteParams(ProtocolStatement):
         "pseudopotential_loc, pseudopotential_boundaries {El: cap file}, cutoff_ry}, where "
         "method (e.g. blyp_mt) is a preset filling only what is left unset; coupling "
         "{scheme, multipole_order, cutoff_bohr}")
-    stages: list[StageIn] | None = Field(
+    stages: list[Annotated[StageIn, AfterValidator(validate_stage_seed)]] | None = Field(
         default=None, description="the whole stage list, replacing the one written (name "
         "every stage to keep): what physically happens, stage by stage, in "
         "order: {name, kind: energy_minimization|molecular_dynamics|"

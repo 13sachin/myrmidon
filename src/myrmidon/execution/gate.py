@@ -35,6 +35,7 @@ from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import compiled_seed
 from myrmidon.execution.accounting import budget_warnings
 from myrmidon.execution.backend import JobState, Resources, SubmissionRejected, place
 from myrmidon.execution.jobstore import JobRecord
@@ -277,13 +278,16 @@ def submission_gate(ctx: ToolContext, params, tool: str
             return list(_within(ctx, held, est, findings)), checked
         checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
         spec = read_protocol(ws)
+        compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
+            if spec is not None else frozenset()
         return [*_within(ctx, held, est, findings), *protocol_findings(ws, spec, held),
                 *extension_findings(ctx, spec, held, params, tool, inputs),
                 *_unknown_slurm_route(resources, backend, held),
                 *submission_findings(
                     ws, spec, held, tool, params_json,
                     resources.model_dump(mode="json", exclude_none=True), backend,
-                    expect=lock_expectations(ctx, spec, held))], checked
+                    expect=lock_expectations(ctx, spec, held),
+                    compiled_stages=compiled_stages)], checked
     checked.append("mandate")
     reason = mandates.why_not_holding(ws)
     if ctx.operator_events is None:
@@ -386,7 +390,7 @@ def lock_expectations(ctx: ToolContext, spec: SimulationSpec | None, held: manda
 
     def expect(kind: str, stage: str | None):
         declared = spec.stage(stage)
-        if declared is not None and declared.seed is not None and declared.seed.compiled:
+        if declared is not None and compiled_seed(declared):
             return {}, [f"a compiled seed's high-level lock {field} is unread: {said}; use an "
                         "explicit engine-key decision where supported" for field, _, said
                         in locks_on(spec, rules, stage)]

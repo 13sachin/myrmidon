@@ -19,9 +19,11 @@ from typing import Any, Protocol
 
 from myrmidon import registered
 from myrmidon.core.artifacts import Splice
+from myrmidon.core.contracts import canonical
 from myrmidon.core.manifest import Context, Manifest
 from myrmidon.core.observable import Extracted, Series
 from myrmidon.core.observation import Observation, RunProgress
+from myrmidon.core.simulation import COMPILED_TERMS, Stage
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
@@ -381,6 +383,10 @@ class EngineAdapter:
     snapshot_files: tuple[str, ...] = ()
     #: executable input artifact kinds that identify this engine in a recorded submission
     run_input_kinds: tuple[str, ...] = ()
+    #: a compiled run input a seed may supply in place of its source deck
+    compiled_input_kind: str = ""
+    #: additional names the engine accepts for a seed's input role
+    seed_aliases: tuple[str, ...] = ()
     #: the keys of its run input that state how long a run goes, as its catalog spells them:
     #: a lock on one locks the stage's length
     length_keys: tuple[str, ...] = ()
@@ -492,6 +498,11 @@ class EngineAdapter:
     #: synthetic; None for a job that is not this engine's
     simulate: Callable[..., int | None] | None = None
 
+    @property
+    def seed_roles(self) -> tuple[str, ...]:
+        """The names a supplied file can use for an executable input of this engine."""
+        return (*self.seed_aliases, *self.run_input_kinds)
+
 
 @cache
 def adapters() -> tuple[EngineAdapter, ...]:
@@ -503,6 +514,70 @@ def adapters() -> tuple[EngineAdapter, ...]:
 def adapter(engine: str) -> EngineAdapter:
     """The adapter of the engine named; KeyError for one this harness does not drive."""
     return registered(ENGINES, BUILT_IN)[engine].load()
+
+
+def compiled_seed(stage: Stage) -> bool:
+    """Whether an engine reads a compiled input that the stage supplies."""
+    return stage.seed is not None and any(
+        engine.compiled_input_kind and stage.seed.deck(engine.compiled_input_kind) is not None
+        for engine in adapters())
+
+
+def seed_problem(stage: Stage) -> str:
+    """Why the stage cannot use its supplied files, or an empty string when it can."""
+    if stage.seed is None:
+        return ""
+    roles = [file.role for file in stage.seed.files if file.role != "companion"]
+    engines = adapters()
+    compiled = tuple(engine.compiled_input_kind for engine in engines
+                     if engine.compiled_input_kind)
+    if set(roles) - {role for engine in engines for role in engine.seed_roles}:
+        ordered = sorted(engines, key=lambda engine: not engine.compiled_input_kind)
+        decks = [role for engine in ordered for role in engine.seed_roles if role not in compiled]
+        return f"a seed's files are {', '.join((*decks, *compiled))} or companion"
+    if not roles and stage.kind == "task":
+        deck = next((role for engine in engines if engine.compiled_input_kind
+                     for role in engine.run_input_kinds if role != engine.compiled_input_kind), "")
+        detail = f" ({deck} or a QM input)" if deck else ""
+        return f"stage {stage.name}: a task states its engine operation in a seed's deck{detail}"
+    if len(roles) != len(set(roles)):
+        return "a seed holds at most one deck of each engine"
+    for engine in engines:
+        supplied = [role for role in roles if role in engine.seed_roles]
+        if len(supplied) > 1:
+            if engine.compiled_input_kind in supplied:
+                deck = next(role for role in supplied if role != engine.compiled_input_kind)
+                return (f"a seed's {engine.compiled_input_kind} is compiled from an {deck}: "
+                        "supply one or the other")
+            return "a seed holds at most one deck of each engine"
+    kind = next((canonical(role) for role in roles if canonical(role) in compiled), "")
+    if not kind:
+        if stage.regime != "mm" and stage.qm_region is None:
+            return f"stage {stage.name}: a {stage.regime} stage names its QM region: qm_region"
+        return ""
+    said = []
+    if stage.starts_from or stage.parameters_from:
+        said.append("a compiled seed carries its own initialization and parameters")
+    quantum = [engine for engine in engines if engine.qm is not None and engine.seed_roles]
+    qm_input = f"{quantum[0].name.upper()} input" if len(quantum) == 1 else "quantum input"
+    if stage.qm_region is not None:
+        said.append(f"a compiled seed's QM region is its own {qm_input}'s")
+    coupled = any(role in engine.seed_roles for engine in quantum for role in roles)
+    if coupled != (stage.regime != "mm"):
+        said.append(f"a compiled seed is coupled exactly when it carries a {qm_input} "
+                    f"beside its {kind}; this one is {stage.regime}")
+    stated = [key for key in COMPILED_TERMS if getattr(stage, key) is not None]
+    if stated or stage.restraints:
+        said.append("a compiled seed states its operation in its own files: "
+                    f"{', '.join(stated or ['restraints'])} cannot be held to it")
+    return f"stage {stage.name}: " + "; ".join(said) if said else ""
+
+
+def validate_stage_seed(stage: Stage) -> Stage:
+    """Hold stage input to the supplied-file roles the registered engines can read."""
+    if problem := seed_problem(stage):
+        raise ValueError(problem)
+    return stage
 
 
 def rendered_files() -> dict[str, tuple[str, str]]:

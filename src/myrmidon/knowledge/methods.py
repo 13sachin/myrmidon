@@ -49,7 +49,7 @@ from myrmidon.core.simulation import (
     observable_of,
     stage_graph_problems,
 )
-from myrmidon.engines.registry import adapter_running
+from myrmidon.engines.registry import adapter_running, compiled_seed
 from myrmidon.knowledge import workflow_knowledge_files
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
@@ -348,7 +348,7 @@ def running_adapter(stage):
     """The adapter of the engine that runs this stage: a coupled stage's main program, a
     compiled seed's by the engines its files are read by. None for a stage no template or
     seed tells an engine."""
-    if stage.seed is not None and stage.seed.compiled:
+    if compiled_seed(stage):
         from myrmidon.engines.registry import adapters
 
         return adapter_running([a.name for a in adapters() for f in stage.seed.files
@@ -393,7 +393,7 @@ def methods_for(spec: SimulationSpec, store: MethodStore, forcefield: str | None
     over the method's own."""
     ham = spec.hamiltonian
     out = Methods()
-    if spec.stages and all(s.seed and s.seed.compiled for s in spec.stages):
+    if spec.stages and all(compiled_seed(s) for s in spec.stages):
         return out
     known = {m.id: m for m in store.all()}
 

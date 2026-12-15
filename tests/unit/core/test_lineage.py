@@ -305,7 +305,8 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
         ws.resolve(prepared["companion:extra/data"]).chmod(0o644)
         ws.resolve(prepared["companion:extra/data"]).write_bytes(b"different")
     found = submission_findings(ws, read_protocol(ws), mandate, "stage_run",
-                                {"stage": "supplied", "inputs": prepared}, {}, "simulated")
+                                {"stage": "supplied", "inputs": prepared}, {}, "simulated",
+                                compiled_stages=frozenset({"supplied"}))
     assert ("SEED_INPUT_IDENTITY" in {f.id for f in found}) is change
     assert not [f for f in found if f.severity == "block"] if not change else found
 
@@ -332,7 +333,7 @@ def test_booking_locks_follow_the_backend_family_or_exact_adapter(
         LockRule(said="Use up to four tasks", target=target, keys={"ntasks": {"max": 4}}),
     ])
     findings = submission_findings(ws_ctx.workspace, None, mandate, "script_run",
-                                  {}, {"ntasks": ntasks}, backend)
+                                  {}, {"ntasks": ntasks}, backend, compiled_stages=frozenset())
     assert [(f.id, f.severity) for f in findings] == (
         [("MANDATE_DECISION", "block")] if blocked else [])
 

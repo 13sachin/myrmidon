@@ -48,7 +48,7 @@ from myrmidon.core.simulation import (
 )
 from myrmidon.core.validation import Finding
 from myrmidon.engines.qm import QMStepPricer
-from myrmidon.engines.registry import adapter
+from myrmidon.engines.registry import adapter, compiled_seed, seed_problem
 from myrmidon.execution.pace import Pace, Price, price_stage
 from myrmidon.knowledge.catalog import SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import (
@@ -718,7 +718,7 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
     out = ProtocolCompiled(notes=list(methods.missing),
                            problems=lock_problems(spec, rules, templates))
     generated_regimes = {s.regime for s in spec.stages
-                         if not (s.seed and s.seed.compiled)}
+                         if not compiled_seed(s)}
     out.requirements = [f for regime in sorted(generated_regimes)
                         for f in system_requirements(regime, facts)]
     out.requirements += solvent_findings(spec, manifest)
@@ -727,9 +727,12 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
     later_facts = {k: v for k, v in facts.items() if k not in STARTING_STATE}
     framed: dict[str, Compiled] = {}  # stage -> the compile that states its frames
     for at, stage in enumerate(spec.stages):
+        if problem := seed_problem(stage):
+            out.problems.append(problem)
+            continue
         view = stage.model_dump(mode="json")
         lines = out.lines.setdefault(stage.name, [])
-        if stage.seed and stage.seed.compiled:
+        if compiled_seed(stage):
             lines.append("compiled seed: supplied scientific bytes; interpretation coverage "
                          "unverified")
             lines += [f"{file.destination} ({file.role}): "

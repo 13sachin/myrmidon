@@ -249,9 +249,11 @@ def seed_findings(ctx: ToolContext, _spec, stage, _structure, _rules=()) -> list
     from myrmidon.core.validation import Precondition
 
     seed = getattr(stage, "seed", None)
-    if seed is None or not seed.compiled or seed.deck("cpmd_input") is not None:
+    if seed is None or seed.deck("cpmd_input") is not None:
         return []
     tpr = seed.deck("tpr")
+    if tpr is None:
+        return []
     read = PARTNER.facts(ctx, ctx.workspace.resolve(tpr.pin.path))
     found = list(read.findings(tpr.destination))
     if read.value.integrator == "mimic":

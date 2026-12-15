@@ -644,3 +644,64 @@ def test_one_states_observation_is_its_measurement_over_the_interval_sampled(
              window and (window["start_ps"], window["end_ps"]), result["frames"],
              result["reason"], [(f["id"], f["stage"], f["source"])
                                 for f in result["findings"]])) == (refused, stated)
+
+
+@pytest.mark.parametrize("fields", [{"steps": 10}, {"ensemble": "NVE"},
+                                     {"starts_from": "previous"}, {"parameters_from": "other"},
+                                     {"qm_region": {"components": ["solute"], "charge": 0}}])
+def test_a_compiled_seed_does_not_silently_transform_its_bundle(fields):
+    from myrmidon.core.simulation import QMRegion, Stage, StageSeed
+    from myrmidon.engines.registry import validate_stage_seed
+
+    stage = {"name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
+        {"source": "a", "destination": "a", "role": "cpmd_input"},
+        {"source": "b", "destination": "b", "role": "tpr"}]}}
+    # Exercise the compiled-input rule even where a dynamics stage also lacks ordinary
+    # physical terms. The stage and supplied-input fixtures are the same in every row.
+    stage["seed"] = StageSeed.model_validate(stage["seed"])
+    stage.update(fields)
+    if "steps" in fields or "ensemble" in fields:
+        stage["kind"] = "molecular_dynamics"
+    if "qm_region" in fields:
+        stage["qm_region"] = QMRegion.model_validate(fields["qm_region"])
+    with pytest.raises(ValueError):
+        validate_stage_seed(Stage.model_construct(**stage))
+
+
+DECK = {"source": "run.mdp", "destination": "run.mdp", "role": "mdp"}
+TPR = {"source": "run.tpr", "destination": "run.tpr", "role": "tpr"}
+
+
+# (a stage's kind, its seed's files, what else it carries; whether a mandate can hold it)
+@pytest.mark.parametrize("kind, files, extra, valid", [
+    ("task", [DECK], {}, True),
+    ("energy_minimization", [DECK, {**DECK, "destination": "x.dat", "role": "companion"}], {},
+     True),
+    ("task", [{**DECK, "role": "companion"}], {}, False),
+    ("energy_minimization", [DECK, {**DECK, "destination": "other.mdp"}], {}, False),
+    ("task", [DECK, TPR], {}, False),
+    ("task", [TPR], {}, True),
+    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}],
+     {"regime": "qmmm", "qm_region": {"components": ["ligand"]}}, False),
+    ("task", [TPR], {"regime": "qmmm"}, False),
+    ("task", [TPR, {**DECK, "role": "cpmd_input", "destination": "a.inp"}], {}, False),
+    ("single_point_calculation", [TPR], {"temperature_k": 300}, False),
+    ("task", [TPR, {**DECK, "role": "qm_input", "destination": "a.inp"}], {"regime": "qmmm"},
+     True),
+    ("task", [{**DECK, "role": "qm_input", "destination": "a.inp"},
+              {**DECK, "role": "cpmd_input", "destination": "b.inp"}], {"regime": "qmmm"},
+     False),
+], ids=["task_with_deck", "deck_and_companion", "task_without_deck", "two_decks_of_one_engine",
+        "an_mdp_beside_its_tpr", "compiled_tpr", "a_qm_region_beside_a_compiled_seed",
+        "coupled_regime_without_a_cpmd_input", "classical_regime_with_a_cpmd_input",
+        "a_term_its_files_state", "coupled_regime_with_a_qm_input", "two_qm_inputs"])
+def test_a_seed_states_one_deck_per_engine_and_a_compiled_one_its_own_system(kind, files,
+                                                                              extra, valid):
+    from contextlib import nullcontext
+
+    from myrmidon.core.simulation import Stage
+    from myrmidon.engines.registry import validate_stage_seed
+
+    stage = Stage.model_validate({"name": "s", "kind": kind, "seed": {"files": files}, **extra})
+    with nullcontext() if valid else pytest.raises(ValueError):
+        validate_stage_seed(stage)
