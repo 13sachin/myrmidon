@@ -12,6 +12,7 @@ import subprocess
 import time
 import uuid
 from collections.abc import Callable, Sequence
+from contextlib import nullcontext
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from inspect import signature
@@ -72,7 +73,7 @@ from myrmidon.engines.registry import (
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
 from myrmidon.errors import JobNotFoundError, MyrmidonError
 from myrmidon.execution import gate, receipt
-from myrmidon.execution.accounting import spec_booking, spec_core_h
+from myrmidon.execution.accounting import session_booking, spec_booking, spec_core_h
 from myrmidon.execution.backend import (
     CancelResult,
     ExecutionBackend,
@@ -81,6 +82,7 @@ from myrmidon.execution.backend import (
     JobStatus,
     Resources,
     SubmissionRejected,
+    place,
 )
 from myrmidon.execution.gate import booking_limit, request_identity, submission_gate
 from myrmidon.execution.jobstore import (
@@ -110,6 +112,10 @@ class StageRunRequest(BaseModel):
 
     #: the fields this submission's cost is computed from
     RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition")
+    #: a run whose resources fit the session envelope runs in the session
+    SESSION_OK: ClassVar[bool] = True
+    #: and leaves a job record, charged to the approval that holds, if one does
+    SESSION_CHARGED: ClassVar[bool] = True
 
     preview: bool = Field(default=False, description=PREVIEW_HELP)
     stage: str = Field(description="a stage the study's protocol names, prepared first "
@@ -197,10 +203,13 @@ class SubmittedJob(NamedTuple):
 
 def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
                meta: dict | None = None, after: list[str] | None = None,
-               inputs=(), outputs=(), result=None, identity_data=None) -> SubmittedJob:
+               inputs=(), outputs=(), result=None, identity_data=None,
+               session: bool = False) -> SubmittedJob:
     """Submit ``spec`` and record it in the study's job store with its kind (the collector
     that reads it when it ends), its core-hour estimate, and what that collector needs.
-    ``after`` names tracked jobs that must complete OK first."""
+    ``after`` names tracked jobs that must complete OK first. A run in the ``session`` is
+    priced at its cores for its walltime and charged to the approval it is made under, if
+    any; without one it is held to no ceiling, as every call in the session is."""
     call = CALL_SUBMISSION.get() or {}
     parent = None
     if ctx.recovery is not None:
@@ -268,11 +277,13 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         validate(spec, after=bool(after))
     store = open_jobstore(ctx.workspace)
     dependencies = [store.get(job_id) for job_id in after or []]
-    est = spec_core_h(spec, ctx.config.compute)
+    booking = session_booking(spec) if session else spec_booking(spec, ctx.config.compute)
+    est = (round(booking["core_h_per_hour"] * spec.resources.walltime_min / 60, 3) if session
+           else spec_core_h(spec, ctx.config.compute))
     reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
                    **(meta or {}), **({"after": after} if after else {}),
                    "kind": kind, "core_h_estimate": est,
-                   "request_key": request_key, "booking": spec_booking(spec, ctx.config.compute)}
+                   "request_key": request_key, "booking": booking}
     if call:
         artifacts = {a.path: a for a in [*(CALL_INPUTS.get() or []), *inputs]}
         event = ProvenanceEvent(
@@ -283,7 +294,9 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
             synthetic=ctx.workspace.ledger.synthetic(artifacts.values(), outputs))
         reservation["submission"] = event.model_dump(mode="json", exclude_none=True)
         reservation["submission"]["event_id"] = event.event_id
-    with booking_limit(ctx) as (ceiling, digests, allowance_limit):
+    limit = (nullcontext((float("inf"), set(), None)) if session and not CALL_MANDATE.get()
+             else booking_limit(ctx))
+    with limit as (ceiling, digests, allowance_limit):
         job_id, owner = store.reserve(
             backend.name, spec, label, reservation, key, ceiling, digests,
             legacy_key=legacy_key, recovery_parent=parent, allowance_limit=allowance_limit,
@@ -689,12 +702,15 @@ register_attempt_lookup(_tracked_attempt)
 
 def booked_on(backend, record: JobRecord):
     """Use the attempt's backend if available in this session."""
+    from myrmidon.execution.local import SessionBackend
     from myrmidon.execution.simulated import SimulatedBackend
 
     if backend is None or backend.name == record.backend:
         return backend
     if record.backend == SimulatedBackend.name:
         return SimulatedBackend()
+    if record.backend == SessionBackend.name:
+        return SessionBackend()
     return None
 
 
@@ -1205,8 +1221,11 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
         if compiled:
             job.spec.receipt_inputs = sorted({str(ctx.workspace.resolve(a.path)) for a in [
                 *(CALL_INPUTS.get() or []), *compiled]})
-    job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label,
-                             meta={**job.meta, **({"recovery": recovery} if recovery else {})},
+    meta = {**job.meta, **({"recovery": recovery} if recovery else {})}
+    placement = place(params.resources(), ctx.config.session)
+    if placement.in_session:
+        return _run_in_session(ctx, stage, job, meta, layout, placement.reason)
+    job_id, est = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=meta,
                              outputs=job.artifacts)
     walltime_why = params.layout.get("walltime_why")
     return Observation(
@@ -1217,6 +1236,54 @@ def submit_stage(ctx: ToolContext, params: StageRunRequest, *, rules: Sequence =
         command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
         job_id=job_id, state="QUEUED", backend=ctx.backend.name,
         core_h_estimate=est, refs=[f"stage:{stage.name}"])
+
+
+#: how long past its walltime a run in the session is waited for before it is stopped here
+SESSION_GRACE_S = 30
+
+
+def _run_in_session(ctx: ToolContext, stage, job: StageJob, meta: dict, layout: Layout,
+                    reason: str) -> Observation:
+    """The stage's job run here and now, on the session's processors and within its
+    walltime, and waited for: its job record says ``placement: session`` and holds the
+    core-hours it was billed for the time it ran. It is collected as any job is."""
+    from dataclasses import replace
+
+    from myrmidon.execution.backend import session_cpus
+    from myrmidon.execution.local import SessionBackend
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    runner = (ctx.backend if isinstance(ctx.backend, SimulatedBackend) else
+              SessionBackend(ctx.config.mpirun_bin, session_cpus(ctx.config.session)))
+    here = replace(ctx, backend=runner)
+    job_id, est = submit_job(here, job.spec, kind=job.kind, label=job.label,
+                             meta={**meta, "placement": "session"}, outputs=job.artifacts,
+                             session=True)
+    deadline = time.monotonic() + job.spec.resources.walltime_min * 60 + SESSION_GRACE_S
+    interval, stopped = 0.05, False
+    while True:
+        record, state, _, _ = refresh(here, job_id)
+        if state.terminal or (stopped and time.monotonic() > deadline):
+            break
+        if not stopped and time.monotonic() > deadline:
+            runner.cancel(record.handle, record.spec)
+            stopped, deadline = True, time.monotonic() + SESSION_GRACE_S
+        time.sleep(interval)
+        interval = min(1.0, interval * 2)
+    store = open_jobstore(ctx.workspace)
+    billed = billed_core_h(store, record, runner, ctx.config.compute)
+    seconds = store.get(job_id).meta.get("accounting", {}).get("execution_s")
+    ran = (f"ended {state.value} after {seconds:g} s, billed {billed:g} core-h"
+           if seconds is not None and billed is not None else f"is {state.value}")
+    return Observation(
+        ok=True,
+        summary=f"stage {stage.name} ran in the session as {job_id}: {job.summary} "
+        f"({layout.why}; {reason}); it {ran}. Collect it with job_status.",
+        command=job.spec.argv, artifacts=job.artifacts, findings=job.findings,
+        job_id=job_id, state=state.value, backend=record.backend, placement="session",
+        core_h_estimate=est, core_h_actual=billed,
+        refs=[f"stage:{stage.name}", ctx.config.session.ref()],
+        next_call=[{"job_status": {"job_id": job_id}}])
 
 
 def _unpriced(stage) -> bool:
