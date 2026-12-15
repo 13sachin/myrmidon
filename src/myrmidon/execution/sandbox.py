@@ -89,25 +89,27 @@ class Allowlist:
     (read, write, create, remove), ``lock`` directories (read, and a directory made and
     removed in them: a client's lock beside a settings file it may not write), the TCP
     ``tcp`` ports it may connect to, and whether it may open a datagram socket of the
-    internet families (``udp``, a name resolver's)."""
+    internet families (``udp``, a name resolver's). No grant opens a ``sealed`` file."""
 
     read: tuple[Path, ...] = ()
     write: tuple[Path, ...] = ()
     lock: tuple[Path, ...] = ()
     tcp: tuple[int, ...] = ()
     udp: bool = False
+    sealed: tuple[Path, ...] = ()
 
     def __or__(self, other: Allowlist) -> Allowlist:
         def both(a, b):
             return tuple(dict.fromkeys((*a, *b)))
         return Allowlist(read=both(self.read, other.read), write=both(self.write, other.write),
                          lock=both(self.lock, other.lock), tcp=both(self.tcp, other.tcp),
-                         udp=self.udp or other.udp)
+                         udp=self.udp or other.udp, sealed=both(self.sealed, other.sealed))
 
     def to_json(self) -> str:
         return json.dumps({"read": [str(p) for p in self.read],
                            "write": [str(p) for p in self.write],
                            "lock": [str(p) for p in self.lock],
+                           "sealed": [str(p) for p in self.sealed],
                            "tcp": list(self.tcp), "udp": self.udp}, indent=1)
 
     @classmethod
@@ -116,6 +118,7 @@ class Allowlist:
         return cls(read=tuple(Path(p) for p in data.get("read", [])),
                    write=tuple(Path(p) for p in data.get("write", [])),
                    lock=tuple(Path(p) for p in data.get("lock", [])),
+                   sealed=tuple(Path(p) for p in data.get("sealed", [])),
                    tcp=tuple(int(p) for p in data.get("tcp", [])),
                    udp=bool(data.get("udp", False)))
 
@@ -169,7 +172,19 @@ class _SockFprog(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 
 
-def _path_rule(ruleset: int, path: Path, rights: int) -> None:
+def _path_rule(ruleset: int, path: Path, rights: int, sealed: tuple[Path, ...]) -> None:
+    # Landlock grants are additive. Split every grant above a sealed file, keeping
+    # directory listings and granting the unaffected subtrees whole. A symlink's
+    # target must have its own grant, just as under an unsplit directory.
+    if sealed:
+        path = path.resolve()
+        if path in sealed:
+            return
+        if any(path in p.parents for p in sealed):
+            for child in path.iterdir():
+                if not child.is_symlink():
+                    _path_rule(ruleset, child, rights, sealed)
+            rights = _READ_DIR
     try:
         fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
     except FileNotFoundError:
@@ -249,11 +264,11 @@ def confine(allow: Allowlist) -> None:
     ruleset = _syscall(_CREATE_RULESET, ctypes.byref(attr), ctypes.sizeof(attr), 0)
     try:
         for path in allow.read:
-            _path_rule(ruleset, path, _READ)
+            _path_rule(ruleset, path, _READ, allow.sealed)
         for path in allow.write:
-            _path_rule(ruleset, path, _ALL_FS)
+            _path_rule(ruleset, path, _ALL_FS, allow.sealed)
         for path in allow.lock:
-            _path_rule(ruleset, path, _READ | _MAKE_DIR | _REMOVE_DIR)
+            _path_rule(ruleset, path, _READ | _MAKE_DIR | _REMOVE_DIR, allow.sealed)
         for port in allow.tcp:
             rule = _NetPort(_CONNECT_TCP, port)
             _syscall(_ADD_RULE, ruleset, _RULE_NET_PORT, ctypes.byref(rule), 0)

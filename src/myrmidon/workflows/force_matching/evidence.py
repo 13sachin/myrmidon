@@ -470,7 +470,7 @@ def review_evidence(ws, protocol, events, since) -> tuple[dict, dict, bool]:
     return findings, {"calibration": evidence}, not final
 
 
-def measured_calibration(ws) -> dict | None:
+def measured_calibration(ws, found) -> dict | None:
     """The latest evaluation of a frozen candidate scored on its final groups, as a figure
     draws it: its ``event``, the revision frozen, its bundled ``topology`` and that file's
     SHA-256 as frozen, and per plot of ``PLOTS`` its arrays by name, each a
@@ -479,9 +479,6 @@ def measured_calibration(ws) -> dict | None:
     the last's fitted); ``final_force_residuals``, each final group's force error over all
     QM atoms and each QM atom group, the ``parent``'s and the ``candidate``'s, in
     kJ mol^-1 nm^-1. None before a candidate is scored."""
-    found = next((ev for ev in reversed(list(ws.ledger.events())) if ev.ok
-                  and isinstance(ev.result, FrozenEvaluationSummary) and ev.result.final),
-                 None)
     if found is None:
         return None
     frozen = found.result
@@ -508,12 +505,19 @@ def measured_calibration(ws) -> dict | None:
 
 
 def study_context(ws, protocol) -> tuple[dict, list[ArtifactRef]]:
-    """Hand the script the scored arrays and the topology they describe."""
-    scored = measured_calibration(ws)
+    """Keep each dataset's files sealed until its score is on record. A freeze or a
+    booking carries the candidate but no score."""
+    events = [ev for ev in ws.ledger.events() if ev.ok]
+    evaluations = [ev for ev in events if isinstance(ev.result, FrozenEvaluationSummary)
+                   and ev.result.final]
+    opened = {ev.result.dataset for ev in evaluations}
+    sealed = [path for ev in events if isinstance(ev.result, DatasetSummary)
+              and ev.result.name not in opened for path in ev.result.sealed]
+    scored = measured_calibration(ws, evaluations[-1] if evaluations else None)
     files = []
     if scored and (top := ws.root / scored["topology"]).is_file():
         files.append(ArtifactRef.from_path(top, "topology", ws.root))
-    return {"calibration": scored}, files
+    return {"calibration": scored, "sealed_files": sealed}, files
 
 
 def plots(cited: dict, context: dict) -> tuple[str, str] | None:

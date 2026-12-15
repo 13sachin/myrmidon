@@ -60,6 +60,8 @@ from myrmidon.execution.study_context import (
     CONTEXT,
     atom_vectors,
     opened,
+    require_unsealed,
+    sealed_files,
     write_study_context,
 )
 from myrmidon.text import tail
@@ -792,8 +794,10 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     write = _script_writes(ctx, params, cwd, stage, token)
     for w in write:
         w.mkdir(parents=True, exist_ok=True)
-    allow = SYSTEM | allowlist(SessionPolicy.of(ctx)) | Allowlist(
-        read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")))
+    session = allowlist(SessionPolicy.of(ctx))
+    allow = SYSTEM | session | Allowlist(
+        read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")),
+        sealed=tuple(p for root in session.read for p in sealed_files(root)))
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)
@@ -850,6 +854,8 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
     if params.code:
         return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
+    if _enforced(ctx):
+        require_unsealed(script)
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
@@ -885,7 +891,10 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
                 f"cwd and {ctx.workspace.relpath(at_root)} at the study root",
                 suggestion="name the input by a path that reaches one of them alone",
                 needs=["inputs"]))
-        if not _resolve_input(ctx, path, params.cwd).exists():
+        target = _resolve_input(ctx, path, params.cwd)
+        if _enforced(ctx):
+            require_unsealed(target)
+        if not target.exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))
             warnings.append(Precondition(

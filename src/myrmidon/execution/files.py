@@ -16,6 +16,7 @@ from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import ToolContext, recorded
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.engines.inputs import materialize_symlink, searched, symlink_component
+from myrmidon.execution.study_context import require_unsealed
 
 
 def written_kind(path: str) -> str:
@@ -129,6 +130,7 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         return failed("FILE_NOT_FOUND", f"file not found: {path} (looked in "
                       f"{searched(ctx)})", "file_read on the directory that should hold it "
                       "lists what is there")
+    require_unsealed(target)
     text = target.read_text(errors="replace")
     end = min(len(text), offset + max_chars)
     page = text[offset:end]

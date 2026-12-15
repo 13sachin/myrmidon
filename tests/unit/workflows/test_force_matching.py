@@ -6,6 +6,8 @@ import pytest
 from pydantic import ValidationError
 from tests.conftest import COMPLEX_STAGES as STAGES
 from tests.conftest import NVT_STAGE
+from tests.unit.execution.test_scripts import CONFINED
+from tests.unit.execution.test_scripts import confined_ctx as confined_ctx
 from tests.unit.orchestration.test_protocol import RMSD, _write
 from tests.unit.orchestration.test_protocol import study as study
 from tests.unit.orchestration.test_report import QM_REGION, _figure, _stage
@@ -293,6 +295,72 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
 
     held = WORKFLOW.finish_study(ws_ctx, spec)
     assert (held.status if held else None) == status
+
+
+# (dataset, final references, scored, successful) for each evaluation on record.
+# A freeze, a booking and a failed evaluation all leave the files closed to readers.
+@CONFINED
+@pytest.mark.parametrize("records,opened", [
+    pytest.param([], False, id="assembled"),
+    pytest.param([("d", [], False, True)], False, id="frozen"),
+    pytest.param([("d", ["x"], False, True)], False, id="booked"),
+    pytest.param([("d", ["x"], False, False)], False, id="failed"),
+    pytest.param([("other", ["y"], True, True)], False, id="other-dataset"),
+    pytest.param([("d", ["x"], True, True)], True, id="scored"),
+])
+def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx, records, opened):
+    from tests.unit.execution.test_fitting import _sealed
+
+    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import write_protocol
+    from myrmidon.execution.files import FileReadRequest, read_file
+    from myrmidon.execution.scripts import ScriptRequest, run_script
+
+    ws = confined_ctx.workspace
+    write_protocol(ws, SimulationSpec(stages=[NVT_STAGE], criteria=criteria(0.1),
+                                      workflow={"kind": "force_matching", "design": CALIBRATION}))
+    directory = ws.stage("data") / "d"
+    directory.mkdir()
+    reference, trajectory, training = [directory / name for name in ("f.h5", "f.trr", "t.h5")]
+    for path in (reference, trajectory, training):
+        path.write_text(path.name)
+    alias = ws.root / "alias"
+    alias.symlink_to(reference)
+    data = _sealed("d", "x")
+    data.sealed = {ws.relpath(p): sha256_file(p) for p in (reference, trajectory)}
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=data))
+    errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
+    for name, hashes, scored, ok in records:
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_evaluate", ok=ok, result=FrozenEvaluationSummary(
+                dataset=name, final_sha256=hashes, selected_fit="fit_001.r0",
+                parent_topology_sha256="p", topology="b/t.top", bundle="b", bundle_files={},
+                bundle_manifest_sha256="m", final_frames=1,
+                final=[FinalComparison(group="all", parent=errors, candidate=errors)] * scored)))
+
+    # An overlapping read grant cannot reopen a file the study withholds.
+    confined_ctx.config.sandbox.read = [str(directory)]
+    paths = [reference, trajectory, alias, training]
+    pages = [read_file(confined_ctx, FileReadRequest(path=str(p))) for p in paths]
+    declared = run_script(confined_ctx, ScriptRequest(
+        code="pass", inputs=[str(alias)], preview=True, walltime_min=2))
+    script = run_script(confined_ctx, ScriptRequest(
+        code="""import json, sys
+read = {}
+for path in sys.argv[1:]:
+    try:
+        read[path] = open(path).read()
+    except PermissionError:
+        read[path] = None
+json.dump(read, open('read.json', 'w'))
+""", args=list(map(str, paths)), results="read.json", walltime_min=2))
+    assert script.ok, script.summary
+    assert [obs.error.code if obs.error else None for obs in [declared, *pages]] == (
+        [None if opened else "FILE_SEALED"] * 4 + [None])
+    assert script.results == {str(p): p.read_text() if opened or p == training else None
+                              for p in paths}
 
 
 def _fitting_study(ws):

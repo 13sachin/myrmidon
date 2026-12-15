@@ -40,7 +40,9 @@ from myrmidon.core.manifest import ResolvedSelection, read_manifest
 from myrmidon.core.observable import Measurement, MeasurementContext, measurement_records
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.validation import Precondition
+from myrmidon.core.workspace import META_FILENAME, PROTOCOL_FILE, Workspace
 from myrmidon.engines.file_origin import file_origin, read_sidecar
 from myrmidon.engines.registry import adapter_of_file, topology_format
 from myrmidon_study import CONTEXT_SCHEMA, READS, VECTORS
@@ -425,7 +427,7 @@ def measured_deliverables(ws, spec) -> dict[str, dict]:
     return out
 
 
-def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
+def _workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
     """What the protocol's workflow states of its design for a script, under that
     workflow's own keys, and the files it hands with it (``Workflow.study_context``): what
     is sealed and when it opens is the workflow's; nothing where the protocol states no
@@ -439,11 +441,33 @@ def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
     return held.study_context(ws, spec)
 
 
+def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
+    """Only the public context goes to a script or figure. The workflow reserves
+    ``sealed_files`` for study-relative paths withheld from readers."""
+    stated, files = _workflow_context(ws, spec)
+    return {k: v for k, v in stated.items() if k != "sealed_files"}, files
+
+
+def sealed_files(root: Path) -> set[Path]:
+    """The files the study at this read root currently withholds."""
+    if not (root / META_FILENAME).is_file() or not (root / PROTOCOL_FILE).is_file():
+        return set()
+    ws = Workspace.open(root)
+    stated, _ = _workflow_context(ws, read_protocol(ws))
+    return {(ws.root / p).resolve() for p in stated.get("sealed_files", ())}
+
+
+def require_unsealed(target: Path) -> None:
+    """Check a resolved file against its owning study, including a sibling study."""
+    if any(target in sealed_files(root) for root in target.parents):
+        raise Refused([Precondition(
+            id="FILE_SEALED", message=f"{target.name} is sealed by this study's workflow",
+            suggestion="read it after the workflow opens it")])
+
+
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
     """Each other study a script compares against, by name: each stage's latest run and the
     files it left, every one of them hashed as an input of the call."""
-    from myrmidon.core.workspace import Workspace
-
     held: dict[str, dict] = {}
     refs: list[ArtifactRef] = []
     for name, root in studies.items():
