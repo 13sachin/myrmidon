@@ -299,25 +299,29 @@ class Catalog(BaseModel):
 
     @cached_property
     def _flat_keys(self) -> dict[str, EngineKey]:
-        return {_mdp_identity(key): entry for key, entry in self.keys.items()}
+        return {_mdp_match(key): entry for key, entry in self.keys.items()}
 
     def get(self, key: str) -> EngineKey | None:
         """The entry for a key; an indexed mdp key (``pull-coord2-k``) by its catalogued
         first index, the one the engine documents and writes (``pull-coord1-k``)."""
         if self.key_syntax != "flat":
             return self.keys.get(key.upper())
-        name = _mdp_identity(key)
+        name = _mdp_match(key)
         return self._flat_keys.get(name) or self._flat_keys.get(first_index(name))
 
     def is_obsolete(self, key: str) -> bool:
         """Whether grompp ignores this obsolete key."""
-        name = _mdp_identity(key)
-        return any(_mdp_identity(old) == name for old in self.obsolete)
+        if self.key_syntax != "flat":
+            return key.upper() in self.obsolete
+        name = _mdp_match(key)
+        return any(_mdp_match(old) == name for old in self.obsolete)
 
     def renamed_to(self, key: str) -> str:
         """The current spelling of a renamed mdp key, or an empty string."""
-        name = _mdp_identity(key)
-        return next((new for old, new in self.renamed.items() if _mdp_identity(old) == name), "")
+        if self.key_syntax != "flat":
+            return self.renamed.get(key.upper(), "")
+        name = _mdp_match(key)
+        return next((new for old, new in self.renamed.items() if _mdp_match(old) == name), "")
 
     def reads(self, key: str, *, written: bool = False, installed: str | None = None
               ) -> Literal["known", "unknown", "unverified"]:
@@ -345,12 +349,21 @@ class Catalog(BaseModel):
         return self.get(key)
 
     def identity(self, key: str) -> str:
-        """One name for all spellings and options of a keyword: an mdp key without separators; a
+        """One name for all spellings and options of a keyword: an mdp key canonically; a
         CPMD keyword as ``SECTION/NAME`` with the required choice its options list in braces
         where the line makes one (``CPMD/NOSE IONS``, apart from ``CPMD/NOSE ELECTRONS``),
         an uncatalogued one by its own words."""
         if self.key_syntax == "flat":
-            return _mdp_identity(key)
+            entry = self.get(key)
+            if entry is None:
+                return canonical(key)
+            name = canonical(entry.name)
+            # Indexed families share a catalog entry, but each member has its own value.
+            matched = _mdp_match(key)
+            if matched != _mdp_match(name):
+                indices = iter(re.findall(r"\d+", matched))
+                return re.sub(r"\d+", lambda _: next(indices), name)
+            return name
         section, _, line = key.lstrip("&").partition("/")
         entry = self.keyword(section, line)
         if entry is None:
@@ -453,7 +466,7 @@ def canonical(key: str) -> str:
     return str(key).strip().lower().replace("-", "_")
 
 
-def _mdp_identity(key: str) -> str:
+def _mdp_match(key: str) -> str:
     """GROMACS readinp.cpp uses gmx_strcasecmp_min, which ignores case, '-' and '_'."""
     return canonical(key).replace("_", "")
 

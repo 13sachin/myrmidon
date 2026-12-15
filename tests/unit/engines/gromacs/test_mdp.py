@@ -59,9 +59,14 @@ RULES = [
 ]
 
 
-@pytest.mark.parametrize("mdp,raised,absent", RULES)
-def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absent):
-    warnings, _ = validate_mdp(parse_mdp(mdp))
+@pytest.mark.parametrize("mdp,raised,absent,values", [
+    *((mdp, raised, absent, {}) for mdp, raised, absent in RULES),
+    (MD + "nstxoutcompressed = 500", {}, {"MDP_KEY_UNKNOWN"}, {"nstxout_compressed": "500"}),
+])
+def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absent, values):
+    params = parse_mdp(mdp)
+    assert values.items() <= params.items()
+    warnings, _ = validate_mdp(params)
     found = {w.id: w.severity for w in warnings}
     assert {k: found.get(k) for k in raised} == raised
     assert not (absent & set(found))

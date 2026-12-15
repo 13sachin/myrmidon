@@ -21,15 +21,15 @@ from myrmidon.knowledge.catalog import Catalog, canonical, catalog_findings, loa
 
 
 def parse_mdp(text: str) -> dict[str, str]:
-    """Parse mdp text into normalized {key: value}. GROMACS treats '-' and '_'
-    in keys as equivalent; we normalize to '_' and lowercase."""
+    """Read mdp values under the catalog's canonical key spellings."""
+    catalog = load("gromacs")
     params: dict[str, str] = {}
     for raw in text.splitlines():
         line = raw.split(";", 1)[0].strip()
         if not line or "=" not in line:
             continue
         key, value = line.split("=", 1)
-        params[canonical(key)] = value.strip()
+        params[catalog.identity(key)] = value.strip()
     return params
 
 
