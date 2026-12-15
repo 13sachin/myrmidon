@@ -4,9 +4,9 @@ force-matching directory. Which program fits, and in what files, is the force ma
 (``engines/fitting.py::ForceMatcher``); a stage named as a source, of this study or of another
 of its project, is read from its collected run by role, never by its files' names, and held
 to the system the dataset is assembled on before anything is pooled. A dataset is assembled
-under the protocol's calibration design (``SimulationSpec.force_matching``) where one is
-stated; under its grouped split, one selected revision is frozen and scored once on the sealed
-final groups, which no other candidate may then open.
+under the protocol's calibration design where one is stated. Under its grouped split, one
+selected revision is frozen and scored once on the sealed final groups, which no other
+candidate may then open.
 """
 
 from __future__ import annotations
@@ -29,7 +29,14 @@ from myrmidon.core.stage_run import ROLES, Segment, StageRun, StageRunError
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import META_FILENAME, Workspace, sibling_file
-from myrmidon.engines.fitting import READS, DatasetRequest, DatasetSource, FitRequest
+from myrmidon.engines.fitting import (
+    READS,
+    DatasetInputs,
+    DatasetRequest,
+    DatasetSource,
+    FitRequest,
+    ReferenceState,
+)
 from myrmidon.engines.registry import force_matcher
 from myrmidon.execution.backend import Resources
 from myrmidon.execution.gate import submission_gate
@@ -180,7 +187,7 @@ def _reference_rerun(ctx: ToolContext, study: Workspace, source: DatasetSource,
             "basis": price.basis}
 
 
-def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetRequest:
+def resolved_dataset(ctx: ToolContext, request: DatasetInputs) -> DatasetRequest:
     """The request with every stage source read from its run, the system files it leaves
     unset taken from the first stage source's submission (its index from the protocol) and
     its targets from the protocol's calibration design. Each stage source is held to the
@@ -203,13 +210,19 @@ def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetReques
     stage = next((s.stage for s in request.sources if s.stage and not s.study), None)
     spec = read_protocol(ctx.workspace)
     index = system_file(ctx.workspace, spec, "index", stage) if spec is not None else None
-    design = spec.force_matching if spec is not None else None
+    design = spec.design_of("force_matching") if spec is not None else None
     first = {kind: refs[0].path for kind, refs in ran_on.items()}
     defaults = {"topology": first.get("topology"), "coords": first.get("structure"),
                 "selection": first.get("qm_selection"), "parameters": first.get("mdp"),
                 "index": index, "target": design.targets if design is not None else None}
     update = {k: v for k, v in defaults.items() if not getattr(request, k) and v}
-    resolved = request.model_copy(update={"sources": sources, **update})
+    state = (ReferenceState(net_charge=design.net_charge, multiplicity=design.multiplicity)
+             if design else None)
+    if design and request.target and request.target != design.targets:
+        update["charge_targets"] = design.targets
+    fields = request.model_dump(include=set(DatasetInputs.model_fields) - {"sources"})
+    resolved = DatasetRequest(**(fields | update), sources=sources, state=state,
+                              split=design.split if design else None)
     ws = ctx.workspace
 
     def held(path: str) -> str | None:
@@ -242,7 +255,7 @@ def resolved_dataset(ctx: ToolContext, request: DatasetRequest) -> DatasetReques
     return resolved
 
 
-class DatasetCall(DatasetRequest):
+class DatasetCall(DatasetInputs):
     """A dataset request as a call states it: the system files a stage source ran on may be
     left unset. Its parent-force-field rerun of every pooled frame, and the two reruns that
     hold each isolated molecule to the parent's forces, run in the session when they fit its
@@ -311,29 +324,24 @@ def assemble_dataset(ctx: ToolContext, request: DatasetCall) -> Observation:
         return failed("FM_UNAVAILABLE", "no engine here fits force-field parameters")
     resources = request.resources()
     try:
-        request = resolved_dataset(ctx, request)
+        stated = resolved_dataset(ctx, request)
     except StageRunError as exc:
         return failed("FM_SOURCE_UNREAD", str(exc), "name a coupled stage whose collected run "
                       "wrote reference forces, or the references and trajectories")
     unset = [k for k in ("topology", "coords", "selection", "index", "parameters")
-             if not getattr(request, k)]
+             if not getattr(stated, k)]
     if unset:
         return failed("FM_SYSTEM_UNSET", f"the dataset's {', '.join(unset)} are neither given "
                       "nor read from a stage source", "name them, or a stage source")
-    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.backend import place
     from myrmidon.execution.jobs import submit_job
 
     ws = ctx.workspace
-    spec = read_protocol(ws)
-    design = spec.force_matching if spec is not None else None
-    stated = DatasetRequest.model_validate(request.model_dump(
-        include=set(DatasetRequest.model_fields)))
     directory = ws.run_dir(ws.stage(STAGE), request.name)
     placement = place(resources, ctx.config.session)
     if placement.in_session:
-        return engine.assemble(ctx, stated, directory, design)
-    job = engine.assemble_job(ctx, stated, directory, design, resources)
+        return engine.assemble(ctx, stated, directory)
+    job = engine.assemble_job(ctx, stated, directory, resources)
     submitted = submit_job(ctx, job.spec, kind=job.kind, label=job.label, meta=job.meta,
                            outputs=job.artifacts,
                            identity_data=[stated.model_dump(mode="json")])
@@ -515,7 +523,7 @@ def evaluation_findings(ctx: ToolContext, request: EvaluationCall) -> list:
         return [Precondition(id="FM_SPLIT_INCOMPLETE", message=f"dataset {data.name} holds no "
                              "sealed final groups: it was assembled without a grouped split",
                              suggestion="assemble a dataset under the protocol's "
-                             "force_matching.split, its final groups sealed")]
+                             "workflow.design.split, its final groups sealed")]
     fit = fit_summary(ctx, request.selected_fit)
     chain = fit_chain(ctx.workspace, fit.topology) if fit is not None else []
     if fit is None or fit.dataset != data.name or not chain or chain[0].fit != fit.fit:
@@ -638,7 +646,7 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     bundle = ws.resolve(kept.result.bundle) if kept is not None else directory / "bundle"
     artifacts = [a.model_copy(update={"path": ws.relpath(bundle / a.path)}) for a in staged]
     spec = read_protocol(ws)
-    design = spec.force_matching if spec is not None else None
+    design = spec.design_of("force_matching") if spec is not None else None
     chain = [f for f in fit_chain(ws, fit.topology) if isinstance(f, FitSummary)]
     frozen = FrozenEvaluationSummary(
         dataset=data.name, final_sha256=[] if request.freeze_only else data.final_sha256(),

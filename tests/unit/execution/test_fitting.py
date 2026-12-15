@@ -167,6 +167,7 @@ KEPT = {"topology": "kept.top", "selection": "kept.dat"}
     ({"trajectory": "reference.trr"}, [{}], {}, (), "FM_REFERENCE_FORCES_ABSENT", [0, 1, 2]),
     (FORCES, [{}], {"topology": "other.top"}, (), "FM_SOURCE_SYSTEM_MISMATCH", None),
     (FORCES, [{}], KEPT, ("acetone_equilibrated.top", "sele.dat"), None, None),
+    (FORCES, [{}], {"target": ["ACT"]}, (), None, None),
     (FORCES, [{}], {**KEPT, "topology": "other.top"}, ("acetone_equilibrated.top",),
      "FM_SOURCE_SYSTEM_MISMATCH", None),
     # a later run of the stage, on another topology
@@ -180,6 +181,7 @@ KEPT = {"topology": "kept.top", "selection": "kept.dat"}
 def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
         ws_ctx, written, runs, named, deleted, code, frames):
     from tests.conftest import NVT_STAGE
+    from tests.unit.workflows.test_force_matching import CALIBRATION
 
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.tool import Refused
@@ -193,15 +195,24 @@ def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
         (ws.root / "same.top").write_text((FM / "acetone_equilibrated.top").read_text()
                                           + "; " * n)
         _ran(ws, written, f"0{n + 1}_run", **submitted)
+    design = {**CALIBRATION, "targets": ["ACT", "LIG"]}
+    workflow = {"kind": "force_matching", "design": design} if "target" in named else None
     write_protocol(ws, SimulationSpec.model_validate({
+        "workflow": workflow,
         "system": {"files": [{"path": SUBMITTED[k], "kind": k} for k in ("structure",
                                                                         "topology")]},
         "hamiltonian": {"mm": "amber"}, "stages": [{**NVT_STAGE, "name": "hot"}]}))
     for name in deleted:
         (ws.root / name).unlink()
     try:
-        resolved_dataset(ws_ctx, DatasetCall(name="d", sources=[{"stage": "hot"}],
-                                             index="i.ndx", parameters="m.mdp", **named))
+        call = DatasetCall(name="d", sources=[{"stage": "hot"}], index="i.ndx",
+                           parameters="m.mdp", **named)
+        request = resolved_dataset(ws_ctx, call)
+        if workflow:
+            assert request.target == ["ACT"]
+            assert request.charge_targets == design["targets"]
+            assert request.state.net_charge == design["net_charge"]
+            assert request.split.model_dump() == design["split"] | {"block_separation_frames": 0}
         found = (None, None, None, False)
     except Refused as exc:
         rerun = (exc.findings[0].details or {}).get("rerun", {})

@@ -22,9 +22,9 @@ from myrmidon.core.fitting import (
     FitStage,
     FitSummary,
     FrozenEvaluationSummary,
+    SplitRole,
 )
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import ForceMatchingDesign, GroupedSplit
 from myrmidon.core.tool import ToolContext
 
 if TYPE_CHECKING:
@@ -72,7 +72,7 @@ class DatasetSource(BaseModel):
     held_out: bool = Field(default=False, description="all of this source's frames are "
                            "held out: an independent run the fit never sees")
     group: str = Field(default="", description="the group of the protocol's grouped split "
-                       "(force_matching.split) this source's frames belong to, whose role "
+                       "(workflow.design.split) this source's frames belong to, whose role "
                        "they play")
 
     @model_validator(mode="after")
@@ -99,7 +99,7 @@ class DatasetSource(BaseModel):
         return self.burn_in_frames, self.end_frame or math.inf
 
 
-class DatasetRequest(BaseModel):
+class DatasetInputs(BaseModel):
     """A reference dataset: its sources on one system and QM region, and how its frames are
     split between training and held-out configurations."""
 
@@ -118,6 +118,41 @@ class DatasetRequest(BaseModel):
     target: list[str] = Field(default_factory=list, description=(
         "the molecules (topology moleculetype names) whose parameters are fitted; unset, every "
         "molecule of the QM region that is not solvent"))
+
+
+class SplitGroup(BaseModel, extra="forbid"):
+    """One group of reference configurations and the role it plays: fitted (``training``),
+    the candidates compared on (``selection``) or held sealed until one candidate is frozen
+    (``final``). Groups sampled from one parent conformer name it alike, and stay in one
+    role."""
+
+    role: SplitRole
+    conformer: str = ""
+
+
+class GroupedSplit(BaseModel, extra="forbid"):
+    """The reference groups by name, each source of a dataset naming its group; blocks of
+    one trajectory in two roles are at least ``block_separation_frames`` apart, which a
+    split of one trajectory states."""
+
+    groups: dict[str, SplitGroup] = Field(min_length=1)
+    block_separation_frames: int = Field(default=0, ge=0)
+
+
+class ReferenceState(BaseModel, extra="forbid"):
+    """Net charge of the fitted molecules and spin multiplicity of the reference."""
+
+    net_charge: int
+    multiplicity: int = Field(default=1, ge=1)
+
+
+class DatasetRequest(DatasetInputs):
+    """The resolved inputs and the state and partition required by the protocol."""
+
+    state: ReferenceState | None = None
+    #: The molecules whose charge the state declares, where they differ from the fit's target.
+    charge_targets: list[str] | None = Field(default=None, exclude_if=lambda v: v is None)
+    split: GroupedSplit | None = None
 
 
 class FitRequest(BaseModel):
@@ -163,8 +198,8 @@ class ForceMatcher(Protocol):
     against it, each written into a directory of its own.
 
     ``assemble`` answers with a :class:`~myrmidon.core.fitting.DatasetSummary` as its
-    observation's result, its sources held to the protocol's calibration ``design`` (its
-    electronic state, its grouped split) where one is stated; ``fit`` with a
+    observation's result, its sources held to the requested state and grouped split
+    where stated; ``fit`` with a
     :class:`~myrmidon.core.fitting.FitSummary` holding
     the revision's ``force_closure_error`` and, for repulsion, its
     :class:`~myrmidon.core.fitting.IdentifiabilityReport`."""
@@ -177,11 +212,11 @@ class ForceMatcher(Protocol):
     def reruns(self, request: FitRequest) -> int:
         """The classical reruns of every frame of its dataset a fit of ``request`` takes."""
 
-    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
-                 design: ForceMatchingDesign | None = None) -> Observation: ...
+    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path
+                 ) -> Observation: ...
 
     def assemble_job(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
-                     design: ForceMatchingDesign | None, resources: object) -> StageJob:
+                     resources: object) -> StageJob:
         """The same assembly as a job on ``resources``, its collector reading what it
         wrote."""
 

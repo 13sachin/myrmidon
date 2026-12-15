@@ -164,7 +164,6 @@ def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, b
     """The fitted arm minus the parent's at each reserved start both start from, stated
     beside the design's bound; a fixed shell's coordinators counted by identity."""
     from myrmidon.analysis.comparison import paired_changes
-    from myrmidon.core.simulation import NonRegressionBound
 
     measured = [(_measured(prop, "qmmm", (3.0, 0.1), **(reference or {})),
                  _stage("qmmm", "qmmm"))]
@@ -176,8 +175,7 @@ def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, b
                              _stage(name, starts_from=start, **fields,
                                     parameters=("bundle/cand.top" if arm == "fitted" else ""))))
     (row,) = paired_changes(measured, measured[0][0].observable_digest, "bundle/cand.top",
-                            NonRegressionBound(observable="x", max_change=bound[0],
-                                               direction=bound[1]))
+                            {"observable": "x", "max_change": bound[0], "direction": bound[1]})
     assert (row["n_starts"], row["mean_change"], row["uncertainty"], row["unpaired"],
             row["change_minus_bound"], row["standard_error"],
             [(r["retention"]["parent"], r["retention"]["fitted"]) for r in row["starts"]

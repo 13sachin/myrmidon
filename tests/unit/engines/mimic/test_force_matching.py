@@ -111,19 +111,6 @@ def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(
         ["ACT1:C2", "ACT1:C3"], [f"ACT1:H{i}" for i in range(1, 7)]]
 
 
-def _design(**stated):
-    """A calibration design of acetone whose split names groups a, b and c."""
-    from myrmidon.core.simulation import ForceMatchingDesign
-
-    return ForceMatchingDesign.model_validate({
-        "targets": ["ACT"], "net_charge": 0, "applicability": "acetone in water",
-        "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                     "required_improvement": 0.1},
-        "stages": ["charges"],
-        "split": {"groups": {"a": {"role": "training"}, "b": {"role": "selection"},
-                             "c": {"role": "final"}}}, **stated})
-
-
 def _copies(root: Path, *names: str) -> list[str]:
     """The recorded reference under each name, each copy's bytes its own (an attribute naming
     it), so no two are one source's content."""
@@ -136,7 +123,7 @@ def _copies(root: Path, *names: str) -> list[str]:
     return [f"inputs/{name}.h5" for name in names]
 
 
-def _grouped(root: Path, *windows: dict, names=("a", "b", "c")):
+def _grouped(root: Path, *windows: dict, names=("a", "b", "c"), state=None, split=True):
     """A dataset request of one source per window, each a copy of the recorded reference
     named after its window's group unless the window names its own reference."""
     from myrmidon.engines.fitting import DatasetRequest
@@ -148,7 +135,11 @@ def _grouped(root: Path, *windows: dict, names=("a", "b", "c")):
     return DatasetRequest(name="reference", topology="inputs/acetone_equilibrated.top",
                           coords="inputs/acetone_equilibrated.gro", selection="inputs/sele.dat",
                           index="inputs/index.ndx", parameters="inputs/reference.mdp",
-                          sources=sources)
+                          sources=sources, target=["ACT"],
+                          state={"net_charge": 0, **(state or {})} if split else None,
+                          split={"groups": {"a": {"role": "training"},
+                                            "b": {"role": "selection"},
+                                            "c": {"role": "final"}}} if split else None)
 
 
 _SPLIT = ({"group": "a", "end_frame": 2}, {"group": "b", "end_frame": 1},
@@ -165,8 +156,7 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
     from myrmidon.engines.mimic.dataset import assemble
 
     root = fm_ctx.workspace.root
-    found = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset",
-                     _design()).result
+    found = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset").result
     with h5py.File(root / found.reference, "r") as f:
         pooled = len(f)
     assert (found.training_frames, found.held_out_frames, pooled, found.final_frames) == (
@@ -197,8 +187,7 @@ def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_fram
     from myrmidon.engines.mimic.force_matching import MATCHER, run_fit
 
     root = fm_ctx.workspace.root
-    data = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset",
-                    _design()).result
+    data = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset").result
     engine.answer("mimicpy", "fm", writes=FITS["charges"])
     engine.answer("gromacs", "mdrun", writes={"-o": FM / "fit_charges" / "verification.trr"})
     fit = run_fit(fm_ctx, FitRequest(dataset="reference", stage="charges"), data, None,
@@ -230,8 +219,8 @@ def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_fram
     assert scored.worst_group.startswith("all/") and scored.worst_regression is not None
 
 
-# (the sources' windows, the design's changes, None for no design) -> the refusal's code
-@pytest.mark.parametrize("windows,design,code", [
+# (the sources' windows, the reference state changes, None for no split) -> the refusal's code
+@pytest.mark.parametrize("windows,state,code", [
     # one reference under two names is one source's content, its frames in two roles
     (({"group": "a", "end_frame": 2}, {"group": "b", "reference": "inputs/a.h5"},
       _SPLIT[2]), {}, "FM_SPLIT_OVERLAP"),
@@ -242,15 +231,16 @@ def test_a_frozen_candidate_is_scored_beside_its_parent_on_the_sealed_final_fram
     (_SPLIT, {"multiplicity": 3}, "FM_ELECTRONIC_STATE_MISMATCH"),
     (_SPLIT, {"net_charge": 1}, "FM_ELECTRONIC_STATE_MISMATCH"),
 ])
-def test_a_grouped_split_that_would_let_a_role_see_another_is_refused(fm_ctx, windows, design,
+def test_a_grouped_split_that_would_let_a_role_see_another_is_refused(fm_ctx, windows, state,
                                                                       code):
     from myrmidon.core.tool import Refused
     from myrmidon.engines.mimic.dataset import assemble
 
     root = fm_ctx.workspace.root
     with pytest.raises(Refused) as refused:
-        assemble(fm_ctx, _grouped(root / "inputs", *map(dict, windows)), root / "dataset",
-                 _design(**design) if design is not None else None)
+        request = _grouped(root / "inputs", *map(dict, windows), state=state,
+                           split=state is not None)
+        assemble(fm_ctx, request, root / "dataset")
     assert [f.id for f in refused.value.findings] == [code]
 
 
@@ -268,8 +258,7 @@ def test_a_grouped_split_that_would_let_a_role_see_another_is_refused(fm_ctx, wi
 ])
 def test_a_split_keeps_each_trajectory_block_and_conformer_to_one_role(
         sources, separation, conformers, leaks, blocks):
-    from myrmidon.core.simulation import GroupedSplit
-    from myrmidon.engines.fitting import DatasetSource, split_leaks
+    from myrmidon.engines.fitting import DatasetSource, GroupedSplit, split_leaks
 
     split = GroupedSplit(groups={g: {"role": role, "conformer": conformers.get(g, "")}
                                  for g, role in zip("abc", ("training", "selection", "final"),

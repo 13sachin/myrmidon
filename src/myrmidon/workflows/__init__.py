@@ -17,5 +17,6 @@ BUILT_IN = {
     "qmmm": "myrmidon.workflows.qmmm:WORKFLOW",
     "site": "myrmidon.workflows.qmmm:WORKFLOW",
     "comparison": "myrmidon.workflows.qmmm:WORKFLOW",
+    "force_matching": "myrmidon.workflows.force_matching:WORKFLOW",
     "ligand_placement": "myrmidon.workflows.ligand_placement:WORKFLOW",
 }

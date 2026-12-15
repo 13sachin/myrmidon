@@ -869,8 +869,8 @@ HELD_DESIGNS = [
         prot={"deliverable": "other_prot"})))}, ["bindings"], True),
     (_one_state(), True, {"workflow": _workflow(_one_state(state="apo"))}, ["state", "bindings"],
      True),
-    (_effect(), False, {"cryoem_pose": None}, None, True),
-    (_effect(), True, {"cryoem_pose": None}, None, True),
+    (_effect(), False, {"criteria": None}, None, True),
+    (_effect(), True, {"criteria": None}, None, True),
 ]
 
 
@@ -971,26 +971,19 @@ def test_the_reaction_roles_stated_are_resolved_before_the_protocol_is_written(
             read_protocol(ctx.workspace) is None) == (code, resolved, code is not None)
 
 
-# A partial write carries the design as a workflow section, with the file's schema.
-@pytest.mark.parametrize("unversioned,schema", [(False, 2), (True, None)],
-                         ids=["schema-2", "unversioned"])
-def test_a_partial_write_keeps_the_protocols_workflow_section(study, unversioned, schema):
+@pytest.mark.parametrize("edit", [{"system_description": "the complex, restated"},
+                                   {"hamiltonian": {"mm": "amber"}}])
+def test_a_partial_write_keeps_the_protocols_workflow_section(study, edit):
     import yaml
 
-    from myrmidon.core.simulation import write_protocol
     from myrmidon.core.workspace import PROTOCOL_FILE
 
     ctx, system = study
-    ws = ctx.workspace
     first = _designed(_one_state(), observables=_observables())
     assert _write(ctx, first, system).ok
-    for _ in range(unversioned):
-        write_protocol(ws, read_protocol(ws).model_copy(update={"schema_version": None}))
-
-    assert _write(ctx, {"system_description": "the complex, restated"}).ok
-
-    on_file = yaml.safe_load((ws.root / PROTOCOL_FILE).read_text())
-    assert (on_file.get("schema"), on_file["workflow"]) == (schema, first["workflow"])
+    assert _write(ctx, edit).ok
+    on_file = yaml.safe_load((ctx.workspace.root / PROTOCOL_FILE).read_text())
+    assert (on_file["schema"], on_file["workflow"]) == (2, first["workflow"])
 
 
 _ARMS = [{"kind": "molecular_dynamics", "ensemble": "NVE", "name": name, "duration_ps": 1.0}

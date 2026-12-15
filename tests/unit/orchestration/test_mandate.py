@@ -297,7 +297,7 @@ def test_a_lock_that_binds_nothing_compiled_is_dropped_and_said(ws_ctx, engine, 
 # (a protocol file by the design it states, with the lines an approval showed of it recorded
 # beside it): the design's lines are its workflow's, and the protocol reads to the same lines
 @pytest.mark.parametrize("name", ["no_design", "single_state", "comparison",
-                                  "active_site_with_force_matching", "placement"])
+                                  "force_matching", "placement"])
 def test_a_mandate_renders_each_design_as_before(name):
     import json
     from pathlib import Path

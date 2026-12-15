@@ -4,15 +4,12 @@ One document per study, ``protocol.yaml``: the system (its files, the manifest e
 reference resolves against, its named selections and the atoms each resolved to), the
 Hamiltonian, the stages as a graph each stage of which starts from an earlier one, the
 named observables the study measures, the design the study's workflow holds it to, read by
-that workflow's own model, and, for a guided force-field calibration, the endpoint, bounds
-and reference split it is held to. Every stage compiles into
+that workflow's own model. Every stage compiles into
 engine input files (execution/stage.py); every observable resolves to atoms and files
 (analysis/resolve.py).
 
 The protocol holds no approval: what a researcher bounds an unattended run by is the
-mandate's (core/mandate.py), which this module never reads. A study written before the
-protocol had a file of its own states it inside its ``mandate.yaml`` (schema 2 or 3), and
-:func:`read_protocol` reads it from there.
+mandate's (core/mandate.py), which this module never reads.
 
 Nothing here knows an engine: a file's kind is the contracts' (core/contracts.py).
 """
@@ -33,15 +30,12 @@ from pydantic import (
     ConfigDict,
     Field,
     PrivateAttr,
-    SerializerFunctionWrapHandler,
     ValidationInfo,
-    model_serializer,
     model_validator,
 )
 
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import canonical
-from myrmidon.core.fitting import FitStage, SplitRole
 from myrmidon.core.manifest import (
     Manifest,
     NamedAtom,
@@ -52,7 +46,7 @@ from myrmidon.core.manifest import (
 )
 from myrmidon.core.observable import AtomEndpoint, Observable, StateRef
 from myrmidon.core.study_spec import workflow as workflow_of
-from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
+from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import WorkspaceError
 from myrmidon.text import YAML_LOADER
 
@@ -511,80 +505,6 @@ class ReactionRoleSpec(_Strict):
         return self
 
 
-class ForceEndpoint(_Strict):
-    """The primary force endpoint a calibration is read by, fixed before any candidate is
-    fitted: the QM atoms it is taken over (the fitted molecules' heavy atoms, or every QM
-    atom), the error measured (RMS(F_QM/MM - F_MM), or that over RMS(F_QM/MM)) in kJ mol^-1
-    nm^-1, its frames weighted alike, and ``required_improvement``: the fractional reduction
-    against the parent force field the researcher declares on the selection groups, as the
-    proposal states it. A report shows the same number beside the reduction on the sealed
-    final groups too, each row naming the groups it is computed on."""
-
-    atoms: Literal["target_heavy", "all_qm"]
-    metric: Literal["force_rmse", "relative_force_rmse"]
-    unit: Literal["kJ/mol/nm"] = "kJ/mol/nm"
-    weighting: Literal["uniform"] = "uniform"
-    required_improvement: float = Field(gt=0, lt=1)
-
-
-class NonRegressionBound(_Strict):
-    """The bound the researcher declares on how far a protocol observable moves between
-    paired classical molecular dynamics of the parent and the candidate topology:
-    ``max_change`` in ``unit``, as a loss (a decrease), a gain or either."""
-
-    observable: str = Field(min_length=1)
-    max_change: float = Field(ge=0)
-    direction: Literal["loss", "gain", "either"] = "either"
-    unit: str = ""
-
-
-class SplitGroup(_Strict):
-    """One group of reference configurations and the role it plays: fitted (``training``),
-    the candidates compared on (``selection``) or held sealed until one candidate is frozen
-    (``final``). Groups sampled from one parent conformer name it alike, and stay in one
-    role."""
-
-    role: SplitRole
-    conformer: str = ""
-
-
-class GroupedSplit(_Strict):
-    """The reference groups by name, each source of a dataset naming its group; blocks of
-    one trajectory in two roles are at least ``block_separation_frames`` apart, which a
-    split of one trajectory states."""
-
-    groups: dict[str, SplitGroup] = Field(min_length=1)
-    block_separation_frames: int = Field(default=0, ge=0)
-
-
-class ForceMatchingDesign(_Strict):
-    """The design a guided force-field calibration is held to, stated before any candidate
-    is fitted: the fitted molecules (topology moleculetypes), their net charge in the parent
-    topology and the spin multiplicity of the reference calculation, the chemistry the
-    candidate claims to describe (one bonding and coordination topology), the primary force
-    endpoint, the parameter stages a candidate may fit, in order, the protocol observables
-    paired classical molecular dynamics must keep within bounds, and the grouped split of
-    the references; without a split, a dataset holds out the trailing frames of each
-    source."""
-
-    targets: list[str] = Field(min_length=1)
-    net_charge: int
-    multiplicity: int = Field(default=1, ge=1)
-    applicability: str = Field(min_length=1)
-    endpoint: ForceEndpoint
-    stages: list[FitStage] = Field(min_length=1)
-    non_regression: list[NonRegressionBound] = Field(default_factory=list)
-    split: GroupedSplit | None = None
-
-    @model_validator(mode="after")
-    def _once(self) -> ForceMatchingDesign:
-        named = [b.observable for b in self.non_regression]
-        if len(set(self.stages)) != len(self.stages) or len(set(named)) != len(named):
-            raise ValueError("force_matching: each fit stage and each non-regression "
-                             "observable is named once")
-        return self
-
-
 def posix_path(path: Any) -> Any:
     """A workspace path spelled one way (``./maps/half_2.mrc`` as ``maps/half_2.mrc``)."""
     return str(PurePosixPath(path)) if isinstance(path, str) and path else path
@@ -646,12 +566,6 @@ class CriteriaSet(_Strict):
 
 #: the layout a protocol file is written in: the latest this module writes and reads
 PROTOCOL_SCHEMA = 2
-#: the field a protocol written before it stated a schema names a workflow's design by: the
-#: kind whose workflow owns that design, and the key an approval keeps it under
-#: (``SimulationSpec.guided_design``)
-LEGACY_DESIGNS = {"cryoem_pose": ("ligand_placement", "cryoem_pose")}
-#: the order a protocol written before it stated a schema states its designs in
-_LEGACY_ORDER = ("force_matching", "cryoem_pose")
 
 
 class WorkflowSection(_Strict):
@@ -673,20 +587,13 @@ class WorkflowSection(_Strict):
         return self
 
 
-def _designs_stated(data: dict) -> list[str]:
-    """The keys a protocol's mapping states a workflow's design under: one, where it holds."""
-    return [name for name in (*LEGACY_DESIGNS, "workflow") if data.get(name) is not None]
-
-
 class SimulationSpec(_Strict):
     """What is simulated and how: the system, its Hamiltonian, the stage graph and the
     observables measured over it, named."""
 
-    #: the layout the file states it is written in (``PROTOCOL_SCHEMA``); unset for a
-    #: protocol written before the file stated one, which is read, and written back, with
-    #: each design under the field that named it (``LEGACY_DESIGNS``)
-    schema_version: int | None = Field(default=None, alias="schema", ge=2,
-                                       le=PROTOCOL_SCHEMA, exclude_if=_unset)
+    model_config = ConfigDict(serialize_by_alias=True)
+
+    schema_version: Literal[2] = Field(default=PROTOCOL_SCHEMA, alias="schema")
     #: the published sequence the stages follow, as ``<id>@v<N>``
     protocol: str = ""
     #: the researcher's question the study answers, verbatim; not part of what is simulated
@@ -698,60 +605,12 @@ class SimulationSpec(_Strict):
     #: the design the study's workflow holds the protocol to; unset for a protocol a
     #: researcher composes freely
     workflow: WorkflowSection | None = Field(default=None, exclude_if=_unset)
-    #: the design a guided force-field calibration is held to; unset otherwise
-    force_matching: ForceMatchingDesign | None = Field(default=None, exclude_if=_unset)
     #: the criteria set the study's claims are judged against, resolved from its spec at
     #: approval; unset for a study that names none
     criteria: CriteriaSet | None = Field(default=None, exclude_if=_unset)
     #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
     #: which keep what the topology's switches held
     _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
-
-    @model_validator(mode="before")
-    @classmethod
-    def _as_written(cls, data: Any) -> Any:
-        """A design stated under the field that named it before the workflow section
-        (``LEGACY_DESIGNS``), read as that section: a protocol states one workflow's."""
-        if not isinstance(data, dict) or not LEGACY_DESIGNS.keys() & data.keys():
-            return data
-        rest = {k: v for k, v in data.items() if k not in LEGACY_DESIGNS}
-        stated = {name: data[name] for name in LEGACY_DESIGNS if data.get(name) is not None}
-        if len(_designs_stated(data)) > 1:
-            raise ValueError("a protocol states the design of one workflow, not "
-                             + " and ".join(_designs_stated(data)))
-        for name, design in stated.items():
-            rest["workflow"] = {"kind": LEGACY_DESIGNS[name][0], "design": design}
-        return rest
-
-    @model_serializer(mode="wrap")
-    def _as_read(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        """The fields as the file states them: the schema under its own key, and for a
-        protocol that states none, the workflow's design under the field that named it,
-        where the file had it."""
-        body = handler(self)
-        if "schema_version" in body:
-            body = {"schema": body.pop("schema_version"), **body}
-        name = self._legacy_field()
-        if name is None or body.get("workflow") is None:
-            return body
-        designs = {name: body["workflow"]["design"], "force_matching": body.get(
-            "force_matching")}
-        out: dict[str, Any] = {}
-        for key, value in body.items():
-            if key in ("workflow", "force_matching"):
-                out |= {k: designs[k] for k in _LEGACY_ORDER if designs.get(k) is not None}
-            else:
-                out[key] = value
-        return out
-
-    def _legacy_field(self) -> str | None:
-        """The field a protocol that states no schema names its workflow's design by; None
-        for one that states a schema, or a design no such field named."""
-        held = self.workflow
-        if held is None or self.schema_version is not None:
-            return None
-        return next((name for name, (kind, _) in LEGACY_DESIGNS.items()
-                     if workflow_of(kind) is workflow_of(held.kind)), None)
 
     @model_validator(mode="after")
     def _graph(self, info: ValidationInfo) -> SimulationSpec:
@@ -831,21 +690,13 @@ class SimulationSpec(_Strict):
                 else None)
 
     def approval_terms(self) -> dict:
-        """The workflow's approval data and any force-matching design."""
-        held = self.workflow
-        owner = workflow_of(held.kind) if held is not None else None
-        if owner is not None and owner.approval is not None:
-            stated = owner.approval(self)
-        elif held is not None:
-            body = held.model_dump(mode="json")
-            key = next((key for kind, key in LEGACY_DESIGNS.values()
-                        if workflow_of(kind) is owner), "")
-            stated = {key: body["design"]} if key else {"workflow": body}
-        else:
-            stated = {}
-        return pruned({**stated,
-                       "force_matching": self.force_matching.model_dump(mode="json")
-                       if self.force_matching else None})
+        """The workflow's approval data, by default its entire protocol section."""
+        if self.workflow is None:
+            return {}
+        owner = workflow_of(self.workflow.kind)
+        if owner.approval is not None:
+            return pruned(owner.approval(self))
+        return {"workflow": pruned(self.workflow.model_dump(mode="json"))}
 
     def guided_design(self) -> dict | None:
         """The design held fixed by approval, apart from scheduling groups."""
@@ -1242,39 +1093,19 @@ def protocol_digest(ws) -> str:
 
 
 def read_protocol(ws) -> SimulationSpec | None:
-    """The study's protocol: ``protocol.yaml``, or where a study written before it had a file
-    of its own, what its schema 2 or 3 ``mandate.yaml`` states; None when it has neither or
-    it does not parse. A file that states a later schema than ``PROTOCOL_SCHEMA``, or the
-    designs of two workflows, is refused (WorkspaceError): read as no protocol, it would be
-    written over."""
+    """Read the current protocol. Refuse an unsupported layout before a write can replace it."""
     if ws is None:
         return None
-    own = ws.root / PROTOCOL_FILE
-    try:
-        if own.is_file():
-            data = _loaded(own)
-            held = data or {}
-            try:  # the number, however the file spells it
-                stated = int(held.get("schema") or 0)
-            except (TypeError, ValueError):
-                stated = 0
-            if stated > PROTOCOL_SCHEMA:
-                raise WorkspaceError(
-                    f"{PROTOCOL_FILE} states schema {stated}, and this version of myrmidon "
-                    f"reads a protocol up to schema {PROTOCOL_SCHEMA}: a later version "
-                    "wrote it")
-            if len(_designs_stated(held)) > 1:
-                raise WorkspaceError(
-                    f"{PROTOCOL_FILE} states {' and '.join(_designs_stated(held))}: a "
-                    "protocol states the design of one workflow")
-            return SimulationSpec.model_validate(data) if data is not None else None
-        data = _loaded(ws.root / MANDATE_FILE)
-        if data is None or not isinstance(data.get("schema"), int) or data["schema"] < 2 \
-                or data["schema"] > 3:
-            return None
-        return spec_of_mandate(data)
-    except ValueError:
+    data = _loaded(ws.root / PROTOCOL_FILE)
+    if data is None:
         return None
+    if data.get("schema") != PROTOCOL_SCHEMA:
+        raise WorkspaceError(f"{PROTOCOL_FILE} states schema {data.get('schema')!r}, "
+                             f"expected {PROTOCOL_SCHEMA}")
+    try:
+        return SimulationSpec.model_validate(data)
+    except ValueError as exc:
+        raise WorkspaceError(f"{PROTOCOL_FILE}: {exc}") from exc
 
 
 def _protocol_body(spec: SimulationSpec) -> dict:

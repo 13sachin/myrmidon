@@ -179,11 +179,7 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
     card.name = str(meta.get("name") or root.name)
     card.origin = ws.origin
     card.question = mandate.question if mandate is not None else str(meta.get("description", ""))
-    # each design the protocol states: its workflow's by its kind (by the field its file
-    # names it under, where the file states one), and a calibration's
-    stated = spec.model_dump(include={"workflow", "force_matching"}) if spec is not None else {}
-    card.pipeline = [spec.workflow.kind if name == "workflow" else name
-                     for name in stated] or ["open"]
+    card.pipeline = [spec.workflow.kind] if spec and spec.workflow else ["open"]
     events = view.events
     card.last_event_at = events[-1].timestamp.isoformat() if events else None
     report_step = write_study_report.step.name

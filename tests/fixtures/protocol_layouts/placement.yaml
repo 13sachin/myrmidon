@@ -1,3 +1,4 @@
+schema: 2
 protocol: ''
 question: which state holds the contact
 system:
@@ -50,20 +51,22 @@ observables:
   energy:
     property: potential_energy
     over: A_off
-cryoem_pose:
-  ligand: ligand
-  pocket: pocket
-  candidates:
-    A:
-      prepare:
-      - A_ready
-      refine: A_on
-      release:
-      - A_off
-    B:
-      refine: B_on
-      release:
-      - B_off
-  maps: half_maps
-  work_map: maps/half1.mrc
-  reserved_map: maps/half2.mrc
+workflow:
+  kind: ligand_placement
+  design:
+    ligand: ligand
+    pocket: pocket
+    candidates:
+      A:
+        prepare:
+        - A_ready
+        refine: A_on
+        release:
+        - A_off
+      B:
+        refine: B_on
+        release:
+        - B_off
+    maps: half_maps
+    work_map: maps/half1.mrc
+    reserved_map: maps/half2.mrc

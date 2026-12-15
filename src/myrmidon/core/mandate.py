@@ -625,7 +625,7 @@ def fitted_pins(ws, mandate: Mandate) -> set[str]:
         return set()
     (candidate,) = frozen.values()
     bundle = ws.resolve(candidate.bundle)
-    approved = simulation.ForceMatchingDesign.model_validate(design).model_dump(mode="json")
+    approved = workflow("force_matching").design.validate_python(design).model_dump(mode="json")
     chain = fit_chain(ws, candidate.topology)
     held = (fitted_parent(ws, chain) in {p.sha256 for p in mandate.system_pins}
             and candidate.design_digest == digest(approved)
@@ -874,7 +874,7 @@ def protocol_lines(spec: SimulationSpec, comp=None, detail: bool = False,
         if (detail or (d.pairs and not concise)) and measured.get(name):
             lines.append(f"{pad}      → {measured[name]}")
     lines += design_summary(spec, pad)[0]
-    fm = spec.force_matching
+    fm = spec.design_of("force_matching")
     if fm is not None:
         e = fm.endpoint
         lines += [

@@ -412,20 +412,20 @@ class Workflow:
     the framework's own answer."""
 
     #: the study spec of its kind: the framework's fields with the workflow's own
-    spec: type[StudySpec]
+    spec: type[StudySpec] | None = None
     #: (spec) -> the fields of its own that nobody has chosen yet
-    undecided: Callable[[StudySpec], list[str]]
+    undecided: Callable[[StudySpec], list[str]] | None = None
     #: (spec, ctx) -> what keeps the spec from compiling, each as ``field: cause``
-    problems: Callable[[StudySpec, ToolContext | None], list[str]]
+    problems: Callable[[StudySpec, ToolContext | None], list[str]] | None = None
     #: (ctx, spec, the deposit, step) -> the systems it runs on by name, built through the
     #: recorded steps (``step``, as ``orchestration/spec.py::build_spec`` runs each), or
     #: every system with the files its compiler pins beside them; None where a step
     #: stopped, a ``field: cause`` where what the spec states cannot be built
     build: Callable[[ToolContext, StudySpec, str | None, Callable[..., Any]],
-                    dict[str, dict[str, str]] | WorkflowBuild | str | None]
+                    dict[str, dict[str, str]] | WorkflowBuild | str | None] | None = None
     #: (ctx, spec, systems, the archived revision[, artifacts=a build's files by role]) ->
     #: the protocol and mandate calls over them
-    compile_spec: Callable[..., CompiledSpec]
+    compile_spec: Callable[..., CompiledSpec] | None = None
     #: (ws, spec, protocol, events, the digests reviewed, since) -> (its Results lines, its
     #: record): its own evidence check over the ledger
     report_rows: Callable[
@@ -539,7 +539,7 @@ def spec_model(data: Any) -> type[StudySpec]:
     else the framework's."""
     kind = _design_kind(data)
     held = workflow(kind) if kind is not None else None
-    return held.spec if held is not None else StudySpec
+    return held.spec if held and held.spec else StudySpec
 
 
 def resname(label: str) -> str:
@@ -575,14 +575,15 @@ def undecided(spec: StudySpec) -> list[str]:
         out += [f"system.model.{name}" for name in ("force_field", "water", "box")
                 if model is None or getattr(model, name) is None]
     held = workflow(spec.design.kind)
-    return out + (held.undecided(spec) if held is not None else [])
+    return out + (held.undecided(spec) if held and held.undecided else [])
 
 
 def spec_errors(data: Any) -> list[str]:
     """Each field the data states wrongly, by its dotted path, with the cause; none for a
     valid spec."""
     kind = _design_kind(data)
-    if kind is not None and workflow(kind) is None:
+    held = workflow(kind) if kind is not None else None
+    if kind is not None and (held is None or held.spec is None):
         return [f"design.kind: no workflow answers {kind}"]
     try:
         spec_model(data).model_validate(data)

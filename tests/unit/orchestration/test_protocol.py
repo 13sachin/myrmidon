@@ -450,15 +450,15 @@ _RELATIVE = {**CALIBRATION, "endpoint": {**CALIBRATION["endpoint"],
 # assembled it stands whole; a bound names an observable of the protocol
 HELD_CALIBRATIONS = [
     (False, {"system_description": "the complex, restated"}, None, CALIBRATION),
-    (False, {"force_matching": _RELATIVE}, None, _RELATIVE),
+    (False, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
     (True, {"system_description": "the complex, restated"}, None, CALIBRATION),
-    (True, {"force_matching": _RELATIVE}, ("FORCE_MATCHING_DESIGN_FROZEN", ["endpoint"]),
-     CALIBRATION),
-    (True, {"force_matching": None}, ("FORCE_MATCHING_DESIGN_FROZEN", [
+    (True, {"workflow": {"kind": "force_matching", "design": _RELATIVE}},
+     ("FORCE_MATCHING_DESIGN_FROZEN", ["endpoint"]), CALIBRATION),
+    (True, {"workflow": None}, ("FORCE_MATCHING_DESIGN_FROZEN", [
         "targets", "net_charge", "multiplicity", "applicability", "endpoint", "stages",
         "non_regression", "split"]), CALIBRATION),
-    (False, {"force_matching": {**CALIBRATION, "non_regression": [
-        {"observable": "contact", "max_change": 1.0}]}}, ("MANDATE_STAGE", None), CALIBRATION),
+    (False, {"workflow": {"kind": "force_matching", "design": {**CALIBRATION, "non_regression": [
+        {"observable": "contact", "max_change": 1.0}]}}}, ("MANDATE_STAGE", None), CALIBRATION),
 ]
 
 
@@ -467,11 +467,12 @@ def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_ar
         study, assembled, write, refusal, held):
     from myrmidon.core.fitting import DatasetSummary
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import ForceMatchingDesign
+    from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
 
     ctx, system = study
     ws = ctx.workspace
-    assert _write(ctx, {"stages": STAGES, "force_matching": CALIBRATION,
+    assert _write(ctx, {"stages": STAGES,
+                        "workflow": {"kind": "force_matching", "design": CALIBRATION},
                         "observables": {"pose": {**RMSD, "over": "production"}}}, system).ok
     if assembled:
         ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=DatasetSummary(
@@ -482,8 +483,8 @@ def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_ar
 
     fields = (obs.findings[0].details or {}).get("fields") if not obs.ok else None
     assert ((obs.error.code, fields) if not obs.ok else None,
-            read_protocol(ws).force_matching) == (refusal,
-                                                  ForceMatchingDesign.model_validate(held))
+            read_protocol(ws).design_of("force_matching")) == (
+        refusal, ForceMatchingDesign.model_validate(held))
 
 
 _POSE_STAGES = [{**STAGES[3], "name": name, "starts_from": start} for name, start in (
@@ -499,10 +500,11 @@ _LOOSER = {**POSE_SCREEN, "work_map": "maps/half0.mrc"}
 # it is written; the pose screen the study then holds). A write that leaves the screen out
 # keeps it; before a submission it may change, once a candidate ran it stands
 HELD_POSE_SCREENS = [
-    (False, {"cryoem_pose": _LOOSER}, None, _LOOSER),
-    (True, {"cryoem_pose": _LOOSER}, ["work_map"], POSE_SCREEN),
+    (False, {"workflow": {"kind": "ligand_placement", "design": _LOOSER}}, None, _LOOSER),
+    (True, {"workflow": {"kind": "ligand_placement", "design": _LOOSER}},
+     ["work_map"], POSE_SCREEN),
     (True, {"system_description": "the complex, restated"}, None, POSE_SCREEN),
-    (True, {"cryoem_pose": POSE_SCREEN}, None, POSE_SCREEN),
+    (True, {"workflow": {"kind": "ligand_placement", "design": POSE_SCREEN}}, None, POSE_SCREEN),
 ]
 
 
@@ -515,7 +517,8 @@ def test_a_ligand_placement_is_kept_by_a_partial_write_and_stands_once_a_candida
     ctx, system = study
     ws = ctx.workspace
     stages = {"stages": [*STAGES[:3], *_POSE_STAGES]}
-    assert _write(ctx, {**stages, "cryoem_pose": POSE_SCREEN}, system).ok
+    assert _write(ctx, {**stages, "workflow": {"kind": "ligand_placement",
+                                               "design": POSE_SCREEN}}, system).ok
     for _ in range(submitted):
         run = ws.ledger.append(ProvenanceEvent(tool="stage_run",
                                                knowledge_refs=["stage:A_on"]))

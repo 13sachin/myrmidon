@@ -725,7 +725,7 @@ def _method_bound(name: str) -> tuple[float | None, str]:
 
 
 def calibration_evidence(ws, spec, events, since=None) -> dict | None:
-    """The evidence of a guided calibration (``spec.force_matching``), its measurements
+    """The evidence of a guided calibration, its measurements
     beside the bounds they are read against, and the decision recorded on it; None without
     a design. Nothing here concludes: the recommendation is the decision the lead records.
 
@@ -753,7 +753,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     - ``decision``: the latest decision of ``RECOMMENDATION_DECISION`` recorded after the
       evaluation that scored this candidate, as ``decision_rows`` states it; None where
       none is, as for one recorded before it or for an earlier candidate."""
-    design = spec.force_matching
+    design = spec.design_of("force_matching")
     if design is None:
         return None
     from myrmidon.analysis.comparison import FITTED, PARENT, paired_changes
@@ -864,7 +864,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
             change = {"loss": f"-({mean})", "gain": mean,
                       "either": f"abs({mean})"}[bound.direction]
             rows = paired_changes(measured, spec.observables[bound.observable].digest(),
-                                  fitted, bound)
+                                  fitted, bound.model_dump(mode="json"))
             ensemble += [{"observable": bound.observable, **row} for row in rows]
             if not rows:
                 criteria.append(_criterion(
@@ -2034,7 +2034,7 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
                 for name, entry in measured_deliverables(ws, spec).items()}
     design, source = resolved_design(spec), design_source(spec)
     primary = {row["deliverable"] for row in design["bindings"]} if design else set()
-    fm = spec.force_matching
+    fm = spec.design_of("force_matching")
     calibration = measured_calibration(ws) if fm is not None else None
     bounded = {spec.observables[b.observable].digest() for b in fm.non_regression} if fm else ()
     retained = {name for name, d in spec.observables.items() if d.digest() in bounded}
@@ -2083,10 +2083,10 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     names (``workflow_figure_roles``, ``figure_references``), the first of them, under such
     a design, the primary state trace or occupancy of one state, or the primary contrast
     (``WORKFLOW_FIGURES_MISSING``, naming the roles ``missing`` and each figure refused with
-    its reason). A calibration design (``SimulationSpec.force_matching``) owes a figure of
+    its reason). A calibration design owes a figure of
     each of ``CALIBRATION_FIGURE_ROLES``."""
     spec = read_protocol(ws)
-    if spec is None or (spec.workflow is None and spec.force_matching is None):
+    if spec is None or spec.workflow is None:
         return []
     out = []
     design, named = resolved_design(spec), design_source(spec)
@@ -2108,15 +2108,11 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                      "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
     view = LedgerView.read(ws)
     figures = figure_references(ws, spec, view, *_counted(ws))
-    obligations = ((named, spec.workflow, workflow_figure_roles(ws, spec)),
-                   ("force_matching", spec.force_matching, CALIBRATION_FIGURE_ROLES))
-    for source, declared, roles in obligations:
-        if declared is None:
-            continue
-        missing = [r for r in roles if not any(f["roles_by_design"].get(source) == r
-                                               for f in figures)]
-        if not missing:
-            continue
+    roles = (CALIBRATION_FIGURE_ROLES if spec.design_of("force_matching")
+             else workflow_figure_roles(ws, spec))
+    missing = [r for r in roles if not any(f["roles_by_design"].get(named) == r
+                                           for f in figures)]
+    if missing:
         out.append(Precondition(
             id="WORKFLOW_FIGURES_MISSING", needs=["figures"],
             message="the report of a guided design rests on a figure of each of "
@@ -2128,12 +2124,12 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             "plot_deliverable for a measured deliverable's trace, save_figure with "
             "evidence for any other; "
             + (f"the {roles[0]} figure shows one of " + ", ".join(sorted({n for _, n in bound}))
-               if source == named and design else "plot_calibration for the parameter shifts "
+               if design else "plot_calibration for the parameter shifts "
                "and the final force residuals, and the retention figure shows a non-regression "
-               "observable's deliverable" if source == "force_matching" else
+               "observable's deliverable" if named == "force_matching" else
                "save_figure with evidence whose plot is the role, naming every candidate "
                "under candidates and the map it reads among its sources"),
-            details={"source_design": source, "missing": missing,
+            details={"source_design": named, "missing": missing,
                      "refused": [{"figure": f["path"], "reason": f["reason"]}
                                  for f in figures if f["reason"]]}))
     return out
@@ -2620,9 +2616,9 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     if checkpoint == "post_analysis":
         evidence["outstanding_jobs"] = pending
     answers = workflow(spec.workflow.kind) if spec.workflow is not None else None
-    guides = [guide for guide in (answers.guide if answers is not None else "",
-                                  CALIBRATION_GUIDE if spec.force_matching is not None else "")
-              if guide]
+    guide = (CALIBRATION_GUIDE if spec.design_of("force_matching") else
+             answers.guide if answers else "")
+    guides = [guide] if guide else []
     funded = [(j.submitted_at, j.meta["mandate"]) for j in jobs
               if j.meta.get("mandate") in digests - {""}]
     funded += [(ev.timestamp.isoformat(), ev.mandate) for ev in view.events
@@ -2630,8 +2626,6 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     original = min(funded, default=("", ""))[1]
     begun = bool(original) or bool(digests - {""} and any(
         since and ev.timestamp >= since for ev in view.collections.values()))
-    if checkpoint == "post_analysis" and design is not None and spec.force_matching:
-        evidence["figure_roles"] = {f["event"]: f["roles_by_design"] for f in figures}
     _, screened, kind = workflow_rows(ws, spec, view.events, digests, since)
     if checkpoint == "post_analysis" and screened:  # the whole record the referee reads
         evidence[kind] = screened
@@ -2696,7 +2690,7 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest, *,
     sections["answer"], answered = answer_rows(params.claims, drawn, results)
     values += answered
     spec = read_protocol(ws)
-    if spec is not None and (spec.workflow or spec.force_matching) is not None:
+    if spec is not None and spec.workflow is not None:
         roles = {f["path"]: f["role"] for f in figure_references(
             ws, spec, LedgerView.read(ws), *_counted(ws))}
         design = resolved_design(spec)

@@ -473,11 +473,11 @@ def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differ
     from myrmidon.core.mandate import unpinned as unpinned_by
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import (
-        ForceMatchingDesign,
         Pin,
         SimulationSpec,
         write_protocol,
     )
+    from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
 
     ws = ws_ctx.workspace
     (ws.root / "bundle").mkdir()
@@ -512,7 +512,8 @@ def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differ
     if differs == "parent":  # overwritten after the fit, before the mandate pins it
         (ws.root / "parent.top").write_text(FOUR_ATOMS_TOP + "; another")
     spec = SimulationSpec.model_validate({"system": {"files": [
-        {"path": "parent.top", "kind": "topology"}]}, "force_matching": DESIGN})
+        {"path": "parent.top", "kind": "topology"}]},
+        "workflow": {"kind": "force_matching", "design": DESIGN}})
     write_protocol(ws, spec)
     held = Mandate(question="q", status="ready", digest="d",
                    system_pins=[Pin(path="parent.top",

@@ -1312,7 +1312,7 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
                             parameters_from=f"{BUNDLE}/cand.top" if arm == "fitted" else "")
                      for s in starts for arm in ("parent", "fitted"))],
         "observables": {"contact": {**CONTACT, "over": "parent_a"}},
-        "force_matching": CALIBRATION}))
+        "workflow": {"kind": "force_matching", "design": CALIBRATION}}))
 
     def errors(heavy: float) -> ForceErrors:
         return ForceErrors(frames=4, force_rmse=heavy + 2.0, relative_force_rmse=0.5, groups=[
@@ -1534,9 +1534,8 @@ def test_a_calibration_review_stands_until_a_refit_or_its_bundle_changes(ws_ctx,
             after["digest"] == before["digest"]) == (None, stands)
 
 
-@pytest.mark.parametrize("designs", ["qmmm", "force_matching", "combined"])
-def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, designs):
-    from myrmidon.core.simulation import SimulationSpec, read_protocol, write_protocol
+@pytest.mark.parametrize("designs", ["qmmm", "force_matching"])
+def test_a_workflow_keeps_its_guide_and_evidence_requirements(ws_ctx, designs):
     from myrmidon.orchestration.report import (
         StudyReportRequest,
         review_snapshot,
@@ -1548,20 +1547,10 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
     calibration = designs != "qmmm"
     if active:
         run = _single_state_study(ws_ctx)
-        active_spec = read_protocol(ws)
         paths = _figures(ws, run, THREE_FIGURES)
     if calibration:
         evaluation = _calibration_study(ws_ctx)
-        fit_spec = read_protocol(ws)
         _calibration_figures(ws, evaluation, ("shifts", "retention"))
-    if designs == "combined":
-        write_protocol(ws, SimulationSpec.model_validate({
-            **fit_spec.model_dump(mode="json"),
-            "stages": [*active_spec.stages, *fit_spec.stages],
-            "observables": {**active_spec.observables, **fit_spec.observables},
-            "workflow": active_spec.workflow,
-        }))
-
     guides = (['skill_lookup(topic="active-site-qmmm")'] if active else []) + (
         ['skill_lookup(skill="force-matching")'] if calibration else [])
     claims = StudyReportRequest(claims=[PRIMARY] if active else [])
@@ -1571,7 +1560,6 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
         return {f.details["source_design"]: f.details["missing"] for f in findings
                 if f.id == "WORKFLOW_FIGURES_MISSING"}
 
-    # A complete active-site figure set never substitutes for the sealed force residuals.
     assert missing() == ({"force_matching": ["final_force_residuals"]} if calibration else {})
     before_spend = review_snapshot(ws_ctx, "pre_spend")
     before = review_snapshot(ws_ctx, "post_analysis")
@@ -1595,16 +1583,15 @@ def test_combined_design_keeps_both_guides_and_evidence_requirements(ws_ctx, des
         (ws.root / paths["trace"]).write_bytes(b"edited outside the recorded figure call")
         changed = review_snapshot(ws_ctx, "post_analysis")
         assert changed["digest"] != after["digest"]
-        if calibration:
-            retained = next(f for f in changed["figures"] if f["path"].endswith("/retention.png"))
-            assert retained["shows"] == ["contact"]
-            assert retained["roles_by_design"] == {
-                "qmmm": "motif", "force_matching": "ensemble_retention"}
         (ws.root / paths["occupancy"]).write_bytes(b"edited outside the recorded figure call")
         owed = missing()
         assert owed.keys() == {"qmmm"}
         assert "primary" in owed["qmmm"]
     if calibration:
+        retained = next(f for f in after["figures"] if f["path"].endswith("/retention.png"))
+        assert retained["shows"] == ["contact"]
+        assert retained["roles_by_design"] == {"force_matching": "ensemble_retention"}
+        assert all("qmmm" not in f["roles_by_design"] for f in after["figures"])
         roles = {f["path"].rpartition("/")[2]: f["roles_by_design"].get("force_matching")
                  for f in after["figures"]}
         assert {k: v for k, v in roles.items() if v} == {
@@ -1628,9 +1615,11 @@ def _pose_spec(design):
     from myrmidon.core.simulation import SimulationSpec
 
     md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
-    return SimulationSpec.model_validate({"cryoem_pose": design.model_dump(), "stages": [
-        {"name": stage, **md, **({"starts_from": stage[0] + "_on"} if "off" in stage else {})}
-        for stage in design.stages()]})
+    return SimulationSpec.model_validate({
+        "workflow": {"kind": "ligand_placement", "design": design.model_dump()},
+        "stages": [{"name": stage, **md,
+                    **({"starts_from": stage[0] + "_on"} if "off" in stage else {})}
+                   for stage in design.stages()]})
 
 
 def _ran(ws, stage, ok=True) -> str:

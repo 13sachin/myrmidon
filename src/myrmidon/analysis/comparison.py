@@ -25,7 +25,6 @@ import math
 from collections.abc import Iterable
 
 from myrmidon.core.observable import Measurement
-from myrmidon.core.simulation import NonRegressionBound
 
 #: what an arm run on the system's own topology is called, and one run on the candidate's
 PARENT = "parent"
@@ -191,7 +190,7 @@ def _retained(m: Measurement, shell: frozenset[int]) -> float:
 
 
 def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, fitted: str,
-                   bound: NonRegressionBound) -> list[dict]:
+                   bound: dict) -> list[dict]:
     """One Observable (by digest) beside its declared ``bound``, per quantity, over
     paired classical arms: each (measurement, the protocol stage it is over) in ledger order,
     the latest per stage; the parent arm runs on the system's own topology, the fitted one on
@@ -257,8 +256,8 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
         n = reduced["completed_starts"]
         mean, sd = reduced["mean_contrast"], reduced["start_spread"]["std"]
         past = (None if mean is None else
-                {"loss": -mean, "gain": mean, "either": abs(mean)}[bound.direction]
-                - bound.max_change)
+                {"loss": -mean, "gain": mean, "either": abs(mean)}[bound["direction"]]
+                - bound["max_change"])
         out.append({"quantity": quantity, "observable_digest": digest,
                     "reference": pooled[0] if pooled else None,
                     "starts": paired, "unpaired": unpaired, "n_starts": n,
@@ -266,5 +265,5 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
                     "uncertainty": "between_starts" if sd is not None else "unavailable",
                     "fixed_shell": sorted(shell) if shell else [],
                     "standard_error": sd / math.sqrt(n) if sd is not None and n > 1 else None,
-                    "bound": bound.model_dump(mode="json"), "change_minus_bound": past})
+                    "bound": bound, "change_minus_bound": past})
     return out

@@ -30,7 +30,6 @@ from myrmidon.core.fitting import (
     ParameterShift,
 )
 from myrmidon.core.observation import Observation, ToolError
-from myrmidon.core.simulation import ForceMatchingDesign
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
@@ -634,10 +633,9 @@ def _job(ctx: ToolContext, plan: dict, directory: Path, resources, label: str,
 
 
 def dataset_job(ctx: ToolContext, request: DatasetRequest, directory: Path,
-                design: ForceMatchingDesign | None, resources) -> StageJob:
+                resources) -> StageJob:
     """A dataset's assembly as a job (``_job``)."""
-    return _job(ctx, {"assemble": request.model_dump(mode="json"),
-                      "design": design.model_dump(mode="json") if design else None},
+    return _job(ctx, {"assemble": request.model_dump(mode="json")},
                 directory, resources, f"dataset:{request.name}", f"dataset {request.name} "
                 f"assembled as a job in {ctx.workspace.relpath(directory)}")
 
@@ -684,9 +682,7 @@ def main(plan_path: str) -> int:
     frozen = FrozenEvaluationSummary.model_validate(plan["frozen"]) if "frozen" in plan else None
     try:
         if "assemble" in plan:
-            obs = dataset.assemble(
-                ctx, DatasetRequest.model_validate(plan["assemble"]), directory,
-                ForceMatchingDesign.model_validate(plan["design"]) if plan["design"] else None)
+            obs = dataset.assemble(ctx, DatasetRequest.model_validate(plan["assemble"]), directory)
         else:
             data = DatasetSummary.model_validate(plan["dataset"])
             obs = (evaluate_final(ctx, data, frozen, directory) if frozen is not None
@@ -737,13 +733,12 @@ class MimicForceMatcher:
             return RERUNS[request.stage]
         return 1 + dataset.method()["lj_sigma_evaluations"]
 
-    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
-                 design: ForceMatchingDesign | None = None) -> Observation:
-        return dataset.assemble(ctx, request, directory, design)
+    def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path) -> Observation:
+        return dataset.assemble(ctx, request, directory)
 
     def assemble_job(self, ctx: ToolContext, request: DatasetRequest, directory: Path,
-                     design: ForceMatchingDesign | None, resources: object) -> StageJob:
-        return dataset_job(ctx, request, directory, design, resources)
+                     resources: object) -> StageJob:
+        return dataset_job(ctx, request, directory, resources)
 
     def fit(self, ctx: ToolContext, request: FitRequest, data: DatasetSummary,
             parent: FitSummary | None, fit_id: str, directory: Path) -> Observation:

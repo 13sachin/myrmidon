@@ -822,8 +822,9 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
         "system_files": [{"path": files["structure"], "kind": "structure"},
                          {"path": files["topology"], "kind": "topology"}],
         "hamiltonian": {"mm": "amber"}, "stages": stages,
-        "cryoem_pose": {"candidates": candidates, "maps": "half_maps",
-                        "work_map": "half_1.mrc", "reserved_map": "half_2.mrc"}})).ok
+        "workflow": {"kind": "ligand_placement", "design": {
+            "candidates": candidates, "maps": "half_maps",
+            "work_map": "half_1.mrc", "reserved_map": "half_2.mrc"}}})).ok
     assert write_mandate(ws_ctx, MandateStatement(question="Place the ligand",
                                                   ceiling_core_h=5000.0, model_fixes=0)).ok
     sign(ws_ctx)
@@ -919,11 +920,12 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
     from myrmidon.core.simulation import SimulationSpec
 
     ws = ws_ctx.workspace
-    spec = SimulationSpec.model_validate({"stages": [NVT_STAGE], "force_matching": {
-        "targets": ["LIG"], "net_charge": 0, "applicability": "one ligand, unbound",
-        "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                     "required_improvement": 0.1}, "stages": ["charges"]}})
-    designs = {"own": digest(spec.force_matching.model_dump(mode="json")), "another": "0" * 64,
+    spec = SimulationSpec.model_validate({
+        "stages": [NVT_STAGE], "workflow": {"kind": "force_matching", "design": {
+            "targets": ["LIG"], "net_charge": 0, "applicability": "one ligand, unbound",
+            "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
+                         "required_improvement": 0.1}, "stages": ["charges"]}}})
+    designs = {"own": digest(spec.workflow.design.model_dump(mode="json")), "another": "0" * 64,
                "": ""}
     top = ws.root / "bundle" / "cand.top"
     top.parent.mkdir()

@@ -28,11 +28,10 @@ import numpy as np
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
 from myrmidon.core.fitting import DatasetSummary, ForceErrors, ReferenceGroup, ResidualGroup
 from myrmidon.core.observation import Observation
-from myrmidon.core.simulation import ForceMatchingDesign
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
-from myrmidon.engines.fitting import DatasetRequest, DatasetSource, split_leaks
+from myrmidon.engines.fitting import DatasetRequest, DatasetSource, ReferenceState, split_leaks
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic.cpmd_deck import find_block, value_line
 from myrmidon.engines.mimic.cpmd_input import (
@@ -391,30 +390,30 @@ def _electronic_state(cpmd_input: Path | None) -> tuple[int, int] | None:
             round(float(multiplicity)) if multiplicity else 1)
 
 
-def _state_checked(sources: list[_Source], design: ForceMatchingDesign | None
+def _state_checked(sources: list[_Source], required: ReferenceState | None
                    ) -> tuple[int, int] | None:
     """The one electronic state every source's reference was computed in, held to the
     design's multiplicity; refused as ``FM_ELECTRONIC_STATE_MISMATCH`` where two sources, or
     a source and the design, differ."""
     states = {state for s in sources if (state := _electronic_state(s.cpmd_input))}
-    if len(states) > 1 or (design is not None and states
-                           and next(iter(states))[1] != design.multiplicity):
+    if len(states) > 1 or (required is not None and states
+                           and next(iter(states))[1] != required.multiplicity):
         said = "; ".join(f"charge {q:+d}, multiplicity {m}" for q, m in sorted(states))
         raise refuse("FM_ELECTRONIC_STATE_MISMATCH", f"the references were computed in "
-                     f"{said}" + (f", the design states multiplicity {design.multiplicity}"
-                                  if design is not None else ""),
+                     f"{said}" + (f", the design states multiplicity {required.multiplicity}"
+                                  if required is not None else ""),
                      "pool references of the one electronic state the candidate describes")
     return next(iter(states), None)
 
 
-def _grouped(request: DatasetRequest, design: ForceMatchingDesign | None,
-             sources: list[_Source], state: tuple[int, int] | None
+def _grouped(request: DatasetRequest, sources: list[_Source],
+             state: tuple[int, int] | None
              ) -> tuple[list[ReferenceGroup], str | None]:
     """(each source's group as the design's grouped split assigns it, how independent the
     roles are; ([], None) without a split), held to the split: every role holds a usable
     frame (``FM_SPLIT_INCOMPLETE``), and no configuration, block of one trajectory too near
     another or parent conformer reaches two roles (``FM_SPLIT_OVERLAP``)."""
-    split = design.split if design is not None else None
+    split = request.split
     if split is None:
         return [], None
     contents = [s.content for s in sources]
@@ -437,10 +436,8 @@ def _grouped(request: DatasetRequest, design: ForceMatchingDesign | None,
     return groups, "single_trajectory_blocks" if blocks else "independent_sources"
 
 
-def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
-             design: ForceMatchingDesign | None = None) -> Observation:
-    """The dataset a request names, assembled in ``directory`` and held to its checks and
-    to the calibration ``design`` where one is stated."""
+def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Observation:
+    """Assemble the dataset and check its reference state and partition."""
     bound = method()
     lacking = [c for c in NEEDS if c not in ctx.engines["mimicpy"].subcommands]
     if lacking:
@@ -449,13 +446,13 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
     files = {k: resolve_in_ws(ctx, getattr(request, k))
              for k in ("topology", "coords", "selection", "index", "parameters")}
     fraction = request.held_out_fraction or bound["held_out_fraction"]
-    split = design.split if design is not None else None
+    split = request.split
     undeclared = [k for k, s in enumerate(request.sources)
                   if (split is not None or s.group) and s.group not in (split.groups if split
                                                                        else {})]
     if undeclared:
         raise refuse("FM_SPLIT_INCOMPLETE", f"source(s) {', '.join(map(str, undeclared))} "
-                     "name no group of the protocol's grouped split (force_matching.split)",
+                     "name no group of the protocol's grouped split (workflow.design.split)",
                      "name each source's group, one the split declares")
     directory.mkdir(parents=True, exist_ok=True)
     sources = []
@@ -479,8 +476,8 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
                                [resolve_in_ws(ctx, p) for p in source.logs],
                                {sha256_cached(resolve_in_ws(ctx, r)) for r in source.references}))
     findings = [f for s in sources for f in _source_findings(s, bound)]
-    state = _state_checked(sources, design)
-    groups, independence = _grouped(request, design, sources, state)
+    state = _state_checked(sources, request.state)
+    groups, independence = _grouped(request, sources, state)
     pooled_h5, pooled_trr = directory / f"{request.name}.h5", directory / f"{request.name}.trr"
     if not any(s.picked.get("training") for s in sources):
         raise refuse("FM_NO_TRAINING_FRAMES", "no frame is left for training after the "
@@ -508,14 +505,15 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
                                 "cell's wall is not measured"))
     topology, written, renamed = _isolated(ctx, request, files, bound, directory)
     region = read_region(ctx, topology, files["coords"], files["selection"])
-    if design is not None:
-        fitted = {renamed.get(m, m) for m in design.targets}
+    if request.state is not None:
+        targets = request.charge_targets or request.target
+        fitted = {renamed.get(m, m) for m in targets}
         charge = float(sum(q for q, m in zip(region.charges, region.molecules, strict=True)
                            if m in fitted))
-        if abs(charge - design.net_charge) > 1e-3:
+        if abs(charge - request.state.net_charge) > 1e-3:
             raise refuse("FM_ELECTRONIC_STATE_MISMATCH", f"the targets' QM atoms carry "
                          f"{charge:+.3f} e in the parent topology; the design states "
-                         f"{design.net_charge:+d}", "state the targets' net charge, or "
+                         f"{request.state.net_charge:+d}", "state the targets' net charge, or "
                          "pool references of the chemical state the design describes")
     reference = reference_forces(pooled_h5, region)
     hirshfeld = _hirshfeld_present(pooled_h5)

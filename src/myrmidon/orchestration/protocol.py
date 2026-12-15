@@ -29,18 +29,15 @@ import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Annotated, Any
+from typing import Annotated
 
 from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
     Field,
-    GetJsonSchemaHandler,
     ValidationError,
 )
-from pydantic.json_schema import GenerateJsonSchema
-from pydantic_core import core_schema
 
 from myrmidon.analysis.observables import property_named
 from myrmidon.core import mandate as mandates
@@ -211,34 +208,6 @@ APPROVAL_FORMS = ("tell the researcher its stages, what they measure and the est
                   "dialog (Pi), or with `myrmidon approve` at a terminal")
 
 
-class _Design:
-    """A workflow's design stated under the field that names it in a call
-    (``simulation.LEGACY_DESIGNS``): read, and described to the caller, by the model of the
-    workflow that owns it, which is loaded when a call is read."""
-
-    def __init__(self, field: str):
-        self.kind = simulation.LEGACY_DESIGNS[field][0]
-
-    def __get_pydantic_core_schema__(self, source, handler) -> core_schema.CoreSchema:
-        return core_schema.no_info_plain_validator_function(
-            lambda stated: stated if stated is None
-            else workflow_of(self.kind).design.validate_python(stated))
-
-    def __get_pydantic_json_schema__(self, schema, handler: GetJsonSchemaHandler) -> dict:
-        return handler(core_schema.nullable_schema(workflow_of(self.kind).design.core_schema))
-
-
-def _titled_as_its_model(schema: dict, model: type[BaseModel]) -> None:
-    """A design field's description as its workflow's model gives it: a field read by one
-    model is described under that model's title and takes none from its own name, by the
-    rule the schema generator holds every field typed by a model to."""
-    titled = GenerateJsonSchema().field_title_should_be_set
-    for name, (kind, _) in simulation.LEGACY_DESIGNS.items():
-        if name in schema.get("properties", {}) and not titled(
-                workflow_of(kind).design.core_schema):
-            schema["properties"][name].pop("title", None)
-
-
 class ProtocolStatement(BaseModel):
     """A protocol as a call states it: the fields it sets (``model_fields_set``), a stated None
     included; each other field is left as the study's protocol holds it (or, for a study
@@ -246,7 +215,7 @@ class ProtocolStatement(BaseModel):
     deliverable is (``simulation.observable_of``): the Observable's fields and the
     ``reference_frame`` it is measured from."""
 
-    model_config = ConfigDict(extra="forbid", json_schema_extra=_titled_as_its_model)
+    model_config = ConfigDict(extra="forbid")
 
     system_description: str | None = Field(default=None, description="what will be "
                                            "simulated, in words: molecules, force field, "
@@ -263,24 +232,6 @@ class ProtocolStatement(BaseModel):
         default=None, description="what physically happens, stage by stage, in order")
     observables: dict[str, dict] | None = Field(
         default=None, description="what the report will contain, by name, in physical terms")
-    force_matching: simulation.ForceMatchingDesign | None = Field(
-        default=None, description="the design a guided force-field calibration is held to, "
-        "stated before any candidate is fitted: {targets: [<moleculetype>], net_charge, "
-        "multiplicity, applicability: <the bonding and coordination topology it describes>, "
-        "endpoint: {atoms: target_heavy|all_qm, metric: force_rmse|relative_force_rmse, "
-        "weighting: uniform, required_improvement: <fraction on selection>}, "
-        "stages: [charges|bonded|lj, in order], non_regression: [{observable: <an "
-        "observable's name>, max_change, direction: loss|gain|either, unit}], split: "
-        "{groups: {<group>: {role: training|selection|final, conformer}}, "
-        "block_separation_frames}}. It stands once a dataset is assembled")
-    cryoem_pose: Annotated[Any, _Design("cryoem_pose")] = Field(
-        default=None,
-        description="the candidate placements of one ligand against a cryo-EM map, "
-        "stated before any candidate is refined: {ligand: <selection>, "
-        "pocket: <selection>, candidates: {<pose>: {prepare: [<stage>, ...], refine: "
-        "<density-guided stage>, release: [<density-off stage starting from it>, ...]}}, "
-        "maps: half_maps|full_map, work_map: <path>, reserved_map: <path of the other "
-        "half-map; none for full_map>}. It stands once a candidate's stage is submitted")
     criteria: simulation.CriteriaSet | None = Field(
         default=None, description="the criteria set the study's claims are judged against, "
         "as its study spec resolves it")
@@ -451,25 +402,11 @@ def _from_protocol(ctx: ToolContext, params: ProtocolStatement) -> ProtocolState
     return params.filled(**update)
 
 
-def _restated(params: ProtocolStatement, held: simulation.SimulationSpec) -> bool:
-    """Whether a call states the workflow's design anew: under ``workflow``, as a design
-    under a field that names one, or as none under the field that names the held design's
-    kind. None stated under another kind's field leaves the held design standing."""
-    stated = params.model_fields_set
-    own = held.workflow.kind if held.workflow is not None else ""
-    return "workflow" in stated or any(
-        name in stated and (getattr(params, name) is not None
-                            or workflow_of(kind) is workflow_of(own))
-        for name, (kind, _) in simulation.LEGACY_DESIGNS.items())
-
-
 def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
              ) -> ProtocolStatement:
     """The call over the protocol the study holds: the fields it states, the held protocol's
     for the rest; the parts read from the system files only while the files stay, and the
-    stages, with the observables and the guided design over them, only
-    while the call names no other published protocol to take them from; the calibration
-    design, which names no stage, always."""
+    stages, observables and workflow only while the call names no other published protocol."""
     s = held.system
     observables = {name: {**o.model_dump(mode="json", exclude={"reference_state"}),
                           "reference_frame": _frame_words(o)}
@@ -483,9 +420,8 @@ def _carried(params: ProtocolStatement, held: simulation.SimulationSpec
         **({} if "system_files" in stated or other
            else {"hamiltonian": held.hamiltonian}),
         **({} if other else {"protocol": held.protocol, "stages": held.stages,
-                             "observables": observables}),
-        **({} if other or _restated(params, held) else {"workflow": held.workflow}),
-        "force_matching": held.force_matching, "criteria": held.criteria}
+                             "observables": observables, "workflow": held.workflow}),
+        "criteria": held.criteria}
     return params.filled(**{k: v for k, v in held_fields.items() if k not in stated})
 
 
@@ -746,19 +682,19 @@ def _held_calibration(ws, existing: simulation.SimulationSpec | None,
     (FORCE_MATCHING_DESIGN_FROZEN), so no endpoint is chosen after the data are seen."""
     from myrmidon.core.fitting import DatasetSummary
 
-    old = existing.force_matching if existing is not None else None
-    if old is None or old == spec.force_matching or not any(
+    old = existing.design_of("force_matching") if existing is not None else None
+    new = spec.design_of("force_matching")
+    if old is None or old == new or not any(
             ev.ok and isinstance(ev.result, DatasetSummary) for ev in ws.ledger.events()):
         return []
-    new = spec.force_matching
-    changed = [k for k in simulation.ForceMatchingDesign.model_fields
+    changed = [k for k in type(old).model_fields
                if new is None or getattr(new, k) != getattr(old, k)]
     return [Precondition(
-        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["force_matching"],
+        id="FORCE_MATCHING_DESIGN_FROZEN", needs=["workflow"],
         message=f"a reference dataset was assembled under the calibration design, and this "
         f"write changes its {', '.join(changed)}: what a calibration is judged by is stated "
         "before its data are seen",
-        suggestion="protocol_write with force_matching as the study holds it (leave it out "
+        suggestion="protocol_write with workflow.design as the study holds it (leave it out "
         "to keep it); another endpoint is a calibration of its own in a new study",
         details={"reason": "design_changed", "fields": changed})]
 
@@ -848,19 +784,9 @@ def write_study_protocol(ctx: ToolContext, params: ProtocolStatement) -> Observa
             existing.question if existing is not None else "",
             system=simulation.SystemSpec(description=params.system_description, files=files,
                                          selections=params.selections),
-            stages=stages, workflow=params.workflow,
-            force_matching=params.force_matching, criteria=params.criteria,
-            # a study keeps the layout its protocol file was first written in
-            schema=existing.schema_version if existing is not None
-            else simulation.PROTOCOL_SCHEMA,
-            **{name: getattr(params, name) for name in simulation.LEGACY_DESIGNS})
+            stages=stages, workflow=params.workflow, criteria=params.criteria)
         spec.observables = {name: simulation.observable_of(d, spec)
                             for name, d in params.observables.items()}
-        bounds = spec.force_matching.non_regression if spec.force_matching else []
-        unknown = [b.observable for b in bounds if b.observable not in spec.observables]
-        if unknown:
-            raise ValueError(f"force_matching: non-regression observable(s) "
-                             f"{', '.join(unknown)} are no observables of the protocol")
     except (ValidationError, ValueError) as exc:  # the parts do not hold together
         said = ([e["msg"].removeprefix("Value error, ") for e in exc.errors()
                  if e["type"] == "value_error"] if isinstance(exc, ValidationError)

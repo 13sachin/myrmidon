@@ -1,5 +1,5 @@
 """The simulation protocol as typed physics: what a stage, a Hamiltonian, a selection and a
-seed accept, and the protocol a study reads from its own file or an older mandate."""
+seed accept, and the protocol a study reads from its own file."""
 
 from pathlib import Path
 
@@ -79,30 +79,14 @@ def test_an_lmax_cpmd_reads_as_no_channel_is_refused(lmax):
 
 
 
-# (the mandate file an older study holds, what its restraint named by target alone holds):
-# a schema 3 mandate wrote out heavy atoms; a schema 2 one kept the topology's switches
-LEGACY = [(2, None), (3, "heavy")]
-
-
-@pytest.mark.parametrize("schema,restrained", LEGACY)
-def test_an_older_study_reads_its_protocol_from_its_mandate(ws_ctx, schema, restrained):
-    import yaml
-
+@pytest.mark.parametrize("schema", [2, 3])
+def test_a_mandate_cannot_supply_a_missing_protocol(ws_ctx, schema):
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.workspace import MANDATE_FILE
 
-    (ws_ctx.workspace.root / MANDATE_FILE).write_text(yaml.safe_dump({
-        "schema": schema, "question": "q",
-        "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": [
-            {"name": "em", "kind": "minimize", "restraints": ["protein"]},
-            {"name": "md", "kind": "molecular_dynamics", "ensemble": "NVE", "steps": 10}]},
-        "deliverables": [{"name": "pose", "property": "rmsd", "target": "protein",
-                          "over": "md", "reference_frame": "minimised"}]}))
-    spec = read_protocol(ws_ctx.workspace)
-    assert ([s.kind for s in spec.stages], spec.stages[0].restraints[0].atoms,
-            spec.hamiltonian.mm, spec.observables["pose"].reference_state.stage) == (
-        ["energy_minimization", "molecular_dynamics"], restrained, "amber", "em")
+    (ws_ctx.workspace.root / MANDATE_FILE).write_text(
+        f"schema: {schema}\nmethod: {{stages: [{{name: em, kind: energy_minimization}}]}}\n")
+    assert read_protocol(ws_ctx.workspace) is None
 
 
 ONE_STATE = {"kind": "single_state", "state": "bound", "production": ["sampled"],
@@ -259,36 +243,6 @@ def test_a_qm_region_the_stage_before_stated_reads_as_the_same_region():
             stage_words(stage, same_qm=True)) == (True, alone + ", same QM region")
 
 
-CALIBRATION = {"targets": ["LIG"], "net_charge": -1,
-               "applicability": "the ligand in its one bonding and coordination topology",
-               "endpoint": {"atoms": "all_qm", "metric": "relative_force_rmse",
-                            "required_improvement": 0.2},
-               "stages": ["charges", "lj"],
-               "split": {"groups": {"a": {"role": "training", "conformer": "c1"},
-                                    "b": {"role": "selection", "conformer": "c2"},
-                                    "c": {"role": "final", "conformer": "c3"}}}}
-_BOUND = {"observable": "contact", "max_change": 0.1, "direction": "loss"}
-
-
-# (the calibration design stated, whether it holds): each fit stage and each bounded
-# observable is named once
-@pytest.mark.parametrize("stated,valid", [
-    ({}, True),
-    ({"non_regression": [_BOUND]}, True),
-    ({"stages": ["charges", "charges"]}, False),
-    ({"non_regression": [_BOUND, {**_BOUND, "max_change": 0.2}]}, False),
-])
-def test_a_calibration_design_names_each_stage_and_bounded_observable_once(stated, valid):
-    from contextlib import nullcontext
-
-    from pydantic import ValidationError
-
-    from myrmidon.core.simulation import ForceMatchingDesign
-
-    with nullcontext() if valid else pytest.raises(ValidationError):
-        ForceMatchingDesign.model_validate({**CALIBRATION, **stated})
-
-
 def _pose_stages(release_from: str = "A_on", extra: list[dict] | None = None) -> list[dict]:
     """Two candidates' density-guided refinements and their releases, A's release starting
     from ``release_from``."""
@@ -336,8 +290,9 @@ def test_a_ligand_placement_releases_each_candidate_from_its_own_refinement(stag
     from myrmidon.core.simulation import SimulationSpec
 
     with nullcontext() if valid else pytest.raises(ValidationError):
-        spec = SimulationSpec.model_validate({"stages": stages, "cryoem_pose": screen})
-        assert sorted(spec.guided_design()) == ["cryoem_pose"]
+        spec = SimulationSpec.model_validate({
+            "stages": stages, "workflow": {"kind": "ligand_placement", "design": screen}})
+        assert spec.guided_design()["workflow"]["kind"] == "ligand_placement"
 
 
 def test_a_ligand_placement_names_each_map_by_one_workspace_path():
@@ -348,29 +303,38 @@ def test_a_ligand_placement_names_each_map_by_one_workspace_path():
     assert (design.work_map, design.reserved_map) == ("maps/half_1.mrc", "maps/half_2.mrc")
 
 
-# (the active-site design, the calibration design a protocol states; the parts of the guided
-# design an approval keeps): a protocol stating neither keeps none, so its baseline is the
-# one it was approved with before calibration designs were, and a calibration design is
-# kept whole
-@pytest.mark.parametrize("active_site,force_matching,kept", [
-    (None, None, None),
-    (ONE_STATE, None, ["design"]),
-    (None, CALIBRATION, ["force_matching"]),
-    (ONE_STATE, CALIBRATION, ["design", "force_matching"]),
+@pytest.mark.parametrize("kind,key,second_field", [
+    (None, None, False),
+    ("qmmm", "design", False),
+    ("force_matching", "force_matching", False),
+    (None, None, True),
+    ("qmmm", None, True),
 ])
-def test_an_approval_keeps_each_guided_design_a_protocol_states(active_site, force_matching,
-                                                                 kept):
-    from myrmidon.core.simulation import ForceMatchingDesign, SimulationSpec
+def test_an_approval_keeps_each_guided_design_a_protocol_states(kind, key, second_field):
+    from pydantic import ValidationError
+    from tests.unit.workflows.test_force_matching import CALIBRATION
 
-    spec = SimulationSpec.model_validate({
-        "stages": [{"name": "sampled", "kind": "energy_minimization"}],
-        "workflow": {"kind": "qmmm", "design": active_site} if active_site else None,
-        "force_matching": force_matching})
+    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.orchestration.protocol import ProtocolStatement
+    from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
+
+    designs = {"qmmm": ONE_STATE, "force_matching": CALIBRATION}
+    stated = {"stages": [{"name": "sampled", "kind": "energy_minimization"}],
+              "workflow": {"kind": kind, "design": designs[kind]} if kind else None}
+    if second_field:
+        for model in (SimulationSpec, ProtocolStatement):
+            with pytest.raises(ValidationError) as exc:
+                model.model_validate({**stated, "force_matching": CALIBRATION})
+            assert [(e["loc"], e["type"]) for e in exc.value.errors()] == [
+                (("force_matching",), "extra_forbidden")]
+        return
+    spec = SimulationSpec.model_validate(stated)
     design = spec.guided_design()
-    restated = (design or {}).get("force_matching")
-    assert (sorted(design) if design is not None else None,
-            restated and ForceMatchingDesign.model_validate(restated)) == (
-        kept, spec.force_matching)
+    assert (sorted(design) if design is not None else None) == ([key] if key else None)
+    if kind == "force_matching":
+        assert ForceMatchingDesign.model_validate(design[key]) == spec.workflow.design
+    if kind == "qmmm":
+        assert design[key] == ONE_STATE
 
 
 LAYOUTS = Path(__file__).parents[2] / "fixtures" / "protocol_layouts"
@@ -379,7 +343,7 @@ LAYOUTS = Path(__file__).parents[2] / "fixtures" / "protocol_layouts"
 # Each protocol reads to the stored design, baseline, stage digest and review digests.
 # Writing the protocol as read reproduces the fixture's bytes.
 @pytest.mark.parametrize("name", ["no_design", "single_state", "comparison",
-                                  "active_site_with_force_matching", "placement"])
+                                  "force_matching", "placement"])
 def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
     import json
 
@@ -403,17 +367,18 @@ def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
     assert (ws.root / PROTOCOL_FILE).read_bytes() == written
 
 
-# A workflow section gives an approval the same design with or without a schema number.
-# Later schemas and files stating two workflows' designs are refused and left as written.
-@pytest.mark.parametrize("schema,field,edit,read", [
-    (None, "workflow", {}, True),
-    (2, "workflow", {}, True),
-    (2, "workflow", {"schema": 3}, False),
-    (2, "workflow", {"schema": "3"}, False),
-    (None, "workflow", {"cryoem_pose": _ligand_placement()}, False),
+# A protocol states the current schema and at most one workflow design.
+@pytest.mark.parametrize("edit,read", [
+    ({}, True),
+    ({"schema": None}, False),
+    ({"schema": 1}, False),
+    ({"schema": 3}, False),
+    ({"schema": "3"}, False),
+    ({"cryoem_pose": _ligand_placement()}, False),
+    ({"force_matching": {}}, False),
+    ({"active_site": ONE_STATE}, False),
 ])
-def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, field, edit,
-                                                              read):
+def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, edit, read):
     from contextlib import nullcontext
 
     import yaml
@@ -426,11 +391,11 @@ def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, schema, fi
     path = ws.root / PROTOCOL_FILE
     write_protocol(ws, SimulationSpec.model_validate({
         "stages": [{"name": "sampled", "kind": "energy_minimization"}],
-        "workflow": {"kind": "qmmm", "design": ONE_STATE},
-        **({"schema": schema} if schema else {})}))
+        "workflow": {"kind": "qmmm", "design": ONE_STATE}}))
     on_file = yaml.safe_load(path.read_text())
-    assert (on_file.get("schema"), on_file.get(field) is not None) == (schema, True)
-    path.write_text(yaml.safe_dump({**on_file, **edit}, sort_keys=False))
+    assert (on_file["schema"], on_file["workflow"]["kind"]) == (2, "qmmm")
+    changed = {k: v for k, v in (on_file | edit).items() if v is not None}
+    path.write_text(yaml.safe_dump(changed, sort_keys=False))
     written = path.read_bytes()
 
     with nullcontext() if read else pytest.raises(WorkspaceError):

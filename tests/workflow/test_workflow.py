@@ -1651,7 +1651,8 @@ def calibrates(fitted: str = ""):
     arms = ("parent", "fitted") if fitted else ("parent",)
     md = {"kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300, "steps": 10}
     return calls(
-        "protocol_write", hamiltonian={"mm": "amber"}, force_matching=CALIBRATION,
+        "protocol_write", hamiltonian={"mm": "amber"},
+        workflow={"kind": "force_matching", "design": CALIBRATION},
         system_files=[{"path": ACETONE["structure"], "kind": "structure"},
                       {"path": ACETONE["topology"], "kind": "topology"},
                       *([{"path": fitted, "kind": "topology"}] if fitted else [])],

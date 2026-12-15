@@ -75,6 +75,9 @@ myrmidon = "myrmidon.cli:app"
 # never installed finds them. A separate distribution registers its own as entry points of
 # the groups "myrmidon.workflows", "myrmidon.engines" and "myrmidon.backends".
 
+[project.entry-points."myrmidon.workflows"]
+force_matching = "myrmidon.workflows.force_matching:WORKFLOW"
+
 [project.urls]
 Homepage = "https://github.com/13sachin/myrmidon"
 Repository = "https://github.com/13sachin/myrmidon"

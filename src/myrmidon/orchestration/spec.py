@@ -42,12 +42,12 @@ def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     criteria set from being resolved."""
     held = workflow(spec.design.kind)
     judged = resolved_criteria(spec, ctx.config.criteria_set if ctx is not None else None)[2]
-    if held is None:
+    if held is None or held.spec is None:
         return [f"{name}: undecided" for name in undecided(spec)] + judged + [
             f"design.kind: no workflow answers {spec.design.kind}"]
-    own = set(held.undecided(spec))  # the workflow's own undecided fields stop it where it says
+    own = set(held.undecided(spec)) if held.undecided else set()
     return [f"{name}: undecided" for name in undecided(spec) if name not in own] + \
-        held.problems(spec, ctx) + judged
+        (held.problems(spec, ctx) if held.problems else []) + judged
 
 
 def criteria_source(spec: StudySpec, preferred: str | None = None) -> tuple[str, str]:
@@ -146,7 +146,7 @@ def compile_spec(ctx: ToolContext, spec: StudySpec, systems: dict[str, dict[str,
     index), compiled by the workflow of the design's kind; with the criteria set the claims
     are judged against, resolved with its digest (``resolved_criteria``), in the protocol."""
     held = workflow(spec.design.kind)
-    if held is None:
+    if held is None or held.compile_spec is None:
         return CompiledSpec(problems=[f"design.kind: no workflow answers {spec.design.kind}"])
     out = held.compile_spec(ctx, spec, systems, archived,
                             **({} if artifacts is None else {"artifacts": artifacts}))
@@ -267,7 +267,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
             return result
         deposit = fetched[0].path
     held = workflow(spec.design.kind)
-    if held is not None:  # a workflow builds the systems it runs on
+    if held and held.build:  # a workflow builds the systems it runs on
         built = held.build(ctx, spec, deposit, step)
         if isinstance(built, str):
             result.problems.append(built)

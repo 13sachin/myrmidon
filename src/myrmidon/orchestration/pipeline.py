@@ -527,7 +527,8 @@ def _sealed_evaluation(ctx, spec):
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.fitting import FrozenEvaluationSummary, digest
 
-    if spec.force_matching is None:
+    design = spec.design_of("force_matching")
+    if design is None:
         return None
     ws = ctx.workspace
     events = [ev for ev in ws.ledger.events() if isinstance(ev.result, FrozenEvaluationSummary)]
@@ -537,8 +538,7 @@ def _sealed_evaluation(ctx, spec):
         return Advance("needs_researcher", blocker="the approved design needs one frozen candidate")
     event = events[-1]
     result = event.result
-    if result.design_digest and result.design_digest != digest(
-            spec.force_matching.model_dump(mode="json")):
+    if result.design_digest and result.design_digest != digest(design.model_dump(mode="json")):
         return Advance("needs_researcher", blocker="the frozen candidate belongs to another design")
     bundle = ws.resolve(result.bundle)
     if any(not (bundle / path).is_file() or sha256_file(bundle / path) != checksum
