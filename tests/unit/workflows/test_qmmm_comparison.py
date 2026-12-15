@@ -5,6 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 from tests.conftest import FIXTURES
+from tests.unit.orchestration.test_lab import no_backend as no_backend
 from tests.unit.orchestration.test_protocol import (
     QMMM_WRITE,
     RMSD,
@@ -616,6 +617,28 @@ def test_claim_controls_follow_each_contrasted_arms_own_lineage(ws_ctx, study, t
     assert all(view.by_id[k["inspection"]].tool == "stage_inspect" for c in stated.values()
                if (k := c["control"]) and k["inspection"])
     assert result["controls"] == {key: stated[key] for key in result["controls"]}
+
+
+def test_board_preserves_missing_arms_and_window_ratio(ws_ctx, no_backend, monkeypatch):
+    from myrmidon.orchestration import report
+    from myrmidon.orchestration.lab import study_board
+
+    _compared_study(ws_ctx.workspace, AGREEING, 42.0)
+    arms = [{"start": "a", "arm": "wild", "stage": "wild_a", "run": "completed", "value": 1.0,
+             "unit": "Å", "window": {"sampled_ps": 100.0}, "reason": "", "event": "ev-1"},
+            {"start": "a", "arm": "mutant", "stage": "mutant_a", "run": "completed",
+             "value": 1.4, "unit": "Å", "window": {"sampled_ps": 40.0}, "reason": "",
+             "event": "ev-2"},
+            {"start": "b", "arm": "mutant", "stage": "mutant_b", "run": "not run",
+             "value": None, "unit": "", "window": None, "reason": "run_not_run", "event": ""}]
+    digest = report.execution_digest
+    monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: {
+        **digest(ctx, *a, **k), "claim_evidence": {"mutation": {
+            "arms": arms, "window_ratio": {"a": 0.4}}}})
+    compared = study_board(ws_ctx, ws_ctx.workspace.root.parent)
+    assert [(c.name, [a["arm"] for a in c.arms], c.window_ratio) for c in
+            compared.comparisons] == [("mutation", ["wild", "mutant", "mutant"], {"a": 0.4})]
+    assert len(compared.comparisons[0].missing) == 1
 
 
 def test_execution_digest_preserves_paired_sampling_limits(ws_ctx, monkeypatch):

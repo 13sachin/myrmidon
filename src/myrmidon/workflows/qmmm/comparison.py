@@ -3,11 +3,14 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from myrmidon.core.observable import measurement_records
 from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.stage_run import StageRun
+from myrmidon.core.study_spec import ClaimReference
 from myrmidon.core.validation import Precondition
 from myrmidon.orchestration.position import LedgerView, measured_of, run_positions
 from myrmidon.workflows.qmmm.evidence import LISTED, design_record, resolved
@@ -15,6 +18,65 @@ from myrmidon.workflows.qmmm.spec import ComparisonSpec, NamedComparisons
 
 if TYPE_CHECKING:
     from myrmidon.orchestration.report import ClaimVerdict
+
+
+class DeclaredContrast(BaseModel):
+    """Evidence of a signed effect between two arms: the comparison the protocol declares,
+    read by the measurements its design binds at each matched start."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["contrast"]
+    comparison: str = Field(min_length=1, description="the protocol comparison, by name")
+    reading: Literal["conformers", "start_spread"] = Field(
+        default="conformers", exclude_if=lambda v: v == "conformers",
+        description="what the claim takes the matched starts to show: conformers, the "
+        "variation between independently prepared configurations, which starts from one "
+        "configuration with their own velocities do not sample; or start_spread, only the "
+        "spread across the starts as the comparison states how they were made")
+
+
+REFERENCE = ClaimReference(
+    model=DeclaredContrast, name="comparison", label="a declared contrast",
+    description="the protocol comparison this claim draws, by its name: the claim then "
+                "rests on that comparison's per-start measurements",
+    state_label="comparison arm",
+    kind_description="primary: the claim a comparison was designed to test; exploratory: an "
+                     "observation made along the way, held to the comparison's starts all the same")
+
+
+class ComparisonRow(BaseModel):
+    """A comparison as the report's record states it: each arm of each matched start, the
+    arms with no value and why, and each start's shorter over longer sampled window."""
+
+    name: str
+    arms: list[dict] = Field(default_factory=list)
+    missing: list[str] = Field(default_factory=list)
+    window_ratio: dict[str, float] = Field(default_factory=dict)
+
+    @classmethod
+    def from_evidence(cls, evidence: dict) -> list[ComparisonRow]:
+        """The compact record of each comparison, including starts with missing arms."""
+        return [cls._row(name, rec) for name, rec in evidence.items() if "arms" in rec]
+
+    @classmethod
+    def _row(cls, name: str, rec: dict) -> ComparisonRow:
+        keep = ("start", "arm", "stage", "run", "value", "unit", "uncertainty", "window",
+                "reason", "event")
+        arms = [{k: a.get(k) for k in keep} for a in rec.get("arms", [])]
+        return cls(
+            name=name, arms=arms,
+            missing=[f"{a['start']}/{a['arm']} ({a['stage']}): {a['reason'] or 'no value'}"
+                     for a in arms if a["value"] is None],
+            window_ratio=dict(rec.get("window_ratio", {})))
+
+    def render(self) -> str:
+        """One comparison on the study board."""
+        return (f"  comparison {self.name}: {len(self.arms)} arm(s)"
+                + (f"; missing {', '.join(self.missing)}" if self.missing else "")
+                + ("; shorter over longer window " + ", ".join(
+                    f"{s} {r:.3g}" for s, r in self.window_ratio.items())
+                   if any(r != 1 for r in self.window_ratio.values()) else ""))
 
 
 def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:

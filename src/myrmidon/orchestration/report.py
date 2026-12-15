@@ -8,7 +8,7 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.lineage import JOINS, collection_chains, named_stage
@@ -17,7 +17,7 @@ from myrmidon.core.observation import JobState, LiveEvidence, Observation
 from myrmidon.core.provenance import ProvenanceEvent, collection_event_id
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec, file_hash, read_protocol
 from myrmidon.core.stage_run import StageRun
-from myrmidon.core.study_spec import workflow
+from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.core.tool import REGISTRY, ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.core.workspace import Workspace
@@ -993,6 +993,11 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 # --- the report written: the product of a study ---------------------------------------
 
 
+# The tool schema includes every installed citation. Only the protocol's workflow
+# supplies the records against which those citations are checked.
+_REFERENCES = [w.claim_reference for w in workflows() if w.claim_reference]
+
+
 class ObservedState(BaseModel):
     """Evidence of one state by itself: the deliverable (or recorded measurement) read over
     one stage that samples the state, and the quantity read of it where it states several.
@@ -1001,8 +1006,9 @@ class ObservedState(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     kind: Literal["within_state"]
-    state: str = Field(min_length=1, description="the state observed, as the protocol's "
-                       "design or comparison arm labels it")
+    state: str = Field(
+        min_length=1, description="the state observed, as the protocol's design"
+        + "".join(f" or {r.state_label}" for r in _REFERENCES if r.state_label) + " labels it")
     stage: str = Field(min_length=1, description="the production stage that samples it")
     deliverable: str = Field(min_length=1, description="the protocol deliverable, or the "
                              "recorded measurement, read over that stage")
@@ -1010,25 +1016,12 @@ class ObservedState(BaseModel):
                           "states several")
 
 
-class DeclaredContrast(BaseModel):
-    """Evidence of a signed effect between two arms: the comparison the protocol declares,
-    read by the measurements its design binds at each matched start."""
-
-    model_config = ConfigDict(extra="forbid")
-
-    kind: Literal["contrast"]
-    comparison: str = Field(min_length=1, description="the protocol comparison, by name")
-    reading: Literal["conformers", "start_spread"] = Field(
-        default="conformers", exclude_if=lambda v: v == "conformers",
-        description="what the claim takes the matched starts to show: conformers, the "
-        "variation between independently prepared configurations, which starts from one "
-        "configuration with their own velocities do not sample; or start_spread, only the "
-        "spread across the starts as the comparison states how they were made")
+_Citation = ObservedState
+for _ref in _REFERENCES:
+    _Citation = _Citation | _ref.model
 
 
-class ClaimVerdict(BaseModel):
-    """One conclusion the study draws, how far its evidence carries it, and what it rests on."""
-
+class _Claim(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     claim: str = Field(min_length=1, description="one falsifiable scientific conclusion "
@@ -1041,18 +1034,27 @@ class ClaimVerdict(BaseModel):
     caveats: list[str] = Field(default_factory=list, description="physical or statistical "
                                "qualifications on this claim")
     kind: Literal["primary", "exploratory"] = Field(
-        default="primary", exclude_if=lambda v: v == "primary", description="primary: the "
-        "claim a comparison was designed to test; exploratory: an observation made along "
-        "the way, held to the comparison's starts all the same")
-    comparison: str = Field(default="", exclude_if=lambda v: not v, description="the protocol "
-                            "comparison this claim draws, by its name: the claim then "
-                            "rests on that comparison's per-start measurements")
-    evidence: (Annotated[ObservedState | DeclaredContrast, Field(discriminator="kind")]
+        default="primary", exclude_if=lambda v: v == "primary",
+        description=" ".join(r.kind_description for r in _REFERENCES if r.kind_description)
+        or "primary: the claim the study was designed to test; exploratory: another observation")
+
+
+_NamedClaim = create_model(
+    "_NamedClaim", __base__=_Claim,
+    **{ref.name: (str, Field(default="", exclude_if=lambda v: not v, description=ref.description))
+       for ref in _REFERENCES})
+
+
+class ClaimVerdict(_NamedClaim):
+    """One conclusion the study draws, how far its evidence carries it, and what it rests on."""
+
+    evidence: (Annotated[_Citation, Field(discriminator="kind")]
                | Annotated[str, Field(min_length=1)] | None) = (
         Field(default=None, exclude_if=lambda v: v is None, description="the evidence this "
               "claim is of, which the harness states the result of: within_state, one "
               "state's measurement over one production stage, described over the interval "
-              "sampled, a declared contrast, or an evidence id stated by the workflow"))
+              "sampled, " + "".join(f"{r.label}, " for r in _REFERENCES)
+              + "or an evidence id stated by the workflow"))
     scope: str = Field(default="", exclude_if=lambda v: not v, description="what the claim holds "
                        "for: the starts, conformers and conditions sampled")
     competing_explanation: str = Field(default="", exclude_if=lambda v: not v, description="the "
@@ -1066,7 +1068,12 @@ class ClaimVerdict(BaseModel):
         """The name of the workflow evidence the claim cites, if any."""
         if isinstance(self.evidence, str):
             return self.evidence
-        return self.comparison or getattr(self.evidence, "comparison", "")
+        for ref in _REFERENCES:
+            if named := getattr(self, ref.name):
+                return named
+            if isinstance(self.evidence, ref.model):
+                return getattr(self.evidence, ref.name)
+        return ""
 
 
 class StudyReportRequest(BaseModel):
@@ -1720,12 +1727,14 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     out = []
     design, named = resolved_design(spec), design_source(spec)
     bound = {(row["stage"], row["deliverable"]) for row in design["bindings"]} if design else ()
+    owner = workflow(named)
+    reference = owner.claim_reference if owner else None
     primary = [c for c in claims if c.kind == "primary"]
     of_design = [c for c in primary if design and (
         (c.evidence.state == design.get("state")
          and (c.evidence.stage, c.evidence.deliverable) in bound)
         if isinstance(c.evidence, ObservedState) else
-        c.evidence and c.evidence_id == design.get("comparison"))]
+        c.evidence and reference and c.evidence_id == design.get(reference.name))]
     if design is not None and not of_design:
         out.append(Precondition(
             id="WORKFLOW_PRIMARY_CLAIM_MISSING", needs=["claims"],

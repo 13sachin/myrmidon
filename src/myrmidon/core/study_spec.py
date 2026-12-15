@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal
 
 import yaml
 from pydantic import (
@@ -303,6 +303,9 @@ class Criteria(_Spec):
 class StudySpec(_Spec):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
+    #: Fields excluded from the scientific digest, extended by the workflow's spec.
+    prose: ClassVar[dict] = {"aim": True, "reasons": True}
+
     schema_: Literal[2] = Field(alias="schema")
     aim: str = ""
     system: SystemPart
@@ -338,7 +341,7 @@ class StudySpec(_Spec):
         """What the spec decides, its prose aside, as ``scientific_digest`` reads it: the
         locks by the fields they hold. A workflow states here a choice its spec leaves to be
         inferred but its result depends on, so two specs that decide alike digest alike."""
-        body = self.model_dump(mode="json", by_alias=True, exclude=PROSE)
+        body = self.model_dump(mode="json", by_alias=True, exclude=self.prose)
         body["locks"] = sorted(lock["field"] for lock in body["locks"])
         return body
 
@@ -387,6 +390,18 @@ class Advance:
     watch: dict | None = None
     submission: str = ""
     operator_turns: int | None = None
+
+
+@dataclass(frozen=True)
+class ClaimReference:
+    """A typed evidence citation and the field naming it on a claim or resolved design."""
+
+    model: type[BaseModel]
+    name: str
+    description: str
+    label: str
+    state_label: str = ""
+    kind_description: str = ""
 
 
 @dataclass(frozen=True)
@@ -458,6 +473,11 @@ class Workflow:
     terminal: Callable[[Any, dict[str, str | None]], dict[str, dict]] | None = None
     #: The design as it resolves on the protocol, where it binds measurements.
     resolved: Callable[[SimulationSpec], dict | None] | None = None
+    #: The report tool accepts the registered citation models before a study is open.
+    claim_reference: ClaimReference | None = None
+    #: Console field -> row model. Each reads the workflow's compact claim evidence
+    #: with from_evidence and renders one line with render.
+    board_rows: Mapping[str, type[BaseModel]] = field(default_factory=dict)
     #: (protocol, claim index, claim, evidence record, cited stages, ledger view)
     #: -> reasons the claim cannot stand, including any unbound observation.
     claim_checks: Callable[[SimulationSpec, int, Any, dict | None, set[str], Any],
@@ -605,12 +625,6 @@ def read_spec(path: Path) -> StudySpec:
     if errors:
         raise MyrmidonError(f"{path}: " + "; ".join(errors))
     return spec_model(data).model_validate(data)
-
-
-#: the spec's prose: what it asks and argues, which nothing built, run or measured reads; a
-#: design's hypothesis and competing explanation, its own or those of each of its contrasts
-ARGUED = {"hypothesis": True, "competing_explanation": True}
-PROSE = {"aim": True, "reasons": True, "design": {**ARGUED, "contrasts": {"__all__": ARGUED}}}
 
 
 def scientific_digest(spec: StudySpec) -> str:

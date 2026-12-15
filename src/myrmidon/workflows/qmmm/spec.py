@@ -271,8 +271,13 @@ class QMMMDesign(_Spec):
                          meaningful_effect=self.meaningful_effect)]
 
 
+ARGUED = {"hypothesis": True, "competing_explanation": True}
+
+
 class QMMMSpec(StudySpec):
     """A QM/MM study's spec: the framework's fields with the QM/MM design."""
+
+    prose = {**StudySpec.prose, "design": {**ARGUED, "contrasts": {"__all__": ARGUED}}}
 
     design: QMMMDesign
     method: Method | None = None

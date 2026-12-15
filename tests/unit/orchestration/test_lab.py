@@ -312,8 +312,8 @@ def test_study_board_exposes_stages_evidence_and_honesty(tmp_path, project, no_b
     assert board.review.status == "absent"
     assert (board.spend.used, board.spend.in_flight, board.spend.ceiling) == (
         digest["core_h_used"], digest["core_h_in_flight"], 10.0)
-    assert board.model_dump(include=set(type(board).__mro__[1].model_fields)) == \
-        study_card(ws.root, root).model_dump()
+    card = study_card(ws.root, root)
+    assert board.model_dump(include=set(type(card).model_fields)) == card.model_dump()
 
 
 def test_the_situation_and_the_ledger_query_read_what_the_board_reads(tmp_path, project,
@@ -458,10 +458,8 @@ def _report(ws):
         for name in ("report.md", "report.json")]))
 
 
-def test_changed_pins_stale_review_and_window_ratio(tmp_path, project, no_backend,
-                                                    monkeypatch):
+def test_changed_pins_and_stale_review(tmp_path, project, no_backend):
     from myrmidon.core.mandate import why_not_holding
-    from myrmidon.orchestration import report
 
     root = tmp_path / "studies"
     pinned = planted_study(root, "pinned", origin=project, stages=["production"])
@@ -482,19 +480,3 @@ def test_changed_pins_stale_review_and_window_ratio(tmp_path, project, no_backen
     assert stale.review.status == "stale"
     assert stale.review.evidence_digest != reviewed.review.evidence_digest
     assert stale.handoff["conclusion"].source == "report.md" and stale.state == "reported"
-
-    arms = [{"start": "a", "arm": "wild", "stage": "wild_a", "run": "completed", "value": 1.0,
-             "unit": "Å", "window": {"sampled_ps": 100.0}, "reason": "", "event": "ev-1"},
-            {"start": "a", "arm": "mutant", "stage": "mutant_a", "run": "completed",
-             "value": 1.4, "unit": "Å", "window": {"sampled_ps": 40.0}, "reason": "",
-             "event": "ev-2"},
-            {"start": "b", "arm": "mutant", "stage": "mutant_b", "run": "not run",
-             "value": None, "unit": "", "window": None, "reason": "run_not_run", "event": ""}]
-    digest = report.execution_digest
-    monkeypatch.setattr(report, "execution_digest", lambda ctx, *a, **k: {
-        **digest(ctx, *a, **k), "claim_evidence": {"mutation": {
-            "arms": arms, "window_ratio": {"a": 0.4}}}})
-    compared, _ = _board(ws, root)
-    assert [(c.name, [a["arm"] for a in c.arms], c.window_ratio) for c in
-            compared.comparisons] == [("mutation", ["wild", "mutant", "mutant"], {"a": 0.4})]
-    assert len(compared.comparisons[0].missing) == 1

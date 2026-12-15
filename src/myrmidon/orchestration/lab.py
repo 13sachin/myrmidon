@@ -17,11 +17,12 @@ from datetime import datetime
 from pathlib import Path
 from typing import Literal, get_args
 
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, Field, ValidationError, create_model
 
 from myrmidon.core.artifacts import KEEP_HASHES
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.studies import SCRATCH_DIRNAME, iter_workspaces
+from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.core.tool import recorded
 from myrmidon.core.workspace import Workspace, of_project
 from myrmidon.errors import WorkspaceError
@@ -419,16 +420,6 @@ class DeliverableRow(BaseModel):
     source: str = ""
 
 
-class ComparisonRow(BaseModel):
-    """A comparison as the report's record states it: each arm of each matched start, the
-    arms with no value and why, and each start's shorter over longer sampled window."""
-
-    name: str
-    arms: list[dict] = Field(default_factory=list)
-    missing: list[str] = Field(default_factory=list)
-    window_ratio: dict[str, float] = Field(default_factory=dict)
-
-
 class ReportReview(BaseModel):
     """The report as ``review_snapshot`` reads it: its status (``absent``, ``changed``,
     ``stale``, ``held`` or ``current``), its file and the digest of the evidence it is
@@ -447,11 +438,7 @@ class Spend(BaseModel):
     ceiling: float | None = None
 
 
-class StudyBoard(StudyCard):
-    """One study opened: its card, the handoff (execution, last milestone, evidence,
-    conclusion, decision), the stage ladder, the deliverables and comparisons, what stands
-    against trusting the answer, the spend and where to read further."""
-
+class _BoardDetails(StudyCard):
     #: The configured adapter for this session. Older boards omit it.
     backend: str = Field(default="", exclude_if=lambda name: not name)
     mandate_digest: str = ""
@@ -461,7 +448,19 @@ class StudyBoard(StudyCard):
     handoff: dict[str, Line] = Field(default_factory=dict)
     stages: list[StageRow] = Field(default_factory=list)
     deliverables: list[DeliverableRow] = Field(default_factory=list)
-    comparisons: list[ComparisonRow] = Field(default_factory=list)
+
+
+_BOARD_ROWS = {name: model for owner in workflows() for name, model in owner.board_rows.items()}
+_BoardEvidence = create_model(
+    "_BoardEvidence", __base__=_BoardDetails,
+    **{name: (list[model], Field(default_factory=list)) for name, model in _BOARD_ROWS.items()})
+
+
+class StudyBoard(_BoardEvidence):
+    """One study opened: its card, the handoff (execution, last milestone, evidence,
+    conclusion, decision), the stage ladder, the deliverables and evidence, what stands
+    against trusting the answer, the spend and where to read further."""
+
     watch_events: list[dict] = Field(default_factory=list, exclude_if=lambda events: not events)
     deviations: list[dict] = Field(default_factory=list)
     open_findings: list[dict] = Field(default_factory=list)
@@ -500,8 +499,10 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     board.synthetic = bool(digest.get("synthetic"))
     board.deliverables = [_deliverable_row(name, rec)
                           for name, rec in digest.get("deliverables", {}).items()]
-    board.comparisons = [_comparison_row(name, rec)
-                         for name, rec in digest.get("claim_evidence", {}).items() if "arms" in rec]
+    owner = workflow(spec.workflow.kind) if spec and spec.workflow else None
+    if owner:
+        for name, model in owner.board_rows.items():
+            setattr(board, name, model.from_evidence(digest.get("claim_evidence", {})))
     board.deviations = digest.get("deviations", [])
     board.open_findings = digest.get("open_findings", [])
     board.stages = _stage_rows(ws, view, spec, _stored_jobs(ws) or [], board.open_findings)
@@ -604,17 +605,6 @@ def _deliverable_row(name: str, rec: dict) -> DeliverableRow:
                           quantities=rec.get("quantities", []), window=rec.get("window"),
                           uncertainty=errors[0] if errors else None,
                           frames=rec.get("frames"), source=rec.get("event", ""))
-
-
-def _comparison_row(name: str, rec: dict) -> ComparisonRow:
-    keep = ("start", "arm", "stage", "run", "value", "unit", "uncertainty", "window",
-            "reason", "event")
-    arms = [{k: a.get(k) for k in keep} for a in rec.get("arms", [])]
-    return ComparisonRow(
-        name=name, arms=arms,
-        missing=[f"{a['start']}/{a['arm']} ({a['stage']}): {a['reason'] or 'no value'}"
-                 for a in arms if a["value"] is None],
-        window_ratio=dict(rec.get("window_ratio", {})))
 
 
 def _handoff(board: StudyBoard) -> dict[str, Line]:
@@ -879,12 +869,8 @@ def render_board(board: StudyBoard) -> str:
                 lines.append(f"  {d.name:<16} owed ({d.property} over {d.stage})")
                 continue
             lines.append(f"  {d.name:<16} {_measured_text(d)}  [{d.source}]")
-    for c in board.comparisons:
-        lines.append(f"  comparison {c.name}: {len(c.arms)} arm(s)"
-                     + (f"; missing {', '.join(c.missing)}" if c.missing else "")
-                     + ("; shorter over longer window " + ", ".join(
-                         f"{s} {r:.3g}" for s, r in c.window_ratio.items())
-                        if any(r != 1 for r in c.window_ratio.values()) else ""))
+    for name in _BOARD_ROWS:
+        lines.extend(row.render() for row in getattr(board, name))
     lines += ["", "HONESTY", f"  report {board.review.status}"
               + (f" ({board.review.path})" if board.review.path else ""),
               f"  {len(board.deviations)} deviation(s), {len(board.open_findings)} open "
