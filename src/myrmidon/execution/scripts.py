@@ -41,7 +41,7 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import Operation, SessionPolicy, authorize
+from myrmidon.core.access import Operation, SessionPolicy, authorize, require_unsealed, sealed_files
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
@@ -60,8 +60,6 @@ from myrmidon.execution.study_context import (
     CONTEXT,
     atom_vectors,
     opened,
-    require_unsealed,
-    sealed_files,
     write_study_context,
 )
 from myrmidon.text import tail
@@ -855,7 +853,7 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
         return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
     if _enforced(ctx):
-        require_unsealed(ctx.workspace, script)
+        require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
@@ -893,7 +891,7 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
                 needs=["inputs"]))
         target = _resolve_input(ctx, path, params.cwd)
         if _enforced(ctx):
-            require_unsealed(ctx.workspace, target)
+            require_unsealed(SessionPolicy.of(ctx), target)
         if not target.exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))

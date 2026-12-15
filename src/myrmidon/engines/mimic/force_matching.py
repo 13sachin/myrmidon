@@ -551,7 +551,7 @@ def evaluate_final(ctx: ToolContext, data: DatasetSummary, frozen: FrozenEvaluat
     final frames and each final group's, with the potential and field errors of its QM
     charges."""
     root = ctx.workspace.root
-    sealed = {resolve_in_ws(ctx, p): sha for p, sha in data.sealed.items()}
+    sealed = {resolve_in_ws(ctx, p, allow_sealed=True): sha for p, sha in data.sealed.items()}
     altered = [p.name for p, sha in sealed.items() if not p.is_file() or sha256_file(p) != sha]
     if altered or not sealed:
         raise refuse("FM_SEALED_SPLIT_ALTERED", f"dataset {data.name}'s sealed final frames "

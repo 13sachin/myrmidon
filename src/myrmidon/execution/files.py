@@ -9,14 +9,13 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import SessionPolicy, authorize, is_record
+from myrmidon.core.access import SessionPolicy, authorize, is_record, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
-from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.tool import Refused, ToolContext, recorded
 from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.engines.inputs import materialize_symlink, searched, symlink_component
-from myrmidon.execution.study_context import require_unsealed
 
 
 def written_kind(path: str) -> str:
@@ -63,7 +62,7 @@ def write_file(ctx: ToolContext, params: FileWriteRequest) -> Observation:
                 f"{real}; writing would change the shared target for everything that links it "
                 "(a force-field itp zeroed this way invalidates every fit that links it)",
                 "materialize=true replaces the link with a private copy first")
-        materialized = materialize_symlink(link)
+        materialized = materialize_symlink(SessionPolicy.of(ctx), link)
         target = (root / path).resolve()
     else:
         materialized = None
@@ -105,11 +104,10 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     header state what was sent and where the next page starts."""
     path, offset = params.path, params.offset
     max_chars = min(params.max_chars, ctx.page_chars or params.max_chars)
-    root = ctx.workspace.root
     # what is read goes to the model's server, and the machine's secrets are files too:
     # the session's policy decides what it may read
-    target = authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(path), "read",
-                       named=path)
+    policy = SessionPolicy.of(ctx)
+    target = authorize(policy, ctx.workspace.resolve(path), "read", named=path)
     where = _where(ctx, target)
     if target.is_dir():
         # A directory is the question "what is in here"; an agent with no listing guesses
@@ -119,7 +117,7 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         lines = [f"{q.name}/" if q.is_dir() else f"{q.name}  ({q.stat().st_size} bytes)"
                  for q in entries]
         rel = (path.rstrip("/") or ".") + where
-        parsers = _parsers_for(entries, root.resolve(), ctx.workspace.ledger)
+        parsers = _parsers_for(entries, policy, ctx.workspace.ledger)
         return Observation(
             ok=True, kind="observe",
             summary=(f"{rel}/ holds {len(lines)} entr{'y' if len(lines) == 1 else 'ies'}:\n"
@@ -130,7 +128,7 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         return failed("FILE_NOT_FOUND", f"file not found: {path} (looked in "
                       f"{searched(ctx)})", "file_read on the directory that should hold it "
                       "lists what is there")
-    require_unsealed(ctx.workspace, target)
+    require_unsealed(policy, target)
     text = target.read_text(errors="replace")
     end = min(len(text), offset + max_chars)
     page = text[offset:end]
@@ -164,7 +162,7 @@ def _where(ctx: ToolContext, target: Path) -> str:
     return f" (in the project directory {ctx.workspace.origin}, not in the study)"
 
 
-def _parsers_for(entries: list[Path], root: Path, ledger=None,
+def _parsers_for(entries: list[Path], policy: SessionPolicy, ledger=None,
                  limit: int = 5) -> list[str]:
     """For each listed file some registered tool parses, the call that parses it, as a
     line — unless
@@ -181,12 +179,16 @@ def _parsers_for(entries: list[Path], root: Path, ledger=None,
     for path in entries:
         if not path.is_file():
             continue
+        try:
+            require_unsealed(policy, path.resolve())
+        except Refused:
+            continue
         for tool_name, reader in REGISTRY.readers(path):
             if read and (tool_name, sha256_cached(path)) in read:
                 continue
             # a file outside the study is offered by its absolute path, which resolves
             # the same for every tool
-            rel = (str(path.relative_to(root)) if path.is_relative_to(root)
+            rel = (str(path.relative_to(policy.study)) if path.is_relative_to(policy.study)
                    else str(path))
             actions.append(f"{path.name} is {reader.what}: {tool_name} "
                            f"{reader.param}={rel} parses it")

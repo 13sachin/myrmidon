@@ -36,6 +36,7 @@ from myrmidon.analysis.viz.scene import (
     new_scene_id,
     read_atom_vectors,
 )
+from myrmidon.core.access import SessionPolicy, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.tool import ToolContext, recorded
@@ -318,6 +319,7 @@ def run_viz_command(ctx: ToolContext, params: VizCommandRequest) -> Observation:
         changes["preset"] = params.preset
     if params.vectors:
         path = ws.resolve(params.vectors)
+        require_unsealed(SessionPolicy.of(ctx), path.resolve())
         try:
             read_atom_vectors(ws.root, path, latest.n_atoms or None)
         except ValueError as exc:

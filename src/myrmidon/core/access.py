@@ -22,17 +22,24 @@ A refusal never carries a byte of the file it refused.
 from __future__ import annotations
 
 from dataclasses import dataclass, replace
+from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.simulation import read_protocol
+from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
 from myrmidon.core.workspace import (
     ALLOWANCE_FILE,
+    LEDGER_FILENAME,
     META_FILENAME,
+    PROTOCOL_FILE,
     STUDY_RECORDS,
     STUDY_VIEWS,
     WORKSPACE_DIRNAME,
+    Workspace,
     of_project,
 )
 
@@ -81,6 +88,13 @@ class SessionPolicy:
         writes its own directory and reads what this session reads."""
         return replace(self, study=scratch.resolve(), home=self.home or self.study)
 
+    def siblings(self) -> tuple[Path, ...]:
+        """The other studies of this project in the session's studies directory."""
+        if self.project is None or self.studies is None or not self.studies.is_dir():
+            return ()
+        return tuple(p for p in sorted(self.studies.iterdir()) if p.resolve() != self.study
+                     and (p / META_FILENAME).is_file() and of_project(p, str(self.project)))
+
     def roots(self, operation: Operation) -> list[Path]:
         if operation == "write_workspace":
             return [self.workspace, *([self.temp] if self.temp else []), *self.write]
@@ -89,6 +103,51 @@ class SessionPolicy:
             return [*own, *([self.project] if self.project else [])]
         return [*own, *([self.project] if self.project else []),
                 *([self.studies] if self.studies else []), *self.read]
+
+
+def workflow_study_context(ws: Workspace, spec) -> tuple[dict, list[ArtifactRef]]:
+    """The context supplied by the workflow named in the protocol, if it has one."""
+    section = spec.workflow if spec is not None else None
+    held = workflow(section.kind) if section is not None else None
+    if held is None or held.study_context is None:
+        return {}, []
+    return held.study_context(ws, spec)
+
+
+def _record_stamp(path: Path) -> tuple[int, ...]:
+    try:
+        stat = path.stat()
+    except FileNotFoundError:
+        return ()
+    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+
+
+@lru_cache(maxsize=256)
+def _sealed_names(root: Path, protocol: tuple[int, ...],
+                  ledger: tuple[int, ...]) -> tuple[str, ...]:
+    ws = Workspace.open(root)
+    stated, _ = workflow_study_context(ws, read_protocol(ws))
+    return tuple(stated.get("sealed_files", ()))
+
+
+def sealed_files(root: Path) -> set[Path]:
+    """The files this study withholds, reusing its seal list while its records stand."""
+    if not (root / META_FILENAME).is_file():
+        return set()
+    protocol = _record_stamp(root / PROTOCOL_FILE)
+    if not protocol:
+        return set()
+    names = _sealed_names(root, protocol, _record_stamp(root / LEDGER_FILENAME))
+    return {(root / name).resolve() for name in names}
+
+
+def require_unsealed(policy: SessionPolicy, target: Path) -> None:
+    """Check a resolved path against its owning study and the session's project studies."""
+    roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *target.parents))
+    if any(target in sealed_files(root) for root in roots if root is not None):
+        raise Refused([Precondition(
+            id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
+            suggestion="read it after the workflow opens it")])
 
 
 def records(study: Path) -> tuple[Path, ...]:
