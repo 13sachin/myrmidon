@@ -1,3 +1,10 @@
+---
+name: active-site-qmmm
+metadata:
+  myrmidon-kind: study
+  myrmidon-question: "How do I design and report a QM/MM study?"
+  myrmidon-uses: "pocket-and-process-metrics covalent-qmmm-boundary study-review"
+---
 # QM/MM study
 
 A request that names a structure, the part of it whose electrons the question is about,

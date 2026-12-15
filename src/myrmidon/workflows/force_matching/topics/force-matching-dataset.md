@@ -1,3 +1,10 @@
+---
+name: force-matching-dataset
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I design and check a reference dataset for force matching?"
+  myrmidon-uses: ""
+---
 # Force-matching reference dataset
 
 A fit can only recover what the reference forces excite. Design the ensemble for the

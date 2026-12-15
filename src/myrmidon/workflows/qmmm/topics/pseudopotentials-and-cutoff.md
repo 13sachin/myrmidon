@@ -1,3 +1,10 @@
+---
+name: pseudopotentials-and-cutoff
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I choose pseudopotentials and a plane-wave cutoff?"
+  myrmidon-uses: "covalent-qmmm-boundary"
+---
 # Pseudopotentials and cutoff
 
 The QM Hamiltonian of a coupled stage (`hamiltonian.qm`) names a functional, one file per

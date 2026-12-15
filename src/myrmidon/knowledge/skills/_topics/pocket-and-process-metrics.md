@@ -1,3 +1,10 @@
+---
+name: pocket-and-process-metrics
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "What do I measure in a binding pocket or active site?"
+  myrmidon-uses: "covalent-qmmm-boundary coordination-and-open-shell"
+---
 # Pocket and process metrics
 
 What to measure in a binding pocket or an active site, on which atoms, and what the number

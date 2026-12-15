@@ -1,3 +1,10 @@
+---
+name: coordination-and-open-shell
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I model a coordination centre or an open-shell region?"
+  myrmidon-uses: "ligand-parametrization pseudopotentials-and-cutoff"
+---
 # Coordination centres and open-shell regions
 
 Metal ions, prosthetic groups and radicals break the assumptions of a point-charge force

@@ -1,3 +1,10 @@
+---
+name: covalent-qmmm-boundary
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I handle a covalent bond at the QM/MM boundary?"
+  myrmidon-uses: ""
+---
 # Covalent QM/MM boundary
 
 A QM region that cuts a covalent bond needs an established boundary treatment. Selecting a

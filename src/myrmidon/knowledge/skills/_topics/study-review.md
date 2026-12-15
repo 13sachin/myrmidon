@@ -1,3 +1,10 @@
+---
+name: study-review
+metadata:
+  myrmidon-kind: study
+  myrmidon-question: "How do I review a study before spend and after analysis?"
+  myrmidon-uses: "qm-region-thermalisation"
+---
 # Study review
 
 An independent review of a study at one of its two points of no return: before anything is

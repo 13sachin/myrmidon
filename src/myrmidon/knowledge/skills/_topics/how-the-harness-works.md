@@ -1,3 +1,10 @@
+---
+name: how-the-harness-works
+metadata:
+  myrmidon-kind: study
+  myrmidon-question: "What does a study record and who acts when?"
+  myrmidon-uses: "annealing-and-nve-check study-review"
+---
 # How the harness works
 
 The orientation every lead session is given, in depth: what each object is, where it lives

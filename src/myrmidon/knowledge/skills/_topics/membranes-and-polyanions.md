@@ -1,3 +1,10 @@
+---
+name: membranes-and-polyanions
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "What changes for a membrane, a polyanion or diffusible QM solvent?"
+  myrmidon-uses: "pseudopotentials-and-cutoff"
+---
 # Membranes, polyanions and diffusible QM solvent
 
 Lipid bilayers, nucleic acids and highly charged QM regions each need setup and checks a

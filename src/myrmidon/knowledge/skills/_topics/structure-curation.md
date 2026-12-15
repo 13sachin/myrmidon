@@ -1,3 +1,10 @@
+---
+name: structure-curation
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "What do I keep or change in a deposited structure?"
+  myrmidon-uses: ""
+---
 # Structure curation
 
 A deposit becomes the macromolecule, one file per ligand copy, and what is discarded, through

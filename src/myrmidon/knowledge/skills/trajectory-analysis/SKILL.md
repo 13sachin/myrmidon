@@ -10,6 +10,9 @@ description: >-
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
+  myrmidon-kind: task
+  myrmidon-uses: "snapshot-sampling coordination-and-open-shell membranes-and-polyanions pocket-and-process-metrics active-site-qmmm study-review"
+  myrmidon-study: how-the-harness-works
   myrmidon-question: "Compare the ligand's geometry in the classical and the QM/MM runs."
   myrmidon-tools: "study_open mandate_show stage_inspect observable_measure file_read script_run catalog_lookup skill_lookup protocol_write decision_record study_report"
   myrmidon-protocols: "qmmm_ligand_in_protein qmmm_solvated_solute protein_ligand_complex_in_water"

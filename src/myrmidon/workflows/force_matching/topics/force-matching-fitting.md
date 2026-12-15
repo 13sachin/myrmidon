@@ -1,3 +1,10 @@
+---
+name: force-matching-fitting
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I fit, check and select a force-matching revision?"
+  myrmidon-uses: ""
+---
 # Force-matching calibration craft
 
 Each `force_matching_fit` call writes one immutable revision. Change one knob per revision,

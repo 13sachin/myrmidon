@@ -1,3 +1,10 @@
+---
+name: qm-region-thermalisation
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "Has the QM region reached the target temperature after heating?"
+  myrmidon-uses: ""
+---
 # QM-region thermalisation after heating
 
 ## What the question is

@@ -1,3 +1,10 @@
+---
+name: cryo-em-ligand-placement
+metadata:
+  myrmidon-kind: study
+  myrmidon-question: "How do I compare ligand placements in a cryo-EM study?"
+  myrmidon-uses: "cryo-em-density-guided-md"
+---
 # Cryo-EM ligand placement
 
 A comparison of two or more supplied placements of one ligand in a receptor against a

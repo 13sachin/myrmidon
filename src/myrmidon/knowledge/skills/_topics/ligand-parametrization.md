@@ -1,3 +1,10 @@
+---
+name: ligand-parametrization
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I choose the ligand state and parametrize it?"
+  myrmidon-uses: ""
+---
 # Ligand parametrization
 
 `ligand_parametrize` runs once per organic species in the state it is given; its fields and

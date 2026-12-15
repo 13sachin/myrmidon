@@ -1,3 +1,10 @@
+---
+name: annealing-and-nve-check
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I anneal the QM region and check the NVE run before heating?"
+  myrmidon-uses: "qm-region-thermalisation"
+---
 # Annealing and the NVE check before heating
 
 ## What this procedure is for

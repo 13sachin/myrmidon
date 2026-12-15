@@ -311,60 +311,60 @@ def topics() -> dict[str, Path]:
     return dict(sorted({p.stem: p for p in reversed(found)}.items()))
 
 
-def read_skill_properties(skill_md: Path) -> dict[str, str]:
-    """A SKILL.md's frontmatter, as the listing and the contract test both need it.
+_FRONT_MATTER = re.compile(r"---\n(.*?)\n---\n", re.S)
 
-    One parser, two readers: `skill_lookup` and `tests/unit/knowledge/test_skills.py` must
-    agree about what a skill declares, or the contract checks a different file from the one
-    the agent is served. `skills-ref` is the spec's own parser and is what the contract
-    validates with; it is a dev dependency, so a release environment falls back to a
-    regex over the frontmatter. Only its absence falls back: a SKILL.md it
-    cannot parse is an error, not a reason to read the file with a weaker parser.
+
+def read_skill_properties(skill_md: Path) -> dict[str, str]:
+    """Read the fields shared by the page index and the skill contract.
+
+    Use the Agent Skills parser for SKILL.md when installed. Topics and installations
+    without skills-ref read the same YAML metadata directly.
     """
-    text = skill_md.read_text()
-    meta: dict = {}
     try:
         import skills_ref
     except ImportError:
         skills_ref = None
-    if skills_ref is not None:
-        props = skills_ref.read_properties(skill_md.parent)
-        meta = {
-            "name": props.name,
-            "description": props.description,
-            "license": props.license or "",
-            "compatibility": props.compatibility or "",
-            **(props.metadata or {}),
-        }
+    skill = skill_md.name == "SKILL.md"
+    if skill and skills_ref is not None:
+        fields = skills_ref.read_properties(skill_md.parent).to_dict()
     else:
-        import re
-
-        head = re.match(r"^---\n(.*?)\n---\n", text, re.S)
-        if head:
-            m = re.search(
-                r"^description:\s*>-?\s*\n((?:\s+.*\n)+)|^description:\s*(.+)$",
-                head.group(1),
-                re.M,
-            )
-            if m:
-                meta["description"] = " ".join((m.group(1) or m.group(2) or "").split())
-            n = re.search(r"^name:\s*(.+)$", head.group(1), re.M)
-            if n:
-                meta["name"] = n.group(1).strip()
-            for key in ("question", "tools", "protocols", "stages"):
-                v = re.search(rf"^\s+myrmidon-{key}:\s*(.+)$", head.group(1), re.M)
-                if v:
-                    meta[f"myrmidon-{key}"] = v.group(1).strip().strip("\"'")
+        head = _FRONT_MATTER.match(skill_md.read_text())
+        fields = yaml.load(head[1], Loader=YAML_LOADER) if head else {}
+    metadata = fields.get("metadata", {})
     return {
-        "name": meta.get("name", skill_md.parent.name),
-        "description": meta.get("description", ""),
-        "license": meta.get("license", ""),
-        "compatibility": meta.get("compatibility", ""),
-        "question": meta.get("myrmidon-question", ""),
-        "tools": meta.get("myrmidon-tools", ""),
-        "protocols": meta.get("myrmidon-protocols", ""),
-        "stages": meta.get("myrmidon-stages", ""),
+        "name": fields.get("name", skill_md.parent.name if skill else skill_md.stem),
+        "description": fields.get("description", ""),
+        "license": fields.get("license") or "",
+        "compatibility": fields.get("compatibility") or "",
+        **{key: metadata.get(f"myrmidon-{key}", "") for key in
+           ("question", "tools", "protocols", "stages", "kind", "uses", "study")},
     }
+
+
+def _page_text(path: Path) -> str:
+    """Keep offsets in the published text. Skills include their Agent Skills header,
+    topics start at the title, and neither read includes the index fields."""
+    text = path.read_text()
+    head = _FRONT_MATTER.match(text)
+    if not head:
+        return text
+    header = ""
+    if path.name == "SKILL.md":
+        header = re.sub(r"^  myrmidon-(?:kind|uses|study):.*\n", "", head[0], flags=re.M)
+    return header + text[head.end():]
+
+
+def _page_index(pages: dict[str, dict[str, str]]) -> str:
+    groups: dict[str, list[str]] = {}
+    for name, props in pages.items():
+        row = f"- {name} — {props['question']}"
+        if props["uses"]:
+            row += " | uses " + ", ".join(props["uses"].split())
+        if props["study"]:
+            row += " | study " + props["study"]
+        groups.setdefault(props["kind"], []).append(row)
+    return "\n\n".join(f"## {kind.title()}\n" + "\n".join(groups[kind])
+                       for kind in ("task", "method", "study", "booking") if kind in groups)
 
 
 def skill_hit(name: str, props: dict[str, str]) -> SkillHit:
@@ -479,44 +479,45 @@ def lookup_skill(ctx: ToolContext, params: SkillLookupRequest) -> Observation:
     """
     root = ctx.workspace.root if ctx.workspace else None
     shared = topics()
-    found = [(path.parent.name, read_skill_properties(path), path) for path in study_skills()]
+    skills = {path.parent.name: path for path in study_skills()}
     named = params.topic or params.skill
 
     if named:
-        hit = _resolved(named, {name: path for name, _, path in found}, shared)
+        hit = _resolved(named, skills, shared)
         if hit is None:
             return failed(
                 "SKILL_TOPIC_UNKNOWN" if params.topic else "SKILL_UNKNOWN",
-                f"no skill or topic {named!r}; skills: {', '.join(f[0] for f in found) or 'none'}"
+                f"no skill or topic {named!r}; skills: {', '.join(skills) or 'none'}"
                 f"; topics: {', '.join(shared) or 'none'}",
                 "set skill or topic to one of these, or leave both empty to list them")
         kind, name, path = hit
         ref = ArtifactRef.from_path(path, "skill", root)
-        text = path.read_text()
+        text = _page_text(path)
         part = text[params.offset:params.offset + params.max_chars]
         end = params.offset + len(part)
         more = (f"; characters {params.offset}-{end} of {len(text)}: read on with "
                 f"offset={end}" if end < len(text) else "")
         # hashed into the event's inputs: the ledger says which text the study read
-        props = {n: p for n, p, _ in found}.get(name)
-        extra = ({"skill_id": name, "skills": [skill_hit(name, props)], "topics": list(shared)}
-                 if kind == "skill" else {"topic": name})
-        said = f"{name}: {props['description'][:160]}" if kind == "skill" else f"topic {name}"
+        if kind == "skill":
+            props = read_skill_properties(path)
+            extra = {"skill_id": name, "skills": [skill_hit(name, props)], "topics": list(shared)}
+            said = f"{name}: {props['description'][:160]}"
+        else:
+            extra = {"topic": name}
+            said = f"topic {name}"
         said += f" (read as {named!r})" if name != named else ""
         return Observation(ok=True, summary=said + more, content=part, sha256=ref.sha256,
                            inputs=[ref], offset=params.offset,
                            next_offset=end if end < len(text) else None,
                            total_chars=len(text), **extra)
 
-    listing = ", ".join(
-        f"{n} ({p['question']})" if p["question"] else n for n, p, _ in found
-    )
+    pages = {name: read_skill_properties(path) for name, path in (skills | shared).items()}
+    index = _page_index(pages)
     return Observation(
         ok=True,
-        summary=f"{len(found)} skill(s): {listing}. Topics: {', '.join(shared) or 'none'}. "
-        "Read one in full with skill_lookup skill=<name> before assembling that kind of "
-        "study, or topic=<name>; how the harness works is the topic how-the-harness-works.",
-        skills=[skill_hit(n, p) for n, p, _ in found],
+        summary='Read a page with skill_lookup(skill="<name>") or skill_lookup(topic="<name>").',
+        content=index, total_chars=len(index), next_offset=None,
+        skills=[skill_hit(name, pages[name]) for name in skills],
         topics=list(shared),
     )
 

@@ -21,13 +21,20 @@ try:
     import skills_ref  # noqa: F401
 except ImportError as exc:  # pragma: no cover - the environment, not the code, is wrong
     raise ImportError(
-        "skills-ref is a dev dependency: without it read_skill_properties() falls back to a "
-        "parser that ignores licence and compatibility, and these contracts judge the wrong "
-        'thing. Install it with `pip install -e ".[dev]"`.'
+        "These contracts require the Agent Skills parser. "
+        'Install it with `pip install -e ".[dev]"`.'
     ) from exc
 
 from myrmidon.core.tool import REGISTRY
-from myrmidon.knowledge.docs import read_skill_properties, skill_catalogue, study_skills, topics
+from myrmidon.knowledge.docs import (
+    PART_CHARS,
+    SkillLookupRequest,
+    lookup_skill,
+    read_skill_properties,
+    skill_catalogue,
+    study_skills,
+    topics,
+)
 
 # progressive-disclosure bounds, aligned with the Agent Skills standard: a skill is read in
 # full when it is the one, a topic only when pulled
@@ -67,7 +74,8 @@ def _leaks(name: str, text: str) -> list[str]:
 
 def _body(path: Path) -> str:
     text = path.read_text()
-    return text.split("---", 2)[2] if text.startswith("---") else text
+    boundary = "---" if path.name == "SKILL.md" else "---\n"
+    return text.split(boundary, 2)[2] if text.startswith(boundary) else text
 
 
 @pytest.fixture(scope="module")
@@ -104,14 +112,46 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
 
 
 def test_every_topic_a_skill_names_ships_and_every_topic_is_named(skills):
-    """A topic is reached only through a skill's pointer: one named and missing is a dead
-    pull, one shipped and never named is never read."""
+    """Every topic has a pointer and every pointer resolves."""
     shipped = topics()
     named = {t for _, _, body in skills for t in TOPIC_LINK.findall(body)}
-    named |= {t for path in shipped.values() for t in TOPIC_LINK.findall(path.read_text())}
-    over = [f"{n}: {len(p.read_text().splitlines())} lines, over {TOPIC_LINES}"
-            for n, p in shipped.items() if len(p.read_text().splitlines()) > TOPIC_LINES]
+    named |= {t for path in shipped.values() for t in TOPIC_LINK.findall(_body(path))}
+    over = [f"{n}: {lines} lines, over {TOPIC_LINES}"
+            for n, p in shipped.items() if (lines := len(_body(p).splitlines())) > TOPIC_LINES]
     assert (sorted(named - set(shipped)), sorted(set(shipped) - named), over) == ([], [], [])
+
+
+def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
+    pages = skills + [(n, read_skill_properties(p), _body(p)) for n, p in topics().items()]
+    names = {name for name, _, _ in pages}
+    assert len(names) == len(pages)
+    obs = lookup_skill(ctx, SkillLookupRequest())
+    assert obs.ok and obs.next_offset is None and len(obs.content) <= PART_CHARS
+    assert [(hit.name, hit.description, hit.question) for hit in obs.skills] == [
+        (n, props["description"], props["question"]) for n, props, _ in skills]
+    assert obs.topics == list(topics())
+    rows = {}
+    for section in obs.content.split("## ")[1:]:
+        kind, *lines = section.splitlines()
+        for line in filter(None, lines):
+            name, details = line.removeprefix("- ").split(" — ", 1)
+            question, *links = details.split(" | ")
+            assert name not in rows
+            rows[name] = (kind.lower(), question, dict(link.split(" ", 1) for link in links))
+    assert rows.keys() == names
+    tasks = {n for n, _, _ in skills}
+    studies = {n for n, props, _ in pages if props["kind"] == "study"}
+    for name, props, body in pages:
+        kind, question, links = rows[name]
+        assert props["name"] == name
+        assert kind == props["kind"] and kind in {"task", "method", "study", "booking"}, name
+        assert (kind == "task") == (name in tasks), name
+        assert question.strip() and question == props["question"], name
+        uses = props["uses"].split()
+        assert set(uses) == set(TOPIC_LINK.findall(body)) <= names, name
+        assert links.get("uses", "") == ", ".join(uses), name
+        assert links.get("study", "") == props["study"], name
+        assert not props["study"] or props["study"] in studies, name
 
 
 def test_the_opening_menu_offers_the_study_skills_and_no_topic():
@@ -138,9 +178,7 @@ def test_a_skill_or_topic_read_is_hashed_into_the_call(ctx, skill, topic, code, 
 
 
 def test_a_text_longer_than_a_result_is_read_in_parts_and_a_name_unknown_lists_both_kinds(ctx):
-    from myrmidon.knowledge.docs import PART_CHARS
-
-    whole = topics()["active-site-qmmm"].read_text()
+    whole = _body(topics()["active-site-qmmm"])
     parts, offset = [], 0
     while offset is not None:
         obs = REGISTRY.call("skill_lookup", ctx, {"topic": "active-site-qmmm", "offset": offset})

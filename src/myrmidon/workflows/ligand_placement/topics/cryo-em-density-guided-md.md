@@ -1,3 +1,10 @@
+---
+name: cryo-em-density-guided-md
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I refine a model against a cryo-EM map and test the fit?"
+  myrmidon-uses: "cryo-em-ligand-placement"
+---
 # Cryo-EM density-guided MD
 
 Density-guided forces pull a group of atoms toward a reference density map. They fit a

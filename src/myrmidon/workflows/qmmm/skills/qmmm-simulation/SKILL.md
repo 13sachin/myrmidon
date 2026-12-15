@@ -12,6 +12,9 @@ description: >-
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
+  myrmidon-kind: task
+  myrmidon-uses: "active-site-qmmm annealing-and-nve-check qm-region-thermalisation qmmm-region-preparation pseudopotentials-and-cutoff covalent-qmmm-boundary snapshot-sampling ligand-parametrization coordination-and-open-shell membranes-and-polyanions pocket-and-process-metrics how-the-harness-works"
+  myrmidon-study: active-site-qmmm
   myrmidon-question: "Study this system with QM/MM — and is the input right before I spend the allocation?"
   myrmidon-tools: "study_open catalog_lookup protocol_preview knowledge_search file_read system_build qm_region protocol_write mandate_write mandate_show stage_prepare stage_run job_status job_cancel stage_inspect snapshot_select observable_measure study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"

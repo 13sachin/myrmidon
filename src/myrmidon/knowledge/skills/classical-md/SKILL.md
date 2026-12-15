@@ -13,6 +13,9 @@ description: >-
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
+  myrmidon-kind: task
+  myrmidon-uses: "structure-curation ligand-parametrization snapshot-sampling coordination-and-open-shell membranes-and-polyanions cryo-em-density-guided-md cryo-em-ligand-placement how-the-harness-works"
+  myrmidon-study: how-the-harness-works
   myrmidon-question: "Set up this system in water and equilibrate it — and what will it cost?"
   myrmidon-tools: "study_open study_create catalog_lookup protocol_preview lookup fetch_pdb structure_select ligand_parametrize system_build protocol_write mandate_write mandate_show stage_prepare stage_run job_status stage_inspect observable_measure decision_record study_report"
   myrmidon-protocols: "protein_ligand_complex_in_water qmmm_solvated_solute"

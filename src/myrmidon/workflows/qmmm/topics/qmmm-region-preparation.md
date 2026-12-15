@@ -1,3 +1,10 @@
+---
+name: qmmm-region-preparation
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "How do I check the prepared QM/MM geometry and investigate a running attempt?"
+  myrmidon-uses: ""
+---
 # QM/MM preparation and live evidence
 
 ## Read the prepared geometry

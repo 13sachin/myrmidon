@@ -1,3 +1,10 @@
+---
+name: snapshot-sampling
+metadata:
+  myrmidon-kind: method
+  myrmidon-question: "Which frames should I sample from a trajectory?"
+  myrmidon-uses: ""
+---
 # Snapshot sampling
 
 `snapshot_select` picks starting configurations or reference frames (its fields are in its

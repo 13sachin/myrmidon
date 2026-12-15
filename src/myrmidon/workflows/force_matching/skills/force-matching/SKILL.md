@@ -12,6 +12,8 @@ description: >-
 license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
+  myrmidon-kind: task
+  myrmidon-uses: "force-matching-dataset force-matching-fitting study-review covalent-qmmm-boundary coordination-and-open-shell membranes-and-polyanions"
   myrmidon-question: "Make the classical model of this molecule reproduce its QM/MM forces, and show it holds on dynamics."
   myrmidon-tools: "study_open catalog_lookup protocol_write mandate_write stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit force_matching_evaluate observable_measure script_run viz_command decision_record study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
