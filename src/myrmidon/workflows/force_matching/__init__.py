@@ -5,6 +5,7 @@ from pathlib import Path
 from pydantic import TypeAdapter
 
 from myrmidon.core.fitting import DatasetSummary, FitSummary
+from myrmidon.core.observable import Measurement
 from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.force_matching import evidence
 from myrmidon.workflows.force_matching.compile import build, compile_spec, problems
@@ -44,7 +45,7 @@ WORKFLOW = Workflow(spec=ForceMatchingSpec, undecided=undecided, problems=proble
                     protocol_checks=protocol_checks, step_inputs=step_inputs,
                     design_lines=design_lines, design_frozen=design_frozen,
                     design_problems=design_problems, finish_study=finish_study,
-                    standalone_results=(DatasetSummary, FitSummary),
+                    standalone_results=(DatasetSummary, FitSummary, Measurement),
                     report_rows=evidence.report_rows, review_evidence=evidence.review_evidence,
                     figure_roles=evidence.figure_roles, figure_role=evidence.figure_role,
                     study_context=evidence.study_context, plots=evidence.plots,

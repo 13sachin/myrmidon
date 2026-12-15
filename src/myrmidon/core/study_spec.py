@@ -415,8 +415,8 @@ class Workflow:
     report_rows: Callable[
         [Workspace, StudySpec | None, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
         tuple[list[str], dict]] | None = None
-    #: Typed results this workflow also reports for standalone steps in a study
-    #: with no workflow. A protocol design always selects its own report alone.
+    #: Typed results that can contribute independent rows even outside this workflow.
+    #: Its report_rows receives no study spec when reporting standalone steps.
     standalone_results: tuple[type[Result], ...] = ()
     #: (workspace, protocol, events, since) -> fields shown to the reviewer, evidence
     #: bound after analysis, and whether work remains. Defaults to the full report record.

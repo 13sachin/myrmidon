@@ -6,8 +6,7 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
 from myrmidon.core.lineage import fit_chain
 from myrmidon.core.observable import Measurement
-from myrmidon.orchestration.report import decision_rows, ensemble_rows
-from myrmidon.orchestration.report import report_number as _num
+from myrmidon.orchestration.spec import pinned_spec
 from myrmidon.workflows.force_matching.spec import criteria as calibration_criteria
 
 GUIDE = 'skill_lookup(skill="force-matching")'
@@ -36,6 +35,38 @@ def _relative(errors) -> str:
     return f"{errors.relative_force_rmse:.3f}" if errors is not None else "—"
 
 
+def ensemble_rows(ws, spec, events, since=None) -> tuple[list[str], list[dict]]:
+    """Compare measured reference and classical ensembles, naming any fitted revision."""
+    from myrmidon.analysis.comparison import PARENT, comparisons
+    from myrmidon.orchestration.report import report_number as _num
+
+    measured = [(ev.result, stage) for ev in events
+                if ev.ok and isinstance(ev.result, Measurement)
+                and (since is None or ev.timestamp >= since)
+                and (stage := spec.stage(ev.result.observable.over)) is not None]
+    compared = comparisons(measured)
+    for row in compared:  # a fitted arm by the revision that wrote its topology
+        chain = fit_chain(ws, row["arm"]) if row["arm"] != PARENT else []
+        row["revision"] = chain[0].fit if chain and isinstance(chain[0], FitSummary) else ""
+
+    lines = []
+    if compared:
+        lines += ["", "| Observable | Quantity | Arm | Reference mean ± sd | Classical mean ± sd "
+                  "| Mean deviation | Fluctuation ratio | Retention difference |",
+                  "|---|---|---|---|---|---|---|---|"]
+        for row in compared:
+            ref, arm = row["reference"], row["classical"]
+            label = (f"fitted ({row['revision']})" if row["revision"] else row["arm"])
+            lines.append(
+                f"| {row['observable']} | {row['quantity']} | {label} | "
+                f"{_num(ref['mean'])} ± {_num(ref['sd'])} ({ref['replicas']}) | "
+                f"{_num(arm['mean'])} ± {_num(arm['sd'])} ({arm['replicas']}) | "
+                f"{_num(row['mean_deviation'])} | "
+                f"{_num(row['fluctuation_ratio'])} | "
+                f"{_num(row['retention_difference'])} |")
+    return lines, compared
+
+
 def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
                 ) -> tuple[list[str], dict]:
     """(the Results lines, the record) of a study's force matching, read from the typed
@@ -48,8 +79,13 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
     sealed final force evaluation and the paired ensemble validation follow, each its own
     section and record, then the criteria table and the decision recorded on the candidate
     (``calibration_evidence``)."""
-    datasets = [ev for ev in events if ev.ok and isinstance(ev.result, DatasetSummary)]
-    fits = [ev for ev in events if isinstance(ev.result, FitSummary)]
+    from myrmidon.orchestration.report import report_number as _num
+
+    # Alongside a separate design only the independent ensemble measurements belong here.
+    independent = spec is None and (protocol.workflow is not None or pinned_spec(ws) is not None)
+    datasets = [] if independent else [
+        ev for ev in events if ev.ok and isinstance(ev.result, DatasetSummary)]
+    fits = [] if independent else [ev for ev in events if isinstance(ev.result, FitSummary)]
     table, compared = ensemble_rows(ws, protocol, events, since)
     if not (datasets or fits or compared):
         return [], {}
@@ -82,7 +118,7 @@ def report_rows(ws, spec, protocol, events, digests=frozenset(), since=None
               "revisions": [{**ev.result.shown()["fit"], "event": ev.event_id, "kept": ev.ok,
                              "error": ev.error.code if ev.error else ""} for ev in fits],
               "ensemble_comparison": compared}
-    scored = calibration_evidence(ws, protocol, events, since)
+    scored = None if independent else calibration_evidence(ws, protocol, events, since)
     if scored is not None:
         lines += calibration_lines(scored)
         record |= scored
@@ -324,6 +360,8 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                         unit="fraction"))
     # a decision is this candidate's only where it was recorded after the evaluation scored
     since_scored = (events[events.index(evaluated) + 1:] if evaluated is not None else [])
+    from myrmidon.orchestration.report import decision_rows
+
     decided = [row for row in decision_rows(since_scored)[1] if not row.get("superseded")
                and (row["category"], row["subject"]) == RECOMMENDATION_DECISION]
     return {"candidate": {"topology": frozen.topology if frozen is not None else ""},
@@ -341,6 +379,8 @@ def calibration_lines(scored: dict) -> list[str]:
     the selection evidence, the sealed final force evaluation, the paired ensemble
     validation and the criteria table, each its own section, then the decision recorded on
     the candidate, or that none is."""
+    from myrmidon.orchestration.report import report_number as _num
+
     sel, final = scored["selection_evidence"], scored["final_force_evaluation"]
     lines = ["", "### Selection evidence", "",
              f"Parent on the selection groups of {sel['dataset'] or '—'}: {_num(sel['parent'])}",

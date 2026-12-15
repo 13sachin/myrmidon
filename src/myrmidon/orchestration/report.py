@@ -565,39 +565,6 @@ def report_number(value) -> str:
     return "—" if value is None else _fmt(value)
 
 
-def ensemble_rows(ws, spec, events, since=None) -> tuple[list[str], list[dict]]:
-    """Compare measured reference and classical ensembles, naming any fitted revision."""
-    from myrmidon.analysis.comparison import PARENT, comparisons
-    from myrmidon.core.fitting import FitSummary
-    from myrmidon.core.lineage import fit_chain
-
-    measured = [(ev.result, stage) for ev in events
-                if ev.ok and isinstance(ev.result, Measurement)
-                and (since is None or ev.timestamp >= since)
-                and (stage := spec.stage(ev.result.observable.over)) is not None]
-    compared = comparisons(measured)
-    for row in compared:  # a fitted arm by the revision that wrote its topology
-        chain = fit_chain(ws, row["arm"]) if row["arm"] != PARENT else []
-        row["revision"] = chain[0].fit if chain and isinstance(chain[0], FitSummary) else ""
-
-    lines = []
-    if compared:
-        lines += ["", "| Observable | Quantity | Arm | Reference mean ± sd | Classical mean ± sd "
-                  "| Mean deviation | Fluctuation ratio | Retention difference |",
-                  "|---|---|---|---|---|---|---|---|"]
-        for row in compared:
-            ref, arm = row["reference"], row["classical"]
-            label = (f"fitted ({row['revision']})" if row["revision"] else row["arm"])
-            lines.append(
-                f"| {row['observable']} | {row['quantity']} | {label} | "
-                f"{report_number(ref['mean'])} ± {report_number(ref['sd'])} ({ref['replicas']}) | "
-                f"{report_number(arm['mean'])} ± {report_number(arm['sd'])} ({arm['replicas']}) | "
-                f"{report_number(row['mean_deviation'])} | "
-                f"{report_number(row['fluctuation_ratio'])} | "
-                f"{report_number(row['retention_difference'])} |")
-    return lines, compared
-
-
 def workflow_rows(ws, spec, events, digests=frozenset(), since=None
                   ) -> tuple[list[str], dict, str]:
     """Read the protocol workflow's rows, using its pinned spec when present."""
@@ -615,32 +582,22 @@ def workflow_rows(ws, spec, events, digests=frozenset(), since=None
 
 
 def result_sections(ws, spec, events, digests=frozenset(), since=None) -> tuple[list[str], dict]:
-    """The workflow's sections and any independent comparison of measured ensembles."""
+    """The protocol's report and independent sections contributed by recorded steps."""
     from myrmidon.core.study_spec import workflow_entries
 
     lines, record, kind = workflow_rows(ws, spec, events, digests, since)
     sections = {kind: record} if record else {}
-    if spec.workflow is None and not pinned_spec(ws):
-        # A ledger of standalone steps can contain results from several packages.
-        seen = set()
-        for name in workflow_entries():
-            held = workflow(name)
-            if not held or id(held) in seen or not held.report_rows or not held.standalone_results:
-                continue
-            seen.add(id(held))
-            if any(isinstance(ev.result, held.standalone_results) for ev in events):
-                extra, data = held.report_rows(ws, None, spec, events, digests, since)
-                lines += extra
-                if data:
-                    sections[name] = data
-    if not any("ensemble_comparison" in section for section in sections.values()):
-        table, compared = ensemble_rows(ws, spec, events, since)
-        if compared:
-            lines = ["", "### Reference and classical ensembles compared", *table, *lines]
-            # Standalone ensemble comparisons share the fitting steps' record key.
-            from myrmidon.execution.fitting import STAGE
-
-            sections[STAGE] = {"datasets": [], "revisions": [], "ensemble_comparison": compared}
+    seen = {id(workflow(kind))} if kind else set()
+    for name in workflow_entries():
+        held = workflow(name)
+        if not held or id(held) in seen or not held.report_rows or not held.standalone_results:
+            continue
+        seen.add(id(held))
+        if any(isinstance(ev.result, held.standalone_results) for ev in events):
+            extra, data = held.report_rows(ws, None, spec, events, digests, since)
+            lines = extra + lines
+            if data:
+                sections[name] = data
     return lines, sections
 
 
