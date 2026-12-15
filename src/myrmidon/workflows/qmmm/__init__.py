@@ -3,6 +3,7 @@ Hamiltonian against the classical one, or two chemical states of the system), ea
 through the published coupled sequence on a system built from a deposit or supplied."""
 
 from myrmidon.core.study_spec import Workflow
+from myrmidon.workflows.qmmm import comparison
 from myrmidon.workflows.qmmm.compile import (
     COUPLED_STAGES,
     LENGTHS,
@@ -38,4 +39,4 @@ WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=bui
                     design_frozen=design_frozen, figure_roles=figure_roles,
                     resolved=resolved, guide=GUIDE, phase_tools=_PHASE_TOOLS,
                     default_rows=default_rows, length_fields=frozenset((*LENGTHS, COUPLED_STAGES)),
-                    length_origins=length_origins)
+                    length_origins=length_origins, comparison_report=comparison)

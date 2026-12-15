@@ -1079,11 +1079,8 @@ def test_a_classical_baseline_spec_runs_from_its_approval_to_a_refereed_report(
     from myrmidon.core.observation import Observation
     from myrmidon.core.simulation import read_protocol
     from myrmidon.orchestration import pipeline
-    from myrmidon.orchestration.report import (
-        StudyReportRequest,
-        review_snapshot,
-        start_lineage,
-    )
+    from myrmidon.orchestration.report import StudyReportRequest, review_snapshot
+    from myrmidon.workflows.qmmm.comparison import start_lineage
 
     ws_ctx.process.answer("gromacs", "trjconv", returncode=1, stderr=(
         FIXTURES / "gromacs" / "trjconv_unreadable_tpr.err").read_text())

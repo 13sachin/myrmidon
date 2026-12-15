@@ -17,7 +17,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
-from typing import TYPE_CHECKING, Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Protocol
 
 import yaml
 from pydantic import (
@@ -396,6 +396,25 @@ class WorkflowBuild:
     artifacts: dict[str, ArtifactRef] = field(default_factory=dict)
 
 
+class ComparisonReport(Protocol):
+    """How a workflow reads its claim evidence, including on protocols without a spec.
+    The report supplies the ledger view and its structural checks for cited measurements.
+    The workflow owns the evidence rules, the Answer rows and the compact digest."""
+
+    def comparison_evidence(self, ws: Workspace, spec: SimulationSpec, view: Any,
+                            digests: set[str], since: Any) -> dict[str, dict]: ...
+    def arms_of(self, spec: SimulationSpec, stage: str) -> set[tuple[str, str]]: ...
+    def check_reference(self, spec: SimulationSpec, at: int, c: Any, cid: str,
+                        unknown: Callable) -> None: ...
+    def check_claim(self, spec: SimulationSpec, at: int, c: Any, cid: str, drawn: dict | None,
+                    guided: dict | None, stages: set[str], held: Callable,
+                    incomplete: Callable) -> None: ...
+    def claim_result(self, at: int, c: Any, cid: str, drawn: dict, criteria: dict) -> dict: ...
+    def comparison_rows(self, cid: str, drawn: dict) -> tuple[list[str], list]: ...
+    def reading(self, c: Any) -> str: ...
+    def compact(self, evidence: dict) -> None: ...
+
+
 @dataclass(frozen=True)
 class Workflow:
     """What a workflow package provides the framework, as its ``WORKFLOW``: the answers of one
@@ -465,6 +484,9 @@ class Workflow:
     length_fields: frozenset[str] = frozenset()
     #: (spec, stage names) -> where each compiled stage's length comes from
     length_origins: Callable[[StudySpec, list[str]], dict[str, str]] | None = None
+    #: Evidence, claim checks and Answer rows for the protocol's declared comparisons.
+    #: These can also be stated without a workflow design or a pinned study spec.
+    comparison_report: ComparisonReport | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``

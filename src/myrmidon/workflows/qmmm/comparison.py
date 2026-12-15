@@ -1,0 +1,439 @@
+"""Matched starts, signed effects and the evidence a claim draws from them."""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from myrmidon.core.observable import measurement_records
+from myrmidon.core.simulation import SimulationSpec
+from myrmidon.core.stage_run import StageRun
+from myrmidon.orchestration.position import LedgerView, measured_of, run_positions
+from myrmidon.orchestration.protocol import resolved_design
+
+if TYPE_CHECKING:
+    from myrmidon.orchestration.report import ClaimVerdict
+
+
+def arms_of(spec: SimulationSpec, stage: str) -> set[tuple[str, str]]:
+    """The (comparison, arm) pairs a stage's run samples: those whose matched starts run
+    an arm on it; else those of the nearest stage it continues from (``starts_from``) that
+    an arm runs on, so a stage continued from an arm's stage is read as that arm. Empty for
+    a stage no arm leads to."""
+    held: dict[str, set[tuple[str, str]]] = {}
+    for cid, comp in spec.comparisons.items():
+        for start in comp.matched_starts:
+            for arm, on in start.stages.items():
+                held.setdefault(on, set()).add((cid, arm))
+    at, seen = spec.stage(stage), set()
+    while at is not None and at.name not in seen:
+        if at.name in held:
+            return held[at.name]
+        seen.add(at.name)
+        at = spec.starts_from(at)
+    return set()
+
+
+def comparison_evidence(ws, spec: SimulationSpec, view: LedgerView, digests: set[str],
+                        since) -> dict[str, dict]:
+    """Each of the protocol's comparisons as the ledger bears it out, by name. Its arms
+    are read by the design that binds them (``orchestration/protocol.py::resolved_design``):
+    the guided design's explicit bindings, else, for a comparison stated without one, the
+    measurement named for each arm over the stage that arm runs on; what keeps a binding
+    from resolving is ``unresolved``, and no other stage is read in its place.
+
+    ``arms`` states what each number rests on: per start and arm, its stage, how that
+    stage's latest run stands (``not run``, ``completed``, ``failed``, or the state of a run
+    not yet collected), the measurement bound (``bound_measurement``: its event, the run it
+    read, its definition digest, value, unit, uncertainty, effective samples, window and
+    frames), the ``reason`` it gives no value, the start's independence and the arm's own
+    upstream evidence (``controls``, ``lineage_controls`` from that arm's stage). An arm
+    whose stage no run was submitted of or whose latest run failed, or that nothing current
+    measured as one number, has no value, so its start is incomplete; the
+    stages whose latest run failed are ``failed_runs``. ``unit`` is the one unit every
+    valued contrasted arm states, "" where they state several.
+
+    The contrast is taken between the two contrasted arms at every matched start whose
+    arms both have a value in one unit (``myrmidon_study.metrics.paired_contrasts``): each
+    completed start's two values, their signed difference and its unit (``per_start``),
+    their mean (``mean_contrast``), how many starts are independent conformers, how many
+    differences are positive, negative and zero, and the interval across the independent
+    starts where two or more give one. Each completed start also states the standard error
+    of its difference within its two runs (``within_run_standard_error``: each arm's
+    recorded standard error, combined in quadrature), None where an arm's measurement
+    states none (``without_standard_error``). A start whose arms state different units has no
+    difference and is incomplete (``mixed_unit_starts``); ``unavailable`` names, per
+    incomplete start, each contrasted arm without a value and its reason, or
+    ``mixed_units``. Where the completed differences state several units there is no mean,
+    spread or interval, and an arm's values in several units have no spread
+    (``arm_spread``). ``window_ratio`` states, per
+    start whose two arms both state a sampled window, the shorter sampled duration over the
+    longer. ``measured_sign`` is the sign of the mean beside the design's
+    ``expected_sign``, and ``exceeds_meaningful_effect``
+    whether its size reaches the smallest effect that matters, None where none is stated.
+    ``statement`` says all of it in one sentence. Every difference is of two recorded
+    values; nothing is recomputed from a run's files."""
+    from myrmidon.execution.jobs import existing_jobstore
+    from myrmidon.orchestration.report import (
+        bound_measurement,
+        lineage_controls,
+        recorded_measurements,
+    )
+    from myrmidon_study.metrics import paired_contrasts, start_spread
+
+    store = existing_jobstore(ws)
+    standing = {"collected, failed": "failed", "collected, unmeasured": "completed"}
+    runs = {run.stage: standing.get(run.state, run.state)
+            for run in run_positions(view, store.list() if store else [])}
+    collected = StageRun.all(ws)
+    current = {run.stage: run for run in collected}
+    ran_of: dict[str, list[StageRun]] = {}
+    for done in collected:
+        ran_of.setdefault(done.stage, []).append(done)
+    counted = recorded_measurements(view.events, digests, since)
+    named = [(m.get("property") or "", m["stage"]) for ev in counted
+             for m in measurement_records(measured_of(ev)) if m.get("stage")]
+    out: dict[str, dict] = {}
+    shared: dict = {}  # what every arm's upstream walk reads alike (``lineage_controls``)
+    for cid, comp in spec.comparisons.items():
+        design = resolved_design(spec, cid, named)
+        bound = {(row["start"], row["arm"]): row for row in design["bindings"]}
+        rows, arms = [], []
+        for start in comp.matched_starts:
+            row = {"start": start.id, "independence": start.independence,
+                   "standard_error": {}}
+            for arm in comp.arms:
+                stage = start.stages[arm]
+                run = runs.get(stage, "not run")
+                at = bound.get((start.id, arm))
+                cell = (bound_measurement(spec, view, counted, digests, since,
+                                          at["deliverable"], stage, at["quantity"],
+                                          current.get(stage))
+                        if at is not None else {"reason": "unbound"})
+                ran = run not in ("failed", "not run")
+                row[arm] = cell.get("estimate") if ran else None
+                row["standard_error"][arm] = cell.get("uncertainty") if ran else None
+                arms.append({"start": start.id, "independence": start.independence,
+                             "arm": arm, "stage": stage, "run": run,
+                             "run_id": cell.get("run", ""),
+                             "deliverable": cell.get("deliverable", ""),
+                             "event": cell.get("event", ""),
+                             "definition": cell.get("definition", ""), "value": row[arm],
+                             "unit": cell.get("unit", "") if row[arm] is not None else "",
+                             "uncertainty": cell.get("uncertainty") if ran else None,
+                             "effective_samples": (cell.get("effective_samples")
+                                                   if row[arm] is not None else None),
+                             "window": cell.get("window"), "frames": cell.get("frames"),
+                             "reason": cell["reason"] or ("" if ran else "run_" + run.replace(
+                                 " ", "_")),
+                             "controls": lineage_controls(ws, spec, view, ran_of, stage,
+                                                          shared)})
+            rows.append(row)
+        pair = comp.contrast_arms()
+        units = {a["unit"] for a in arms if a["value"] is not None and a["arm"] in pair}
+        cells = {(a["start"], a["arm"]): a for a in arms}
+        both = [row["start"] for row in rows if None not in (row[pair[0]], row[pair[1]])]
+        mixed = [s for s in both if cells[s, pair[0]]["unit"] != cells[s, pair[1]]["unit"]]
+        spans = {s: [w["sampled_ps"] for arm in pair if (w := cells[s, arm]["window"])]
+                 for s in both if s not in mixed}
+        ratio = {s: min(ps) / max(ps) for s, ps in spans.items() if len(ps) == 2 and max(ps) > 0}
+        paired = paired_contrasts(
+            [{**row, pair[0]: None} if row["start"] in mixed else row for row in rows], *pair)
+        for p in paired["per_start"]:
+            p["unit"] = cells[p["start"], pair[0]]["unit"]
+        if len({p["unit"] for p in paired["per_start"]}) > 1:
+            # differences in several units are no one population: each start's stands alone
+            paired.update(mean_contrast=None, across_start_interval=None,
+                          start_spread=start_spread([]))
+        unavailable = {row["start"]: (
+            [{"arm": "", "reason": "mixed_units"}] if row["start"] in mixed else
+            [{"arm": arm, "reason": cells[row["start"], arm]["reason"] or "no_value"}
+             for arm in pair if row[arm] is None]) for row in rows
+            if row["start"] in paired["incomplete_starts"]}
+        mean, effect = paired["mean_contrast"], design["meaningful_effect"]
+        out[cid] = {
+            **paired, "arms": arms, "contrast_arms": list(pair),
+            "unit": units.pop() if len(units) == 1 else "",
+            "failed_runs": sorted({a["stage"] for a in arms if a["run"] == "failed"}),
+            "mixed_unit_starts": mixed, "unavailable": unavailable, "window_ratio": ratio,
+            # where each start's arms part, and what one ran that the other did not
+            "lineage": {start.id: start_lineage(spec, [start.stages[arm] for arm in comp.arms],
+                                                comp.arms) for start in comp.matched_starts},
+            "design": design["kind"], "guided": design["guided"],
+            "unresolved": design["unresolved"],
+            "starts_made": starts_made(spec, comp, comp.matched_starts),
+            "arm_spread": {arm: start_spread(
+                [a["value"] for a in arms if a["arm"] == arm]
+                if len({a["unit"] for a in arms if a["arm"] == arm and a["value"] is not None})
+                < 2 else []) for arm in comp.arms},
+            "observable": comp.observable,
+            "competing_explanation": comp.competing_explanation,
+            "expected_sign": design["expected_sign"],
+            "measured_sign": (None if mean is None else "positive" if mean > 0
+                              else "negative" if mean < 0 else "zero"),
+            "meaningful_effect": effect,
+            "exceeds_meaningful_effect": (abs(mean) >= effect
+                                          if None not in (mean, effect) else None)}
+        out[cid]["statement"] = _contrast_words(out[cid])
+    return out
+
+
+def _contrast_words(drawn: dict) -> str:
+    """The sentence of a comparison's evidence (``comparison_evidence``): the signed
+    difference at each completed start with its standard error within its two runs or the
+    arms that state none, the starts their mean is over and the interval
+    across the independent ones or why there is none, how many differences are positive,
+    negative and zero, the sign beside the one expected, the size beside the smallest
+    effect that matters, and each start without a difference with the reason; the recorded
+    arm values alone where no difference is taken."""
+    unit = f" {drawn['unit']}" if drawn["unit"] else ""
+    first, second = drawn["contrast_arms"]
+    head = f"{first} minus {second} of {drawn['observable']}"
+    if not drawn["per_start"]:
+        return f"{head}: difference unavailable at every start; recorded: " + "; ".join(
+            f"{a['start']} {a['arm']} "
+            + (f"{a['value']:.4g}" + (f" {a['unit']}" if a["unit"] else "")
+               if a["value"] is not None else f"no value ({a['reason']})")
+            for a in drawn["arms"] if a["arm"] in (first, second))
+    independent, interval = drawn["independent_starts"], drawn["across_start_interval"]
+    per_start, first_second = drawn["per_start"], [first, second]
+    differenced = {p.get("unit", "") for p in per_start}
+    unit = f" {differenced.pop()}" if len(differenced) == 1 and "" not in differenced else unit
+    said = [f"{head}: " + ", ".join(
+                f"{p['contrast']:+.4g}" + (f" {p['unit']}" if p.get("unit") else "")
+                + f" at {p['start']}" for p in per_start),
+            "standard error of each difference within its two runs (from the statistical "
+            "inefficiency of each arm's series, arms combined in quadrature; each run's own "
+            "fluctuation over the window measured): " + ", ".join(
+                (f"{p['within_run_standard_error']:.4g}"
+                 + (f" {p['unit']}" if p.get("unit") else "")
+                 if p.get("within_run_standard_error") is not None else
+                 "none (" + " and ".join(p.get("without_standard_error") or first_second)
+                 + " state no standard error)") + f" at {p['start']}" for p in per_start),
+            f"{drawn['completed_starts']} of {drawn['attempted_starts']} start(s) complete: "
+            f"{drawn['positive_starts']} positive, {drawn['negative_starts']} negative, "
+            f"{drawn['zero_starts']} zero"]
+    if drawn["mean_contrast"] is None:
+        said.append("no mean, spread or interval: the differences state different units")
+    else:
+        meaned = [p["start"] for p in per_start
+                  if not independent or p["independence"] == "independent_conformer"]
+        said += [f"mean {drawn['mean_contrast']:+.4g}{unit} over {', '.join(meaned)} "
+                 + (f"({independent} independent conformer(s))" if independent else
+                    "(none an independent conformer)"),
+                 f"95 % interval across the independent conformers {interval[0]:+.4g} to "
+                 f"{interval[1]:+.4g}{unit}" if interval
+                 else f"no interval: {independent} independent start(s)"]
+    if drawn["start_spread"]["n"] > 1:
+        said.append(f"spread across the starts ({drawn['starts_made']}): "
+                    + spread_words(drawn["start_spread"], unit))
+    if drawn["expected_sign"]:
+        said.append(f"expected {drawn['expected_sign']}, measured "
+                    f"{drawn['measured_sign'] or 'no mean'}")
+    if drawn["meaningful_effect"] is not None and drawn["mean_contrast"] is not None:
+        said.append(f"smallest effect that matters {drawn['meaningful_effect']:g}{unit}, "
+                    + ("reached" if drawn["exceeds_meaningful_effect"] else "not reached"))
+    if any(r != 1 for r in drawn["window_ratio"].values()):
+        said.append("shorter over longer sampled window: " + ", ".join(
+            f"{r:.3g} at {s}" for s, r in drawn["window_ratio"].items()))
+    for start, missing in drawn.get("unavailable", {}).items():
+        said.append(f"difference unavailable at {start}: " + ", ".join(
+            "its arms state different units" if m["reason"] == "mixed_units"
+            else f"{m['arm']} has no value ({m['reason']})" for m in missing))
+    return "; ".join(said)
+
+
+def _chain(spec: SimulationSpec, name: str) -> list[str]:
+    """The stages a stage continues from, nearest first."""
+    out, at = [], spec.starts_from(name)
+    while at is not None and at.name not in out:
+        out.append(at.name)
+        at = spec.starts_from(at)
+    return out
+
+
+def starts_made(spec: SimulationSpec, comp, starts: list) -> str:
+    """How a comparison's starts were made, in words: from one prepared configuration each
+    with its own velocities, or each its own conformer; and for each start the classical
+    dynamics only it ran (a stage no other start's chain holds), which is the separate
+    equilibration its velocities were given."""
+    kinds = {s.independence for s in starts}
+    n = len(starts)
+    if kinds == {"independent_conformer"}:
+        return f"{n} starts, each an independent conformer"
+    if "independent_conformer" in kinds:
+        return (f"{n} starts, {sum(s.independence == 'independent_conformer' for s in starts)}"
+                " of them independent conformers and the others from a shared configuration")
+    arm = comp.arms[0]
+    chains = {s.id: {s.stages[arm], *_chain(spec, s.stages[arm])} for s in starts}
+    apart = {sid: sum(spec.stage(name).duration_ps or 0 for name in held
+                      if all(name not in other for oid, other in chains.items() if oid != sid)
+                      and spec.stage(name).regime == "mm"
+                      and spec.stage(name).kind == "molecular_dynamics")
+             for sid, held in chains.items()}
+    made = (f"{n} starts from one prepared configuration, each with its own velocities"
+            if kinds == {"velocity_seed"} else f"{n} starts that share one configuration")
+    return made + (" and separate classical dynamics of " + ", ".join(
+        f"{ps:g} ps at {sid}" for sid, ps in apart.items() if ps) if any(apart.values())
+                   else "")
+
+
+def spread_words(spread: dict, unit: str = "") -> str:
+    """One spread (``metrics.start_spread``) as a phrase: mean, standard deviation, range, n."""
+    if not spread["n"]:
+        return "no value"
+    std = f"{spread['std']:.4g}" if spread["std"] is not None else "n/a"
+    return (f"mean {spread['mean']:.4g}{unit}, sd {std}, range {spread['min']:.4g} to "
+            f"{spread['max']:.4g}, n={spread['n']}")
+
+
+def start_lineage(spec: SimulationSpec, stages: list[str], arms: list[str]) -> dict:
+    """Where the arms of one start part, as the protocol's ``starts_from`` chains state it:
+    ``branches_from``, the latest stage every arm continues from ("" where none is shared),
+    and ``conditioning``, by arm, the stages it alone ran after that one and before the
+    stage it is measured on."""
+    chains = [_chain(spec, stage) for stage in stages]
+    branch = next((name for name in chains[0] if all(name in c for c in chains[1:])), "")
+    return {"branches_from": branch, "conditioning": {
+        arm: list(reversed(c[:c.index(branch)] if branch else c))
+        for arm, c in zip(arms, chains, strict=True)}}
+
+
+def comparison_rows(cid: str, drawn: dict) -> tuple[list[str], list]:
+    """(the lines, their values) of one comparison as its evidence bears it out
+    (``drawn``, of ``comparison_evidence``): its sentence; each completed start's two arm
+    values, each with the window its measurement sampled; the starts attempted, completed
+    and incomplete, and the stages whose run failed. An arm's value is one a measurement
+    recorded, in the unit it states: its ``quantity`` is its start, its label its arm and
+    its event the one that measured it. A start's signed difference and their mean are
+    values of step ``contrast:<comparison>``, of no single event."""
+    from myrmidon.core.observation import ReportValue
+
+    unit = drawn["unit"]
+    cells = {(a["start"], a["arm"]): a for a in drawn["arms"]}
+    values: list = []
+
+    def said(arm: str, value: float, start: str) -> str:
+        values.append(ReportValue(step=f"comparison:{cid}", label=arm, value=value, unit=unit,
+                                  quantity=start, event=cells[start, arm]["event"], file=""))
+        window = cells[start, arm]["window"]
+        return f"{value:.4g}" + (f" over {window['start_ps']:g} to {window['end_ps']:g} ps"
+                                 if window else "")
+
+    starts = []
+    for p in drawn["per_start"]:
+        kind = p["independence"].replace("_", " ")
+        starts.append(f"{p['start']}" + (f" ({kind})" if kind != "independent conformer" else "")
+                      + " " + ", ".join(f"{arm} {said(arm, p[arm], p['start'])}"
+                                        for arm in drawn["contrast_arms"]))
+        values.append(ReportValue(step=f"contrast:{cid}", label="contrast",
+                                  unit=p.get("unit", unit),
+                                  value=p["contrast"], quantity=p["start"], event="", file=""))
+    if drawn["mean_contrast"] is not None:
+        values.append(ReportValue(step=f"contrast:{cid}", label="mean_contrast", unit=unit,
+                                  value=drawn["mean_contrast"], event="", file=""))
+    parted = [f"{start} from {p['branches_from'] or 'no shared stage'}" + "".join(
+        f", {arm} alone after it ran {', '.join(ran)}" for arm, ran in p["conditioning"].items()
+        if ran) for start, p in drawn.get("lineage", {}).items()]
+    return [f"- comparison `{cid}`: {drawn['statement']}",
+            *(["- per start: " + "; ".join(starts)] if starts else []),
+            *(["- where the arms part: " + "; ".join(parted)] if parted else []),
+            *([f"- spread of each arm across its starts ({drawn['starts_made']}): " + "; ".join(
+                f"{arm} {spread_words(spread, ' ' + unit if unit else '')}"
+                for arm, spread in drawn["arm_spread"].items())]
+              if any(sp["n"] > 1 for sp in drawn["arm_spread"].values()) else []),
+            f"- starts: {drawn['attempted_starts']} attempted, {drawn['completed_starts']} "
+            f"completed; incomplete: {', '.join(drawn['incomplete_starts']) or 'none'}; "
+            f"failed runs: {', '.join(drawn['failed_runs']) or 'none'}"
+            + ("; arms in different units, so no contrast: "
+               + ", ".join(drawn["mixed_unit_starts"]) if drawn["mixed_unit_starts"]
+               else "")], values
+
+
+def check_reference(spec: SimulationSpec, at: int, c: ClaimVerdict, cid: str, unknown) -> None:
+    """A claim names one declared comparison, consistently in both references."""
+    stated = "name a comparison the protocol states: " + (
+        ", ".join(spec.comparisons) or "it states none")
+    if cid not in spec.comparisons:
+        unknown(at, c, cid, "unknown_comparison", f"draws comparison {cid!r}, which "
+                "the protocol does not state", stated)
+    if c.comparison and getattr(c.evidence, "comparison", c.comparison) != c.comparison:
+        unknown(at, c, c.comparison, "comparison_mismatch", f"names comparison "
+                f"{c.comparison!r} and rests on the contrast of "
+                f"{c.evidence.comparison!r}", stated)
+
+
+def check_claim(spec: SimulationSpec, at: int, c: ClaimVerdict, cid: str, drawn: dict | None,
+                guided: dict | None, stages: set[str], held, incomplete) -> None:
+    """Check claims across arms and the binding and coverage of each declared contrast."""
+    if drawn is None:
+        arms: dict[str, set[str]] = {}
+        for stage in stages - {""}:
+            for of, arm in arms_of(spec, stage):
+                arms.setdefault(of, set()).add(arm)
+        for of, cited in arms.items():
+            if len(cited) > 1:
+                incomplete(at, c, "", "unbound_cross_arm", "it rests on measurements "
+                           f"of arms {', '.join(sorted(cited))} of comparison {of!r} "
+                           "and draws no comparison between them", comparison=of)
+        return
+    if guided is not None and c.kind == "primary" and guided["comparison"] not in ("", cid):
+        incomplete(at, c, "", "comparison_mismatch", f"it draws comparison {cid!r}, "
+                   f"and the guided design measures {guided['comparison']!r}",
+                   comparison=cid)
+    spec_of = spec.comparisons[cid]
+    for arm in drawn["arms"]:
+        if arm["value"] is not None and arm["arm"] in spec_of.contrast_arms():
+            held(at, c, arm["deliverable"], arm["stage"])
+    of = (f"comparison {cid!r} has {drawn['completed_starts']} of its "
+          f"{drawn['attempted_starts']} matched start(s) complete")
+    if drawn["unresolved"]:
+        incomplete(at, c, "", "unresolved_design", f"comparison {cid!r} binds no one "
+                   "measurement to each arm of each matched start ("
+                   + ", ".join(dict.fromkeys(u["reason"] for u in drawn["unresolved"]))
+                   + ")", comparison=cid)
+    if drawn["incomplete_starts"] or not drawn["completed_starts"]:
+        incomplete(at, c, "", "incomplete_comparison", of + ": "
+                   + ", ".join(drawn["incomplete_starts"]) + " lack an arm"
+                   + (" (" + ", ".join(drawn["mixed_unit_starts"]) + " state their arms "
+                      "in different units)" if drawn["mixed_unit_starts"] else ""),
+                   comparison=cid)
+
+
+def claim_result(at: int, c: ClaimVerdict, cid: str, drawn: dict, criteria: dict) -> dict:
+    """A contrast beside its criteria, with the control of each arm it draws on."""
+    return {"claim": at, "kind": "contrast", "comparison": cid,
+            "statement": drawn["statement"],
+            "reading": getattr(c.evidence, "reading", "conformers"),
+            "criteria": criteria, "measured": {
+                **{k: drawn[k] for k in ("completed_starts", "independent_starts",
+                                         "positive_starts", "negative_starts",
+                                         "zero_starts", "consistent_direction",
+                                         "window_ratio")},
+                "incomplete_starts": len(drawn["incomplete_starts"]),
+                "effective_samples": {
+                    f"{a['start']}/{a['arm']}": a["effective_samples"]
+                    for a in drawn["arms"] if a["arm"] in drawn["contrast_arms"]
+                    and a["value"] is not None}},
+            "controls": {f"{a['start']}/{a['arm']}": a["controls"]
+                         for a in drawn["arms"]
+                         if a["arm"] in drawn["contrast_arms"]}}
+
+
+def reading(c: ClaimVerdict) -> str:
+    """The scope of a claim that describes the starts as they were made."""
+    return ("the spread across the starts as they were made, not a variation "
+            "between conformers" if getattr(c.evidence, "reading", "") == "start_spread"
+            else "")
+
+
+def compact(evidence: dict) -> None:
+    """Keep identities and exceptional arms when a comparison spans many starts."""
+    for comparison in evidence.values():
+        rows = comparison["arms"]
+        if len(rows) > 24:
+            comparison["arm_events"] = {r["stage"]: r["event"] for r in rows}
+            comparison["arms"] = [r for r in rows if r["reason"] or r["value"] is None
+                                  or comparison["window_ratio"].get(r["start"], 1) != 1
+                                  or (r["controls"]["control"] or {}).get("reason")
+                                  or r["controls"]["stopped_at"]]
+            comparison["detail_source"] = "myrmidon.ledger.jsonl"
