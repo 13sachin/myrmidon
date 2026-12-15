@@ -1,0 +1,24 @@
+name: force-matching
+version: 1
+title: Force matching against reference forces and paired ensembles
+criteria:
+  required_improvement:
+    value: null
+    governs: {claims: [endpoint_reduction]}
+    means: "Judgement. Minimum fractional reduction of the parent's force error on selection,
+      also shown on the sealed final groups. The researcher chooses the fraction"
+  non_regression:
+    value: []
+    governs: {claims: [paired_change]}
+    means: "Judgement. For each observable, the largest mean change across paired starts
+      in the stated direction and unit. An empty list sets no bounds"
+  held_out_fraction:
+    value: 0.2
+    governs: {claims: [selection]}
+    means: "Judgement. Trailing fraction of each source held out when the split does not
+      assign whole groups"
+  lj_contact_shell_nm:
+    value: 0.5
+    governs: {claims: [pair_force_balance]}
+    means: "Judgement. Radius in nm around the fitted atoms for the Lennard-Jones fit
+      and its pair force balance"

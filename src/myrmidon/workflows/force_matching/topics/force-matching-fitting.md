@@ -5,8 +5,9 @@ read what moved, and chain from the revision that earned it (`parent_fit`).
 
 ## Electrostatics first
 
-- Equivalence by atom name merges only true chemical symmetry; an atom type merges
-  chemically different atoms (`FM_EQUIVALENCE_SPREAD` names the classes).
+- Inspect `equivalence_spread_e` for the range of parent charges in each group sharing
+  a written charge. Check the chemical environments of its atoms. Equal fitted charges
+  alone do not establish symmetry.
 - Pocket polarisation versus transferability: charges fitted in a pocket are the pocket's.
   A non-covalent ligand that also visits bulk needs a dataset from both, or a stated scope.
 - The D-RESP weights trade the potential against the restraint: sweep them with `grid` and
@@ -104,11 +105,12 @@ beside the bound it is read against; no row and no field says what follows from 
 | `value`, `unit`, `formula`, `inputs` | the measured number, how it is computed and from which recorded numbers |
 | `uncertainty`, `uncertainty_of` | its uncertainty and what that is of (the standard error across paired starts), or why none is estimated |
 | `bound`, `bound_kind` | the number it is read against, and whether that is a least or a greatest value |
-| `bound_source` | who set the bound: the researcher's design (the field named), a limit of the fitting method with its source, or `not declared` |
+| `bound_source` | who set the bound: the criteria set or the researcher's override, a limit of the fitting method with its source, or `not declared` |
+| `inequality`, `holds` | the comparison applied to the measured value and its arithmetic result, absent where no comparison can be made |
 | `value_minus_bound` | the value minus the bound, nothing more; whether a positive number lies inside or outside the bound depends on `bound_kind` (inside for `at least`, outside for `at most`) |
 | `missing` | why a value cannot be given (no frozen candidate scored, no paired run measured, no start holding both arms) |
 
-Rows: the endpoint's reduction on the selection groups and on the sealed final groups; each
+Rows: the endpoint's reduction on the selection groups and on the sealed final groups together and individually, with frame counts; each
 bonded revision's force closure; each Lennard-Jones revision's condition number; each
 non-regression quantity's mean paired change in its bound's direction; and, where the
 reference holds a coordination shell fixed, the share of its coordinators the fitted arm

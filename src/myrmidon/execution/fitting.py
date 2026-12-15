@@ -4,7 +4,7 @@ force-matching directory. Which program fits, and in what files, is the force ma
 (``engines/fitting.py::ForceMatcher``); a stage named as a source, of this study or of another
 of its project, is read from its collected run by role, never by its files' names, and held
 to the system the dataset is assembled on before anything is pooled. A dataset is assembled
-under the protocol's calibration design where one is stated. Under its grouped split, one
+under the protocol's design where one is stated. Under its grouped split, one
 selected revision is frozen and scored once on the sealed final groups, which no other
 candidate may then open.
 """
@@ -34,8 +34,8 @@ from myrmidon.engines.fitting import (
     DatasetInputs,
     DatasetRequest,
     DatasetSource,
+    FitInputs,
     FitRequest,
-    ReferenceState,
 )
 from myrmidon.engines.registry import force_matcher
 from myrmidon.execution.backend import Resources
@@ -187,10 +187,18 @@ def _reference_rerun(ctx: ToolContext, study: Workspace, source: DatasetSource,
             "basis": price.basis}
 
 
+def _step_inputs(spec, request: BaseModel) -> dict:
+    """The inputs this protocol supplies to a recorded step, before job placement."""
+    from myrmidon.core.study_spec import workflow
+
+    owner = workflow(spec.workflow.kind) if spec and spec.workflow else None
+    return owner.step_inputs(spec, request) if owner and owner.step_inputs else {}
+
+
 def resolved_dataset(ctx: ToolContext, request: DatasetInputs) -> DatasetRequest:
     """The request with every stage source read from its run, the system files it leaves
     unset taken from the first stage source's submission (its index from the protocol) and
-    its targets from the protocol's calibration design. Each stage source is held to the
+    its targets from the protocol's design. Each stage source is held to the
     dataset's topology and QM selection by every submission of its runs, at the SHA-256 the
     submission recorded (the file on disk where none was recorded, a source's study
     elsewhere or its file since deleted alike): one computed on another is refused
@@ -210,19 +218,13 @@ def resolved_dataset(ctx: ToolContext, request: DatasetInputs) -> DatasetRequest
     stage = next((s.stage for s in request.sources if s.stage and not s.study), None)
     spec = read_protocol(ctx.workspace)
     index = system_file(ctx.workspace, spec, "index", stage) if spec is not None else None
-    design = spec.design_of("force_matching") if spec is not None else None
     first = {kind: refs[0].path for kind, refs in ran_on.items()}
     defaults = {"topology": first.get("topology"), "coords": first.get("structure"),
                 "selection": first.get("qm_selection"), "parameters": first.get("mdp"),
-                "index": index, "target": design.targets if design is not None else None}
+                "index": index}
     update = {k: v for k, v in defaults.items() if not getattr(request, k) and v}
-    state = (ReferenceState(net_charge=design.net_charge, multiplicity=design.multiplicity)
-             if design else None)
-    if design and request.target and request.target != design.targets:
-        update["charge_targets"] = design.targets
     fields = request.model_dump(include=set(DatasetInputs.model_fields) - {"sources"})
-    resolved = DatasetRequest(**(fields | update), sources=sources, state=state,
-                              split=design.split if design else None)
+    resolved = DatasetRequest(**(fields | update | _step_inputs(spec, request)), sources=sources)
     ws = ctx.workspace
 
     def held(path: str) -> str | None:
@@ -389,7 +391,7 @@ def _rerun_minutes(frames: int, reruns: int) -> int:
     return math.ceil(reruns * (cost["per_call"] + frames * cost["per_frame"]) / 60)
 
 
-class FitCall(FitRequest):
+class FitCall(FitInputs):
     """A fit as a call books it: in the session when its reruns fit the envelope, else a
     job under the approved mandate."""
 
@@ -419,7 +421,7 @@ class FitCall(FitRequest):
             "walltime_min": _rerun_minutes(frames, force_matcher().reruns(self))})
 
 
-def fit_findings(ctx: ToolContext, request: FitRequest) -> list:
+def fit_findings(ctx: ToolContext, request: FitInputs) -> list:
     """What stops a fit before it runs: no dataset of its name, a parent revision that is
     not recorded or not of the same dataset."""
     if dataset_summary(ctx, request.dataset) is None:
@@ -440,6 +442,7 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     by its id, against a recorded dataset and from a recorded parent revision or the
     dataset's topology."""
     precheck(ctx, fit_findings(ctx, request))
+    from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.backend import place
     from myrmidon.execution.jobs import submit_job
 
@@ -448,7 +451,8 @@ def fit_revision(ctx: ToolContext, request: FitCall) -> Observation:
     fit_id = next_fit_id(ctx, request.parent_fit)
     ws = ctx.workspace
     directory = ws.run_dir(ws.stage(STAGE), fit_id)
-    fit = FitRequest.model_validate(request.model_dump(include=set(FitRequest.model_fields)))
+    fields = request.model_dump(include=set(FitInputs.model_fields))
+    fit = FitRequest.model_validate(fields | _step_inputs(read_protocol(ws), request))
     placement = place(request.resources(), ctx.config.session)
     if placement.in_session:
         return force_matcher().fit(ctx, fit, data, parent, fit_id, directory)
@@ -605,7 +609,7 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     """The selected revision frozen and scored once on its dataset's sealed final groups:
     its topology staged and hashed as a portable bundle before the sealed frames are
     opened (a bundle it was frozen as already, held as frozen, is the one scored), the
-    evaluation bound to the dataset, its final groups, the calibration design, the
+    evaluation bound to the dataset, its final groups, the approved design, the
     revision, the parent topology and the bundle. The same candidate again answers with its
     recorded evaluation; another is refused, frozen or scored, once a candidate was frozen
     for the final groups or they were opened. Frozen alone (``freeze_only``), the record
@@ -646,16 +650,16 @@ def evaluate_frozen(ctx: ToolContext, request: EvaluationCall) -> Observation:
     bundle = ws.resolve(kept.result.bundle) if kept is not None else directory / "bundle"
     artifacts = [a.model_copy(update={"path": ws.relpath(bundle / a.path)}) for a in staged]
     spec = read_protocol(ws)
-    design = spec.design_of("force_matching") if spec is not None else None
+    inputs = _step_inputs(spec, request)
     chain = [f for f in fit_chain(ws, fit.topology) if isinstance(f, FitSummary)]
     frozen = FrozenEvaluationSummary(
         dataset=data.name, final_sha256=[] if request.freeze_only else data.final_sha256(),
-        design_digest=digest(design.model_dump(mode="json")) if design is not None else "",
+        design_digest=inputs.get("design_digest", ""),
         selected_fit=fit.fit, parent_topology_sha256=fitted_parent(ws, chain),
         topology=artifacts[0].path, bundle=ws.relpath(bundle), bundle_files=files,
         bundle_manifest_sha256=manifest, final_frames=data.final_frames,
         revisions=[f.fit for f in chain],
-        unassessed=[s for s in (design.stages if design is not None else ())
+        unassessed=[s for s in inputs.get("stages", ())
                     if s not in {f.stage for f in chain}],
         prior_access=request.prior_access)
     if request.freeze_only:

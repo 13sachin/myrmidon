@@ -129,6 +129,10 @@ PAIRED = [
      {"a": {"parent": (2.0,), "fitted": (2.05,)}, "b": {"parent": (2.0,)},
       "c": {"parent": (2.0,), "fitted": (2.0, {}, {"temperature_k": 310})}},
      (1, 0.05, "unavailable", ["b", "c"], -0.15, None, [])),
+    # the measured change survives even when subtracting the bound loses it to rounding
+    ("pair_distance", None, (1e16, "loss"),
+     {"a": {"parent": (2.0,), "fitted": (1.75,)}},
+     (1, -0.25, "unavailable", [], -1e16, None, [])),
     # a dihedral changes on the circle
     ("dihedral", None, (30.0, "either"),
      {"a": {"parent": (170.0,), "fitted": (-170.0,)}, "b": {"parent": (175.0,),
@@ -176,6 +180,10 @@ def test_a_candidate_is_held_to_its_parent_over_paired_starts(prop, reference, b
                                     parameters=("bundle/cand.top" if arm == "fitted" else ""))))
     (row,) = paired_changes(measured, measured[0][0].observable_digest, "bundle/cand.top",
                             {"observable": "x", "max_change": bound[0], "direction": bound[1]})
+    assert "status" not in row
+    if found[1] is not None:
+        assert row["directed_change"] == pytest.approx(
+            {"loss": -found[1], "gain": found[1], "either": abs(found[1])}[bound[1]])
     assert (row["n_starts"], row["mean_change"], row["uncertainty"], row["unpaired"],
             row["change_minus_bound"], row["standard_error"],
             [(r["retention"]["parent"], r["retention"]["fitted"]) for r in row["starts"]

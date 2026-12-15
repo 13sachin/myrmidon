@@ -205,8 +205,9 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
     ``unavailable`` below two starts), all three as ``myrmidon_study.metrics.paired_contrasts``
     reduces the starts, the standard error of the mean change across starts
     (``standard_error``, None below two starts), the bound as declared and
-    ``change_minus_bound``: the mean change taken in the bound's direction (a loss is a
-    decrease, a gain an increase, either the magnitude) minus its ``max_change``. For a
+    ``directed_change``: the mean change taken in the bound's direction (a loss is a
+    decrease, a gain an increase, either the magnitude), and ``change_minus_bound``,
+    that value minus its ``max_change``. For a
     shell the reference holds fixed (``fixed_shell``) each start states the fraction of
     its coordinators each arm keeps. The record states measurements and what is missing;
     how they stand against the bound is the reader's to conclude."""
@@ -255,9 +256,8 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
             paired.append(row)
         n = reduced["completed_starts"]
         mean, sd = reduced["mean_contrast"], reduced["start_spread"]["std"]
-        past = (None if mean is None else
-                {"loss": -mean, "gain": mean, "either": abs(mean)}[bound["direction"]]
-                - bound["max_change"])
+        directed = (None if mean is None else
+                    {"loss": -mean, "gain": mean, "either": abs(mean)}[bound["direction"]])
         out.append({"quantity": quantity, "observable_digest": digest,
                     "reference": pooled[0] if pooled else None,
                     "starts": paired, "unpaired": unpaired, "n_starts": n,
@@ -265,5 +265,7 @@ def paired_changes(measured: Iterable[tuple[Measurement, object]], digest: str, 
                     "uncertainty": "between_starts" if sd is not None else "unavailable",
                     "fixed_shell": sorted(shell) if shell else [],
                     "standard_error": sd / math.sqrt(n) if sd is not None and n > 1 else None,
-                    "bound": bound, "change_minus_bound": past})
+                    "bound": bound, "directed_change": directed,
+                    "change_minus_bound": directed - bound["max_change"]
+                    if directed is not None else None})
     return out

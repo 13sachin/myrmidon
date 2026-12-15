@@ -144,24 +144,72 @@
  "force_matching": {
   "baseline": {
    "design": {
-    "force_matching": {
+    "criteria_digest": "57b8c23b17f3a2489274394f2f1c005ebce5f02bcaddccce2f58158487c2cfb0",
+    "workflow": {
+     "design": {
+      "applicability": "the ligand in its one bonding and coordination topology",
+      "endpoint": {
+       "atoms": "all_qm",
+       "metric": "relative_force_rmse",
+       "unit": "kJ/mol/nm",
+       "weighting": "uniform"
+      },
+      "multiplicity": 1,
+      "net_charge": -1,
+      "split": {
+       "block_separation_frames": 0,
+       "groups": {
+        "a": {
+         "conformer": "c1",
+         "role": "training"
+        },
+        "b": {
+         "conformer": "c2",
+         "role": "selection"
+        },
+        "c": {
+         "conformer": "c3",
+         "role": "final"
+        }
+       }
+      },
+      "stages": [
+       "charges",
+       "lj"
+      ],
+      "targets": [
+       "LIG"
+      ]
+     },
+     "kind": "force_matching"
+    }
+   },
+   "protocol_sha256": "a5c75b35d691073249a27ea704e4d03fba982c59e48cd05044d851f9850121bf",
+   "stage_groups": [],
+   "stages": {
+    "relaxed": {
+     "duration_ps": null,
+     "steps": null
+    },
+    "sampled": {
+     "duration_ps": 10.0,
+     "steps": null
+    }
+   }
+  },
+  "guided_design": {
+   "criteria_digest": "57b8c23b17f3a2489274394f2f1c005ebce5f02bcaddccce2f58158487c2cfb0",
+   "workflow": {
+    "design": {
      "applicability": "the ligand in its one bonding and coordination topology",
      "endpoint": {
       "atoms": "all_qm",
       "metric": "relative_force_rmse",
-      "required_improvement": 0.2,
       "unit": "kJ/mol/nm",
       "weighting": "uniform"
      },
      "multiplicity": 1,
      "net_charge": -1,
-     "non_regression": [
-      {
-       "direction": "loss",
-       "max_change": 0.1,
-       "observable": "energy"
-      }
-     ],
      "split": {
       "block_separation_frames": 0,
       "groups": {
@@ -186,64 +234,8 @@
      "targets": [
       "LIG"
      ]
-    }
-   },
-   "protocol_sha256": "20cded9536b8ab1dd41bd638a5d993540bb1f42470b90a2f133528e3c7a8bcc2",
-   "stage_groups": [],
-   "stages": {
-    "relaxed": {
-     "duration_ps": null,
-     "steps": null
     },
-    "sampled": {
-     "duration_ps": 10.0,
-     "steps": null
-    }
-   }
-  },
-  "guided_design": {
-   "force_matching": {
-    "applicability": "the ligand in its one bonding and coordination topology",
-    "endpoint": {
-     "atoms": "all_qm",
-     "metric": "relative_force_rmse",
-     "required_improvement": 0.2,
-     "unit": "kJ/mol/nm",
-     "weighting": "uniform"
-    },
-    "multiplicity": 1,
-    "net_charge": -1,
-    "non_regression": [
-     {
-      "direction": "loss",
-      "max_change": 0.1,
-      "observable": "energy"
-     }
-    ],
-    "split": {
-     "block_separation_frames": 0,
-     "groups": {
-      "a": {
-       "conformer": "c1",
-       "role": "training"
-      },
-      "b": {
-       "conformer": "c2",
-       "role": "selection"
-      },
-      "c": {
-       "conformer": "c3",
-       "role": "final"
-      }
-     }
-    },
-    "stages": [
-     "charges",
-     "lj"
-    ],
-    "targets": [
-     "LIG"
-    ]
+    "kind": "force_matching"
    }
   },
   "lines": [
@@ -256,13 +248,17 @@
    "              deliverables:",
    "                energy: potential_energy, over sampled",
    "              calibration: LIG (net charge -1, multiplicity 1), fitting charges then lj; applies to the ligand in its one bonding and coordination topology",
-   "                endpoint: relative_force_rmse over all_qm (kJ/mol/nm, uniform weights), reduced by 20% against the parent on selection",
-   "                non-regression: energy moves at most 0.1 (loss)",
-   "                split: a training (conformer c1); b selection (conformer c2); c final (conformer c3)"
+   "                endpoint: relative_force_rmse over all_qm (uniform weights)",
+   "                split: a training (conformer c1); b selection (conformer c2); c final (conformer c3)",
+   "                Criteria the claims are judged against: Force matching against reference forces and paired ensembles (force-matching@1, digest 57b8c23b17f3)",
+   "                - required_improvement = 0.2 (valued for this study): Judgement. Minimum fractional reduction of the parent's force error on selection, also shown on the sealed final groups. The researcher chooses the fraction; governs claims of endpoint_reduction evidence",
+   "                - non_regression = [{\"observable\": \"energy\", \"max_change\": 0.1, \"direction\": \"loss\"}] (valued for this study): Judgement. For each observable, the largest mean change across paired starts in the stated direction and unit. An empty list sets no bounds; governs claims of paired_change evidence",
+   "                - held_out_fraction = 0.2: Judgement. Trailing fraction of each source held out when the split does not assign whole groups; governs claims of selection evidence",
+   "                - lj_contact_shell_nm = 0.5: Judgement. Radius in nm around the fitted atoms for the Lennard-Jones fit and its pair force balance; governs claims of pair_force_balance evidence"
   ],
   "reviews": {
-   "post_analysis": "0dcc418b1cde2eaf8a77e9d2e5be6262ff154914eaf98275aaeb1855147b3600",
-   "pre_spend": "1670cefa37a2f1776a0b2ba5afa287a289d8b1c11f08e00455d4653a1873d4ec"
+   "post_analysis": "41f09faf6f58f13750e96b4db34da82c4c011c5adbba63832120d650035f8325",
+   "pre_spend": "e64874a35a989993a07dd8615668900ba1f7743591b91a168b0f9882ddc8c050"
   },
   "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  },

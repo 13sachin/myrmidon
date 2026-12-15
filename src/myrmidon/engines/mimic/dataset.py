@@ -234,6 +234,7 @@ class _Source:
     logs: list[Path]
     #: the SHA-256 of each of its reference files as named
     content: set[str]
+    max_scf_criterion_au: float | None = None
 
     def locate(self, frame: int) -> tuple[Path, Path, int]:
         """(the piece's reference, its trajectory, the frame's index in the piece)."""
@@ -333,10 +334,8 @@ def _cell_bohr(sections: dict) -> tuple[float, float, float] | None:
     return (a, b, c) if "ABSOLUTE" in block.lines[0].upper() else (a, a * b, a * c)
 
 
-def _source_findings(s: _Source, bound: dict[str, Any]) -> list[Finding]:
-    """What a source's QM input and log say of its references: an SCF that did not converge
-    (refused), one converged looser than the method's bound, and QM bonds held by
-    constraints, whose stretching the forces then cannot determine."""
+def _source_findings(s: _Source) -> list[Finding]:
+    """Record the SCF criterion and constraints, refusing an unconverged reference."""
     found: list[Finding] = []
     criteria = []
     for log in (p for p in s.logs if p.is_file()):
@@ -346,14 +345,7 @@ def _source_findings(s: _Source, bound: dict[str, Any]) -> list[Finding]:
                          "not converge: its reference forces are those of an unconverged "
                          "wavefunction", "rerun the reference with more SCF iterations")
         criteria += [float(c.replace("D", "E")) for c in _CRITERION.findall(text)]
-    if criteria and max(criteria) > bound["reference_orbital_convergence_au"]:
-        found.append(Finding(
-            id="FM_SCF_CRITERION_LOOSE", message=f"the references converged their wavefunction "
-            f"to {max(criteria):g}; the method's value for reference forces is "
-            f"{bound['reference_orbital_convergence_au']:g} ({METHOD}, "
-            "reference_orbital_convergence_au: a chosen value, no source cited)",
-            suggestion="read the fit's residual force error beside the convergence the "
-            "references reached"))
+    s.max_scf_criterion_au = max(criteria, default=None)
     if s.cpmd_input is not None and s.cpmd_input.is_file():
         sections = parse_cpmd(s.cpmd_input.read_text(errors="replace"))
         if find_block(sections, "ATOMS", "CONSTRAINTS") is not None:
@@ -475,7 +467,7 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
                                resolve_in_ws(ctx, source.qm_input) if source.qm_input else None,
                                [resolve_in_ws(ctx, p) for p in source.logs],
                                {sha256_cached(resolve_in_ws(ctx, r)) for r in source.references}))
-    findings = [f for s in sources for f in _source_findings(s, bound)]
+    findings = [f for s in sources for f in _source_findings(s)]
     state = _state_checked(sources, request.state)
     groups, independence = _grouped(request, sources, state)
     pooled_h5, pooled_trr = directory / f"{request.name}.h5", directory / f"{request.name}.trr"
@@ -542,6 +534,8 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path) -> Obse
         parameters=request.parameters, frames=n_train + n_held, training_frames=training,
         held_out_frames=held,
         frame_weights=weights, hirshfeld_available=hirshfeld, min_vacuum_bohr=vacuum,
+        max_scf_criterion_au=max((s.max_scf_criterion_au for s in sources
+                                  if s.max_scf_criterion_au is not None), default=None),
         roles={role: [region.ids[i] for i in atoms] for role, atoms in roles.items()},
         equivalence_candidates=_equivalent(region, roles),
         boundary_depth={region.labels[i]: d for i, d in sorted(region.depth().items())},

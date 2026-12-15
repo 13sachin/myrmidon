@@ -33,8 +33,9 @@ metadata:
 | researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
 | researcher | the reference: dynamics, single points, scans, and their cost | the protocol and mandate |
 | researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
-| researcher | a guided calibration: targets, applicability, endpoint and its required improvement, fitted stages, non-regression bounds, grouped split | `protocol_write` with `workflow.kind: force_matching` and `workflow.design`, before the first dataset |
-| defaults | weights, regularization, bounds, the held-out block | `catalog_lookup kind=method` (`mimic_force_matching`) |
+| researcher | targets, applicability, endpoint, fitted stages and grouped split | `workflow.kind: force_matching` and `workflow.design` |
+| researcher | required improvement and paired bounds, held-out fraction for ungrouped data and contact radius for repulsion | `force-matching@1` with the researcher's overrides, shown at approval |
+| defaults | weights, regularization and mechanical limits | `catalog_lookup kind=method` (`mimic_force_matching`) |
 | yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
 | yours | a guided calibration's recommendation on the frozen candidate, with its reasons | `decision_record` category `method`, subject `calibrated force field`, citing the evaluation and the measurements |
 
@@ -50,7 +51,7 @@ metadata:
    `relative_force_rmse`, `esp_relative_error` and `field_relative_error`: the baseline every
    revision beats or not.
 4. `force_matching_fit stage=charges`; read the potential and field errors and the
-   equivalence findings.
+   parent charge ranges in `equivalence_spread_e`.
 5. `force_matching_fit stage=bonded parent_fit=<the kept charge revision>`; read
    `force_closure_error`, then training against held-out error by role and atom type
    (`skill_lookup(topic="force-matching-fitting")`).

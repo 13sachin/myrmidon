@@ -449,7 +449,7 @@ def test_the_researchers_approval_reads_each_choice_once_and_the_rest_all_of_it(
 
 #: a calibration design of the four-atom molecule's charges
 DESIGN = {"targets": ["MOL"], "net_charge": 0, "applicability": "four atoms",
-          "endpoint": {"atoms": "all_qm", "metric": "force_rmse", "required_improvement": 0.1},
+          "endpoint": {"atoms": "all_qm", "metric": "force_rmse"},
           "stages": ["charges"]}
 
 
@@ -470,6 +470,7 @@ DESIGN = {"targets": ["MOL"], "net_charge": 0, "applicability": "four atoms",
 ])
 def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differs, unpinned):
     from tests.conftest import FOUR_ATOMS_TOP
+    from tests.unit.workflows.test_force_matching import criteria
 
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
     from myrmidon.core.fitting import (
@@ -486,7 +487,6 @@ def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differ
         SimulationSpec,
         write_protocol,
     )
-    from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
 
     ws = ws_ctx.workspace
     (ws.root / "bundle").mkdir()
@@ -522,21 +522,19 @@ def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differ
         (ws.root / "parent.top").write_text(FOUR_ATOMS_TOP + "; another")
     spec = SimulationSpec.model_validate({"system": {"files": [
         {"path": "parent.top", "kind": "topology"}]},
-        "workflow": {"kind": "force_matching", "design": DESIGN}})
+        "criteria": criteria(0.1), "workflow": {"kind": "force_matching", "design": DESIGN}})
     write_protocol(ws, spec)
     held = Mandate(question="q", status="ready", digest="d",
                    system_pins=[Pin(path="parent.top",
                                     sha256=sha256_file(ws.root / "parent.top"))])
     (ws.root / "mandate.yaml").write_text("question: q\n")
     record_approval(ws, held, approver="researcher", via="terminal")
-    stated = {**DESIGN, "endpoint": {**DESIGN["endpoint"], "required_improvement": 0.2}} \
-        if differs == "design" else DESIGN
+    stated = spec.model_copy(update={"criteria": criteria(0.2)}) if differs == "design" else spec
     ws.ledger.append(ProvenanceEvent(
         tool="force_matching_evaluate", outputs=[ref("bundle/fit.top")],
         result=FrozenEvaluationSummary(
             dataset="d", final_sha256=["x"], selected_fit=selected,
-            design_digest=digest(ForceMatchingDesign.model_validate(stated)
-                                 .model_dump(mode="json")),
+            design_digest=digest(stated.guided_design()),
             parent_topology_sha256=sha256_file(ws.root / "parent.top"),
             topology="bundle/fit.top", bundle="bundle",
             bundle_files={"fit.top": sha256_file(ws.root / "bundle/fit.top")},

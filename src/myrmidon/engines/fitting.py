@@ -155,7 +155,7 @@ class DatasetRequest(DatasetInputs):
     split: GroupedSplit | None = None
 
 
-class FitRequest(BaseModel):
+class FitInputs(BaseModel):
     """One candidate revision fitted against a dataset: its stage, the revision it starts
     from, and the fit's settings over the method's."""
 
@@ -187,10 +187,16 @@ class FitRequest(BaseModel):
         "for every fitted type: the convention that resolves what the data leave flat")
 
     @model_validator(mode="after")
-    def _lj_names_atoms(self) -> FitRequest:
+    def _lj_names_atoms(self) -> FitInputs:
         if (self.stage == "lj") != bool(self.lj_atoms):
             raise ValueError("lj_atoms names the atoms of an 'lj' fit, and only of one")
         return self
+
+
+class FitRequest(FitInputs):
+    """The fit with the contact radius supplied by the approved criteria, if any."""
+
+    contact_shell_nm: float | None = Field(default=None, gt=0, exclude_if=lambda v: v is None)
 
 
 class ForceMatcher(Protocol):
@@ -209,7 +215,7 @@ class ForceMatcher(Protocol):
     #: the id of the method its bounds, defaults and rerun costs are read from
     method: str
 
-    def reruns(self, request: FitRequest) -> int:
+    def reruns(self, request: FitInputs) -> int:
         """The classical reruns of every frame of its dataset a fit of ``request`` takes."""
 
     def assemble(self, ctx: ToolContext, request: DatasetRequest, directory: Path

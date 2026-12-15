@@ -1095,7 +1095,9 @@ def _protocol_body(spec: SimulationSpec) -> dict:
     body = spec.model_dump(mode="json")
     for stage, dumped in zip(spec.stages, body["stages"], strict=True):
         dumped["kind"] = stage._kind_as_written or dumped["kind"]
-    return pruned(body)
+    # Criteria are digested as resolved, including empty values such as a list of bounds.
+    criteria = body.pop("criteria", None)
+    return pruned(body) | ({"criteria": criteria} if criteria is not None else {})
 
 
 def write_protocol(ws, spec: SimulationSpec) -> SimulationSpec:

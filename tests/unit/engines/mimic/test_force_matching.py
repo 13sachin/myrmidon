@@ -103,7 +103,8 @@ def test_a_dataset_is_split_into_blocks_and_measured_on_the_parent_force_field(
 
     assert (found.training_frames, found.held_out_frames, roles, found.hirshfeld_available) == (
         [0, 1], [2], {"target_heavy": 4, "target_hydrogen": 6}, False)
-    assert {"FM_HIRSHFELD_ZERO", "FM_SCF_CRITERION_LOOSE"} == {f.id for f in obs.findings}
+    assert {"FM_HIRSHFELD_ZERO"} == {f.id for f in obs.findings}
+    assert found.max_scf_criterion_au == pytest.approx(1e-5)
     assert (obs.ok, found.min_vacuum_bohr) == (True, pytest.approx(vacuum, abs=1e-3))
     assert {"target_heavy", "target_hydrogen", "component:ACT", "atomtype:hc"} <= groups
     assert 0 < found.training.relative_force_rmse < 1 and 0 < found.esp_relative_error < 1
@@ -373,22 +374,22 @@ def test_a_revision_whose_topology_does_not_reproduce_its_fit_fails(stage, closu
 
 
 # (the fitted QM charges' change, on which atoms) -> the findings
-@pytest.mark.parametrize("change,found", [
-    ({}, []),
-    ({0: 0.01}, ["FM_CHARGE_CONSERVATION_FAILED"]),
-    ({0: 0.01, 1: -0.01}, ["FM_CHARGE_CONSERVATION_FAILED"]),
-    ({2: 0.01, 3: -0.01}, []),
-    ({2: 0.0002, 3: -0.0002, 4: -0.3}, ["FM_CHARGE_CONSERVATION_FAILED"]),
+@pytest.mark.parametrize("change,found,spread", [
+    ({}, [], {}),
+    ({0: 0.01}, ["FM_CHARGE_CONSERVATION_FAILED"], {}),
+    ({0: 0.01, 1: -0.01}, ["FM_CHARGE_CONSERVATION_FAILED"], {}),
+    ({2: 0.01, 3: -0.01}, [], {}),
+    ({2: 0.0002, 3: -0.0002, 4: -0.3}, ["FM_CHARGE_CONSERVATION_FAILED"], {}),
     # one fitted charge for two atoms whose parent charges were opposite
-    ({2: -0.3, 3: 0.3}, ["FM_EQUIVALENCE_SPREAD"]),
+    ({2: -0.3, 3: 0.3}, [], {"A2, A3, A4": 0.6}),
 ])
-def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found):
+def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found, spread):
     from types import SimpleNamespace
 
     import numpy as np
 
     from myrmidon.engines.mimic.dataset import method
-    from myrmidon.engines.mimic.force_matching import charge_findings
+    from myrmidon.engines.mimic.force_matching import charge_findings, equivalence_spread
 
     parent = np.array([0.1, -0.1, 0.3, -0.3, 0.0])
     fitted = parent.copy()
@@ -399,6 +400,7 @@ def test_a_charge_revision_conserves_the_region_and_its_boundary(change, found):
     regions = [SimpleNamespace(charges=q, labels=labels) for q in (parent, fitted)]
 
     assert [f.id for f in charge_findings(*regions, roles, method())] == found
+    assert equivalence_spread(*regions, roles) == pytest.approx(spread)
 
 
 LJ = FM / "fit_lj"
@@ -517,12 +519,12 @@ def test_a_fitted_parameter_set_that_is_unphysical_says_so(bond, angle, improper
     (" CONSTRAINTS\n  FIX BONDS\n  1\n  1 2\n END CONSTRAINTS\n", ["FM_QM_BONDS_CONSTRAINED"]),
 ])
 def test_a_constrained_qm_bond_is_said_to_leave_no_force_to_fit(tmp_path, atoms, found):
-    from myrmidon.engines.mimic.dataset import _Source, _source_findings, method
+    from myrmidon.engines.mimic.dataset import _Source, _source_findings
 
     deck = tmp_path / "cpmd.inp"
     deck.write_text(f"&CPMD\n MIMIC\n&END\n&ATOMS\n{atoms}&END\n")
     source = _Source([], [], {}, 1.0, deck, [], set())
-    assert [f.id for f in _source_findings(source, method())] == found
+    assert [f.id for f in _source_findings(source)] == found
 
 
 # (what the job's directory holds when it ends) -> (collected ok, its error, whether the

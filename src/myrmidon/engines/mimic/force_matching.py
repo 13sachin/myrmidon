@@ -33,7 +33,7 @@ from myrmidon.core.observation import Observation, ToolError
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines import process
-from myrmidon.engines.fitting import DatasetRequest, FitRequest
+from myrmidon.engines.fitting import DatasetRequest, FitInputs, FitRequest
 from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.mimic import dataset
 from myrmidon.engines.mimic.dataset import (
@@ -243,9 +243,7 @@ def physicality(parent: Region, fitted: Region, bound: dict[str, Any]) -> list[F
 def charge_findings(parent: Region, fitted: Region, roles: dict[str, list[int]],
                     bound: dict[str, Any]) -> list[Finding]:
     """A charge revision held to what it must conserve: the QM region's total and the
-    parent charges of atoms within the boundary reset depth (refused: the topology would
-    change the system's net charge or the cut's bonds); and equivalence classes merging
-    atoms whose parent charges spread wider than the method's bound (said)."""
+    parent charges of atoms within the boundary reset depth."""
     tol = bound["charge_tolerance_e"]
     drift = float(fitted.charges.sum() - parent.charges.sum())
     reset = [i for i in roles.get("boundary_buffer", [])
@@ -257,19 +255,17 @@ def charge_findings(parent: Region, fitted: Region, roles: dict[str, list[int]],
             f"region's total by {drift:+.2e} e" + (", and move the boundary atoms "
             + ", ".join(fitted.labels[i] for i in reset) if reset else ""),
             suggestion="fit with charge groups (charge_group_by: resid) and the boundary reset"))
+    return found
+
+
+def equivalence_spread(parent: Region, fitted: Region, roles: dict[str, list[int]]
+                       ) -> dict[str, float]:
+    """Parent charge range per group sharing one written charge (six decimals)."""
     classes: dict[float, list[int]] = {}
     for i in (i for r in ("target_heavy", "target_hydrogen") for i in roles.get(r, [])):
         classes.setdefault(round(float(fitted.charges[i]), 6), []).append(i)
-    for members in (m for m in classes.values() if len(m) > 1):
-        spread = float(np.ptp(parent.charges[members]))
-        if spread > bound["equivalence_spread_warn_e"]:
-            found.append(Finding(
-                id="FM_EQUIVALENCE_SPREAD", message=f"one fitted charge replaces "
-                f"{', '.join(fitted.labels[i] for i in members)}, whose parent charges spread "
-                f"{spread:.3f} e; the method reports a spread above "
-                f"{bound['equivalence_spread_warn_e']:g} e",
-                suggestion="equivalence by atom name merges fewer atoms than by atom type"))
-    return found
+    return {", ".join(fitted.labels[i] for i in members): float(np.ptp(parent.charges[members]))
+            for members in classes.values() if len(members) > 1}
 
 
 def _vectors(path: Path, region: Region, residual: np.ndarray, sources: list[Path],
@@ -418,6 +414,8 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
     by GROMACS on every frame, and the revision held to closure, conservation and
     physicality."""
     bound = method()
+    if request.contact_shell_nm is not None:
+        bound["lj_contact_shell_nm"] = request.contact_shell_nm
     if "fm" not in ctx.engines["mimicpy"].subcommands:
         raise refuse("FM_MIMICPY_INCOMPLETE", "this mimicpy offers no fm")
     files = {k: resolve_in_ws(ctx, getattr(data, k)) for k in
@@ -481,6 +479,7 @@ def run_fit(ctx: ToolContext, request: FitRequest, data: DatasetSummary,
         training=force_errors(reference, classical, data.training_frames, groups),
         held_out=force_errors(reference, classical, data.held_out_frames, groups),
         shifts=[*parameter_shifts(before, after), *_lj_shifts(directory)],
+        equivalence_spread_e=equivalence_spread(before, after, roles),
         identifiability=identifiability, vectors=ctx.workspace.relpath(vectors))
     written += [ArtifactRef.from_path(topology, "topology", root=root),
                 ArtifactRef.from_path(vectors, "vectors", root=root),
@@ -728,7 +727,7 @@ class MimicForceMatcher:
     requires = frozenset({"mimicpy", "gromacs"})
     method = dataset.METHOD
 
-    def reruns(self, request: FitRequest) -> int:
+    def reruns(self, request: FitInputs) -> int:
         if request.stage != "lj":
             return RERUNS[request.stage]
         return 1 + dataset.method()["lj_sigma_evaluations"]

@@ -123,6 +123,7 @@ class DatasetSummary(Result):
     frame_weights: dict[str, float] = Field(default_factory=dict)
     hirshfeld_available: bool = False
     min_vacuum_bohr: float | None = None
+    max_scf_criterion_au: float | None = None
     #: role -> the QM atoms (1-based topology ordinals) that play it
     roles: dict[str, list[int]] = Field(default_factory=dict)
     #: QM atoms that share a molecule and an atom type: candidates for one fitted charge
@@ -184,6 +185,8 @@ class FitSummary(Result):
     training: ForceErrors | None = None
     held_out: ForceErrors | None = None
     shifts: list[ParameterShift] = Field(default_factory=list)
+    #: Parent charge range in e for each set of atoms sharing one fitted charge.
+    equivalence_spread_e: dict[str, float] = Field(default_factory=dict, exclude_if=lambda v: not v)
     identifiability: IdentifiabilityReport | None = None
     #: the per-atom force residual vectors, as an atom vector manifest
     vectors: str = ""

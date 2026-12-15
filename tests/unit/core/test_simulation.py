@@ -318,13 +318,13 @@ def test_a_ligand_placement_names_each_map_by_one_workspace_path():
 @pytest.mark.parametrize("kind,key,second_field", [
     (None, None, False),
     ("qmmm", "design", False),
-    ("force_matching", "force_matching", False),
+    ("force_matching", "workflow", False),
     (None, None, True),
     ("qmmm", None, True),
 ])
 def test_an_approval_keeps_each_guided_design_a_protocol_states(kind, key, second_field):
     from pydantic import ValidationError
-    from tests.unit.workflows.test_force_matching import CALIBRATION
+    from tests.unit.workflows.test_force_matching import CALIBRATION, criteria
 
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.orchestration.protocol import ProtocolStatement
@@ -333,6 +333,8 @@ def test_an_approval_keeps_each_guided_design_a_protocol_states(kind, key, secon
     designs = {"qmmm": ONE_STATE, "force_matching": CALIBRATION}
     stated = {"stages": [{"name": "sampled", "kind": "energy_minimization"}],
               "workflow": {"kind": kind, "design": designs[kind]} if kind else None}
+    if kind == "force_matching":
+        stated["criteria"] = criteria(0.2)
     if second_field:
         for model in (SimulationSpec, ProtocolStatement):
             with pytest.raises(ValidationError) as exc:
@@ -342,9 +344,12 @@ def test_an_approval_keeps_each_guided_design_a_protocol_states(kind, key, secon
         return
     spec = SimulationSpec.model_validate(stated)
     design = spec.guided_design()
-    assert (sorted(design) if design is not None else None) == ([key] if key else None)
     if kind == "force_matching":
-        assert ForceMatchingDesign.model_validate(design[key]) == spec.workflow.design
+        assert sorted(design) == ["criteria_digest", key]
+        assert design["criteria_digest"] == stated["criteria"].digest
+        assert ForceMatchingDesign.model_validate(design[key]["design"]) == spec.workflow.design
+    else:
+        assert (sorted(design) if design is not None else None) == ([key] if key else None)
     if kind == "qmmm":
         assert design[key] == ONE_STATE
 

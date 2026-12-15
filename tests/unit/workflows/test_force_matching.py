@@ -10,15 +10,65 @@ from tests.unit.orchestration.test_protocol import RMSD, _write
 from tests.unit.orchestration.test_protocol import study as study
 from tests.unit.orchestration.test_report import QM_REGION, _figure, _stage
 
-from myrmidon.core.simulation import read_protocol
+from myrmidon.core.simulation import SimulationSpec, read_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.workflows.force_matching import WORKFLOW
 from myrmidon.workflows.force_matching.spec import ForceMatchingDesign
 
+
+def _spec(**overrides):
+    from myrmidon.core.study_spec import StudySpec
+
+    return StudySpec.model_validate({
+        "schema": 2, "system": {"source": {"structure": "ligand.pdb"},
+                                 "conditions": {"temperature_k": 300}},
+        "design": {"kind": "force_matching", "primary": "contact"},
+        "criteria": {"set": "force-matching@1", "overrides": overrides}})
+
+
+def criteria(improvement, bounds=(), **settings):
+    from myrmidon.orchestration.spec import resolved_criteria
+
+    resolved, _, problems = resolved_criteria(_spec(
+        required_improvement=improvement, non_regression=list(bounds), **settings))
+    assert not problems
+    return resolved
+
+
+@pytest.mark.parametrize("overrides,fraction,shell", [
+    ({}, 0.2, 0.5),
+    ({"held_out_fraction": 0.3}, 0.3, 0.5),
+    ({"lj_contact_shell_nm": 0.65}, 0.2, 0.65),
+])
+def test_the_criteria_set_resolves_with_the_specs_overrides(overrides, fraction, shell):
+    from myrmidon.engines.fitting import DatasetInputs, FitRequest
+    from myrmidon.orchestration.spec import resolved_criteria
+
+    spec = _spec(required_improvement=0.15, non_regression=[_BOUND], **overrides)
+    resolved, _, problems = resolved_criteria(spec)
+    assert not problems
+    assert {k: v.origin for k, v in resolved.criteria.items()} == {
+        name: "researcher" if name in spec.criteria.overrides else "set"
+        for name in resolved.criteria}
+    assert {k: v.value for k, v in resolved.criteria.items()} == {
+        "required_improvement": 0.15, "non_regression": [_BOUND],
+        "held_out_fraction": fraction, "lj_contact_shell_nm": shell}
+    protocol = SimulationSpec(workflow={"kind": "force_matching", "design": {
+        **CALIBRATION, "split": None}}, criteria=resolved)
+    dataset = DatasetInputs(name="d", topology="t", coords="c", selection="s", index="i",
+                            sources=[{"stage": "reference", "study": "source"}])
+    fit = FitRequest(dataset="d", stage="lj", lj_atoms=[1])
+    assert WORKFLOW.step_inputs(protocol, dataset)["held_out_fraction"] == fraction
+    assert WORKFLOW.step_inputs(protocol, fit)["contact_shell_nm"] == shell
+    assert resolved.computed_digest() == resolved.digest
+    assert protocol.guided_design()["criteria_digest"] == resolved.digest
+    assert protocol.guided_design() != protocol.model_copy(
+        update={"criteria": criteria(0.16, [_BOUND], **overrides)}).guided_design()
+
+
 CALIBRATION = {"targets": ["LIG"], "net_charge": -1,
                "applicability": "the ligand in its one bonding and coordination topology",
-               "endpoint": {"atoms": "all_qm", "metric": "relative_force_rmse",
-                            "required_improvement": 0.2},
+               "endpoint": {"atoms": "all_qm", "metric": "relative_force_rmse"},
                "stages": ["charges", "lj"],
                "split": {"groups": {"a": {"role": "training", "conformer": "c1"},
                                     "b": {"role": "selection", "conformer": "c2"},
@@ -38,47 +88,43 @@ def test_a_calibration_design_names_each_stage_and_bounded_observable_once(state
     from contextlib import nullcontext
 
     with nullcontext() if valid else pytest.raises(ValidationError):
-        ForceMatchingDesign.model_validate({**CALIBRATION, **stated})
+        SimulationSpec(workflow={"kind": "force_matching", "design": {
+            **CALIBRATION, "stages": stated.get("stages", CALIBRATION["stages"])}},
+            criteria=criteria(0.2, stated.get("non_regression", [])))
 
 
 BOUND_DESIGN = {"targets": ["LIG"], "net_charge": 0,
                 "applicability": "the ligand in its one bound pose and protonation state",
-                "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                             "required_improvement": 0.1},
-                "stages": ["charges", "bonded"],
-                "non_regression": [{"observable": "pose", "max_change": 0.5, "unit": "Å",
-                                    "direction": "gain"}]}
+                "endpoint": {"atoms": "target_heavy", "metric": "force_rmse"},
+                "stages": ["charges", "bonded"]}
+_POSE = {"observable": "pose", "max_change": 0.5, "unit": "Å", "direction": "gain"}
 _RELATIVE = {**BOUND_DESIGN, "endpoint": {**BOUND_DESIGN["endpoint"],
                                           "metric": "relative_force_rmse"}}
 
-# (dataset assembly succeeded, failed or was never attempted, a later write, its refusal
-# with the affected fields or None, the design the study then holds). A
-# write that leaves the design out keeps it; before a dataset it may change, once one was
-# assembled it stands whole; a bound names an observable of the protocol
+# A partial write keeps the design. Explicit revisions are recorded even after assembly.
 HELD_CALIBRATIONS = [
     (None, {"system_description": "the complex, restated"}, None, BOUND_DESIGN),
     (None, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
     (False, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
     (True, {"system_description": "the complex, restated"}, None, BOUND_DESIGN),
-    (True, {"workflow": {"kind": "force_matching", "design": _RELATIVE}},
-     ("FORCE_MATCHING_DESIGN_FROZEN", ["endpoint"]), BOUND_DESIGN),
-    (True, {"workflow": None}, ("FORCE_MATCHING_DESIGN_FROZEN", [
-        "targets", "net_charge", "multiplicity", "applicability", "endpoint", "stages",
-        "non_regression", "split"]), BOUND_DESIGN),
-    (None, {"workflow": {"kind": "force_matching", "design": {**BOUND_DESIGN, "non_regression": [
-        {"observable": "contact", "max_change": 1.0}]}}}, ("MANDATE_STAGE", None), BOUND_DESIGN),
+    (True, {"workflow": {"kind": "force_matching", "design": _RELATIVE}}, None, _RELATIVE),
+    (True, {"workflow": None}, None, None),
+    (None, {"criteria": criteria(0.1, [{"observable": "contact", "max_change": 1.0}])},
+     "MANDATE_STAGE", BOUND_DESIGN),
+    (True, {"criteria": criteria(0.2, [_POSE])}, None, BOUND_DESIGN),
 ]
 
 
 @pytest.mark.parametrize("assembled,write,refusal,held", HELD_CALIBRATIONS)
-def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_are_assembled(
-        study, assembled, write, refusal, held):
+def test_a_calibration_records_each_explicit_revision(study, assembled, write, refusal, held):
+    from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.fitting import DatasetSummary
     from myrmidon.core.provenance import ProvenanceEvent
 
     ctx, system = study
     ws = ctx.workspace
-    assert _write(ctx, {"stages": STAGES,
+    initial = criteria(0.1, [_POSE])
+    assert _write(ctx, {"stages": STAGES, "criteria": initial,
                         "workflow": {"kind": "force_matching", "design": BOUND_DESIGN},
                         "observables": {"pose": {**RMSD, "over": "production"}}}, system).ok
     if assembled is not None:
@@ -90,10 +136,13 @@ def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_ar
 
     obs = _write(ctx, write)
 
-    fields = (obs.findings[0].details or {}).get("fields") if not obs.ok else None
-    assert ((obs.error.code, fields) if not obs.ok else None,
-            read_protocol(ws).design_of("force_matching")) == (
-        refusal, ForceMatchingDesign.model_validate(held))
+    protocol = read_protocol(ws)
+    assert (obs.error.code if not obs.ok else None, protocol.design_of("force_matching")) == (
+        refusal, ForceMatchingDesign.model_validate(held) if held else None)
+    assert protocol.criteria == (initial if refusal else write.get("criteria", initial))
+    writes = [ev for ev in ws.ledger.events() if ev.ok and ev.tool == "protocol_write"]
+    assert len(writes) == (1 if refusal else 2)
+    assert writes[-1].outputs[0].sha256 == sha256_file(ws.root / "protocol.yaml")
 
 
 # (the candidates frozen: (revision, the design it was frozen under: the protocol's or
@@ -117,15 +166,14 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
         digest,
     )
     from myrmidon.core.provenance import ProvenanceEvent
-    from myrmidon.core.simulation import SimulationSpec
 
     ws = ws_ctx.workspace
     spec = SimulationSpec.model_validate({
-        "stages": [NVT_STAGE], "workflow": {"kind": "force_matching", "design": {
+        "stages": [NVT_STAGE], "criteria": criteria(0.1),
+        "workflow": {"kind": "force_matching", "design": {
             "targets": ["LIG"], "net_charge": 0, "applicability": "one ligand, unbound",
-            "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                         "required_improvement": 0.1}, "stages": ["charges"]}}})
-    designs = {"own": digest(spec.workflow.design.model_dump(mode="json")), "another": "0" * 64,
+            "endpoint": {"atoms": "target_heavy", "metric": "force_rmse"}, "stages": ["charges"]}}})
+    designs = {"own": digest(spec.guided_design()), "another": "0" * 64,
                "": ""}
     top = ws.root / "bundle" / "cand.top"
     top.parent.mkdir()
@@ -209,11 +257,9 @@ def test_a_fitting_study_reports_its_dataset_revisions_and_ensembles_from_their_
 #: the calibration design: the candidate must cut the heavy-atom force error by a tenth on
 #: the selection groups, and a pocket contact may lengthen by 0.2 Å at most
 PAIRED_DESIGN = {"targets": ["LIG"], "net_charge": 0, "applicability": "one ligand, unbound",
-               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                            "required_improvement": 0.1},
-               "stages": ["charges"],
-               "non_regression": [{"observable": "contact", "max_change": 0.2,
-                                   "direction": "gain", "unit": "Å"}]}
+               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse"},
+                 "stages": ["charges"]}
+_CONTACT = {"observable": "contact", "max_change": 0.2, "direction": "gain", "unit": "Å"}
 CONTACT = {"property": "pair_distance", "pairs": {"contact": [1, 2]}}
 BUNDLE = "fm/final/bundle"
 
@@ -264,10 +310,11 @@ def _calibration_study(ctx, candidate=8.0, fitted=(2.05, 2.15), labelled=False,
                             parameters_from=f"{BUNDLE}/cand.top" if arm == "fitted" else "")
                      for s in starts for arm in ("parent", "fitted"))],
         "observables": {"contact": {**CONTACT, "over": "parent_a"}},
+        "criteria": criteria(0.1, [_CONTACT]),
         "workflow": {"kind": "force_matching", "design": PAIRED_DESIGN}}))
 
     def errors(heavy: float) -> ForceErrors:
-        return ForceErrors(frames=4, force_rmse=heavy + 2.0, relative_force_rmse=0.5, groups=[
+        return ForceErrors(frames=2, force_rmse=heavy + 2.0, relative_force_rmse=0.5, groups=[
             ResidualGroup(group="target_heavy", atoms=6, force_rmse=heavy,
                           relative_force_rmse=0.4)])
 
@@ -371,8 +418,10 @@ SCORED = [
      [ON_SELECTION, (*ON_FINAL[:2], 0.05, 0.1, -0.05, None), CONTACT_KEPT], [],
      ["fit_001.r0"], None),
     # an evaluation recorded with a label per revision names its revisions, not the labels
-    ({"labelled": True}, None, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], [], ["fit_001.r0"],
-     None),
+    pytest.param({"labelled": True}, None, [ON_SELECTION, ON_FINAL, CONTACT_KEPT], [],
+                 ["fit_001.r0"], None,
+                 id="test_a_report_of_an_older_ledger_reads_its_verification_labels_"
+                 "without_restating_them"),
     # one paired start has no spread across starts
     ({"fitted": (2.05,)}, None,
      [ON_SELECTION, ON_FINAL, ("paired_change", "contact", 0.05, 0.2, -0.15, None)], [],
@@ -393,6 +442,8 @@ SCORED = [
      [ON_SELECTION, ON_FINAL, ("condition_number", "fit_001.r0", 500.0, None, None, None),
       CONTACT_KEPT], [], ["fit_001.r0"], None),
     ({"evaluated": False}, None, [(*ON_FINAL[:2], None, 0.1, None, None)], None, None, None),
+    ({"candidate": 9.0}, None,
+     [ON_SELECTION, (*ON_FINAL[:2], 0.1, 0.1, 0.0, None), CONTACT_KEPT], [], ["fit_001.r0"], None),
 ]
 
 
@@ -409,6 +460,15 @@ def test_a_calibration_shows_each_measurement_beside_its_criterion(
         (*row[:2], *(pytest.approx(v, abs=1e-9) for v in row[2:])) for row in criteria]
     assert [bool(r["missing"]) for r in scored["criteria"]] == [
         row[2] is None for row in criteria]
+    for row in scored["criteria"]:
+        assert row["formula"] and (row["inputs"] or row["missing"])
+        expected = ("" if row["bound"] is None else
+                    ">=" if row["criterion"] == "endpoint_reduction" else "<=")
+        assert row["inequality"] == expected
+        assert row["holds"] is (None if not expected or row["missing"] else
+                                row["value"] >= row["bound"] if expected == ">=" else
+                                row["value"] <= row["bound"])
+    assert "underidentified" not in json.dumps(scored)
     assert (final.get("bundle_changed"), final.get("revisions"),
             (scored["decision"] or {}).get("choice")) == (changed, revisions, decision)
 

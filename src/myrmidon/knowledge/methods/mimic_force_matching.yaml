@@ -12,11 +12,6 @@ parameters:
       under the keyword, appending to FMTRAJECTORY.json; the GROMACS partner must write its
       positions at the same steps for a fit to pair them by index
     source: 4
-  reference_orbital_convergence_au:
-    value: 1.0e-7
-    rationale: the wavefunction gradient a reference frame's SCF converges to; looser
-      convergence leaves SCF noise in the forces the fit treats as signal
-    validated_on: Not stated; a tighter bound than dynamics needs, chosen for reference forces.
   alignment_tolerance_bohr:
     value: 0.01
     rationale: the largest centroid-removed RMSD of the QM atoms between a reference frame and
@@ -32,7 +27,7 @@ parameters:
     value: 0.2
     rationale: the trailing contiguous block of each source's frames held out, so held-out
       configurations are correlated with training ones only across one block boundary
-    validated_on: Not stated; a harness choice.
+    validated_on: Standalone default. Guided studies use the approved criterion.
   wv:
     value: 1.0
     rationale: D-RESP weight on the electrostatic potential at the short-range MM atoms
@@ -97,7 +92,7 @@ parameters:
     rationale: QM atoms within this distance of a fitted atom are where its Lennard-Jones
       residual is read and its pair forces balanced; the first contact shell of a
       coordinated or crowded centre lies inside it
-    validated_on: Not stated; a harness choice.
+    validated_on: Standalone default. Guided studies use the approved criterion.
   lj_sigma_evaluations:
     value: 12
     rationale: the classical reruns a Lennard-Jones fit takes, one per sigma it tries, for

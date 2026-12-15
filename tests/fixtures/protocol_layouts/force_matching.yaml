@@ -37,14 +37,9 @@ workflow:
       metric: relative_force_rmse
       unit: kJ/mol/nm
       weighting: uniform
-      required_improvement: 0.2
     stages:
     - charges
     - lj
-    non_regression:
-    - observable: energy
-      max_change: 0.1
-      direction: loss
     split:
       groups:
         a:
@@ -57,3 +52,43 @@ workflow:
           role: final
           conformer: c3
       block_separation_frames: 0
+criteria:
+  name: force-matching
+  version: 1
+  title: Force matching against reference forces and paired ensembles
+  criteria:
+    required_improvement:
+      value: 0.2
+      governs:
+        claims:
+        - endpoint_reduction
+      means: Judgement. Minimum fractional reduction of the parent's force error on
+        selection, also shown on the sealed final groups. The researcher chooses the
+        fraction
+      origin: researcher
+    non_regression:
+      value:
+      - observable: energy
+        max_change: 0.1
+        direction: loss
+      governs:
+        claims:
+        - paired_change
+      means: Judgement. For each observable, the largest mean change across paired
+        starts in the stated direction and unit. An empty list sets no bounds
+      origin: researcher
+    held_out_fraction:
+      value: 0.2
+      governs:
+        claims:
+        - selection
+      means: Judgement. Trailing fraction of each source held out when the split does
+        not assign whole groups
+    lj_contact_shell_nm:
+      value: 0.5
+      governs:
+        claims:
+        - pair_force_balance
+      means: Judgement. Radius in nm around the fitted atoms for the Lennard-Jones
+        fit and its pair force balance
+  digest: 57b8c23b17f3a2489274394f2f1c005ebce5f02bcaddccce2f58158487c2cfb0

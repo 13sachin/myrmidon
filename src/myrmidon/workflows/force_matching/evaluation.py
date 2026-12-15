@@ -16,7 +16,6 @@ from myrmidon.execution.jobs import (
 
 def finish_study(ctx: ToolContext, spec: SimulationSpec) -> Advance | None:
     """Check the candidate and its bundle before opening or collecting the final groups."""
-    design = spec.workflow.design
     ws = ctx.workspace
     events = [ev for ev in ws.ledger.events() if isinstance(ev.result, FrozenEvaluationSummary)]
     identities = {(ev.result.dataset, ev.result.selected_fit, ev.result.bundle_manifest_sha256)
@@ -25,7 +24,7 @@ def finish_study(ctx: ToolContext, spec: SimulationSpec) -> Advance | None:
         return Advance("needs_researcher", blocker="the approved design needs one frozen candidate")
     event = events[-1]
     result = event.result
-    if result.design_digest and result.design_digest != digest(design.model_dump(mode="json")):
+    if result.design_digest and result.design_digest != digest(spec.guided_design()):
         return Advance("needs_researcher", blocker="the frozen candidate belongs to another design")
     bundle = ws.resolve(result.bundle)
     if any(not (bundle / path).is_file() or sha256_file(bundle / path) != checksum

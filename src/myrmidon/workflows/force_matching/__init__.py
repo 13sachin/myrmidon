@@ -11,9 +11,10 @@ from myrmidon.workflows.force_matching.evaluation import finish_study
 from myrmidon.workflows.force_matching.spec import (
     ForceMatchingDesign,
     approval,
-    design_frozen,
     design_lines,
+    design_problems,
     protocol_checks,
+    step_inputs,
 )
 
 _COMMON = frozenset({
@@ -34,8 +35,9 @@ _PHASE_TOOLS = {
 }
 
 WORKFLOW = Workflow(design=TypeAdapter(ForceMatchingDesign), approval=approval,
-                    protocol_checks=protocol_checks, design_lines=design_lines,
-                    design_frozen=design_frozen, finish_study=finish_study,
+                    protocol_checks=protocol_checks, step_inputs=step_inputs,
+                    design_lines=design_lines,
+                    design_problems=design_problems, finish_study=finish_study,
                     standalone_results=(DatasetSummary, FitSummary),
                     report_rows=evidence.report_rows, review_evidence=evidence.review_evidence,
                     figure_roles=evidence.figure_roles, figure_role=evidence.figure_role,

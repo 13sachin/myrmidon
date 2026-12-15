@@ -181,7 +181,7 @@ KEPT = {"topology": "kept.top", "selection": "kept.dat"}
 def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
         ws_ctx, written, runs, named, deleted, code, frames):
     from tests.conftest import NVT_STAGE
-    from tests.unit.workflows.test_force_matching import CALIBRATION
+    from tests.unit.workflows.test_force_matching import CALIBRATION, criteria
 
     from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.core.tool import Refused
@@ -198,7 +198,7 @@ def test_a_stage_source_is_held_to_its_references_and_the_datasets_system(
     design = {**CALIBRATION, "targets": ["ACT", "LIG"]}
     workflow = {"kind": "force_matching", "design": design} if "target" in named else None
     write_protocol(ws, SimulationSpec.model_validate({
-        "workflow": workflow,
+        "workflow": workflow, "criteria": criteria(0.2) if workflow else None,
         "system": {"files": [{"path": SUBMITTED[k], "kind": k} for k in ("structure",
                                                                         "topology")]},
         "hamiltonian": {"mm": "amber"}, "stages": [{**NVT_STAGE, "name": "hot"}]}))

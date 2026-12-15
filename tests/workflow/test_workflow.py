@@ -1581,11 +1581,8 @@ CONTACT = {"property": "pair_distance", "pairs": {"carbonyl_water": [4, 11]}}
 #: final groups by a hundredth, the contact may move by half an ångström at most; three
 #: reference groups, one per role
 CALIBRATION = {"targets": ["ACT"], "net_charge": 0, "applicability": "acetone in water",
-               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse",
-                            "required_improvement": 0.01},
+               "endpoint": {"atoms": "target_heavy", "metric": "force_rmse"},
                "stages": ["charges"],
-               "non_regression": [{"observable": "contact", "max_change": 0.5,
-                                   "direction": "either", "unit": "Å"}],
                "split": {"groups": {"training": {"role": "training"},
                                     "selection": {"role": "selection"},
                                     "final": {"role": "final"}}}}
@@ -1708,13 +1705,18 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     within its bound."""
     from tests.conftest import sign
     from tests.unit.server.agent.test_workflow import Referee
+    from tests.unit.workflows.test_force_matching import criteria
 
     from myrmidon.core.fitting import FrozenEvaluationSummary
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.workflows.force_matching.evidence import FIGURE_ROLES, GUIDE
 
     eps = tmp_path / "eps"
     ws = calibration_ctx.workspace
+    # The researcher supplies the resolved criteria. The lead cannot set them by tool.
+    bounds = [{"observable": "contact", "max_change": 0.5, "direction": "either", "unit": "Å"}]
+    write_protocol(ws, SimulationSpec(criteria=criteria(0.01, bounds)))
     done = FakeMessage(content="Done.")
 
     def reruns(message, *wrote):
@@ -1770,6 +1772,12 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
     scored = record["force_matching"]
     (dataset,) = scored["datasets"]
     final, paired = scored["final_force_evaluation"], scored["ensemble_validation"]
+    group = next(g for g in final["groups"] if g["group"] == "final")
+    assert group["frames"] == 1
+    assert group["reduction"] == pytest.approx((group["parent"] - group["candidate"])
+                                               / group["parent"])
+    assert scored["criteria"][2]["value"] == group["reduction"]
+    assert scored["criteria"][2]["bound"] == 0.01
     stage_bookings = [job.label for job in open_jobstore(ws).list()
                       if (job.label or "").startswith("stage:")]
     assert sorted(stage_bookings) == sorted(
@@ -1802,7 +1810,8 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
             [f["role"] for f in record["figures"]]) == (
         (3, 1, 1), ("fit_001.r0", 1, ["fit_001.r0"], []),
         [(2, [], "between_starts")],
-        [("endpoint_reduction", ""), ("endpoint_reduction", ""), ("paired_change", "")], None,
+        [("endpoint_reduction", ""), ("endpoint_reduction", ""), ("endpoint_reduction", ""),
+         ("paired_change", "")], None,
         list(FIGURE_ROLES))
 
 

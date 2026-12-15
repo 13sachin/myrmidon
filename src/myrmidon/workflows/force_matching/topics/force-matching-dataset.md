@@ -15,9 +15,10 @@ parameters, then let `force_matching_dataset` hold it to its checks before any f
 Reference forces come from coupled stages whose `stage_prepare` overrides set
 `&CPMD/FORCE_MATCHING` at the frame pace with `nstxout` on the same steps
 (`FM_PACE_MISMATCH` refuses otherwise), or from single points over frames of an equilibrated
-run. Reference forces carry the SCF's residual: `FM_SCF_CRITERION_LOOSE` states the
-convergence the references reached beside the method's value for reference forces, a chosen
-value with no cited source, to read beside the fit's residual force error.
+run. Read `max_scf_criterion_au`, the largest wavefunction convergence criterion
+in the source logs, beside the residual force error. The criterion describes the
+calculation's stopping rule. A tighter single point on the same frame can show how
+much the SCF tolerance contributes to that error.
 
 The dataset states `min_vacuum_bohr`: the least distance of a QM atom from the QM cell's
 wall over the pooled frames (negative where an atom lies outside the cell the inputs
@@ -54,10 +55,12 @@ between the two blocks, say which.
 
 ## Grouped split of a guided calibration
 
-Give the calibration its own study. Before the first dataset, use `protocol_write` with
-`workflow.kind: force_matching` and the design under `workflow.design`. Once a dataset is
-assembled, its endpoint, bounds and split stand. Each source names its `group`; each group
-one role.
+Give the calibration its own study. The researcher sets the endpoint reduction and
+paired bounds in `force-matching@1` through `criteria.overrides`. The protocol holds
+the resolved set. State the targets, endpoint, fit stages and split in `workflow.design`
+with `workflow.kind: force_matching`. Each source names its group and each group has
+one role. Report any revision made after seeing data and which data informed it.
+A changed design or criteria set requires fresh approval.
 
 | Role | Holds | Seen by |
 |---|---|---|

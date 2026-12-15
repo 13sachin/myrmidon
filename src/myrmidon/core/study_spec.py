@@ -466,6 +466,9 @@ class Workflow:
     #: Refusals and the resolved design data to show on a successful write.
     protocol_checks: Callable[[ToolContext, SimulationSpec],
                               tuple[list[Precondition], dict]] | None = None
+    #: (protocol, recorded step request) -> inputs supplied by the approved design
+    #: and criteria, or {} for a step the workflow leaves to the caller.
+    step_inputs: Callable[[SimulationSpec, BaseModel], dict] | None = None
     #: (design, protocol) -> what the design asks of the stage graph that it does not hold
     design_problems: Callable[[Any, SimulationSpec], list[str]] | None = None
     #: The approval lines and the planned facts behind them, given the protocol and indent.

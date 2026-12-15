@@ -8,6 +8,7 @@ from myrmidon.core.lineage import fit_chain
 from myrmidon.core.observable import Measurement
 from myrmidon.orchestration.report import decision_rows, ensemble_rows
 from myrmidon.orchestration.report import report_number as _num
+from myrmidon.workflows.force_matching.spec import criteria as calibration_criteria
 
 GUIDE = 'skill_lookup(skill="force-matching")'
 PLOTS = ("parameter_shifts", "final_force_residuals")
@@ -24,7 +25,7 @@ def figure_role(protocol, plot: str, shows: list[str]) -> str:
     if plot in PLOTS:
         return plot
     bounded = {protocol.observables[b.observable].digest()
-               for b in protocol.workflow.design.non_regression}
+               for b in calibration_criteria(protocol.criteria).non_regression}
     if any(protocol.observables[name].digest() in bounded for name in shows
            if name in protocol.observables):
         return "ensemble_retention"
@@ -101,7 +102,11 @@ def _criterion(criterion: str, subject: str, value, bound, source: str, formula:
     bound is a least or a greatest value (``bound_kind``), where the bound comes from
     (``bound_source``), ``value_minus_bound``, the formula and its inputs, and why a value
     is ``missing``. A row states no conclusion."""
-    return {"criterion": criterion, "subject": subject, "value": value, "unit": unit,
+    operator = {"at least": ">=", "at most": "<="}[kind] if bound is not None else ""
+    holds = (None if value is None or bound is None else
+             value >= bound if operator == ">=" else value <= bound)
+    return {"inequality": operator, "holds": holds, "criterion": criterion, "subject": subject,
+            "value": value, "unit": unit,
             "uncertainty": uncertainty, "uncertainty_of": uncertainty_of, "bound": bound,
             "bound_kind": kind if bound is not None else "", "bound_source": source,
             "value_minus_bound": value - bound if None not in (value, bound) else None,
@@ -141,12 +146,12 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
       runs of the parent and the frozen candidate's bundled topology
       (``analysis/comparison.py::paired_changes``), one row per quantity.
     - ``criteria``: one row per criterion (``_criterion``): the endpoint's reduction on the
-      selection groups (the selected revision), where the design declares its
+      selection groups (the selected revision), where the study declares its
       ``required_improvement``, and on the sealed final groups beside the same number;
       each bonded revision's force closure beside the
       method's limit; each Lennard-Jones revision's condition number, which has no declared
       bound; each non-regression quantity's mean paired change, taken in its bound's
-      direction, with its standard error across starts, beside the design's ``max_change``;
+      direction, with its standard error across starts, beside the study's ``max_change``;
       and, for a shell the reference holds fixed, the share of its coordinators the fitted
       arm keeps minus the parent's, at the start where that is lowest, which has no declared
       bound. A row whose value cannot be given says why (``missing``).
@@ -160,7 +165,14 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
 
     endpoint = design.endpoint
     scope = f"{endpoint.metric} over {endpoint.atoms}"
-    declared = "design: endpoint.required_improvement, declared on the selection groups"
+    values = calibration_criteria(spec.criteria)
+
+    def source(name: str) -> str:
+        held = spec.criteria
+        return (f"{held.name}@{held.version} {name} "
+                f"({held.criteria[name].origin}, judgement)")
+
+    declared = source("required_improvement") + ", declared on the selection groups"
     carried = f"{declared}; shown beside the final groups' reduction"
     reduced = "(parent - candidate) / parent"
 
@@ -171,6 +183,16 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
 
     def reduction(parent, candidate) -> float | None:
         return (parent - candidate) / parent if parent and candidate is not None else None
+
+    def endpoint_row(subject, before, after, origin, **inputs):
+        measured = reduction(before, after)
+        return _criterion(
+            "endpoint_reduction", f"{subject}, {scope}", measured,
+            values.required_improvement, origin, reduced,
+            {"parent": before, "candidate": after, **inputs}, unit="fraction", kind="at least",
+            uncertainty_of="not estimated: one value over these frames",
+            missing=("parent force error is zero" if before == 0 else
+                     "endpoint not measured on both topologies" if measured is None else ""))
 
     ok = [ev for ev in events if ev.ok]
     evaluated = next((ev for ev in reversed(ok) if isinstance(ev.result, FrozenEvaluationSummary)
@@ -196,7 +218,7 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
     if frozen is None:
         criteria.append(_criterion(
             "endpoint_reduction", f"sealed final groups, {scope}", None,
-            endpoint.required_improvement, carried, reduced, {}, unit="fraction",
+            values.required_improvement, carried, reduced, {}, unit="fraction",
             kind="at least", missing="no frozen candidate is scored on sealed final groups"))
     else:
         overall = next(c for c in frozen.final if c.group == "all")
@@ -211,8 +233,10 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                  "unit": frozen.unit if endpoint.metric == "force_rmse" else "",
                  "final_frames": frozen.final_frames, "parent": value(overall.parent),
                  "candidate": value(overall.candidate), "reduction": found,
-                 "groups": [{"group": c.group, "parent": value(c.parent),
-                             "candidate": value(c.candidate)} for c in frozen.final],
+                 "groups": [{"group": c.group, "frames": c.parent.frames,
+                             "parent": value(c.parent), "candidate": value(c.candidate),
+                             "reduction": reduction(value(c.parent), value(c.candidate))}
+                            for c in frozen.final],
                  "worst_group": frozen.worst_group, "worst_regression": frozen.worst_regression,
                  "revisions": chain, "unassessed": frozen.unassessed,
                  "prior_access": frozen.prior_access, "topology": frozen.topology,
@@ -220,19 +244,15 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                  frozen.bundle_manifest_sha256, "bundle_changed": changed}
         selected = fits.get(frozen.selected_fit)
         on_selection = value(selected.held_out) if selected is not None else None
-        criteria += [
-            _criterion("endpoint_reduction", f"selection groups, {scope}",
-                       reduction(parent, on_selection), endpoint.required_improvement,
-                       declared, reduced, {"parent": parent, "candidate": on_selection,
-                                           "revision": frozen.selected_fit},
-                       unit="fraction", kind="at least",
-                       uncertainty_of="not estimated: one value over the selection frames"),
-            _criterion("endpoint_reduction", f"sealed final groups, {scope}", found,
-                       endpoint.required_improvement, carried, reduced,
-                       {"parent": final["parent"], "candidate": final["candidate"],
-                        "frames": frozen.final_frames, "evaluation": evaluated.event_id},
-                       unit="fraction", kind="at least",
-                       uncertainty_of="not estimated: one value over the final frames")]
+        criteria.append(endpoint_row(
+            "selection groups", parent, on_selection, declared, revision=frozen.selected_fit,
+            frames=len(data.held_out_frames) if data else None))
+        for group in final["groups"]:
+            label = "sealed final groups" if group["group"] == "all" else (
+                f"sealed final group {group['group']}")
+            criteria.append(endpoint_row(
+                label, group["parent"], group["candidate"], carried, evaluation=evaluated.event_id,
+                frames=group["frames"], group=group["group"]))
         closure = _method_bound("max_force_closure_error")
         for fit in (fits[name] for name in chain if name in fits):
             if fit.stage == "bonded":
@@ -255,8 +275,8 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
         fitted = next((s.parameters_from for s in spec.stages if s.parameters_from
                        and ws.relpath(ws.resolve(s.parameters_from)) == frozen.topology),
                       frozen.topology)
-        for n, bound in enumerate(design.non_regression):
-            source = f"design: non_regression[{n}].max_change"
+        for n, bound in enumerate(values.non_regression):
+            origin = f"{source('non_regression')}[{n}].max_change"
             mean = "mean over paired starts of (fitted - parent)"
             change = {"loss": f"-({mean})", "gain": mean,
                       "either": f"abs({mean})"}[bound.direction]
@@ -265,16 +285,14 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
             ensemble += [{"observable": bound.observable, **row} for row in rows]
             if not rows:
                 criteria.append(_criterion(
-                    "paired_change", bound.observable, None, bound.max_change, source,
+                    "paired_change", bound.observable, None, bound.max_change, origin,
                     change, {}, unit=bound.unit,
                     kind="at most", missing="no paired run of the observable is measured"))
             for row in rows:
                 subject = (bound.observable if row["quantity"] in ("", bound.observable)
                            else f"{bound.observable}: {row['quantity']}")
-                moved = (row["change_minus_bound"] + bound.max_change
-                         if row["change_minus_bound"] is not None else None)
                 criteria.append(_criterion(
-                    "paired_change", subject, moved, bound.max_change, source,
+                    "paired_change", subject, row["directed_change"], bound.max_change, origin,
                     change,
                     {"mean_change": row["mean_change"], "starts": row["n_starts"],
                      "unpaired": row["unpaired"], "between_start_sd": row["between_start_sd"]},
@@ -282,7 +300,8 @@ def calibration_evidence(ws, spec, events, since=None) -> dict | None:
                     uncertainty_of=(f"standard error across {row['n_starts']} paired starts"
                                     if row["standard_error"] is not None else
                                     "unavailable below two paired starts"),
-                    missing="" if moved is not None else "no start holds both arms"))
+                    missing="" if row["directed_change"] is not None else
+                    "no start holds both arms"))
                 kept = [r["retention"] for r in row["starts"] if "retention" in r]
                 if kept:
                     least = min(kept, key=lambda r: r[FITTED] - r[PARENT])
@@ -329,8 +348,9 @@ def calibration_lines(scored: dict) -> list[str]:
             f"- {final['selected_fit']}: {e['metric']} over {e['atoms']} on "
             f"{final['final_frames']} sealed frames, parent {_num(final['parent'])}{unit}, "
             f"candidate {_num(final['candidate'])}{unit}: reduction {_pct(final['reduction'])}",
-            *(f"- group {g['group']}: parent {_num(g['parent'])}, candidate "
-              f"{_num(g['candidate'])}" for g in final["groups"] if g["group"] != "all"),
+            *(f"- group {g['group']} ({g['frames']} frames): parent {_num(g['parent'])}, "
+              f"candidate {_num(g['candidate'])}, reduction {_pct(g['reduction'])}"
+              for g in final["groups"] if g["group"] != "all"),
             f"- largest rise of a group's force error (candidate − parent): "
             f"{final['worst_group'] or '—'} {_num(final['worst_regression'])} kJ/mol/nm",
             "- fitted through: " + (", ".join(final["revisions"]) or "none")
@@ -352,17 +372,20 @@ def calibration_lines(scored: dict) -> list[str]:
               "Each value is computed as its formula states: a paired change is taken in "
               "its bound's direction, so its sign can differ from the fitted − parent mean "
               "of the table above.", "",
-              "| Criterion | Of | Formula | Value | Uncertainty | Bound | Source of the bound "
-              "| Value − bound |", "|---|---|---|---|---|---|---|---|"]
+              "| Criterion | Of | Formula | Inputs | Value | Uncertainty | Bound | Holds | "
+              "Source of the bound | Value − bound |", "|---|---|---|---|---|---|---|---|---|---|"]
     for row in scored["criteria"]:
         unit = f" {row['unit']}" if row["unit"] and row["unit"] != "fraction" else ""
+        inputs = ", ".join(f"{key}={_num(value) if isinstance(value, float) else value}"
+                           for key, value in row["inputs"].items())
         lines.append(
-            f"| {row['criterion']} | {row['subject']} | {row['formula']} | "
+            f"| {row['criterion']} | {row['subject']} | {row['formula']} | {inputs} | "
             + (f"{_num(row['value'])}{unit}" if not row["missing"] else row["missing"])
             + f" | {_num(row['uncertainty']) if row['uncertainty'] is not None else ''}"
             f"{' ' if row['uncertainty'] is not None else ''}({row['uncertainty_of']}) | "
-            + (f"{row['bound_kind']} {_num(row['bound'])}{unit}" if row["bound"] is not None
-               else "none") + f" | {row['bound_source']} | {_num(row['value_minus_bound'])} |")
+            + (f"{row['inequality']} {_num(row['bound'])}{unit}" if row["bound"] is not None
+               else "none") + f" | {_num(row['holds'])} | {row['bound_source']} | "
+            f"{_num(row['value_minus_bound'])} |")
     decision = scored["decision"]
     category, subject = RECOMMENDATION_DECISION
     lines += ["", "### Recommendation", "",
