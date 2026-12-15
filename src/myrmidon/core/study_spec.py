@@ -3,9 +3,8 @@ values a biochemist states. It sits above the protocol: compiling it writes the 
 the mandate (orchestration/spec.py), and the revision the researcher approves is pinned
 among the mandate's files.
 
-Prose is allowed in the aim, a lock's words, a comparison's hypothesis and competing
-explanation, and the reason given for each choice; nothing reads any of them to decide what
-is built, run or measured (``scientific_digest``)."""
+The aim, a lock's words, the reasons for choices and any prose the workflow identifies
+do not decide what is built, run or measured (``scientific_digest``)."""
 
 from __future__ import annotations
 
@@ -183,8 +182,8 @@ class SystemPart(_Spec):
     conditions: Conditions
 
 
-#: an arm's name, as it names the arm's stages
-ArmName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*$")]
+#: a name used in stage names, such as a study arm or a starting configuration
+BranchName = Annotated[str, Field(pattern=r"^[a-z][a-z0-9]*$")]
 
 
 class Design(_Spec):
@@ -229,10 +228,13 @@ QUANTITY_FIELDS: dict[str, tuple[str, ...]] = {
 PAIR_QUANTITIES = ("pair_distance", "pair_difference", "pair_minimum")
 
 
+AtomPairs = dict[str, tuple[Atom, Atom]]
+
+
 class Measure(_Spec):
     """One measurement, defined before the run, over a stage (``over``: a stage, or a role
-    the design gives stages, ``coupled_production``, ``each_arm``): the distance of named atom
-    pairs, or at each frame the first of two pairs' distance less the second's
+    the design gives stages): the distance of named atom pairs, or at each frame the
+    first of two pairs' distance less the second's
     (``pair_difference``) or the smallest of several (``pair_minimum``); the molecules
     (``coordination_number``) or donor atoms or residues (``donor_occupancy``) of
     ``candidates`` within a cutoff of ``of``; the hydrogen bonds of ``of`` (with
@@ -244,10 +246,9 @@ class Measure(_Spec):
                       "interaction_energy"]
     over: str = Field(min_length=1)
     of: str | None = Field(default=None, min_length=1)
-    pairs: dict[str, tuple[Atom, Atom]] = Field(default_factory=dict)
-    #: the pairs of an arm of a chemical-state comparison that has its own (the hydrogen a
-    #: proton's residue holds differs by arm), in place of ``pairs`` for that arm
-    arm_pairs: dict[ArmName, dict[str, tuple[Atom, Atom]]] = Field(default_factory=dict)
+    pairs: AtomPairs = Field(default_factory=dict)
+    #: Alternative pair sets by study arm. The workflow validates the names and coverage.
+    arm_pairs: dict[BranchName, AtomPairs] = Field(default_factory=dict)
     candidates: Candidates | None = None
     identity: Literal["atom", "residue"] | None = None
     reference: str | None = Field(default=None, min_length=1)
@@ -631,9 +632,7 @@ def read_spec(path: Path) -> StudySpec:
 
 
 def scientific_digest(spec: StudySpec) -> str:
-    """The digest of what the spec decides, its prose aside: the aim, a comparison's
-    hypothesis and competing explanation, the reasons and the words of each lock change no
-    built atom, engine input, measurement or budget. A choice the spec leaves to be inferred
-    digests as what it resolves to (``StudySpec.scientific_payload``)."""
+    """The digest of the study's choices, excluding prose. Inferred choices digest as
+    what they resolve to (``StudySpec.scientific_payload``)."""
     body = spec.scientific_payload()
     return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()

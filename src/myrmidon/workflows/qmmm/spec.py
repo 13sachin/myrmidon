@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, model_validator
 
 from myrmidon.core.simulation import ReactionRoleSpec, SimulationSpec
-from myrmidon.core.study_spec import ArmName, Atom, Label, State, Stated, StudySpec
+from myrmidon.core.study_spec import Atom, BranchName, Label, State, Stated, StudySpec
 
 
 class _Spec(BaseModel):
@@ -171,7 +171,7 @@ class QMMMDesign(_Spec):
     site: Site | None = None
     roles: Roles | None = None
     mode: Literal["classical_baseline", "chemical_state"] | None = None
-    arms: list[ArmName] | dict[ArmName, Arm] | None = None
+    arms: list[BranchName] | dict[BranchName, Arm] | None = None
     contrast: str = ""
     expected_sign: Literal["positive", "negative"] | None = None
     meaningful_effect: float | None = Field(default=None, gt=0)
