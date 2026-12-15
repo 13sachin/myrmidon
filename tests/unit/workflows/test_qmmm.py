@@ -336,6 +336,39 @@ def test_a_site_spec_still_names_its_site():
         "design: Value error, a site design names its state and its site"]
 
 
+@pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])
+def test_length_rows_name_the_chosen_template(protocol):
+    from myrmidon.core.study_spec import spec_model
+    from myrmidon.orchestration.spec import spec_rows
+    from myrmidon.workflows.qmmm.compile import DEFAULT, coupled_stages
+
+    data = _with("sampling.protocol", protocol)
+    rows = [r for r in spec_rows(None, spec_model(data).model_validate(data))
+            if r["field"].startswith("sampling.") and r["origin"] == "default"]
+    restrained = {"sampling.classical.restrained_nvt_ps", "sampling.classical.restrained_npt_ps"}
+    assert {r["basis"] for r in rows} == {f"{DEFAULT} ({protocol})"}
+    assert {r["field"] for r in rows} == {f"sampling.coupled.stages.{name}"
+                                          for name in coupled_stages(protocol)} | (
+        restrained if protocol == "qmmm_covalent_region" else set())
+
+
+@pytest.mark.parametrize("skill,topic,read", [
+    ("qmmm-simulation", "", "skills/qmmm-simulation/SKILL.md"),
+    ("", "pseudopotentials-and-cutoff", "topics/pseudopotentials-and-cutoff.md"),
+    ("", "qmmm-region-preparation", "topics/qmmm-region-preparation.md"),
+    ("annealing", "", "skills/qmmm-simulation/SKILL.md"),
+    ("", "NVE check", "skills/qmmm-simulation/SKILL.md"),
+])
+def test_workflow_guidance_is_hashed_into_the_call(ctx, skill, topic, read):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.workflows.qmmm import WORKFLOW
+
+    obs = REGISTRY.call("skill_lookup", ctx, {"skill": skill, "topic": topic})
+    assert obs.error is None, obs.summary
+    assert obs.inputs == [ArtifactRef.from_path(WORKFLOW.knowledge.root / read, "skill")]
+
+
 @pytest.mark.parametrize("protocol", [None, "qmmm_covalent_region", "qmmm_ligand_in_protein",
                                       "qmmm_solvated_solute"])
 def test_a_study_compiles_from_the_template_it_names(ws_ctx, protocol):

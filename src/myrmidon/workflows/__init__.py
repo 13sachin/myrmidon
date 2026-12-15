@@ -5,9 +5,9 @@ package's ``WORKFLOW``, a ``core/study_spec.py::Workflow`` whose fields are the 
 framework calls. A package of another distribution registers its own under the entry-point
 group ``myrmidon.workflows``.
 
-A package ships its data beside its code, found by path before the framework's own: starting
-specs in ``specs/<name>.yaml`` (``myrmidon spec new <name>``), criteria sets in
-``criteria/<name>@<version>.yaml``, skill topics in ``topics/<name>.md`` (``skill_lookup``).
+A package ships its data beside its code: starting specs in ``specs/<name>.yaml`` and criteria
+sets in ``criteria/<name>@<version>.yaml``. Its record declares where the knowledge loader finds
+``skills/<name>/SKILL.md``, ``topics/<name>.md`` and ``protocols/<name>.yaml``.
 """
 
 #: the workflows that ship with the framework, each registered as an entry point of the

@@ -101,22 +101,6 @@ def test_the_approval_shows_the_reason_beside_each_choice():
             if shown != marked} == unreasoned
 
 
-@pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])
-def test_length_rows_name_the_chosen_template(protocol):
-    from myrmidon.core.study_spec import spec_model
-    from myrmidon.orchestration.spec import spec_rows
-    from myrmidon.workflows.qmmm.compile import DEFAULT, coupled_stages
-
-    data = _with("sampling.protocol", protocol)
-    rows = [r for r in spec_rows(None, spec_model(data).model_validate(data))
-            if r["field"].startswith("sampling.") and r["origin"] == "default"]
-    restrained = {"sampling.classical.restrained_nvt_ps", "sampling.classical.restrained_npt_ps"}
-    assert {r["basis"] for r in rows} == {f"{DEFAULT} ({protocol})"}
-    assert {r["field"] for r in rows} == {f"sampling.coupled.stages.{name}"
-                                          for name in coupled_stages(protocol)} | (
-        restrained if protocol == "qmmm_covalent_region" else set())
-
-
 # (where a revision of the comparison differs; whether it decides anything else). The aim,
 # the hypothesis, the competing explanation, the reasons and a lock's words are prose: a
 # revision that changes them alone is not built again. A length, where it is measured, a

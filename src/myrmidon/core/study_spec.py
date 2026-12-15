@@ -416,6 +416,15 @@ class ComparisonReport(Protocol):
 
 
 @dataclass(frozen=True)
+class WorkflowKnowledge:
+    """The package directory holding a workflow's skills, topics and published protocols."""
+
+    root: Path
+    #: words a lead may use to look up one of the skill or topic names
+    aliases: Mapping[str, str] = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
 class Workflow:
     """What a workflow package provides the framework, as its ``WORKFLOW``: the answers of one
     design kind, each called by the framework layer that owns the act. A hook left None has
@@ -487,6 +496,8 @@ class Workflow:
     #: Evidence, claim checks and Answer rows for the protocol's declared comparisons.
     #: These can also be stated without a workflow design or a pinned study spec.
     comparison_report: ComparisonReport | None = None
+    #: Published material available to every session.
+    knowledge: WorkflowKnowledge | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
@@ -523,7 +534,7 @@ def workflow_root(kind: str) -> Path | None:
 
 def workflow_data(folder: str, pattern: str) -> list[Path]:
     """The data files the registered workflow packages ship in ``<package>/<folder>/`` that
-    match ``pattern`` (starting specs, criteria sets, skill topics), found by their path, so
+    match ``pattern`` (starting specs and criteria sets), found by their path, so
     no package is imported."""
     roots = {workflow_root(kind) for kind in workflow_entries()}
     return sorted(path for root in roots for path in (root / folder).glob(pattern))

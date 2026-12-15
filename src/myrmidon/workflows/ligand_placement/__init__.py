@@ -2,7 +2,9 @@
 each given the same work-map refinement and density-off releases, evaluated once on a
 reserved half-map."""
 
-from myrmidon.core.study_spec import Workflow
+from pathlib import Path
+
+from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.ligand_placement.compile import build, compile_spec, problems
 from myrmidon.workflows.ligand_placement.evidence import GUIDE, figure_roles, plots, report_rows
 from myrmidon.workflows.ligand_placement.scoring import evaluate, study_context
@@ -38,4 +40,4 @@ WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=bui
                     design_problems=design_problems, design_lines=design_lines,
                     design_frozen=design_frozen, terminal=CryoEMPoseDesign.terminal,
                     study_context=study_context, plots=plots, guide=GUIDE,
-                    phase_tools=_PHASE_TOOLS)
+                    phase_tools=_PHASE_TOOLS, knowledge=WorkflowKnowledge(Path(__file__).parent))

@@ -32,8 +32,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, SkillHit, failed
-from myrmidon.core.study_spec import workflow_data
+from myrmidon.core.study_spec import workflows
 from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.knowledge import workflow_knowledge_files
 from myrmidon.text import YAML_LOADER
 
 _STOPWORDS = frozenset(
@@ -295,14 +296,18 @@ def skills_dir() -> Path:
 def study_skills() -> list[Path]:
     """Each shipped study skill's SKILL.md, in name order; a directory named with a leading
     underscore (the shared topics) is not a skill."""
-    return [d / "SKILL.md" for d in sorted(skills_dir().iterdir())
-            if d.is_dir() and not d.name.startswith("_") and (d / "SKILL.md").is_file()]
+    found = workflow_knowledge_files("skills", "*/SKILL.md") + sorted(
+        skills_dir().glob("*/SKILL.md"))
+    by_name = {p.parent.name: p for p in reversed(found)
+               if p.is_file() and not p.parent.name.startswith("_")}
+    return [by_name[name] for name in sorted(by_name)]
 
 
 def topics() -> dict[str, Path]:
     """Each topic by name: those the workflow packages ship (``<package>/topics/<name>.md``),
     then the shared craft topics (``skills/_topics/<name>.md``)."""
-    found = workflow_data("topics", "*.md") + sorted((skills_dir() / "_topics").glob("*.md"))
+    found = workflow_knowledge_files("topics", "*.md") + sorted(
+        (skills_dir() / "_topics").glob("*.md"))
     return dict(sorted({p.stem: p for p in reversed(found)}.items()))
 
 
@@ -415,14 +420,20 @@ def params_query(query: str) -> str:
 #: over that budget is abbreviated, and the part would reach the model cut
 PART_CHARS = 6500
 
-#: words a model looks guidance up by, and the skill or topic that holds it: the anneal,
-#: NVE check, re-anneal loop is the coupled skill's, which says where to read further
+#: words a model looks shared guidance up by, and the topic that holds it
 ALIASES = {
-    "annealing": "qmmm-simulation", "anneal": "qmmm-simulation", "re-anneal": "qmmm-simulation",
-    "nve": "qmmm-simulation", "nve-check": "qmmm-simulation",
-    "equilibration": "qmmm-simulation", "equilibrate": "qmmm-simulation",
     "harness": "how-the-harness-works", "orientation": "how-the-harness-works",
 }
+
+
+def skill_aliases() -> dict[str, str]:
+    """The names a lead may use for shared or workflow guidance."""
+    aliases = ALIASES.copy()
+    for held in workflows():
+        if held.knowledge is not None:
+            for name, target in held.knowledge.aliases.items():
+                aliases.setdefault(name, target)
+    return aliases
 
 
 class SkillLookupRequest(BaseModel):
@@ -443,9 +454,9 @@ class SkillLookupRequest(BaseModel):
 def _resolved(name: str, skills: dict[str, Path], shared: dict[str, Path]
               ) -> tuple[str, str, Path] | None:
     """(``skill`` or ``topic``, its name, its file) for a name given as either, spelled
-    with spaces or underscores as it may be; one of ``ALIASES`` is the guidance it names."""
+    with spaces or underscores or by a registered alias."""
     key = "-".join(name.lower().replace("_", " ").split())
-    key = ALIASES.get(key, key)
+    key = skill_aliases().get(key, key)
     for kind, table in (("skill", skills), ("topic", shared)):
         if key in table:
             return kind, key, table[key]

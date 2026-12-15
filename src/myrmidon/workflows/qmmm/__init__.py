@@ -2,7 +2,9 @@
 Hamiltonian against the classical one, or two chemical states of the system), each run
 through the published coupled sequence on a system built from a deposit or supplied."""
 
-from myrmidon.core.study_spec import Workflow
+from pathlib import Path
+
+from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.qmmm import comparison
 from myrmidon.workflows.qmmm.compile import (
     COUPLED_STAGES,
@@ -34,9 +36,14 @@ _PHASE_TOOLS = {
     "report": _WRITING,
 }
 
+_KNOWLEDGE = WorkflowKnowledge(Path(__file__).parent, aliases=dict.fromkeys((
+    "annealing", "anneal", "re-anneal", "nve", "nve-check", "equilibration", "equilibrate",
+), "qmmm-simulation"))
+
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
                     compile_spec=compile_spec, design=DESIGN, design_lines=design_lines,
                     design_frozen=design_frozen, figure_roles=figure_roles,
                     resolved=resolved, guide=GUIDE, phase_tools=_PHASE_TOOLS,
                     default_rows=default_rows, length_fields=frozenset((*LENGTHS, COUPLED_STAGES)),
-                    length_origins=length_origins, comparison_report=comparison)
+                    length_origins=length_origins, comparison_report=comparison,
+                    knowledge=_KNOWLEDGE)

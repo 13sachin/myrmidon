@@ -25,7 +25,7 @@ from pathlib import Path
 import myrmidon.client_registry as registry
 from myrmidon.client_entries import SERVER_NAME
 from myrmidon.client_registry import REGISTRY, ClientDescriptor, tilde
-from myrmidon.knowledge.docs import skills_dir
+from myrmidon.knowledge.docs import study_skills
 
 CLIENTS = registry.keys()
 MARK_BEGIN = "<!-- myrmidon:begin -->"
@@ -400,12 +400,8 @@ def install_skills(directory: Path, into: str = ".claude/skills") -> list[tuple[
     a file whose bytes already match is reported "unchanged" rather than rewritten.
     """
     out: list[tuple[str, str]] = []
-    source = skills_dir()
-    if not source.is_dir():
-        return out
-    for skill in sorted(source.iterdir()):
-        if not (skill / "SKILL.md").is_file():
-            continue  # the shared topics are served by skill_lookup, not a client's directory
+    for skill_md in study_skills():
+        skill = skill_md.parent
         for item in sorted(skill.rglob("*")):
             if not item.is_file():
                 continue

@@ -84,8 +84,9 @@ def test_no_shown_tool_description_names_a_tool_the_model_is_not_shown(registry,
 
 
 def test_the_guidance_and_skills_name_no_tool_the_model_is_not_shown(hidden):
-    files = [SRC / "server" / "guidance.md", *sorted((SRC / "knowledge" / "skills").rglob(
-        "*.md"))]
+    from myrmidon.knowledge.docs import study_skills, topics
+
+    files = [SRC / "server" / "guidance.md", *study_skills(), *topics().values()]
     named = [f"{f.relative_to(SRC)}: {m}" for f in files
              for m in hidden.findall(f.read_text())]
     assert named == []

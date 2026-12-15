@@ -121,17 +121,12 @@ def test_the_opening_menu_offers_the_study_skills_and_no_topic():
 
 # (skill, topic, refusal code or None, the file read and hashed into the ledger)
 LOOKUPS = [
-    ("qmmm-simulation", "", None, "qmmm-simulation/SKILL.md"),
-    ("", "pseudopotentials-and-cutoff", None, "_topics/pseudopotentials-and-cutoff.md"),
-    ("", "qmmm-region-preparation", None, "_topics/qmmm-region-preparation.md"),
     ("classical-md", "structure-curation", None, "_topics/structure-curation.md"),
     ("", "absent", "SKILL_TOPIC_UNKNOWN", None),
     ("absent", "", "SKILL_UNKNOWN", None),
     # either argument takes either kind, and the words a model looks guidance up by
     ("study-review", "", None, "_topics/study-review.md"),
     ("", "classical-md", None, "classical-md/SKILL.md"),
-    ("annealing", "", None, "qmmm-simulation/SKILL.md"),
-    ("", "NVE check", None, "qmmm-simulation/SKILL.md"),
 ]
 
 

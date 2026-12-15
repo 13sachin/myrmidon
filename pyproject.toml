@@ -80,6 +80,13 @@ Homepage = "https://github.com/13sachin/myrmidon"
 Repository = "https://github.com/13sachin/myrmidon"
 Issues = "https://github.com/13sachin/myrmidon/issues"
 
+[tool.hatch.build]
+artifacts = [
+    "src/myrmidon/workflows/**/skills/**",
+    "src/myrmidon/workflows/**/topics/*.md",
+    "src/myrmidon/workflows/**/protocols/*.yaml",
+]
+
 # The study SDK ships twice from one source: `myrmidon_study`, which the harness imports, and
 # `myrmidon_sdk/myrmidon_study`, the directory a confined script is granted and imports it
 # from, which holds nothing of the harness (execution/access.py::sdk_root).

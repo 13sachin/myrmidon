@@ -31,6 +31,7 @@ import re
 from collections import Counter
 from collections.abc import Iterable, Mapping
 from functools import cache
+from pathlib import Path
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
@@ -49,6 +50,7 @@ from myrmidon.core.simulation import (
     stage_graph_problems,
 )
 from myrmidon.engines.registry import adapter_running
+from myrmidon.knowledge import workflow_knowledge_files
 from myrmidon.knowledge.catalog import LayeredStore, Scope, Source, SystemFact, ValueBasis, load
 from myrmidon.knowledge.inputsets import _identity, engine_key
 
@@ -749,6 +751,12 @@ class ProtocolStore(LayeredStore[Protocol]):
     kind = "protocol"
     dirname = "protocols"
     empty_query_lists_all = True
+
+    def _read(self, directory: Path, layer: Scope) -> list[Protocol]:
+        if layer != "engine" or directory != self.builtin_dir():
+            return super()._read(directory, layer)
+        paths = [*directory.glob("*.yaml"), *workflow_knowledge_files(self.dirname, "*.yaml")]
+        return [self._item(path, layer) for path in sorted(paths, key=lambda path: path.name)]
 
     def primary_text(self, item: Protocol) -> str:
         return f"{item.id} {item.title} " + " ".join(

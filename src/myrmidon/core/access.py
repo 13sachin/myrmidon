@@ -138,8 +138,9 @@ def harness_hint(target: Path) -> str | None:
     if not target.is_relative_to(package):
         return None
     parts = target.relative_to(package).parts
-    if parts[:1] == ("workflows",) and parts[2:3] == ("topics",) or (
-            parts[:3] == ("knowledge", "skills", "_topics")):
+    if parts[:1] == ("workflows",):
+        parts = ("knowledge", *parts[2:])
+    if parts[:2] == ("knowledge", "topics") or parts[:3] == ("knowledge", "skills", "_topics"):
         return (f'read it with skill_lookup(topic="{Path(parts[-1]).stem}"): skill and '
                 "topic files are served by that tool, not by file_read")
     if parts[:2] == ("knowledge", "skills") and len(parts) > 2:
