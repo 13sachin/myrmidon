@@ -32,6 +32,7 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 ENDPOINTS_NAME = "endpoints.toml"
+DIRECT_PROVIDER = "none"
 #: Anthropic's stable REST API version header value required on /v1/models
 ANTHROPIC_API_VERSION = "-".join(("2023", "06", "01"))
 #: the listing fields a manifest keeps: what identifies the served model, nothing else.
@@ -42,7 +43,12 @@ LISTING_FIELDS = ("id", "owned_by", "root", "parent")
 
 
 class EndpointError(ValueError):
-    """An endpoint that is not defined, or whose key is not in the environment."""
+    """An invalid endpoint definition, selection or missing key."""
+
+
+def validate_endpoint_name(name: str) -> None:
+    if name == DIRECT_PROVIDER:
+        raise EndpointError(f"endpoint name {name!r} is reserved for direct model provider access")
 
 
 class Endpoint(BaseModel):
@@ -130,6 +136,7 @@ def load_endpoints(path: Path | None = None) -> dict[str, Endpoint]:
     out = {}
     for name, body in (data.get("endpoints") or {}).items():
         try:
+            validate_endpoint_name(name)
             out[name] = Endpoint.model_validate({**body, "name": name})
         except ValueError as exc:
             hint = (" — a key belongs in the environment variable `key_env` names"
@@ -203,6 +210,7 @@ ENDPOINTS_HEADER = (
 def write_endpoint(name: str, api_base: str, key_env: str, path: Path | None = None) -> str:
     """Put one endpoint into endpoints.toml, keeping the others; the file is rewritten from
     what it holds. Returns "created" | "updated" | "unchanged"."""
+    validate_endpoint_name(name)
     path = path or endpoints_path()
     current = load_endpoints(path)
     existing = current.get(name)

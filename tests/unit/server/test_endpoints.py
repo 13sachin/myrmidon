@@ -30,18 +30,21 @@ def endpoints_file(tmp_path, monkeypatch):
     return path
 
 
-# (the endpoint table, the refusal). A secret never sits in the config file.
+# (the endpoint name, the endpoint table, the refusal)
 BAD_ENDPOINTS = [
-    ('api_base = "https://x/v1"\nkey_env = "X"\napi_key = "sk-1"', "belongs in the environment"),
-    ('api_base = "https://x/v1"\nkey_env = "sk-abc def"', "names an environment variable"),
-    ('api_base = "x.example"\nkey_env = "X"', "http"),
+    ("x", 'api_base = "https://x/v1"\nkey_env = "X"\napi_key = "sk-1"',
+     "belongs in the environment"),
+    ("x", 'api_base = "https://x/v1"\nkey_env = "sk-abc def"', "names an environment variable"),
+    ("x", 'api_base = "x.example"\nkey_env = "X"', "http"),
+    pytest.param("none", 'api_base = "https://x/v1"\nkey_env = "X"', "reserved",
+                 id="direct-provider-name"),
 ]
 
 
-@pytest.mark.parametrize("body,refusal", BAD_ENDPOINTS)
-def test_a_key_written_into_the_file_is_refused(tmp_path, body, refusal):
+@pytest.mark.parametrize("name,body,refusal", BAD_ENDPOINTS)
+def test_invalid_endpoint_definitions_are_refused(tmp_path, name, body, refusal):
     path = tmp_path / "e.toml"
-    path.write_text(f"[endpoints.x]\n{body}\n")
+    path.write_text(f"[endpoints.{name}]\n{body}\n")
     with pytest.raises(EndpointError, match=refusal):
         load_endpoints(path)
 

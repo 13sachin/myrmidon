@@ -28,7 +28,8 @@ CLIENT_HELP = (f"the agent client to start: {' | '.join(LAUNCHABLE)} (default: t
 MODEL_HELP = "the model to use (default: the one used last on this endpoint)"
 
 
-ENDPOINT_HELP = "a named endpoint from endpoints.toml (default: the one you used last)"
+ENDPOINT_HELP = ("a named endpoint from endpoints.toml, or 'none' to use the model provider "
+                 "directly (default: the one you used last)")
 
 
 CONFIG_HELP = ("read this config file only: no project .myrmidon.toml, no machine "
@@ -120,19 +121,27 @@ def config_file(path: str):
 
 
 def agent_endpoint(endpoint: str) -> str | None:
-    """The endpoint asked for, else the one used last (if still defined), else the only one
-    defined; its key must be set now."""
+    """Resolve the requested choice, then the last choice, then a sole endpoint.
+    The reserved name 'none' selects the model provider directly."""
     from myrmidon.server.agent.session import default_endpoint, load_prefs
-    from myrmidon.server.endpoints import EndpointError, get_endpoint, load_endpoints
+    from myrmidon.server.endpoints import (
+        DIRECT_PROVIDER,
+        EndpointError,
+        get_endpoint,
+        load_endpoints,
+    )
 
-    last = load_prefs().endpoint
-    name = endpoint or (last if last in load_endpoints() else None) or default_endpoint()
-    if name:
-        try:
+    name = endpoint or load_prefs().endpoint
+    if name == DIRECT_PROVIDER:
+        return DIRECT_PROVIDER
+    try:
+        if not endpoint:
+            name = name if name in load_endpoints() else default_endpoint()
+        if name:
             get_endpoint(name).key()
-        except EndpointError as exc:
-            typer.echo(str(exc))
-            raise typer.Exit(2) from None
+    except EndpointError as exc:
+        typer.echo(str(exc))
+        raise typer.Exit(2) from None
     return name
 
 
