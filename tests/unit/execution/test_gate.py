@@ -410,7 +410,7 @@ def test_no_job_is_booked_under_an_older_schemas_mandate(supplied_study):
     finally:
         CALL_MANDATE.reset(token)
     assert ("mandate_schema" in checked, [f.id for f in found if f.severity == "block"]) == (
-        True, ["MANDATE_SCHEMA_FROZEN"])
+        True, ["MANDATE_SCHEMA_UNSUPPORTED"])
 
 
 # (the stages the partitions were made for, "qmmm" a selection's own folder and none of the

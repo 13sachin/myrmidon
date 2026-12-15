@@ -1,5 +1,5 @@
 """What an approval binds: a mandate changed only by a revision the researcher approves, never
-written over when its schema is older, and a protocol written again under it held to the
+written over when its schema is unsupported, and a protocol written again under it held to the
 researcher's locks and the pinned system."""
 
 import pytest
@@ -28,18 +28,18 @@ STEPS = {"mandate": (write_mandate, MandateStatement),
 REVISION = {"ceiling_core_h": 600.0, "revise": True, "reason": "more"}
 
 # (the schema the mandate file states, the step called, what it is called with, the code it
-# is refused with): an approved mandate changes only by a revision that says why; one older
-# than schema 4 is read as the history it is and never written over, nor written under
+# is refused with): an approved mandate changes only by a revision that says why. An
+# unsupported schema prevents mandate and protocol writes.
 WRITTEN = [
     (4, "mandate", {**REVISION, "reason": "a longer production"}, None),
     (4, "mandate", {**REVISION, "watch": {"wake_no_step_share": 0.15}}, None),
     (4, "mandate", {**REVISION, "watch": None}, None),
     (4, "mandate", {"question": "Run 2 ns of production", "ceiling_core_h": 600.0,
                     "watch": {"cancel_no_step_share": 0.1}}, "MANDATE_CHANGE_NOT_A_REVISION"),
-    (3, "mandate", REVISION, "MANDATE_SCHEMA_FROZEN"),
-    (2, "mandate", REVISION, "MANDATE_SCHEMA_FROZEN"),
+    (3, "mandate", REVISION, "MANDATE_SCHEMA_UNSUPPORTED"),
+    (2, "mandate", REVISION, "MANDATE_SCHEMA_UNSUPPORTED"),
     (1, "mandate", REVISION, "MANDATE_SCHEMA_UNSUPPORTED"),
-    (3, "protocol", {"stages": STAGES}, "MANDATE_SCHEMA_FROZEN"),
+    (3, "protocol", {"stages": STAGES}, "MANDATE_SCHEMA_UNSUPPORTED"),
 ]
 
 

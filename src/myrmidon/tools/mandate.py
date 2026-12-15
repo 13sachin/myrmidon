@@ -10,7 +10,6 @@ from typing import Annotated, Any, Literal
 
 from pydantic import (
     AfterValidator,
-    AliasChoices,
     BaseModel,
     BeforeValidator,
     ConfigDict,
@@ -78,7 +77,7 @@ def _as_restraints(value: Any) -> Any:
 
 class QMRegionIn(simulation.QMRegion):
     components: Annotated[list[str | SelectionDefinition], BeforeValidator(_as_list)] = Field(
-        min_length=1, validation_alias=AliasChoices("components", "subsystems"))
+        min_length=1)
 
 
 class StageIn(simulation.Stage):
@@ -105,12 +104,6 @@ class StageIn(simulation.Stage):
         seed = handler.resolve_ref_schema(stage["properties"]["seed"]["anyOf"][0])
         seed["description"] = _seed_description()
         return stated
-
-    def stage(self) -> simulation.Stage:
-        """The stage as the protocol holds it, its kind as the call spelled it."""
-        dumped = self.model_dump()
-        dumped["kind"] = self._kind_as_written or dumped["kind"]
-        return simulation.Stage.model_validate(dumped)
 
 
 def _seed_description() -> str:

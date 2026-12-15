@@ -20,17 +20,13 @@ import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
 import yaml
 from pydantic import (
-    AliasChoices,
     BaseModel,
-    BeforeValidator,
     ConfigDict,
     Field,
-    PrivateAttr,
-    ValidationInfo,
     model_validator,
 )
 
@@ -200,22 +196,6 @@ class SystemSpec(_Strict):
 #: included); an engine operation a seed states
 StageKind = Literal["energy_minimization", "molecular_dynamics", "single_point_calculation",
                     "task"]
-#: the kind names an older mandate, template, job or stage file states, by the name each
-#: now is
-LEGACY_KINDS = {"minimize": "energy_minimization", "dynamics": "molecular_dynamics",
-                "single_point": "single_point_calculation"}
-
-
-def canonical_kind(value):
-    """A stage kind by its present name, an older study's spelling read as the one it is."""
-    return LEGACY_KINDS.get(value, value) if isinstance(value, str) else value
-
-
-def canonical_template(name: str) -> str:
-    """A stage template's id by its present name: ``gromacs.dynamics``, as an older study
-    names it, is ``gromacs.molecular_dynamics``."""
-    engine, dot, kind = name.rpartition(".")
-    return f"{engine}.{LEGACY_KINDS[kind]}" if dot and kind in LEGACY_KINDS else name
 
 
 Regime = Literal["mm", "qmmm", "qm"]
@@ -230,11 +210,10 @@ class QMBoundary(_Strict):
 
 
 class QMRegion(_Strict):
-    """The atoms a stage treats quantum mechanically — components, groups or selections
-    (a schema 2 file's ``subsystems``) — with the region's chemistry."""
+    """The components, groups or selections a stage treats quantum mechanically, with the
+    region's chemistry."""
 
-    components: list[str | SelectionDefinition] = Field(
-        min_length=1, validation_alias=AliasChoices("components", "subsystems"))
+    components: list[str | SelectionDefinition] = Field(min_length=1)
     #: unset, the sum of its atoms' topology charges, which protocol_write reads and records
     #: as a default; a sum that is no integer is the researcher's to state
     charge: int | None = None
@@ -290,15 +269,14 @@ class Restraint(_Strict):
         return {"target": data} if isinstance(data, str) else data
 
 
-def restraint_key(restraints: list, default: str = DEFAULT_RESTRAINED) -> str:
+def restraint_key(restraints: list) -> str:
     """One stage's restraints as one key, whatever their order or spelling: what the
     system's facts are read for (``ligand:heavy + protein:heavy``); a restraint that names its
-    target alone holds ``default`` (a schema 2 mandate's, "": what the topology's switches
-    hold)."""
+    target alone holds its heavy atoms."""
     items = [r if isinstance(r, Restraint) else Restraint.model_validate(
         r if isinstance(r, dict) else {"target": r}) for r in restraints]
     return " + ".join(sorted(
-        f"{r.target}:{r.atoms or default}"
+        f"{r.target}:{r.atoms or DEFAULT_RESTRAINED}"
         + (f":{r.k_kj_mol_nm2:g}" if r.k_kj_mol_nm2 else "") for r in items))
 
 
@@ -354,10 +332,7 @@ class Stage(_Strict):
     for it is compiled from these and the system (execution/stage.py)."""
 
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
-    kind: Annotated[StageKind, BeforeValidator(canonical_kind)]
-    #: the kind as the file spells it, where an older study spells it another way: what its
-    #: digest was approved over
-    _kind_as_written: str | None = PrivateAttr(default=None)
+    kind: StageKind
     #: the researcher's own decks and companion files the stage is compiled on
     seed: StageSeed | None = Field(default=None, exclude_if=lambda v: v is None)
     regime: Regime = "mm"
@@ -381,15 +356,6 @@ class Stage(_Strict):
     converge: Converge | None = None
     #: Path of the system topology this stage uses instead of the default.
     parameters_from: str = ""
-
-    @model_validator(mode="wrap")
-    @classmethod
-    def _as_written(cls, data, handler) -> Stage:
-        stage = handler(data)
-        written = data.get("kind") if isinstance(data, dict) else None
-        if written in LEGACY_KINDS:
-            stage._kind_as_written = written
-        return stage
 
     @model_validator(mode="after")
     def _physical(self) -> Stage:
@@ -590,12 +556,9 @@ class SimulationSpec(_Strict):
     #: the criteria set the study's claims are judged against, resolved from its spec at
     #: approval; unset for a study that names none
     criteria: CriteriaSet | None = Field(default=None, exclude_if=_unset)
-    #: what a restraint named by its target alone holds: "" for a schema 2 mandate's stages,
-    #: which keep what the topology's switches held
-    _restrained: str = PrivateAttr(default=DEFAULT_RESTRAINED)
 
     @model_validator(mode="after")
-    def _graph(self, info: ValidationInfo) -> SimulationSpec:
+    def _graph(self) -> SimulationSpec:
         held = workflow_of(self.workflow.kind) if self.workflow is not None else None
         said = [*stage_graph_problems(self.stages),
                 *parameter_set_problems(self.stages, self.system.files),
@@ -603,17 +566,10 @@ class SimulationSpec(_Strict):
                   if held is not None and held.design_problems is not None else [])]
         if said:
             raise ValueError(said[0])
-        if (info.context or {}).get("schema", 4) < 3:
-            self._restrained = ""
-        for stage in self.stages if self._restrained else []:
+        for stage in self.stages:
             stage.restraints = [r if r.atoms else r.model_copy(
-                update={"atoms": self._restrained}) for r in stage.restraints]
+                update={"atoms": DEFAULT_RESTRAINED}) for r in stage.restraints]
         return self
-
-    @property
-    def default_restrained(self) -> str:
-        """The atoms a restraint that names its target alone holds (``restraint_key``)."""
-        return self._restrained
 
     def stage(self, name: str | None) -> Stage | None:
         return next((s for s in self.stages if s.name == name), None)
@@ -969,7 +925,7 @@ def selection_words(d: SelectionDefinition) -> str:
 
 
 def restraint_words(r: Restraint) -> str:
-    """``protein (heavy atoms)``; a schema 2 word as it was written."""
+    """``protein (heavy atoms)``, or the target alone when no atom group is given."""
     if not r.atoms:
         return r.target
     return f"{r.target} ({r.atoms} atoms" + (
@@ -1041,22 +997,6 @@ def observable_of(stated: dict, spec: SimulationSpec) -> Observable:
         stated.get("reference_frame"), spec, str(stated.get("over") or ""))})
 
 
-def spec_of_mandate(data: dict) -> SimulationSpec:
-    """The protocol a schema 2 or 3 ``mandate.yaml`` states inside it: its system, the
-    Hamiltonian among its system's fields, its method's stages and its deliverables, each
-    by its name. ValueError when it does not validate."""
-    system = dict(data.get("system") or {})
-    hamiltonian = system.pop("hamiltonian", None) or {}
-    method = data.get("method") or {}
-    spec = SimulationSpec.model_validate(
-        {"protocol": method.get("protocol", ""), "system": system,
-         "hamiltonian": hamiltonian, "stages": method.get("stages") or []},
-        context={"schema": data.get("schema", 3)})
-    spec.observables = {str(d.get("name", "")): observable_of(d, spec)
-                        for d in data.get("deliverables") or [] if isinstance(d, dict)}
-    return spec
-
-
 def _loaded(path: Path) -> dict | None:
     try:
         data = yaml.load(path.read_text(), Loader=YAML_LOADER)
@@ -1093,8 +1033,6 @@ def read_protocol(ws) -> SimulationSpec | None:
 def _protocol_body(spec: SimulationSpec) -> dict:
     """The protocol as its file states it: what a field leaves unset is left out."""
     body = spec.model_dump(mode="json")
-    for stage, dumped in zip(spec.stages, body["stages"], strict=True):
-        dumped["kind"] = stage._kind_as_written or dumped["kind"]
     # Criteria are digested as resolved, including empty values such as a list of bounds.
     criteria = body.pop("criteria", None)
     return pruned(body) | ({"criteria": criteria} if criteria is not None else {})

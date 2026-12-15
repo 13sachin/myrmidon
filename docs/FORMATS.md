@@ -88,9 +88,7 @@ the fly by `execution/stage.py`), and `observables` (name → `property` — com
 naming the stage whose run is measured, `statistics`, `window`, `pairs`; or `tool` and
 `params` for a number a tool of its own measures). A QM charge `protocol_write` read from
 the region's atoms is recorded on the ledger as a `default` decision, and read again from
-the system the next time the protocol is written unless the researcher locks one. A study
-whose protocol has no file of its own (one written before it had one) has it read from its
-schema 2 or 3 `mandate.yaml`.
+the system the next time the protocol is written unless the researcher locks one.
 
 ## Mandate: `mandate.yaml`
 
@@ -114,12 +112,6 @@ approve`, a client's dialog, Hermes's `/approve`), with `params` `digest`, `appr
 and `mandate` set to the digest. A mandate holds while its digest, computed now, is one an
 approval names. Every revision written is kept as
 `.myrmidon/mandates/r<revision>-<first 12 digest characters>.yaml`.
-
-A schema 2 or 3 mandate stated the protocol inside it (`system`, `method`, `decisions`,
-`deliverables`, `cost`): it is read as history — its protocol read from it, its decisions'
-`yours` as its locks, its digest computed over the file as written followed by its system
-files and pinned files — and never written over, revised or booked under; a schema 1 file is
-not read.
 
 ## Ledger
 

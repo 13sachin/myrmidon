@@ -115,7 +115,7 @@ def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(
     from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 
     (ws_ctx.workspace.root / MANDATE_FILE).write_text(
-        "schema: 3\nquestion: q\nmethod: {stages: [{name: other, kind: energy_minimization}]}\n")
+        "schema: 4\nquestion: q\n")
     files = []
     for path in paths:
         (ws_ctx.workspace.root / path).write_text(path)

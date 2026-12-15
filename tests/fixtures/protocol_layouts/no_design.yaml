@@ -10,7 +10,7 @@ hamiltonian:
   mm: amber
 stages:
 - name: relaxed
-  kind: minimize
+  kind: energy_minimization
   regime: mm
   restraints: []
 - name: sampled

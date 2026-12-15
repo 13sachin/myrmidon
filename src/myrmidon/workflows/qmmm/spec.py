@@ -1,11 +1,7 @@
 """The QM/MM study's spec: the framework's fields with its design, one schema whose two shapes
 are a single-state study and a comparison. Its design names the arms it compares, the
 contrasts between them and the measurement the answer is read from; with no arms, it names
-the one chemical state studied and, where the QM region is a site, that site.
-
-A spec stating ``kind: qmmm`` takes its shape from the arms it states; one stating the older
-names ``site`` (a single state and its site) or ``comparison`` (several arms) must have the
-shape its name gives."""
+the one chemical state studied and, where the QM region is a site, that site."""
 
 from __future__ import annotations
 
@@ -169,7 +165,7 @@ class QMMMDesign(_Spec):
     ``competing_explanation``, ``expected_sign`` and ``meaningful_effect``; the study's
     result is read from the first."""
 
-    kind: Literal["qmmm", "site", "comparison"]
+    kind: Literal["qmmm"]
     primary: str
     state: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     site: Site | None = None
@@ -198,16 +194,13 @@ class QMMMDesign(_Spec):
         compared = {"mode", "arms", "contrast", "expected_sign", "meaningful_effect", "starts",
                     "allow_followup_start", "hypothesis",
                     "competing_explanation", "contrasts"} & self.model_fields_set
-        several = self.arms is not None if self.kind == "qmmm" else self.kind == "comparison"
-        if not several:
-            if self.state is None or (self.kind == "site" and self.site is None):
-                raise ValueError("a site design names its state and its site"
-                                 if self.kind == "site"
-                                 else "a design of one state names its state")
+        if self.arms is None:
+            if self.state is None:
+                raise ValueError("a design of one state names its state")
             if compared:
                 raise ValueError(f"a site design compares nothing: {', '.join(sorted(compared))}")
             return self
-        if self.mode is None or self.arms is None:
+        if self.mode is None:
             raise ValueError("a comparison states its mode and its arms")
         if self.contrasts is not None:
             return self._of_contrasts()
@@ -234,7 +227,7 @@ class QMMMDesign(_Spec):
         """Several contrasts: of a chemical-state comparison stated as kind qmmm, in place of
         the design's own contrast fields, each over two distinct arms of it with its
         hypothesis and competing explanation."""
-        if self.kind != "qmmm" or self.mode != "chemical_state":
+        if self.mode != "chemical_state":
             raise ValueError("contrasts are stated by a chemical-state comparison of kind qmmm")
         own = {"contrast", "hypothesis", "competing_explanation", "expected_sign",
                "meaningful_effect"} & self.model_fields_set

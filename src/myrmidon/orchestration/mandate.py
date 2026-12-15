@@ -159,12 +159,11 @@ def unread_targets(ctx: ToolContext, decisions: list[mandates.LockRule],
 
     out = []
     for d in decisions:
-        name, suffix, _ = d.target.partition("@")
-        if suffix and name in backends:
+        target, suffix, _ = d.target.partition("@")
+        if suffix and target in backends:
             out.append(f"the lock \"{d.said}\" has a version suffix on a backend target. "
-                       f"Use {name!r} as the target.")
+                       f"Use {target!r} as the target.")
             continue
-        target = simulation.canonical_template(name)
         if target not in known:
             out.append(f"the lock \"{d.said}\" targets {d.target!r}, which no submission "
                        "reads: name a stage of the protocol, a template a stage is told with "
@@ -443,8 +442,6 @@ def show_mandate(ctx: ToolContext, params: MandateShowRequest) -> Observation:
         return refused([old]) if old is not None else failed(
             "MANDATE_ABSENT", "this study has no mandate", "mandate_write once the system is built")
     obs = _observe(ctx, mandate, "")
-    if old is not None:  # shown as the history it is
-        obs.findings.append(Finding(**old.model_dump(exclude={"severity"})))
     obs.summary = (f"mandate revision {mandate.revision}, "
                    + ("approved" if obs.approved else f"not approved: {obs.why_not}")
                    + f"; {obs.used_core_h:g} core-h used, {obs.in_flight_core_h:g} in flight, "

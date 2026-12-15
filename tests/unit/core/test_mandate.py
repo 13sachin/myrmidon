@@ -1,24 +1,19 @@
 """The mandate as the guardrails an approval signs: what it reads, what its digest binds, the
-protocol an approval keeps as it was when given, and an older study's mandate read as the
-history it is."""
+protocol an approval keeps as it was when given."""
 
 from pathlib import Path
 
 import pytest
-import yaml
 from pydantic import ValidationError
 
-from myrmidon.core.mandate import LockRule, Mandate, compute_digest, mandate_of
+from myrmidon.core.mandate import LockRule, Mandate, compute_digest, read_mandate
 from myrmidon.core.simulation import pin_file
-
-FIXTURE = Path(__file__).parents[2] / "fixtures" / "mandate" / "approved_mandate.yaml"
 
 
 def test_a_schema_1_mandate_is_refused_when_read():
-    """A schema 1 file's stages were words with no digest form: it is refused, not hashed."""
     with pytest.raises(ValidationError) as exc:
         Mandate.model_validate({"schema": 1, "question": "q", "digest": "d"})
-    assert [e["type"] for e in exc.value.errors()] == ["MANDATE_SCHEMA_UNSUPPORTED"]
+    assert [e["type"] for e in exc.value.errors()] == ["literal_error"]
 
 
 # (a lock as written, as read): a lock of nothing on a list field is the empty list
@@ -31,20 +26,18 @@ def test_a_lock_of_nothing_on_a_list_field_is_the_empty_list(given, read):
     assert LockRule.model_validate({"said": "x", "locks": given}).locks == read
 
 
-def test_a_mandate_approved_before_keeps_its_digest_and_reads_as_its_guardrails():
-    """A schema 3 mandate written by an earlier release (fixtures/mandate/README.md): hashed
-    as written, its researcher's decisions read as locks, its ceiling as the ceiling."""
-    data = yaml.safe_load(FIXTURE.read_text())
-    mandate = mandate_of(data)
-    assert (compute_digest(None, mandate), [r.said for r in mandate.locks],
-            mandate.ceiling_core_h) == (
-        data["digest"], [d["said"] for d in data["decisions"]["yours"]],
-        data["cost"]["ceiling_core_h"])
-    assert mandate.recovery.watch is None
+def test_a_mandate_without_watch_terms_keeps_its_digest(ws_ctx):
+    fixture = Path(__file__).parents[2] / "fixtures" / "mandate" / "approved_mandate.yaml"
+    ws = ws_ctx.workspace
+    (ws.root / "mandate.yaml").write_bytes(fixture.read_bytes())
+    approved = read_mandate(ws)
+    assert (compute_digest(ws, approved), [r.said for r in approved.locks],
+            approved.ceiling_core_h, approved.recovery.watch) == (
+        approved.digest, ["300 K"], 20.0, None)
 
-    old = mandate_of({"schema": 4, "question": "Watch a simulation", "status": "ready"})
-    assert old.recovery.watch is None
-    assert compute_digest(None, old) == (
+    mandate = Mandate(schema=4, question="Watch a simulation", status="ready")
+    assert mandate.recovery.watch is None
+    assert compute_digest(None, mandate) == (
         "54246b3adbc6b55e5f80db855c8328045c4089179af0ab0c1404954281e14716")
 
 
@@ -118,24 +111,13 @@ def test_temperature_reference_matches_the_submitted_subsystem_and_sample(
     assert (value, bool(reason)) == (expected, expected is None)
 
 
-# A historical mandate preserves the spelling of a simulation, but cannot state a fit
-# as a stage.
-@pytest.mark.parametrize("kind,fields,errors", [
-    ("minimize", {}, []),
-    ("dynamics", {"ensemble": "NVE", "steps": 10}, []),
-    ("single_point", {}, []),
-    ("parameter_fit", {"fit_mode": "charges"}, [("kind", "literal_error"),
-                                                ("fit_mode", "extra_forbidden")]),
-])
-def test_an_older_stage_kind_is_hashed_as_written(kind, fields, errors):
-    stage = {"name": "s", "kind": kind, **fields}
-    data = {"schema": 3, "question": "q", "method": {"stages": [stage]}}
-    if errors:
-        with pytest.raises(ValidationError) as exc:
-            mandate_of(data)
-        assert [(e["loc"][-1], e["type"]) for e in exc.value.errors()] == errors
-    else:
-        assert mandate_of(data).body()["method"]["stages"] == data["method"]["stages"]
+def test_a_fit_cannot_be_stated_as_a_simulation_stage():
+    from myrmidon.core.simulation import Stage
+
+    with pytest.raises(ValidationError) as exc:
+        Stage.model_validate({"name": "s", "kind": "parameter_fit", "fit_mode": "charges"})
+    assert [(e["loc"][-1], e["type"]) for e in exc.value.errors()] == [
+        ("kind", "literal_error"), ("fit_mode", "extra_forbidden")]
 
 
 # (which file's bytes change, whether the approval still holds): the pinned copy is what the
@@ -166,11 +148,11 @@ def test_the_approval_shows_the_protocols_method_evidence():
     assert evidence in render(Mandate(question="q"), spec)
 
 
-# (the schema key of the mandate file on disk, the refusal it is): schema 2 and 3 are history
+# (the schema key of the mandate file on disk, the refusal it is)
 @pytest.mark.parametrize("text,code", [
     ("schema: 1\nquestion: q\n", "MANDATE_SCHEMA_UNSUPPORTED"),
-    ("schema: 2\nquestion: q\n", "MANDATE_SCHEMA_FROZEN"),
-    ("schema: 3\nquestion: q\n", "MANDATE_SCHEMA_FROZEN"),
+    ("schema: 2\nquestion: q\n", "MANDATE_SCHEMA_UNSUPPORTED"),
+    ("schema: 3\nquestion: q\n", "MANDATE_SCHEMA_UNSUPPORTED"),
     ("schema: 4\nquestion: q\n", None),
     (None, None),
 ])

@@ -1,6 +1,6 @@
 """A QM/MM study's spec is checked before anything is built: what keeps it from an approval
 is named by its field. Its system is bound to the spec's labels and atoms as the build named
-them, and a spec on disk that states an older kind name reads as it did."""
+them."""
 
 import copy
 from pathlib import Path
@@ -16,7 +16,7 @@ from tests.unit.orchestration.test_report import (
 
 #: a coupled study of a metal site, as a researcher writes its spec
 SITE = {
-    "schema": 1, "aim": "Which oxygens coordinate the resting-state metal?",
+    "schema": 2, "aim": "Which oxygens coordinate the resting-state metal?",
     "system": {
         "source": {"pdb": "2CHE"},
         "keep": {"chains": ["A"], "hetero": ["A:MG130"], "waters": ["A:HOH131"]},
@@ -24,7 +24,7 @@ SITE = {
         "model": {"force_field": "amber99sb-ildn", "water": "tip3p",
                   "box": {"shape": "cubic", "clearance_nm": 1.2}},
         "conditions": {"temperature_k": 300, "pressure_bar": 1}},
-    "design": {"kind": "site", "state": "resting", "primary": "shell",
+    "design": {"kind": "qmmm", "state": "resting", "primary": "shell",
                "site": {"metal": "A:MG130", "residues": ["A:ASP57"]}},
     "method": {"preset": "blyp_mt", "region": {"residues": ["A:ASP57"], "waters": ["A:HOH131"],
                                                "hetero": ["A:MG130"], "cuts": "sidechain"}},
@@ -36,7 +36,7 @@ SITE = {
 
 #: a ligand's salt bridge under the coupled and the classical Hamiltonian
 BASELINE = {
-    "schema": 1, "aim": "Does polarisation shorten the salt bridge?",
+    "schema": 2, "aim": "Does polarisation shorten the salt bridge?",
     "system": {
         "source": {"pdb": "3PTB"},
         "keep": {"chains": ["A"], "ligands": ["A:BEN1"], "hetero": ["A:CA480"]},
@@ -46,7 +46,7 @@ BASELINE = {
         "model": {"force_field": "amber99sb-ildn", "water": "tip3p",
                   "box": {"shape": "cubic", "clearance_nm": 1.2}},
         "conditions": {"temperature_k": 300, "pressure_bar": 1}},
-    "design": {"kind": "comparison", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
+    "design": {"kind": "qmmm", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
                "primary": "salt_bridge", "hypothesis": "polarisation shortens it",
                "competing_explanation": "one conformer's fluctuation spans it"},
     "method": {"preset": "blyp_mt", "region": {"residues": ["A:ASP189"], "ligands": ["A:BEN1"],
@@ -59,7 +59,7 @@ BASELINE = {
 
 #: two protonation states of one residue, compared under the coupled Hamiltonian
 STATES = {**copy.deepcopy(SITE), "design": {
-    "kind": "comparison", "mode": "chemical_state", "primary": "shell",
+    "kind": "qmmm", "mode": "chemical_state", "primary": "shell",
     "arms": {"asp": {"states": {"A:ASP57": {"form": "ASP"}}},
              "ash": {"states": {"A:ASP57": {"form": "ASH"}}}},
     "hypothesis": "a neutral aspartate releases the metal",
@@ -111,6 +111,7 @@ def _with(path: str, value, base=SITE):
 # (where the spec differs from the site's, the fields named as keeping it from compiling)
 CHECKS = [
     ("aim", "another question", set()),
+    ("schema", 1, {"schema"}),
     ("measure.shell.identity", "atom", {"measure.shell.identity"}),
     ("measure.shell.candidates", {"groups": ["protein", "water"]},
      {"measure.shell.candidates.groups"}),
@@ -224,7 +225,7 @@ def test_a_spec_is_held_from_approval_by_each_field_it_cannot_compile(
 CONTRAST_CHECKS = [
     ("aim", "another question", set()),
     ("design.hypothesis", "stated beside the contrasts", {"design"}),
-    ("design.kind", "comparison", {"design"}),
+    ("design.kind", "comparison", {"design.kind"}),
     ("design.contrasts", [], {"design.contrasts"}),
     ("design.contrasts", [{"contrast": "cation_minus_cation", "hypothesis": "h",
                            "competing_explanation": "e"}], {"design"}),
@@ -289,37 +290,6 @@ def test_a_measurement_of_an_atom_an_arms_system_lacks_is_refused_naming_the_arm
     assert problems == expected
 
 
-#: each template, the older kind name of its shape, and the schema 1 scientific digest under
-#: that name
-TEMPLATES = {
-    "qmmm": ("site", "8ff81b11c351461ad3afa3ffcace88166d7cb1cb92280f4125060b50a71c080a"),
-    "qmmm_comparison": ("comparison",
-                        "5337b51448e70a57b3903c17eb8d3cf9b966962ecc2158bb96d7d7a7081f23d7")}
-
-
-@pytest.mark.parametrize("template", list(TEMPLATES))
-@pytest.mark.parametrize("kind", ["site", "comparison", "qmmm"])
-def test_a_template_reads_to_the_same_study_under_its_older_kind_name_or_qmmm(template, kind):
-    import yaml
-
-    from myrmidon.core.study_spec import scientific_digest, spec_errors, spec_model
-    from myrmidon.workflows import qmmm
-
-    data = yaml.safe_load((Path(qmmm.__file__).parent / "specs" / f"{template}.yaml")
-                          .read_text())
-    older, digest = TEMPLATES[template]
-    stated = {**data, "design": {**data["design"], "kind": kind}}
-    if kind not in (older, "qmmm"):  # an older name requires the shape it names
-        assert [e.split(": ")[0] for e in spec_errors(stated)] == ["design"]
-        return
-    read, as_written = (spec_model(d).model_validate(d) for d in (stated, data))
-    assert read.model_dump(exclude={"design": {"kind"}}) == as_written.model_dump(
-        exclude={"design": {"kind"}})
-    if kind == older:
-        earlier = spec_model(stated).model_validate({**stated, "schema": 1})
-        assert scientific_digest(earlier) == digest
-
-
 def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
     from tests.conftest import planted_system
 
@@ -334,13 +304,6 @@ def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
     assert out.protocol["workflow"]["design"]["kind"] == "single_state" and regions
     assert all((r["components"], r["charge"], r.get("boundaries", [])) == (
         [{"of": "MOL#1"}], 0, []) for r in regions), regions
-
-
-def test_a_site_spec_still_names_its_site():
-    from myrmidon.core.study_spec import spec_errors
-
-    assert spec_errors(_with("design.site", None)) == [
-        "design: Value error, a site design names its state and its site"]
 
 
 @pytest.mark.parametrize("protocol", ["qmmm_covalent_region", "qmmm_ligand_in_protein"])

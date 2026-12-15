@@ -11,8 +11,7 @@ QM = {"name": "hot", "kind": "molecular_dynamics", "regime": "qmmm", "ensemble":
       "temperature_k": 300, "steps": 100}
 
 # (what the stage states, its restraints as (target, atoms), its QM region's components): a
-# restraint named by its target alone is that target; null is none; ``subsystems`` names the
-# components
+# restraint named by its target alone is that target; null is none
 COERCED = [
     ({**MD, "restraints": "protein"}, [("protein", None)], None),
     ({**MD, "restraints": "protein, ligand"}, [("protein", None), ("ligand", None)], None),
@@ -22,7 +21,7 @@ COERCED = [
      [("protein", None), ("ligand", "backbone")], None),
     ({**MD, "restraints": None}, [], None),
     ({**QM, "qm_region": {"components": "ligand", "charge": 0}}, [], ["ligand"]),
-    ({**QM, "qm_region": {"subsystems": "ligand water", "charge": 0}}, [],
+    ({**QM, "qm_region": {"components": "ligand water", "charge": 0}}, [],
      ["ligand", "water"]),
     ({**QM, "qm_region": {"components": '["ligand"]', "charge": 0}}, [], ["ligand"]),
 ]
@@ -31,7 +30,7 @@ COERCED = [
 @pytest.mark.parametrize("stated,restraints,components", COERCED)
 def test_restraints_and_qm_components_are_read_as_a_model_writes_them(stated, restraints,
                                                                       components):
-    stage = ProtocolWriteParams.model_validate({"stages": [stated]}).stages[0].stage()
+    stage = ProtocolWriteParams.model_validate({"stages": [stated]}).stages[0]
     assert ([(r.target, r.atoms) for r in stage.restraints],
             stage.qm_region.components if stage.qm_region else None) == (
         restraints, components)

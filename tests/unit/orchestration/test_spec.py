@@ -6,37 +6,26 @@ import copy
 import pytest
 from tests.unit.workflows.test_qmmm import BASELINE, SITE, _with
 
-# (template, scientific digest at each schema). The approval keeps the order of the
-# revision on disk. A placement's earlier digest includes the two empty QM/MM fields.
-QM_ORDER = (["method", "sampling", "measure", "budget"],
-            ["measure", "budget", "method", "sampling"])
+# (template, scientific digest, approval section order)
+QM_ORDER = ["measure", "budget", "method", "sampling"]
 
 
-@pytest.mark.parametrize("template,earlier,current,order", [
-    ("qmmm", "2ac921ae6ff1315a370969d82034044d5b9ee23be9224a88a44c3dddbde2c519",
-     "7ca9c6a9946e0d57a497ad8ca4a1af40ce0048755896a2078be9c92179a2c0e1", QM_ORDER),
-    ("qmmm_comparison", "c4b8568641ba3a60854c143180d2c5d508e3622d711960c9d1dfe11d2c6ff5ae",
-     "13071c48d97424ee2f9daa54a43452e65a4e5a97ea8b5d6982b66e6620c2c7a7", QM_ORDER),
-    ("ligand_placement", "72a62b98b6444ba416d8035078ba45495ff1b91d86125dc556befe9398ee2c6b",
-     "9f759b5cb39e11708c9dc9799e284dcb80924082c5b3331fcf1e478e62d458a1", (["budget"], ["budget"]))])
-def test_a_spec_keeps_the_digest_and_approval_order_of_its_schema(
-        template, earlier, current, order):
-    import yaml
-
+@pytest.mark.parametrize("template,digest,order", [
+    ("qmmm", "7ca9c6a9946e0d57a497ad8ca4a1af40ce0048755896a2078be9c92179a2c0e1", QM_ORDER),
+    ("qmmm_comparison", "13071c48d97424ee2f9daa54a43452e65a4e5a97ea8b5d6982b66e6620c2c7a7",
+     QM_ORDER),
+    ("ligand_placement", "9f759b5cb39e11708c9dc9799e284dcb80924082c5b3331fcf1e478e62d458a1",
+     ["budget"])])
+def test_a_spec_keeps_its_scientific_digest_and_approval_order(template, digest, order):
     from myrmidon.core.study_spec import read_spec, scientific_digest, workflow_data
     from myrmidon.orchestration.spec import spec_rows
 
     path, = workflow_data("specs", f"{template}.yaml")
-    new = read_spec(path)
-    old = type(new).model_validate({**yaml.safe_load(path.read_text()), "schema": 1})
-    assert (scientific_digest(old), scientific_digest(new)) == (earlier, current)
-
-    def sections(spec):
-        names = (row["field"].partition(".")[0] for row in spec_rows(None, spec))
-        return [name for name in dict.fromkeys(names)
+    spec = read_spec(path)
+    names = (row["field"].partition(".")[0] for row in spec_rows(None, spec))
+    sections = [name for name in dict.fromkeys(names)
                 if name in {"method", "sampling", "measure", "budget"}]
-
-    assert (sections(old), sections(new)) == order
+    assert (scientific_digest(spec), sections) == (digest, order)
 
 
 SET = ("criteria.set", "qmmm-reporting@1")
@@ -137,10 +126,10 @@ def test_the_approval_pins_every_arms_structure_and_index_beyond_the_first_syste
 
 # (a design kind a spec states, the kind whose workflow answers it, the starting specs its
 # package ships; none of either where no workflow answers). "added" is registered by an
-# installed distribution, which also registers "site": a name the framework ships stays its own
+# installed distribution, which also registers "qmmm": a name the framework ships stays its own
 ANSWERED = [("qmmm", "qmmm", ["qmmm.yaml", "qmmm_comparison.yaml"]),
-            ("site", "qmmm", ["qmmm.yaml", "qmmm_comparison.yaml"]),
-            ("comparison", "qmmm", ["qmmm.yaml", "qmmm_comparison.yaml"]),
+            ("site", None, []),
+            ("comparison", None, []),
             ("ligand_placement", "ligand_placement", ["ligand_placement.yaml"]),
             ("added", "ligand_placement", ["added.yaml"]),
             ("unanswered", None, [])]
@@ -162,7 +151,7 @@ def test_each_workflow_states_every_required_hook(kind, answered_by, specs, tmp_
     )
 
     tmp_distribution(
-        {"myrmidon.workflows": {name: "added_workflow:WORKFLOW" for name in ("added", "site")}},
+        {"myrmidon.workflows": {name: "added_workflow:WORKFLOW" for name in ("added", "qmmm")}},
         {"added_workflow/__init__.py":
              "from myrmidon.workflows.ligand_placement import WORKFLOW\n",
          "added_workflow/specs/added.yaml": "design: {kind: added}\n"})

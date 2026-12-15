@@ -134,15 +134,15 @@ def test_a_species_prepqm_wrote_that_the_table_names_nowhere_is_refused(ws_ctx):
     recorded output without a table, given the preset's table, names files the table does not."""
     from tests.conftest import _study_before_selecting, prepqm_answers
 
-    from myrmidon.core.simulation import spec_of_mandate
+    from myrmidon.core.simulation import SimulationSpec
     from myrmidon.engines.mimic.partition import partition_qm
     from myrmidon.engines.mimic.pseudopotentials import pp_table, qm_values
     from myrmidon.tools.qmmm import QMRegionParams
 
     _study_before_selecting(ws_ctx, [])
     table = ws_ctx.workspace.root / "pp_info.dat"
-    table.write_text(pp_table(qm_values(spec_of_mandate({
-        "question": "q", "system": {"hamiltonian": {"qm": {"method": "blyp_mt"}}}}))))
+    table.write_text(pp_table(qm_values(SimulationSpec(
+        hamiltonian={"qm": {"method": "blyp_mt"}}))))
     prepqm_answers(ws_ctx.process, "act")
     result = partition_qm(ws_ctx, QMRegionParams(
         topology="01_input/acetone_equilibrated.top", coords="01_input/acetone_equilibrated.gro",

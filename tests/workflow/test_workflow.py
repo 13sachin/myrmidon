@@ -587,10 +587,10 @@ def held_back(obs) -> list[tuple]:
 
 #: a researcher's spec of the zinc site, its labels as the deposit numbers its residues
 SITE_SPEC = {
-    "schema": 1, "aim": "How many protein donors hold the zinc?",
+    "schema": 2, "aim": "How many protein donors hold the zinc?",
     "system": {"source": {"files": FILES}, "model": {"force_field": "amber03"},
                "states": {"A:ZN4": {"charge": 2}}, "conditions": {"temperature_k": 300}},
-    "design": {"kind": "site", "state": "zinc_bound", "primary": "shell",
+    "design": {"kind": "qmmm", "state": "zinc_bound", "primary": "shell",
                "site": {"metal": "A:ZN4", "residues": ["A:ASP1", "A:HIS2", "A:GLU3"]}},
     "method": {"preset": "blyp_mt", "region": {"hetero": ["A:ZN4"]}},
     "sampling": {"classical": {"equilibration_ps": 1, "timestep_fs": 1},
@@ -969,7 +969,7 @@ def test_a_deposit_spec_is_built_through_its_recorded_steps_and_rebuilt_only_whe
 #: production writing the frames a reference calculation reads for a later calibration
 BASELINE_SPEC = {
     **SITE_SPEC, "aim": "Does polarisation shorten the aspartate's hold on the zinc?",
-    "design": {"kind": "comparison", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
+    "design": {"kind": "qmmm", "mode": "classical_baseline", "arms": ["qmmm", "mm"],
                "primary": "hold", "hypothesis": "polarisation shortens the bond",
                "expected_sign": "negative",
                "competing_explanation": "one conformer's fluctuation spans the difference"},

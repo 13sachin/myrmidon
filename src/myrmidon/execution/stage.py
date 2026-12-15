@@ -223,7 +223,7 @@ def compile_stage(spec: SimulationSpec, stage: Stage | dict | str, template: Tem
     named = spec.stage(view.get("name"))
     own = {r.target: r for r in (named.restraints if named is not None else [])}
     restrained = restraint_key([own.get(r, r) if isinstance(r, str) else r
-                                for r in view.get("restraints") or []], spec.default_restrained)
+                                for r in view.get("restraints") or []])
     name = view.get("name", "*")
 
     def place(key: str, value: Any, origin: str, basis: ValueBasis | None = None) -> None:

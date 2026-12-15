@@ -10,7 +10,7 @@ from tests.conftest import GROMACS_FIXTURES, compiles, fixture_sets, prepqm_answ
 from tests.unit.findings_catalog import blocking
 
 from myrmidon.core.invariants import evaluate_invariants
-from myrmidon.core.simulation import SimulationSpec, spec_of_mandate
+from myrmidon.core.simulation import SimulationSpec
 from myrmidon.core.tool import REGISTRY
 from myrmidon.engines.gromacs.mdp import parse_mdp, render_mdp, validate_mdp
 from myrmidon.engines.gromacs.system import coupling_groups, restraint_defines
@@ -265,19 +265,17 @@ FACTS = {f.key: f for f in (
 )}
 #: the tutorial's parts: acetone is the ligand the QM region holds, in water
 SUBSYSTEMS = {"ligand": {"kind": "ligand", "molecules": ["ACT"]},
-              "solvent": {"kind": "solvent", "molecules": ["SOL"]}}  # as a schema 2 file
+              "solvent": {"kind": "solvent", "molecules": ["SOL"]}}
 
 
 def protocol_mandate(protocol: str) -> SimulationSpec:
-    """A schema 2 mandate's protocol whose stages and Hamiltonian are the published one's, on
-    the tutorial system."""
+    """The published stages and Hamiltonian on the tutorial system."""
     shipped = ProtocolStore.builtin().get(protocol)
-    return spec_of_mandate({"schema": 2, "question": protocol, "system": {
-        "subsystems": SUBSYSTEMS,
-        "hamiltonian": {"mm": "amber",
-                        **shipped.hamiltonian.model_dump(exclude_none=True, exclude={"mm"})}},
-        "method": {"stages": [_neutral(s.model_dump(mode="json", exclude_none=True))
-                              for s in shipped.stages]}})
+    return SimulationSpec(
+        question=protocol, system={"subsystems": SUBSYSTEMS},
+        hamiltonian={"mm": "amber",
+                     **shipped.hamiltonian.model_dump(exclude_none=True, exclude={"mm"})},
+        stages=[_neutral(s.model_dump(mode="json", exclude_none=True)) for s in shipped.stages])
 
 
 def _neutral(stage: dict) -> dict:

@@ -25,7 +25,6 @@ from pydantic import (
     ConfigDict,
     Field,
     ValidationError,
-    model_serializer,
     model_validator,
 )
 
@@ -301,33 +300,10 @@ class Criteria(_Spec):
     overrides: dict[str, Any] = Field(default_factory=dict)
 
 
-def _schema_one_layout(self, handler, info):
-    """Schema 1 places method and sampling after design on every spec. Read explicit
-    nulls even for a workflow without those fields, and restore them on a full dump.
-    The same wrapper receives the input mapping on validation and the spec on output."""
-    fields = ("method", "sampling")
-    if isinstance(self, dict) and self.get("schema", self.get("schema_")) == 1:
-        empty = {k for k in fields if k in self and self[k] is None}
-        spec = handler({k: v for k, v in self.items() if k not in empty})
-        spec.model_fields_set.update(empty)
-        return spec
-    body = handler(self)
-    if not isinstance(body, dict) or self.schema_ != 1:
-        return body
-    if not (info.exclude_none or info.exclude_defaults):
-        for key in fields:
-            if info.exclude_unset and key not in self.model_fields_set:
-                continue
-            if (info.include is None or key in info.include) and key not in (info.exclude or ()):
-                body.setdefault(key, None)
-    order = ("schema", "schema_", "aim", "system", "design", *fields)
-    return {key: body.pop(key) for key in order if key in body} | body
-
-
 class StudySpec(_Spec):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    schema_: Literal[1, 2] = Field(alias="schema")
+    schema_: Literal[2] = Field(alias="schema")
     aim: str = ""
     system: SystemPart
     design: Design
@@ -357,9 +333,6 @@ class StudySpec(_Spec):
         if unread:
             raise ValueError(f"locks: {', '.join(unread)} holds no value to lock")
         return self
-
-    _read_layout = model_validator(mode="wrap")(staticmethod(_schema_one_layout))
-    _dump_layout = model_serializer(mode="wrap")(_schema_one_layout)
 
     def scientific_payload(self) -> dict[str, Any]:
         """What the spec decides, its prose aside, as ``scientific_digest`` reads it: the
@@ -518,8 +491,7 @@ class Workflow:
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
-#: (an older name of a kind is a row of its own to the same record); the package holding the
-#: workflows that ship with the framework states theirs the same way, as its ``BUILT_IN``
+#: Built-in workflows are registered the same way in the package's ``BUILT_IN`` table.
 WORKFLOWS = "myrmidon.workflows"
 
 

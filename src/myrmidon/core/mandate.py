@@ -21,11 +21,6 @@ the protocol file's hash. That record is history; the protocol on disk governs w
 under the pins, the locks and the ceiling, and :func:`approval_deviations` says how it has
 moved since.
 
-A schema 2 or 3 mandate stated the protocol inside it, with the decisions and the deliverables:
-it is history, read with its protocol (core/simulation.py::read_protocol), its digest verified
-over the file as written, never written over, revised or booked under
-(``MANDATE_SCHEMA_FROZEN``); a schema 1 file is refused (``MANDATE_SCHEMA_UNSUPPORTED``).
-
 Nothing here knows an engine: a lock's keys are spelled as the target that reads them spells
 them.
 """
@@ -41,8 +36,7 @@ from pathlib import Path
 from typing import Annotated, Any, Literal
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
-from pydantic_core import PydanticCustomError
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core import simulation
 from myrmidon.core.artifacts import ArtifactRef
@@ -62,7 +56,6 @@ from myrmidon.core.simulation import (
     pruned,
     read_protocol,
     selection_words,
-    spec_of_mandate,
     stage_words,
 )
 from myrmidon.core.study_spec import workflow
@@ -246,7 +239,7 @@ def project_allowance(ws) -> Allowance | None:
 class Mandate(_Strict):
     model_config = ConfigDict(populate_by_name=True)
 
-    schema_version: int = Field(default=SCHEMA, alias="schema")
+    schema_version: Literal[4] = Field(default=SCHEMA, alias="schema")
     question: str
     #: the files the approval binds by their bytes: the system's, and each a seed supplies
     system_pins: list[Pin] = Field(default_factory=list)
@@ -259,64 +252,15 @@ class Mandate(_Strict):
     #: why this revision was written, when it revises an earlier one
     reason: str = ""
     digest: str = ""
-    #: a schema 2 or 3 file as written, without its digest: what its approval was given over
-    _written: dict | None = PrivateAttr(default=None)
-
-    @field_validator("schema_version")
-    @classmethod
-    def _supported(cls, value: int) -> int:
-        if value < 2:  # the oldest schema read: 2
-            raise PydanticCustomError(
-                "MANDATE_SCHEMA_UNSUPPORTED",
-                "a schema {schema} mandate is not read: a new study writes its own",
-                {"schema": value})
-        return value
 
     def body(self) -> dict:
-        """The file's fields without the digest: what a field leaves unset is left out, so
-        the file says only what was stated; a schema 2 or 3 file as it was written."""
-        if self._written is not None:
-            return self._written
+        """The file's fields without the digest, leaving out what the study never stated."""
         return pruned(self.model_dump(mode="json", by_alias=True, exclude={"digest"}),
                       kept=_KEPT)
 
 
 #: fields a mandate keeps even when empty: the file's own shape
 _KEPT = frozenset({"questions", "system_pins", "locks", "reason", "watch"})
-#: the fields a schema 2 or 3 file kept even when empty, as its digest was computed
-_WRITTEN_KEPT = frozenset({"questions", "files", "stages", "deliverables", "yours", "proposed",
-                           "restraints", "reason", "protocol", "description"})
-
-
-def _of_schema_3(data: dict) -> Mandate:
-    """A schema 2 or 3 mandate as the guardrails it states: its system files and every file it
-    pins, its researcher's decisions as locks, its ceiling and recovery, its approval state;
-    its body as written. ValueError when its protocol does not validate."""
-    spec = spec_of_mandate(data)
-    system = data.get("system") or {}
-    roots = [Pin(path=f["path"], sha256=f.get("sha256") or "") for f in system.get("files") or []]
-    decided = (data.get("decisions") or {}).get("yours") or []
-    mandate = Mandate(
-        schema_version=data["schema"], question=data.get("question", ""),
-        system_pins=[*roots, *spec.pins()],
-        locks=[LockRule(said=d.get("said", ""), locks=d.get("locks") or {},
-                        target=d.get("target", "*"), keys=d.get("keys") or {}) for d in decided],
-        ceiling_core_h=(data.get("cost") or {}).get("ceiling_core_h", 0.0),
-        recovery=data.get("recovery") or {}, status=data.get("status", "needs_input"),
-        questions=data.get("questions") or [], revision=data.get("revision", 1),
-        reason=data.get("reason", ""), digest=data.get("digest", ""))
-    mandate._written = pruned({k: v for k, v in data.items() if k != "digest"},
-                              kept=_WRITTEN_KEPT)
-    return mandate
-
-
-def mandate_of(data: dict) -> Mandate:
-    """The mandate a file's mapping states, a schema 2 or 3 one as the guardrails it holds;
-    ValueError (a ValidationError among them) when it does not validate."""
-    schema = data.get("schema", SCHEMA)
-    if isinstance(schema, int) and 2 <= schema < SCHEMA:
-        return _of_schema_3(data)
-    return Mandate.model_validate(data)
 
 
 def compute_digest(ws, mandate: Mandate) -> str:
@@ -341,7 +285,7 @@ def read_mandate(ws) -> Mandate | None:
     if not path.is_file():
         return None
     try:
-        return mandate_of(yaml.load(path.read_text(), Loader=YAML_LOADER) or {})
+        return Mandate.model_validate(yaml.load(path.read_text(), Loader=YAML_LOADER) or {})
     except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError):
         return None
 
@@ -355,23 +299,18 @@ def researcher_locks(ws) -> list[LockRule]:
 
 
 def schema_refusal(ws) -> Precondition | None:
-    """The study's mandate file, when its schema is older than 4, as the refusal that says
-    so: schema 1 is not read, schema 2 and 3 are read as history and never written over,
-    revised or booked under. None for schema 4, or no file. The file's own ``schema`` key
-    decides, so a file :func:`read_mandate` cannot validate is still named for what it is."""
+    """Refuse an unsupported mandate version before a write or a booking."""
     path = ws.root / MANDATE_FILE if ws is not None else None
+    if path is None:
+        return None
     try:
-        schema = (yaml.load(path.read_text(), Loader=YAML_LOADER) or {}).get("schema")
+        schema = (yaml.load(path.read_text(), Loader=YAML_LOADER) or {}).get("schema", SCHEMA)
     except (AttributeError, OSError, yaml.YAMLError):
         return None
-    if not isinstance(schema, int) or schema >= SCHEMA:
+    if schema == SCHEMA:
         return None
-    return Precondition(
-        id="MANDATE_SCHEMA_UNSUPPORTED" if schema < 2 else "MANDATE_SCHEMA_FROZEN",
-        message=f"{MANDATE_FILE} is a schema {schema} mandate, "
-        + ("which is not read" if schema < 2 else
-           "read as history: never written over, revised or booked under"),
-        suggestion="study_create a new study, which writes its own mandate")
+    return Precondition(id="MANDATE_SCHEMA_UNSUPPORTED", needs=["schema"],
+                        message=f"{MANDATE_FILE} states schema {schema!r}, expected {SCHEMA}")
 
 
 def write_mandate(ws, mandate: Mandate) -> Mandate:

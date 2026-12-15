@@ -1,4 +1,4 @@
-schema: 1
+schema: 2
 aim: Does the supplied system hold together through a short relaxation?
 system:
   source: {files: {structure: 01_input/conf.gro, topology: 01_input/topol.top}}

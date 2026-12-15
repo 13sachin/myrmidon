@@ -113,7 +113,6 @@ class _Sampling(BaseModel, extra="forbid"):
 class ForceMatchingSpec(StudySpec):
     """A prepared system, coupled stage sources and one chain of revisions to freeze."""
 
-    schema_: Literal[2] = Field(alias="schema")
     design: _Design
     sampling: _Sampling
     measure: dict[str, Observable]

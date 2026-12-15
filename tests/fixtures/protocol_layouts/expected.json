@@ -184,7 +184,7 @@
      "kind": "force_matching"
     }
    },
-   "protocol_sha256": "a5c75b35d691073249a27ea704e4d03fba982c59e48cd05044d851f9850121bf",
+   "protocol_sha256": "866146c1b843d4254a2217af0844806691c0cd6ff41a4832dbef8fa8d0e0d18f",
    "stage_groups": [],
    "stages": {
     "relaxed": {
@@ -257,15 +257,15 @@
    "                - lj_contact_shell_nm = 0.5: Judgement. Radius in nm around the fitted atoms for the Lennard-Jones fit and its pair force balance; governs claims of pair_force_balance evidence"
   ],
   "reviews": {
-   "post_analysis": "41f09faf6f58f13750e96b4db34da82c4c011c5adbba63832120d650035f8325",
-   "pre_spend": "e64874a35a989993a07dd8615668900ba1f7743591b91a168b0f9882ddc8c050"
+   "post_analysis": "e587ce527c27aa2cd9a93fb3a1c5fba33090d9a740e650b68ecd9fa4f673e088",
+   "pre_spend": "f8759654e8aa7f4b80372861fe025e97f63b5145737806ed358934d95a5b1262"
   },
   "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  },
  "no_design": {
   "baseline": {
    "design": null,
-   "protocol_sha256": "8837eae92e773c7ca799929ca748c3747fac3418d4254c21bcfe9884682e32a3",
+   "protocol_sha256": "0a98c602d11a8f0057dc425fe36e9236bd6a4f3bad8737b1b1c78d7589f9d122",
    "stage_groups": [],
    "stages": {
     "relaxed": {
@@ -290,8 +290,8 @@
    "                energy: potential_energy, over sampled"
   ],
   "reviews": {
-   "post_analysis": "ee8ac3feeae0ca296033385721876a1370095d1e1506ec58f54d14a4ed1ac9a6",
-   "pre_spend": "0df6efb04e6a4a830a9f2eca28309af1b47e06845b6b31b03676c04a7e76b17b"
+   "post_analysis": "62a9bc996523325752f86fb9d97b7a7eeff5c3e32e72aaebd5595b228a398489",
+   "pre_spend": "b980c45e1bcb430525298ed87d3db2407f58660f9cf9632bdfbf9c56a6c91611"
   },
   "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  },
@@ -420,7 +420,7 @@
      "state": "bound"
     }
    },
-   "protocol_sha256": "95cbe78bca4e2792cecbe1576608b02a31c4d62d8f1b30cd721c6409d6185435",
+   "protocol_sha256": "c70e6e98b5130bb7e21ce68e91d42e3ee891582e5d702bed82dca51e90223de1",
    "stage_groups": [],
    "stages": {
     "relaxed": {
@@ -462,8 +462,8 @@
    "                energy over sampled (kJ/mol)"
   ],
   "reviews": {
-   "post_analysis": "778a3428c14a2dcb708187f9200241e1e7f22b69b5c3d5a5d2ab51fbeb07e864",
-   "pre_spend": "3a10c18f84fd5eb00e021094d4e170773bfcf0a53bcdea848481301b45ef5c81"
+   "post_analysis": "fc86b1c77dd28b1bd04cd4bf933ff894ac15f2d2cfef48ab0b9cce1a01a4c7a7",
+   "pre_spend": "4229d8e4294a58cf781e4496093ff08224c6576693d23818c151e4f2ff829a15"
   },
   "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  }

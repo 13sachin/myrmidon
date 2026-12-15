@@ -216,15 +216,12 @@ class Lineage:
 
     def names(self, target: str, path: str, sha: str) -> bool:
         """Whether a decision on ``target`` reads a parameter file: ``*``, the stage it was
-        compiled for, or the template or input set it was rendered from (a template an older
-        study names by the id it had then is the one it is now)."""
-        from myrmidon.core.simulation import canonical_template
+        compiled for, or the template or input set it was rendered from."""
 
         if target == "*":
             return True
         rendered = self.rendered_from(path, sha)
-        return canonical_template(target) in (
-            rendered, canonical_template(rendered.split("@")[0]), self.stage_of(path, sha))
+        return target in (rendered, rendered.split("@")[0], self.stage_of(path, sha))
 
     def rendered_from(self, path: str, sha: str, depth: int = 3) -> str:
         """The input set a parameter file comes from, as ``<id>@v<N>``: by the render that

@@ -32,9 +32,9 @@ from collections import Counter
 from collections.abc import Iterable, Mapping
 from functools import cache
 from pathlib import Path
-from typing import Annotated, Any, Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from myrmidon.core.contracts import canonical
 from myrmidon.core.invariants import Invariant
@@ -44,8 +44,6 @@ from myrmidon.core.simulation import (
     Hamiltonian,
     SimulationSpec,
     Stage,
-    canonical_kind,
-    canonical_template,
     observable_of,
     stage_graph_problems,
 )
@@ -150,8 +148,8 @@ class Template(BaseModel):
     renders: str
     file_name: str = ""  # the file a stage renders to, when not named after the stage
     aliases: list[str] = Field(default_factory=list)  # ids it was published under before
-    # none: only extended, never chosen; an older template's kind read by its present name
-    kinds: list[Annotated[str, BeforeValidator(canonical_kind)]] = Field(default_factory=list)
+    # none: only extended, never chosen
+    kinds: list[str] = Field(default_factory=list)
     regimes: list[str] = Field(default_factory=list)
     ensembles: list[str] = Field(default_factory=list)  # none: any the stage has
     reads: Literal["mm", "qm"] = "mm"  # the Hamiltonian part ``from_method`` reads
@@ -543,7 +541,7 @@ def settled_keys(rules: list, stage: str | None, template: Template
     template that tells it."""
     catalog = _catalog(template.engine)
     return [(held.said, _identity(catalog, given), value) for held in rules
-            if canonical_template(held.target.split("@")[0]) in ("*", stage, template.id)
+            if held.target.split("@")[0] in ("*", stage, template.id)
             for given, value in held.keys.items()]
 
 

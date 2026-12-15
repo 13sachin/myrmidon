@@ -16,7 +16,7 @@ from myrmidon.config import ComputeDefaults
 from myrmidon.core.lineage import satisfies
 from myrmidon.core.mandate import LockRule
 from myrmidon.core.manifest import ResolvedSelection
-from myrmidon.core.simulation import Ramp, SimulationSpec, Stage, spec_of_mandate
+from myrmidon.core.simulation import Ramp, SimulationSpec, Stage
 from myrmidon.engines.facts import system_facts
 from myrmidon.execution.pace import price_stage
 from myrmidon.execution.stage import (
@@ -94,18 +94,20 @@ STAGES = [
 LOCKS = [{"said": "over 1 ns", "locks": {"production.duration_ps": 1000}},
          {"said": "300 K", "locks": {"*.temperature_k": 300}}]
 
-def _protocol(data: dict) -> tuple[SimulationSpec, list[LockRule]]:
-    """(the protocol, the researcher's lock rules) a mandate-shaped mapping states."""
-    return spec_of_mandate(data), [LockRule.model_validate(d)
-                                   for d in data.get("decisions", {}).get("yours", [])]
+def _protocol(system: dict, stages: list[dict], locks: list[dict]
+              ) -> tuple[SimulationSpec, list[LockRule]]:
+    hamiltonian = system.get("hamiltonian", {})
+    spec = SimulationSpec.model_validate({
+        "system": {key: value for key, value in system.items() if key != "hamiltonian"},
+        "hamiltonian": hamiltonian, "stages": stages})
+    return spec, [LockRule.model_validate(rule) for rule in locks]
 
 
 #: a classical rerun of the production frames: forces and energies at each, no step taken
 RERUN = {"name": "rerun", "kind": "single_point_calculation", "starts_from": "production"}
 
-EQUILIBRATION, EQUILIBRATION_LOCKS = _protocol({
-    "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [*STAGES, RERUN]},
-    "decisions": {"yours": LOCKS}})
+EQUILIBRATION, EQUILIBRATION_LOCKS = _protocol(
+    {"hamiltonian": {"mm": "amber"}}, [*STAGES, RERUN], LOCKS)
 
 
 def _compiled(spec, stage, facts, overrides=None, engine="gromacs", rules=()):
@@ -127,9 +129,9 @@ def _system(tmp_path, gro):
 def test_a_duration_without_a_method_time_step_cannot_wait_for_rendering():
     from myrmidon.knowledge.methods import Methods
 
-    mandate = spec_of_mandate({"question": "q", "method": {"stages": [
+    mandate = SimulationSpec(stages=[
         {"name": "sample", "kind": "molecular_dynamics", "duration_ps": 10,
-         "ensemble": "NVE"}]}})
+         "ensemble": "NVE"}])
     templates = TemplateStore.builtin()
     compiled = compile_stage(mandate, "sample", templates.get("gromacs.molecular_dynamics"),
                              templates=templates, methods=Methods(), facts={})
@@ -201,9 +203,8 @@ def test_an_override_is_written_and_held_to_the_locks_on_its_key(tmp_path, stage
 
 def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
     """One stage compiled under a decision of the researcher's on its integration step."""
-    spec, rules = _protocol({
-        "system": system, "method": {"stages": [stage]},
-        "decisions": {"yours": [{"said": "their step", "target": target, "keys": keys}]}})
+    spec, rules = _protocol(
+        system, [stage], [{"said": "their step", "target": target, "keys": keys}])
     templates = TemplateStore.builtin()
     (template,) = templates_for(spec.stages[0].model_dump(mode="json"), templates, engine)
     return compile_stage(spec, stage["name"], template, templates=templates,
@@ -211,8 +212,7 @@ def _stepped(target: str, keys: dict, stage: dict, system: dict, engine: str):
 
 
 # where the decision is held: on every parameter file, on the stage, on the stage's template
-# by its id or the one an older mandate names it by
-@pytest.mark.parametrize("target", ["*", "nvt", "gromacs.molecular_dynamics", "gromacs.dynamics"])
+@pytest.mark.parametrize("target", ["*", "nvt", "gromacs.molecular_dynamics"])
 def test_a_settled_timestep_renders_and_sets_the_steps_of_a_duration(target):
     res = _stepped(target, {"dt": 0.001}, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
     assert (res.values["dt"], res.values["nsteps"], res.origin["dt"]) == (
@@ -227,10 +227,10 @@ def test_a_settled_timestep_is_read_however_its_key_and_value_are_spelled(keys):
 
 
 def test_a_locked_duration_is_held_at_the_steps_of_the_settled_step():
-    spec, rules = _protocol({
-        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [NVT_100PS]},
-        "decisions": {"yours": [{"said": "100 ps at 1 fs", "locks": {"nvt.duration_ps": 100},
-                                 "target": "nvt", "keys": {"dt": 0.001}}]}})
+    spec, rules = _protocol(
+        {"hamiltonian": {"mm": "amber"}}, [NVT_100PS],
+        [{"said": "100 ps at 1 fs", "locks": {"nvt.duration_ps": 100},
+          "target": "nvt", "keys": {"dt": 0.001}}])
     expected, _ = expected_keys(spec, rules, "nvt", "gromacs", templates=TemplateStore.builtin(),
                                 methods=methods_for(spec, MethodStore.builtin()))
     assert expected["nsteps"][0] == 100000
@@ -264,8 +264,7 @@ def test_an_engine_key_settled_on_one_value_is_written_as_the_researcher_said(ke
 
 
 def _locked(system, stage, locks, engine, kinds, counts=()):
-    spec, rules = _protocol({"system": system, "method": {"stages": [stage]},
-                             "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
+    spec, rules = _protocol(system, [stage], [{"said": "theirs", "locks": locks}])
     facts = {"component_kinds": SystemFact(key="component_kinds", value=kinds, rule="test"),
              **{k: SystemFact(key=k, value=str(v), rule="test") for k, v in counts}}
     templates = TemplateStore.builtin()
@@ -336,9 +335,9 @@ def test_a_lock_binds_the_keys_that_follow_the_locked_field(system, kinds, stage
 def test_a_range_with_one_end_holds_a_run_of_no_named_stage_as_each_template_compiles_it():
     """Each template read on its own: one following the length bounds it on the lock's side,
     one that does not hold as it compiles."""
-    spec, rules = _protocol({
-        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": [NVT_100PS]},
-        "decisions": {"yours": [{"said": "theirs", "locks": {"duration_ps": {"max": 100}}}]}})
+    spec, rules = _protocol(
+        {"hamiltonian": {"mm": "amber"}}, [NVT_100PS],
+        [{"said": "theirs", "locks": {"duration_ps": {"max": 100}}}])
     expected, _ = expected_keys(spec, rules, None, "gromacs", templates=TemplateStore.builtin(),
                                 methods=methods_for(spec, MethodStore.builtin()))
     assert [satisfies(n, expected["nsteps"][0]) for n in ("30000", "60000", "100000")] == [
@@ -399,9 +398,8 @@ def test_a_lock_on_temperature_binds_the_block_of_a_local_thermostat(lock, writt
 
 
 def _anywhere(locks, key):
-    spec, rules = _protocol({
-        "system": {"hamiltonian": {"mm": "amber"}}, "method": {"stages": STAGES},
-        "decisions": {"yours": [{"said": "theirs", "locks": locks}]}})
+    spec, rules = _protocol(
+        {"hamiltonian": {"mm": "amber"}}, STAGES, [{"said": "theirs", "locks": locks}])
     facts = {"define": SystemFact(key="define", value="", rule="restraint_coverage",
                                   parts={"protein:heavy": "-DPOSRES",
                                          "ligand:heavy + protein:heavy": "-DPOSRES -DPOSRES_LIG"})}
@@ -459,15 +457,14 @@ def test_a_stage_held_at_one_temperature_is_not_ramped():
 
 #: coupled stages that state no sampling, or their own; a deliverable reads the frames of the
 #: one measured, of the annealing and of the single point
-STRIDED = spec_of_mandate({"question": "q", "system": QMMM, "deliverables": [
-    {"name": name, "property": "rmsd", "target": "solute", "over": name}
-    for name in ("measured", "cool", "single")],
-                                  "method": {"stages": [
+STRIDED = SimulationSpec(**QMMM, observables={
+    name: {"property": "rmsd", "target": "solute", "over": name}
+    for name in ("measured", "cool", "single")}, stages=[
     _qmmm_stage(name="cool", ensemble=None, annealing_factor=0.95),
     _qmmm_stage(name="stated", sampling_ps=0.0483776865),
     {"name": "single", "kind": "single_point_calculation", "regime": "qmmm",
      "qm_region": {"components": ["solute"], "charge": 0}},
-    _qmmm_stage(), _qmmm_stage(name="measured")]}})
+    _qmmm_stage(), _qmmm_stage(name="measured")])
 
 
 def _by_engine(stage: str) -> dict[str, dict]:
@@ -490,18 +487,18 @@ def test_both_engines_write_a_coupled_stage_at_one_stride(stage, stride):
 
 #: 10 ps stages: one a trajectory deliverable reads, one an energy deliverable reads, one
 #: stating its sampling, one no deliverable reads, one only a log deliverable reads
-MEASURED = spec_of_mandate({
-    "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-    "method": {"stages": [
+MEASURED = SimulationSpec(
+    hamiltonian={"mm": "amber"},
+    stages=[
         {"name": "em", "kind": "energy_minimization"},
         *(
         {"name": name, "kind": "molecular_dynamics", "ensemble": "NVT", "temperature_k": 300,
          "duration_ps": 10, **({"sampling_ps": 2} if name == "stated" else {})}
-        for name in ("nvt", "energy", "stated", "unread"))]},
-    "deliverables": [
-        {"name": "pose", "property": "rmsd", "target": "protein", "over": "nvt"},
-        {"name": "temperature", "property": "temperature", "over": "energy"},
-        {"name": "held", "property": "rmsd", "target": "protein", "over": "stated"}]})
+        for name in ("nvt", "energy", "stated", "unread"))],
+    observables={
+        "pose": {"property": "rmsd", "target": "protein", "over": "nvt"},
+        "temperature": {"property": "temperature", "over": "energy"},
+        "held": {"property": "rmsd", "target": "protein", "over": "stated"}})
 
 
 # (the stage, the steps between its frames, where that interval came from)
@@ -541,12 +538,11 @@ def test_a_deliverable_is_approved_with_the_frames_its_stage_writes_for_it(name,
 
 
 def _measured_over(duration_ps: float) -> SimulationSpec:
-    return spec_of_mandate({
-        "question": "q", "system": {"hamiltonian": {"mm": "amber"}},
-        "method": {"stages": [{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
-                               "temperature_k": 300, "duration_ps": duration_ps}]},
-        "deliverables": [{"name": "pose", "property": "rmsd", "target": "protein",
-                          "over": "md"}]})
+    return SimulationSpec(
+        hamiltonian={"mm": "amber"},
+        stages=[{"name": "md", "kind": "molecular_dynamics", "ensemble": "NVT",
+                 "temperature_k": 300, "duration_ps": duration_ps}],
+        observables={"pose": {"property": "rmsd", "target": "protein", "over": "md"}})
 
 
 # (the stage's length in ps, the steps between its frames): a hundredth of its 2 fs steps,
@@ -593,8 +589,7 @@ def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
     from myrmidon.engines.qm import PricedSteps
     from myrmidon.execution import pace as pricing
 
-    mandate = spec_of_mandate({"question": "q", "system": QMMM,
-                                      "method": {"stages": [_qmmm_stage(steps=1000)]}})
+    mandate = SimulationSpec(**QMMM, stages=[_qmmm_stage(steps=1000)])
     template = TemplateStore.builtin().get("cpmd.molecular_dynamics").model_copy(update={
         "engine": "another", "pricing": {"throughput": "s_per_step"}})
     monkeypatch.setattr(pricing, "templates_for", lambda *args: [template])
@@ -614,8 +609,7 @@ def test_a_coupled_stage_is_priced_by_the_engine_its_template_runs(monkeypatch):
 
 
 def test_the_poisson_solver_is_read_from_the_qm_method():
-    mandate = spec_of_mandate({"question": "q", "system": QMMM,
-                                      "method": {"stages": [_qmmm_stage()]}})
+    mandate = SimulationSpec(**QMMM, stages=[_qmmm_stage()])
     templates = TemplateStore.builtin()
     methods = methods_for(mandate, MethodStore.builtin())
     _, origin = methods.values["qm"]["poisson_solver"]
@@ -709,9 +703,8 @@ _RESTART_HEADER = "&CPMD/RESTART COORDINATES VELOCITIES WAVEFUNCTION"
      {_RESTART_HEADER: False, "&CPMD/RESTART COORDINATES": True}),
 ])
 def test_explicit_override_preserves_its_complete_header(stage, overrides, expected):
-    mandate = spec_of_mandate({"question": "q", "system": QMMM,
-        "method": {"stages": [_qmmm_stage(name="fresh", ensemble="NVE"),
-                               _qmmm_stage(name="prod", ensemble="NVE")]}})
+    mandate = SimulationSpec(**QMMM, stages=[_qmmm_stage(name="fresh", ensemble="NVE"),
+                                              _qmmm_stage(name="prod", ensemble="NVE")])
     compiled = _compiled(mandate, stage, {}, overrides, engine="cpmd")
     held = {key: value for key, value in compiled.values.items()
             if "TEMPERATURE" in key or "RESTART" in key}
@@ -723,10 +716,10 @@ def test_explicit_override_preserves_its_complete_header(stage, overrides, expec
 def test_a_compiled_seed_is_previewed_unpriced():
     from myrmidon.knowledge.methods import Methods
 
-    mandate = spec_of_mandate({"question": "q", "method": {"stages": [{
+    mandate = SimulationSpec(stages=[{
         "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
             {"source": "a", "destination": "a", "role": "cpmd_input"},
-            {"source": "b", "destination": "b", "role": "tpr"}]}}]}})
+            {"source": "b", "destination": "b", "role": "tpr"}]}}])
     result = compile_protocol(mandate, templates=TemplateStore.builtin(), methods=Methods(),
                             facts={}, atoms=None, paces=[], compute=ComputeDefaults())
     assert result.problems == [] and result.requirements == []

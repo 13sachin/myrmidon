@@ -489,7 +489,7 @@ def manifest_facts(ctx: ToolContext, spec: SimulationSpec) -> dict:
     for stage in spec.stages:
         if not stage.restraints:
             continue
-        key = restraint_key(stage.restraints, spec.default_restrained)
+        key = restraint_key(stage.restraints)
         plan = stage_restraints(ctx, spec, stage.restraints, manifest)
         if isinstance(plan, SelectionFinding):
             unmet[key] = plan.message

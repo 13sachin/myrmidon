@@ -246,12 +246,12 @@ class ProtocolStatement(BaseModel):
 
 def _as_stated(params: ProtocolStatement) -> ProtocolStatement:
     """The call in the statement's own types, whatever spelling its fields were read in: each
-    stage as the protocol holds it (its kind as the call spelled it), each system file by its
+    stage as the protocol holds it, each system file by its
     path and kind, each observable as its fields."""
     values = dict(params)
     if params.stages is not None:
-        values["stages"] = [simulation.Stage.model_validate(
-            {**s.model_dump(), "kind": s._kind_as_written or s.kind}) for s in params.stages]
+        values["stages"] = [simulation.Stage.model_validate(s.model_dump())
+                            for s in params.stages]
     if params.system_files is not None:
         values["system_files"] = [simulation.SystemFile(path=f.path, kind=f.kind)
                                   for f in params.system_files]
