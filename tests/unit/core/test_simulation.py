@@ -93,14 +93,18 @@ ONE_STATE = {"kind": "single_state", "state": "bound", "production": ["sampled"]
              "primary": [{"stage": "sampled", "deliverable": "energy"}]}
 
 
-# (the guided design a protocol states): the file names a design only where one is stated,
-# so a protocol written before designs were is the same file, and either reads back whole
-@pytest.mark.parametrize("design", [None, {**ONE_STATE, "production": ["em"],
-                                           "primary": [{"stage": "em",
-                                                        "deliverable": "energy"}]}])
-def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_ctx, design):
+# A topology path can also be the name of a stage. Only the file supplies parameters.
+@pytest.mark.parametrize("design,paths,topology", [
+    (None, [], ""),
+    ({**ONE_STATE, "production": ["em"],
+      "primary": [{"stage": "em", "deliverable": "energy"}]}, [], ""),
+    (None, ["parent.top", "em"], "em"),
+])
+def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(
+        ws_ctx, design, paths, topology):
     import yaml
 
+    from myrmidon.core.lineage import stage_parameters
     from myrmidon.core.observable import Observable
     from myrmidon.core.simulation import (
         SimulationSpec,
@@ -112,14 +116,22 @@ def test_a_protocol_file_is_read_back_as_written_and_stands_over_the_mandate(ws_
 
     (ws_ctx.workspace.root / MANDATE_FILE).write_text(
         "schema: 3\nquestion: q\nmethod: {stages: [{name: other, kind: energy_minimization}]}\n")
+    files = []
+    for path in paths:
+        (ws_ctx.workspace.root / path).write_text(path)
+        files.append({"path": path, "kind": "topology"})
     written = write_protocol(ws_ctx.workspace, SimulationSpec(
+        system={"files": files},
         hamiltonian=Hamiltonian(mm="amber"),
-        stages=[Stage(name="em", kind="energy_minimization", restraints=["protein"])],
+        stages=[Stage(name="em", kind="energy_minimization", restraints=["protein"],
+                      parameters_from=topology)],
         observables={"energy": Observable(property="potential_energy", over="em")},
         workflow={"kind": "qmmm", "design": design} if design is not None else None))
     on_file = yaml.safe_load((ws_ctx.workspace.root / PROTOCOL_FILE).read_text())
-    assert (read_protocol(ws_ctx.workspace), on_file.get("workflow")) == (
+    read = read_protocol(ws_ctx.workspace)
+    assert (read, on_file.get("workflow")) == (
         written, {"kind": "qmmm", "design": design} if design is not None else None)
+    assert stage_parameters(ws_ctx.workspace, read, read.stage("em")) == (topology or None, "")
 
 
 def _pin(name: str, digit: str) -> dict:
@@ -377,6 +389,9 @@ def test_a_protocol_on_disk_keeps_its_bytes_design_and_digests(ws_ctx, name):
     ({"cryoem_pose": _ligand_placement()}, False),
     ({"force_matching": {}}, False),
     ({"active_site": ONE_STATE}, False),
+    ({"stages": [{"name": "sampled", "kind": "force_matching"}]}, False),
+    ({"stages": [{"name": "sampled", "kind": "parameter_fit"}]}, False),
+    ({"stages": [{"name": "sampled", "kind": "energy_minimization", "fit_mode": None}]}, False),
 ])
 def test_a_protocol_schema_is_written_and_a_later_one_refused(ws_ctx, edit, read):
     from contextlib import nullcontext

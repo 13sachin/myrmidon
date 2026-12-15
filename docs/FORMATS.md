@@ -70,7 +70,7 @@ restraint targets and QM components, each observable's sides, each named selecti
 `{path, sha256, atoms, charge}`, the selection file it resolved to), `hamiltonian` (`mm`
 method id read from the topology's force field, plus optional `qm` and `coupling`), `stages`
 (each with `name`, `kind` — `energy_minimization`, `molecular_dynamics`,
-`single_point_calculation`, `force_matching` or `task` —, `regime`, `starts_from` (the stage
+`single_point_calculation` or `task` —, `regime`, `starts_from` (the stage
 whose collected run it continues: by default the one before it, an earlier one when stages
 branch, itself to extend a finished run), `ensemble`, `temperature_k`, `pressure_bar`,
 `duration_ps`, `steps`, `restraints` (each `{target, atoms: all | heavy | backbone,

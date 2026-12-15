@@ -15,9 +15,9 @@ in a study, which tool reads it, and who acts when.
 - **mandate** (`mandate.yaml`): the question, `ceiling_core_h`, the researcher's `locks` and the
   `recovery` bounds. Only the researcher approves it, outside any session. A different system,
   another value of a locked field or a larger ceiling is a revision they approve again.
-- **stage**: a protocol node of one `kind` (minimisation, dynamics, single point, force
-  matching). `starts_from` takes its coordinates from another stage, `parameters_from` its
-  settings; a dead-end branch (an NVE check) feeds nothing after it.
+- **stage**: a protocol node of one `kind` (minimisation, dynamics, single point or a task
+  defined by a supplied deck). `starts_from` names the stage that supplies the coordinates.
+  `parameters_from` names a topology file in the system.
 - **run, segment**: a submission of a stage and its collection. A continuation of a stage that
   ended short or on a finding adds a segment to the same run; a measurement joins the segments.
 - **ledger** (`myrmidon.ledger.jsonl`): every call, its inputs and outputs by SHA-256, typed

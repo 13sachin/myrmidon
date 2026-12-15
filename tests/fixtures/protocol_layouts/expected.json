@@ -139,7 +139,7 @@
    "post_analysis": "b77041c4440393f0990aad9b1c7a6f6df1fbb61f583eae5fbd40ffff80eff3b9",
    "pre_spend": "467987b75e5a4537fa9abacc5d63a0886121b54f20ee89e2b388d5efb0df3f4f"
   },
-  "simulation_digest": "aa65312599fcb1ce287a7679d1d7e0dde078b54940feeebde5c7a681d5a3d6b8"
+  "simulation_digest": "7fef3273c9c94a23ee2086b66524f1f19ac6629a846858b5029e439c0c81cc16"
  },
  "force_matching": {
   "baseline": {
@@ -264,7 +264,7 @@
    "post_analysis": "0dcc418b1cde2eaf8a77e9d2e5be6262ff154914eaf98275aaeb1855147b3600",
    "pre_spend": "1670cefa37a2f1776a0b2ba5afa287a289d8b1c11f08e00455d4653a1873d4ec"
   },
-  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+  "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  },
  "no_design": {
   "baseline": {
@@ -297,7 +297,7 @@
    "post_analysis": "ee8ac3feeae0ca296033385721876a1370095d1e1506ec58f54d14a4ed1ac9a6",
    "pre_spend": "0df6efb04e6a4a830a9f2eca28309af1b47e06845b6b31b03676c04a7e76b17b"
   },
-  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+  "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  },
  "placement": {
   "baseline": {
@@ -404,7 +404,7 @@
    "post_analysis": "b4b2a3b42838da3ad21969dc9cdbc5d22d18f8d51e711879be65ffd8fa66017c",
    "pre_spend": "c72639196e34050ef5aa016fe3b16f45ea875f8632cc1402cd14cc59a80d4175"
   },
-  "simulation_digest": "b64fcd9df7865dbdf11ad85ed246b8d204dbb2212120d6c091606be0962dffac"
+  "simulation_digest": "bd6cc1fd93b12e5d5b5384d14c997f0746fdf5b1e42ee77bcd0ff9c8ca17a2a2"
  },
  "single_state": {
   "baseline": {
@@ -469,6 +469,6 @@
    "post_analysis": "778a3428c14a2dcb708187f9200241e1e7f22b69b5c3d5a5d2ab51fbeb07e864",
    "pre_spend": "3a10c18f84fd5eb00e021094d4e170773bfcf0a53bcdea848481301b45ef5c81"
   },
-  "simulation_digest": "338c9b307cbc0da36159a0f8c3a8081b729f8ea35e3b54b2c4a701c55596c984"
+  "simulation_digest": "45107b69104ae8dcbe35811766c91a023bbde49a3975b5aae86949acd6aa8828"
  }
 }

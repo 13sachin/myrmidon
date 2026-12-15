@@ -118,15 +118,24 @@ def test_temperature_reference_matches_the_submitted_subsystem_and_sample(
     assert (value, bool(reason)) == (expected, expected is None)
 
 
-# (a stage as an older mandate states it): hashed as written, so the approval it was given
-# still holds
-@pytest.mark.parametrize("kind", ["minimize", "dynamics", "single_point", "parameter_fit"])
-def test_an_older_stage_kind_is_hashed_as_written(kind):
-    stage = {"name": "s", "kind": kind, **({"ensemble": "NVE", "steps": 10}
-                                           if kind == "dynamics" else {}),
-             **({"fit_mode": "charges"} if kind == "parameter_fit" else {})}
-    mandate = mandate_of({"schema": 3, "question": "q", "method": {"stages": [stage]}})
-    assert mandate.body()["method"]["stages"][0]["kind"] == kind
+# A historical mandate preserves the spelling of a simulation, but cannot state a fit
+# as a stage.
+@pytest.mark.parametrize("kind,fields,errors", [
+    ("minimize", {}, []),
+    ("dynamics", {"ensemble": "NVE", "steps": 10}, []),
+    ("single_point", {}, []),
+    ("parameter_fit", {"fit_mode": "charges"}, [("kind", "literal_error"),
+                                                ("fit_mode", "extra_forbidden")]),
+])
+def test_an_older_stage_kind_is_hashed_as_written(kind, fields, errors):
+    stage = {"name": "s", "kind": kind, **fields}
+    data = {"schema": 3, "question": "q", "method": {"stages": [stage]}}
+    if errors:
+        with pytest.raises(ValidationError) as exc:
+            mandate_of(data)
+        assert [(e["loc"][-1], e["type"]) for e in exc.value.errors()] == errors
+    else:
+        assert mandate_of(data).body()["method"]["stages"] == data["method"]["stages"]
 
 
 # (which file's bytes change, whether the approval still holds): the pinned copy is what the

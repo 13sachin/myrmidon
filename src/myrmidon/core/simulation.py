@@ -197,14 +197,13 @@ class SystemSpec(_Strict):
 
 #: what a stage computes, by the community's name for it: a local minimum of the energy; a
 #: trajectory integrated in time; the energy and forces at fixed nuclei (an MM rerun
-#: included); force-field parameters fitted to reference forces; an engine operation a seed
-#: states
+#: included); an engine operation a seed states
 StageKind = Literal["energy_minimization", "molecular_dynamics", "single_point_calculation",
-                    "force_matching", "task"]
+                    "task"]
 #: the kind names an older mandate, template, job or stage file states, by the name each
 #: now is
 LEGACY_KINDS = {"minimize": "energy_minimization", "dynamics": "molecular_dynamics",
-                "single_point": "single_point_calculation", "parameter_fit": "force_matching"}
+                "single_point": "single_point_calculation"}
 
 
 def canonical_kind(value):
@@ -380,11 +379,7 @@ class Stage(_Strict):
     qm_region: QMRegion | None = None
     scan: Scan | None = None
     converge: Converge | None = None
-    #: a parameter fit's parameters that move: the charges, the bonded terms, or both; unset,
-    #: what its run is asked
-    fit_mode: Literal["both", "charges", "bonded"] | None = None
-    #: the parameter set this stage runs on: an earlier force_matching stage, whose collected
-    #: run's topology it is, or the path of a system file of kind topology; unset, the system's
+    #: Path of the system topology this stage uses instead of the default.
     parameters_from: str = ""
 
     @model_validator(mode="wrap")
@@ -422,8 +417,6 @@ class Stage(_Strict):
         if (self.regime in ("qmmm", "qm") and self.qm_region is None
                 and self.seed is None):
             said.append(f"a {self.regime} stage names its QM region: qm_region")
-        if self.fit_mode is not None and self.kind != "force_matching":
-            said.append("fit_mode says what a force_matching stage moves")
         if said:
             raise ValueError(f"stage {self.name}: " + "; ".join(said))
         return self
@@ -439,14 +432,12 @@ class Stage(_Strict):
 
 #: the stage terms a compiled seed's own files state, which no harness reading holds them to
 COMPILED_TERMS = ("ensemble", "annealing_factor", "temperature_k", "pressure_bar",
-                  "duration_ps", "steps", "sampling_ps", "scan", "converge", "fit_mode")
+                  "duration_ps", "steps", "sampling_ps", "scan", "converge")
 
 
 #: the stage fields a researcher's lock may hold
 LOCKABLE = ("kind", "regime", "ensemble", "annealing_factor", "temperature_k", "pressure_bar",
-            "duration_ps", "steps", "restraints", "sampling_ps", "qm_region", "scan", "converge",
-            "fit_mode")
-
+            "duration_ps", "steps", "restraints", "sampling_ps", "qm_region", "scan", "converge")
 
 
 def stage_graph_problems(stages: list[Stage]) -> list[str]:
@@ -470,21 +461,12 @@ def stage_graph_problems(stages: list[Stage]) -> list[str]:
 
 
 def parameter_set_problems(stages: list[Stage], files: list[SystemFile]) -> list[str]:
-    """Each stage that runs on a parameter set the protocol does not hold: neither an earlier
-    force_matching stage nor a system file of kind topology."""
-    fits: list[str] = []  # the parameter fits before the stage
+    """Each stage whose parameter set is missing from the system's topologies."""
     topologies = {f.path for f in files if f.kind == "topology"}
-    out = []
-    for stage in stages:
-        named = stage.parameters_from
-        if named and named not in topologies and named not in fits:
-            out.append(
-                f"stage {stage.name} runs on parameters from {named!r}, which is neither an "
-                f"earlier force_matching stage ({', '.join(fits) or 'none'}) nor a system file "
-                f"of kind topology ({', '.join(sorted(topologies)) or 'none'})")
-        if stage.kind == "force_matching":
-            fits.append(stage.name)
-    return out
+    return [f"stage {stage.name} names {stage.parameters_from!r} in parameters_from, "
+            f"but the system lists these topologies: {', '.join(sorted(topologies)) or 'none'}"
+            for stage in stages
+            if stage.parameters_from and stage.parameters_from not in topologies]
 
 
 class ReactionRoleSpec(_Strict):

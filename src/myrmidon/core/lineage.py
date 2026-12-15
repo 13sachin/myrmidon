@@ -551,19 +551,8 @@ def system_file(ws, spec, kind: str, stage: str | None = None) -> str | None:
 
 
 def stage_parameters(ws, spec, stage) -> tuple[str | None, str]:
-    """(the topology a stage runs on, why when there is none): the topology among the
-    system's files its ``parameters_from`` names — a force-matched revision's among them,
-    which ``fit_chain`` traces to its dataset — unset, the system's. An older protocol's
-    ``parameters_from`` naming one of its force_matching stages still reads, and names no
-    topology: such a stage runs no fit here."""
-    named = stage.parameters_from
-    if not named:
-        return system_file(ws, spec, "topology", stage.name), ""
-    if spec.stage(named) is not None:
-        return None, (f"{named} is a force_matching stage of an older protocol, which runs no "
-                      "fit here: name the topology a force_matching_fit revision wrote, as a "
-                      "system file of kind topology")
-    return named, ""
+    """The stage's explicit topology or the system default, with no pending dependency."""
+    return stage.parameters_from or system_file(ws, spec, "topology", stage.name), ""
 
 
 def fit_chain(ws, topology: str) -> list:
