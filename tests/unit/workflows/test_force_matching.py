@@ -484,6 +484,25 @@ json.dump(read, open('read.json', 'w'))
                for session in readers.values())
 
 
+@pytest.mark.parametrize("protocol", [
+    pytest.param("schema: old\n", id="old-schema"),
+    pytest.param("schema: [\n", id="invalid-yaml"),
+])
+def test_an_unreadable_sibling_protocol_allows_a_plain_file_read(ctx, tmp_path, protocol):
+    from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
+    from myrmidon.execution.files import FileReadRequest, read_file
+
+    project = tmp_path / "project"
+    project.mkdir()
+    ctx.workspace = Workspace.create(ctx.config.studies_root / "a", "a", origin=project)
+    sibling = Workspace.create(ctx.config.studies_root / "b", "b", origin=project)
+    (sibling.root / PROTOCOL_FILE).write_text(protocol)
+    (ctx.workspace.root / "plain.txt").write_text("plain text\n")
+
+    page = read_file(ctx, FileReadRequest(path="plain.txt"))
+    assert page.ok, page.summary
+
+
 def _fitting_study(ws):
     """A study that fitted a topology: its dataset, a kept and a failed revision, and the
     same pair distance measured over its coupled reference and two classical arms."""

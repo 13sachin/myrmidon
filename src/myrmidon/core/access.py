@@ -42,6 +42,7 @@ from myrmidon.core.workspace import (
     Workspace,
     of_project,
 )
+from myrmidon.errors import WorkspaceError
 
 Operation = Literal["read", "write_workspace", "execute"]
 
@@ -143,11 +144,22 @@ def sealed_files(root: Path) -> set[Path]:
 
 def require_unsealed(policy: SessionPolicy, target: Path) -> None:
     """Check a resolved path against its owning study and the session's project studies."""
-    roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *target.parents))
-    if any(target in sealed_files(root) for root in roots if root is not None):
-        raise Refused([Precondition(
-            id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
-            suggestion="read it after the workflow opens it")])
+    parents = tuple(target.parents)
+    required = {policy.study, policy.home, *parents}
+    roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *parents))
+    for root in roots:
+        if root is None:
+            continue
+        try:
+            sealed = sealed_files(root)
+        except WorkspaceError:
+            if root in required or root.resolve() in required:
+                raise
+            continue
+        if target in sealed:
+            raise Refused([Precondition(
+                id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
+                suggestion="read it after the workflow opens it")])
 
 
 def records(study: Path) -> tuple[Path, ...]:
