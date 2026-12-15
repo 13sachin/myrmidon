@@ -19,9 +19,11 @@ from typing import Any, Protocol
 
 from myrmidon import registered
 from myrmidon.core.artifacts import Splice
+from myrmidon.core.manifest import Context, Manifest
 from myrmidon.core.observable import Extracted, Series
-from myrmidon.core.observation import RunProgress
+from myrmidon.core.observation import Observation, RunProgress
 from myrmidon.core.stage_run import declare_role
+from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
 from myrmidon.engines.fitting import ForceMatcher
 from myrmidon.engines.partner import PartnerEngine
@@ -305,7 +307,10 @@ class EngineAdapter:
     #: (ctx, files by kind, the engine's data directory, the interpretation context or None
     #: to adopt the recorded one, where the manifest lives, (the deposit's residue map, its
     #: labels) or None) -> the system's manifest (core/manifest.py), reused while it holds
-    system_manifest: Callable[..., object] | None = None
+    #: The optional keyword-only cached_only flag limits the call to reuse.
+    system_manifest: Callable[
+        [ToolContext, Mapping[str, Path], Path | None, Context | None, Path,
+         tuple[Path, Reading[dict[int, str]]] | None], Manifest | None] | None = None
     #: renderer name -> (artifact kind, filename suffix)
     renders: Mapping[str, tuple[str, str]] = field(default_factory=dict)
     #: (values, origin of each, header lines) -> the file's text
@@ -323,8 +328,11 @@ class EngineAdapter:
     #: an engine key as a caller spells it -> whether this engine reads it
     reads_key: Callable[[str], bool] | None = None
     #: (ctx, the rendered file, the system's files by kind, the stage's directory, the stage's
-    #: name, warnings allowed) -> an observation holding the run input it compiled to
-    compile_run_input: Callable[..., object] | None = None
+    #: name, warnings allowed, system identity to check or None) -> an observation holding
+    #: the compiled run input, or None when a required system file is missing
+    compile_run_input: Callable[
+        [ToolContext, Path, dict[str, Path], Path, str, int, dict | None],
+        Observation | None] | None = None
     #: the fixed names its logs go by: a run that died before its banner says so nowhere else
     log_names: tuple[str, ...] = ()
     #: the files its log's reader takes from beside the log, by name
@@ -351,7 +359,7 @@ class EngineAdapter:
     #: a job record -> the file its run wrote its account into; None when there is none
     run_log: Callable[[object], Path | None] | None = None
     #: (cores, system facts) -> the ranks and threads a run takes on them
-    resolve_layout: Callable[..., object] | None = None
+    resolve_layout: Callable[[int, Mapping[str, object]], Layout] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left
     cut_snapshots: Callable[..., object] | None = None
     #: (ctx, compiled input) -> actual numeric atom identity and box, with unread evidence
@@ -381,9 +389,10 @@ class EngineAdapter:
     #: (ctx, stage, inputs by kind, layout, run request) -> the job, single, coupled or batch
     build_job: Callable[..., StageJob] | None = None
     #: (ctx, a log it wrote) -> its log read into typed facts, with whether the run is clean
-    diagnose: Callable[..., object] | None = None
-    #: (ctx, trajectories in order, the joined file) -> the finished process that joined them
-    join_trajectories: Callable[..., object] | None = None
+    diagnose: Callable[[ToolContext, Path], Observation] | None = None
+    #: (ctx, trajectories in order, the joined file, continuous) -> the finished process
+    #: that joined them. The default for continuous depends on the engine.
+    join_trajectories: Callable[[ToolContext, list[Path], Path, bool], Completed] | None = None
     #: (a trajectory it wrote) -> each frame's time in ps on the run's clock, for an engine
     #: whose frames are not stamped with the run's time; such a stage's trajectory is read
     #: through join_trajectories even when it has one segment. None: the stamps are the time
