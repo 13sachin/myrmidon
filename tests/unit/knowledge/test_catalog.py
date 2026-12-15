@@ -45,6 +45,7 @@ def flat():
 
 
 @pytest.mark.parametrize("spelling,identity", [(" TIME-STEP ", "time_step"),
+                                               ("timestep", "time_step"),
                                                (" Unknown-Key ", "unknown_key")])
 def test_flat_key_identity_normalises_spelling(flat, spelling, identity):
     assert flat.identity(spelling) == identity
@@ -104,24 +105,33 @@ def test_an_item_its_caller_changes_does_not_reach_the_next_caller(tmp_path):
     assert store.get("a").values == {"nsteps": 1}
 
 
-# (an mdp key as written; the catalogued entry it reads as, None when the engine has none)
-@pytest.mark.parametrize("key, entry", [
-    ("pull-group1-name", "pull-group1-name"), ("pull-group2-name", "pull-group1-name"),
-    ("pull-coord1-type", "pull-coord1-type"), ("pull-coord2-k", "pull-coord1-k"),
-    ("pull_coord12_geometry", "pull-coord1-geometry"),
-    ("awh2-dim1-force-constant", "awh1-dim1-force-constant"),
-    ("awh3-dim2-start", "awh1-dim1-start"), ("pull-ncoords", "pull-ncoords"),
-    ("userint2", "userint2"), ("couple-lambda0", "couple-lambda0"),
-    ("rot-k3", "rot-k0"), ("rot-fit-method12", "rot-fit-method0"), ("rot-nstrout", "rot-nstrout"),
-    ("iontype2-name", "iontype0-name"), ("iontype1-in-b", "iontype0-in-B"),
-    ("pull-group0-name", None), ("pull-group2-colour", None),
+# (an mdp key as written, the catalogued entry it reads as, its parameter dictionary key)
+@pytest.mark.parametrize("key, entry, identity", [
+    ("pull-group1-name", "pull-group1-name", "pull_group1_name"),
+    ("pull-group2-name", "pull-group1-name", "pull_group2_name"),
+    ("pull-coord1-type", "pull-coord1-type", "pull_coord1_type"),
+    ("pull-coord2-k", "pull-coord1-k", "pull_coord2_k"),
+    ("pull_coord12_geometry", "pull-coord1-geometry", "pull_coord12_geometry"),
+    ("pullcoord12geometry", "pull-coord1-geometry", "pull_coord12_geometry"),
+    ("awh2-dim1-force-constant", "awh1-dim1-force-constant", "awh2_dim1_force_constant"),
+    ("awh3-dim2-start", "awh1-dim1-start", "awh3_dim2_start"),
+    ("pull-ncoords", "pull-ncoords", "pull_ncoords"),
+    ("userint2", "userint2", "userint2"),
+    ("couple-lambda0", "couple-lambda0", "couple_lambda0"),
+    ("rot-k3", "rot-k0", "rot_k3"),
+    ("rot-fit-method12", "rot-fit-method0", "rot_fit_method12"),
+    ("rot-nstrout", "rot-nstrout", "rot_nstrout"),
+    ("iontype2-name", "iontype0-name", "iontype2_name"),
+    ("iontype1-in-b", "iontype0-in-B", "iontype1_in_b"),
+    ("pull-group0-name", None, "pull_group0_name"),
+    ("pull-group2-colour", None, "pull_group2_colour"),
 ])
-def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry):
-    from myrmidon.knowledge.catalog import canonical, load
+def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry, identity):
+    from myrmidon.knowledge.catalog import load
 
     catalog = load("gromacs")
     found = catalog.get(key)
-    assert (found.name if found else None, catalog.identity(key)) == (entry, canonical(key))
+    assert (found.name if found else None, catalog.identity(key)) == (entry, identity)
 
 
 # (a CPMD key as an input writes it; what the shipped catalog knows of it). Every section the
@@ -145,6 +155,10 @@ def test_a_cpmd_key_is_known_unknown_or_left_to_the_engine(key, reads):
 # Absence is grompp's own word only for the version the catalog was written from.
 @pytest.mark.parametrize("key, installed, reads", [
     ("density-guided-simulation-group", "2021.6", "known"),
+    ("vdwtype", "2021.6", "known"),
+    ("vdw-type", "2021.6", "known"),
+    ("vdw_type", "2021.6", "known"),
+    ("vdw-shape", "2021.6", "unknown"),
     ("qmmm-cp2k-active", "2021.6", "unknown"),
     ("qmmm-cp2k-active", "2023.3", "unverified"),
     ("qmmm-cp2k-active", None, "unverified"),

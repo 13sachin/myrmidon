@@ -247,6 +247,7 @@ def test_a_timestep_settled_for_another_stage_leaves_the_methods():
 # written as that value, in its engine's spelling, whose words it holds; a list of values or
 # a range only bounds what the file may hold
 SETTLED = [
+    ({"verlet-buffer-tolerance": 0.001}, ("verlet_buffer_tolerance", 0.001)),
     ({"nstcalcenergy": 50}, ("nstcalcenergy", 50)),
     ({"NSTCALCENERGY": "50"}, ("nstcalcenergy", 50)),
     ({"nstcalcenergy": [50, 100]}, None),
@@ -257,8 +258,8 @@ SETTLED = [
 @pytest.mark.parametrize("keys,written", SETTLED)
 def test_an_engine_key_settled_on_one_value_is_written_as_the_researcher_said(keys, written):
     res = _stepped("nvt", keys, NVT_100PS, {"hamiltonian": {"mm": "amber"}}, "gromacs")
-    held = [(k, int(v)) for k, v in res.values.items() if k.lower() == "nstcalcenergy"
-            and res.origin.get(k) == "mandate:their step"]
+    held = [(k, float(v)) for k, v in res.values.items()
+            if res.origin.get(k) == "mandate:their step"]
     assert held == ([written] if written else [])
 
 

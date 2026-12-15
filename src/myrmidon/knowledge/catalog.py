@@ -23,7 +23,7 @@ from __future__ import annotations
 import hashlib
 import re
 from collections.abc import Callable
-from functools import cache
+from functools import cache, cached_property
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Generic, Literal, TypeVar
 
@@ -297,13 +297,31 @@ class Catalog(BaseModel):
     _sections: dict[str, list[tuple[EngineKey, frozenset[str]]]] | None = PrivateAttr(
         default=None)
 
+    @cached_property
+    def _flat_keys(self) -> dict[str, EngineKey]:
+        return {_mdp_match(key): entry for key, entry in self.keys.items()}
+
     def get(self, key: str) -> EngineKey | None:
         """The entry for a key; an indexed mdp key (``pull-coord2-k``) by its catalogued
         first index, the one the engine documents and writes (``pull-coord1-k``)."""
         if self.key_syntax != "flat":
             return self.keys.get(key.upper())
-        name = canonical(key)
-        return self.keys.get(name) or self.keys.get(first_index(name))
+        name = _mdp_match(key)
+        return self._flat_keys.get(name) or self._flat_keys.get(first_index(name))
+
+    def is_obsolete(self, key: str) -> bool:
+        """Whether grompp ignores this obsolete key."""
+        if self.key_syntax != "flat":
+            return key.upper() in self.obsolete
+        name = _mdp_match(key)
+        return any(_mdp_match(old) == name for old in self.obsolete)
+
+    def renamed_to(self, key: str) -> str:
+        """The current spelling of a renamed mdp key, or an empty string."""
+        if self.key_syntax != "flat":
+            return self.renamed.get(key.upper(), "")
+        name = _mdp_match(key)
+        return next((new for old, new in self.renamed.items() if _mdp_match(old) == name), "")
 
     def reads(self, key: str, *, written: bool = False, installed: str | None = None
               ) -> Literal["known", "unknown", "unverified"]:
@@ -336,7 +354,16 @@ class Catalog(BaseModel):
         where the line makes one (``CPMD/NOSE IONS``, apart from ``CPMD/NOSE ELECTRONS``),
         an uncatalogued one by its own words."""
         if self.key_syntax == "flat":
-            return canonical(key)
+            entry = self.get(key)
+            if entry is None:
+                return canonical(key)
+            name = canonical(entry.name)
+            # Indexed families share a catalog entry, but each member has its own value.
+            matched = _mdp_match(key)
+            if matched != _mdp_match(name):
+                indices = iter(re.findall(r"\d+", matched))
+                return re.sub(r"\d+", lambda _: next(indices), name)
+            return name
         section, _, line = key.lstrip("&").partition("/")
         entry = self.keyword(section, line)
         if entry is None:
@@ -435,26 +462,30 @@ class SystemFact(BaseModel):
 
 
 def canonical(key: str) -> str:
-    """One spelling of a GROMACS key: grompp treats '-' and '_' alike, and case too."""
+    """Spell a GROMACS key in lowercase with underscores for parameter dictionaries."""
     return str(key).strip().lower().replace("-", "_")
 
 
-#: the indexed mdp option families as their canonical form and the index grompp numbers each
+def _mdp_match(key: str) -> str:
+    """GROMACS readinp.cpp uses gmx_strcasecmp_min, which ignores case, '-' and '_'."""
+    return canonical(key).replace("_", "")
+
+
+#: the indexed mdp option families and the index grompp numbers each
 #: from: pull groups and coordinates, AWH biases and their dimensions from 1; enforced
 #: rotation groups and swapped ion types from 0. The catalog holds each family's first member
 #: (mdout.mdp and the manual both write it)
 INDEXED = (
-    (re.compile(r"^(awh)(\d+)(_dim)(\d+)(_.+)$"), 1),
-    (re.compile(r"^(pull_group|pull_coord|awh)(\d+)(_.+)$"), 1),
-    (re.compile(r"^(iontype)(\d+)(_.+)$"), 0),
-    (re.compile(r"^(rot_[a-z_]+?)(\d+)()$"), 0),
+    (re.compile(r"^(awh)(\d+)(_?dim)(\d+)(_.+|[a-z].*)$"), 1),
+    (re.compile(r"^(pull_?group|pull_?coord|awh)(\d+)(_.+|[a-z].*)$"), 1),
+    (re.compile(r"^(iontype)(\d+)(_.+|[a-z].*)$"), 0),
+    (re.compile(r"^(rot_?[a-z_]+?)(\d+)()$"), 0),
 )
 
 
 def first_index(name: str) -> str:
-    """A canonical indexed key with each index of its family its first (``awh2_dim3_start`` ->
-    ``awh1_dim1_start``, ``rot_k3`` -> ``rot_k0``); any other key as it is. Identity is never
-    this: the key keeps its own index (``canonical``)."""
+    """An indexed key with each family index set to its first (``awh2dim3start`` to
+    ``awh1dim1start``, ``rot_k3`` to ``rot_k0``), preserving its separators."""
     for pattern, first in INDEXED:
         match = pattern.match(name)
         if match and all(int(g) >= first for g in match.groups()[1::2] if g.isdigit()):

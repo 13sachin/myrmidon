@@ -51,17 +51,22 @@ RULES = [
     (MD + "awh = yes\n", {}, {"MDP_MIMIC_UNSUPPORTED"}),
     # every key against what grompp reads: an obsolete key is ignored, a renamed one read
     # under its new name, a key no owner decides is outside what the harness checks
-    (MD + "ns_type = grid", {"MDP_KEY_OBSOLETE": "info"}, set()),
-    (MD + "nstxtcout = 100", {"MDP_KEY_RENAMED": "info"}, set()),
+    (MD + "nstype = grid", {"MDP_KEY_OBSOLETE": "info"}, set()),
+    (MD + "xtcprecision = 100", {"MDP_KEY_RENAMED": "info"}, set()),
     (MD + "free-energy = yes", {"MDP_KEY_OUT_OF_SCOPE": "info"}, set()),
     (MD + "free_energy = no\nnstxout-compressed = 500", {}, {"MDP_KEY_OUT_OF_SCOPE"}),
     (MD, {}, {"MDP_KEY_OUT_OF_SCOPE"}),
 ]
 
 
-@pytest.mark.parametrize("mdp,raised,absent", RULES)
-def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absent):
-    warnings, _ = validate_mdp(parse_mdp(mdp))
+@pytest.mark.parametrize("mdp,raised,absent,values", [
+    *((mdp, raised, absent, {}) for mdp, raised, absent in RULES),
+    (MD + "nstxoutcompressed = 500", {}, {"MDP_KEY_UNKNOWN"}, {"nstxout_compressed": "500"}),
+])
+def test_an_mdp_is_checked_against_the_rules_that_apply_to_it(mdp, raised, absent, values):
+    params = parse_mdp(mdp)
+    assert values.items() <= params.items()
+    warnings, _ = validate_mdp(params)
     found = {w.id: w.severity for w in warnings}
     assert {k: found.get(k) for k in raised} == raised
     assert not (absent & set(found))
