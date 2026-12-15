@@ -44,8 +44,9 @@ def flat():
                            keys={"time_step": catalog.EngineKey(name="time-step")})
 
 
-@pytest.mark.parametrize("spelling,identity", [(" TIME-STEP ", "time_step"),
-                                               (" Unknown-Key ", "unknown_key")])
+@pytest.mark.parametrize("spelling,identity", [(" TIME-STEP ", "timestep"),
+                                               ("timestep", "timestep"),
+                                               (" Unknown-Key ", "unknownkey")])
 def test_flat_key_identity_normalises_spelling(flat, spelling, identity):
     assert flat.identity(spelling) == identity
 
@@ -109,6 +110,7 @@ def test_an_item_its_caller_changes_does_not_reach_the_next_caller(tmp_path):
     ("pull-group1-name", "pull-group1-name"), ("pull-group2-name", "pull-group1-name"),
     ("pull-coord1-type", "pull-coord1-type"), ("pull-coord2-k", "pull-coord1-k"),
     ("pull_coord12_geometry", "pull-coord1-geometry"),
+    ("pullcoord12geometry", "pull-coord1-geometry"),
     ("awh2-dim1-force-constant", "awh1-dim1-force-constant"),
     ("awh3-dim2-start", "awh1-dim1-start"), ("pull-ncoords", "pull-ncoords"),
     ("userint2", "userint2"), ("couple-lambda0", "couple-lambda0"),
@@ -121,7 +123,8 @@ def test_indexed_mdp_keys_resolve_to_their_catalogued_entry(key, entry):
 
     catalog = load("gromacs")
     found = catalog.get(key)
-    assert (found.name if found else None, catalog.identity(key)) == (entry, canonical(key))
+    assert (found.name if found else None, catalog.identity(key)) == (
+        entry, canonical(key).replace("_", ""))
 
 
 # (a CPMD key as an input writes it; what the shipped catalog knows of it). Every section the
@@ -145,6 +148,10 @@ def test_a_cpmd_key_is_known_unknown_or_left_to_the_engine(key, reads):
 # Absence is grompp's own word only for the version the catalog was written from.
 @pytest.mark.parametrize("key, installed, reads", [
     ("density-guided-simulation-group", "2021.6", "known"),
+    ("vdwtype", "2021.6", "known"),
+    ("vdw-type", "2021.6", "known"),
+    ("vdw_type", "2021.6", "known"),
+    ("vdw-shape", "2021.6", "unknown"),
     ("qmmm-cp2k-active", "2021.6", "unknown"),
     ("qmmm-cp2k-active", "2023.3", "unverified"),
     ("qmmm-cp2k-active", None, "unverified"),

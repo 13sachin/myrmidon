@@ -126,16 +126,16 @@ def key_status(params: dict[str, str], catalog: Catalog, installed: str | None =
     decided = decided_keys("gromacs")
     out = []
     for key, value in params.items():
-        name = canonical(key)
-        entry = catalog.get(name)
-        status = ("obsolete" if name in catalog.obsolete
-                  else "renamed" if name in catalog.renamed
-                  else catalog.reads(name, installed=installed) if entry is None
-                  else "out_of_scope" if canonical(entry.name) not in decided
+        entry = catalog.get(key)
+        renamed_to = catalog.renamed_to(key)
+        status = ("obsolete" if catalog.is_obsolete(key)
+                  else "renamed" if renamed_to
+                  else catalog.reads(key, installed=installed) if entry is None
+                  else "out_of_scope" if catalog.identity(entry.name) not in decided
                   and not (entry.default is not None and _same(value, entry.default))
                   else "known")
         out.append({"key": key, "label": key, "name": key, "value": value, "status": status,
-                    "renamed_to": catalog.renamed.get(name, ""), "version": catalog.version,
+                    "renamed_to": renamed_to, "version": catalog.version,
                     "default": (entry.default if entry is not None
                                 and entry.default not in (None, "") else "unset")})
     return out

@@ -51,8 +51,8 @@ RULES = [
     (MD + "awh = yes\n", {}, {"MDP_MIMIC_UNSUPPORTED"}),
     # every key against what grompp reads: an obsolete key is ignored, a renamed one read
     # under its new name, a key no owner decides is outside what the harness checks
-    (MD + "ns_type = grid", {"MDP_KEY_OBSOLETE": "info"}, set()),
-    (MD + "nstxtcout = 100", {"MDP_KEY_RENAMED": "info"}, set()),
+    (MD + "nstype = grid", {"MDP_KEY_OBSOLETE": "info"}, set()),
+    (MD + "xtcprecision = 100", {"MDP_KEY_RENAMED": "info"}, set()),
     (MD + "free-energy = yes", {"MDP_KEY_OUT_OF_SCOPE": "info"}, set()),
     (MD + "free_energy = no\nnstxout-compressed = 500", {}, {"MDP_KEY_OUT_OF_SCOPE"}),
     (MD, {}, {"MDP_KEY_OUT_OF_SCOPE"}),
