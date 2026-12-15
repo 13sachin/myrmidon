@@ -966,6 +966,9 @@ def _advance_once(ctx, mandate_digest, polls):
             if missing := collection_blocker(observed):
                 return Advance("needs_researcher", blocker=missing)
             record = store.get(record.job_id)
+            if record.meta.get("repeatable") and observed.kind == "call":
+                state.collected.append(record.job_id)
+                state.save()
             if not record.handle:
                 return Advance("needs_researcher", blocker=observed.summary)
             if record.meta.get("event_id") and not ws.ledger.get(record.meta["event_id"]):
@@ -977,7 +980,14 @@ def _advance_once(ctx, mandate_digest, polls):
                 running = True
                 continue
             collection = ws.ledger.get(record.meta["collection_event"])
-            if not collection.ok:
+            # A failure the lead collected is the lead's to handle.
+            if not collection.ok and record.job_id in state.collected:
+                if record.meta.get("revision"):
+                    view = LedgerView.read(ws)
+                    prior = view.by_id[record.meta["event_id"]]
+                    if any(ev.ok and ev.kind == "call" and ev.tool == prior.tool
+                           for ev in view.events[view.order[prior.event_id] + 1:]):
+                        continue  # a later revision, booked or run in the session
                 again = continuation.repeat_step(ctx, record, state, held)
                 if again and again.ok and again.job_id:
                     return Advance("running")

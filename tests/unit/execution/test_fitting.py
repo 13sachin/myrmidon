@@ -432,19 +432,26 @@ def test_a_candidate_frozen_alone_holds_the_final_groups_for_itself(ws_ctx):
             scored.result.bundle) == (True, True, ["x"], frozen.result.bundle)
 
 
-@pytest.mark.parametrize("reruns,ceiling,driver,attempts", [
-    (1, 25, "advance", 2), (0, 25, "advance", 1), (1, 15, "advance", 1),
-    (1, 25, "tick", 2), (1, 25, "changed", 1),
+_NODE = "sacct: NODE_FAIL|1:0"
+
+
+@pytest.mark.parametrize("reruns,ceiling,driver,detail,refused,attempts", [
+    (1, 25, "advance", _NODE, False, 2), (0, 25, "advance", _NODE, False, 1),
+    (1, 15, "advance", _NODE, False, 1), (1, 25, "tick", _NODE, False, 2),
+    (1, 25, "changed", _NODE, False, 1),
+    pytest.param(1, 25, "advance", "sacct: FAILED|1:0", True, 1, id="refused-fit"),
+    pytest.param(1, 25, "tick", "sacct: FAILED|1:0", True, 1, id="refused-fit-tick"),
+    pytest.param(1, 25, "advance", None, False, 1, id="timeout"),
 ])
 def test_a_failed_fit_job_is_replaced_in_a_new_attempt_within_the_recovery_bounds(
-        ws_ctx, reruns, ceiling, driver, attempts):
+        ws_ctx, reruns, ceiling, driver, detail, refused, attempts):
     import json
 
     from tests.conftest import sign, structure_mandate
 
     from myrmidon.execution.fitting import FitCall, fit_revision, next_fit_id
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.execution.simulated import SimulatedBackend, TimedOut
+    from myrmidon.execution.simulated import Failed, SimulatedBackend, TimedOut
     from myrmidon.orchestration.continuation import RECOVERY_FILE, State, tick
     from myrmidon.orchestration.pipeline import advance, watch_jobs
 
@@ -453,8 +460,26 @@ def test_a_failed_fit_job_is_replaced_in_a_new_attempt_within_the_recovery_bound
     digest = ws.ledger.get(sign(ws_ctx)).mandate
     (ws.root / "c").write_text("original")
     _recorded(ws, frames=3)
-    ws_ctx.backend = SimulatedBackend(outcomes=lambda spec: TimedOut(),
-                                      writers=[lambda spec, outcome: 1])
+
+    def stopped(spec, outcome):
+        if refused:
+            from myrmidon.core.observation import failed
+
+            refusal = failed("FM_CLOSURE_FAILED", "the bonded fit failed closure")
+            (spec.cwd / "fit.json").write_text(refusal.model_dump_json())
+        return 1
+
+    outcome = Failed(FM / "fit_bonded/fm.log", elapsed_s=600 * 60) if detail else TimedOut()
+    ws_ctx.backend = SimulatedBackend(outcomes=lambda spec: outcome, writers=[stopped])
+    poll = ws_ctx.backend.poll
+
+    def observed(handle, spec, **kwargs):
+        status = poll(handle, spec, **kwargs)
+        if status.state == "FAILED":
+            status.detail = detail
+        return status
+
+    ws_ctx.backend.poll = observed
     first = fit_revision(ws_ctx, FitCall(dataset="d", stage="bonded", walltime_min=600))
     assert first.ok and first.job_id, first.summary
     assert watch_jobs(ws_ctx) == (first.job_id,)
@@ -477,8 +502,44 @@ def test_a_failed_fit_job_is_replaced_in_a_new_attempt_within_the_recovery_bound
     assert all(json.loads((job.spec.cwd / "plan.json").read_text())["fit_id"] == "fit_001.r0"
                for job in jobs)
     assert next_fit_id(ws_ctx, "") == "fit_002.r0"
-    assert all(job.meta["collected"] and job.state == "TIMEOUT" for job in jobs)
+    expected = "FAILED" if detail else "TIMEOUT"
+    assert all(job.meta["collected"] and job.state == expected for job in jobs)
     assert [job.meta["recovery_parent"] for job in jobs[1:]] == [first.provenance_id] * (
         attempts - 1)
     state = State(ws.state_dir / RECOVERY_FILE, digest)
     assert state.reruns.get(first.provenance_id, 0) == attempts - 1
+
+
+@pytest.mark.parametrize("lead_collects,later_stage,kept,status", [
+    pytest.param(True, None, (), "complete", id="lead-collected"),
+    pytest.param(False, "charges", (), "running", id="superseded-revision"),
+    pytest.param(False, None, ("fit_002.r0",), "complete", id="superseded-in-session"),
+])
+def test_the_walk_leaves_a_failure_the_lead_has_taken(
+        ws_ctx, lead_collects, later_stage, kept, status):
+    from tests.conftest import sign, structure_mandate, wait_for
+
+    from myrmidon.execution.fitting import FitCall, fit_revision
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.orchestration.pipeline import advance
+
+    ws = ws_ctx.workspace
+    structure_mandate(ws_ctx, reruns=0, ceiling_core_h=25)
+    sign(ws_ctx)
+    _recorded(ws, frames=3)
+    ws_ctx.backend = SimulatedBackend(writers=[lambda spec, outcome: 1])
+    first = fit_revision(ws_ctx, FitCall(dataset="d", stage="bonded", walltime_min=600))
+    assert first.ok and first.job_id
+    if lead_collects:
+        assert not wait_for(ws_ctx, first.job_id).ok
+    else:
+        assert advance(ws_ctx).status == "running"
+        assert advance(ws_ctx).status == "needs_researcher"
+    if later_stage:
+        later = fit_revision(ws_ctx, FitCall(dataset="d", stage=later_stage, walltime_min=600))
+        assert later.ok and later.job_id != first.job_id
+        assert open_jobstore(ws).get(later.job_id).meta["revision"] == "fit_002.r0"
+    if kept:
+        _recorded(ws, *kept, frames=3)
+    assert advance(ws_ctx).status == status

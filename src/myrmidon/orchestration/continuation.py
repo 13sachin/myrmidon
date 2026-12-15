@@ -2,7 +2,7 @@
 
 A tick reconciles the study's jobs with the backend and collects each one that ended. Every
 failed collection in the ledger is handled once, whoever collected it — this tick, an
-earlier one, the agent in a session or a wake. A plain failure is rerun identically while
+earlier one, the agent in a session or a wake. A node failure is rerun identically while
 the mandate's `recovery.reruns` allow; a cancelled job is left as it was cancelled; anything
 else, a rerun budget spent, every job ended with the study going on, or a newly approved
 mandate wakes the agent: the same tools, the same gate, the same mandate, a few turns, with
@@ -471,7 +471,7 @@ def _rerun(ws, state, submission, collection, run, *args):
 
 
 def repeat_step(ctx, job, state: State, mandate) -> Observation | None:
-    """Replay a recorded step under the same approval, once per failed submission.
+    """Replay a recorded step after a transient failure under the same approval.
 
     The gate checks the assignment again when reserving. The reservation carries the
     chain so the next driver can recover the count after an interrupted dispatch.
@@ -482,10 +482,9 @@ def repeat_step(ctx, job, state: State, mandate) -> Observation | None:
     collection = ws.ledger.get(job.meta["collection_event"])
     root = state.chain.get(submission, submission)
     if (not prior or prior.mandate != mandate.digest or not collection or collection.ok
-            or job.state not in (JobState.FAILED, JobState.TIMEOUT)
             or state.reruns.get(root, 0) >= mandate.recovery.reruns
             or any(f.id == "RECEIPT_INPUT_CHANGED" for f in collection.findings)
-            or changed_receipts(job)):
+            or not transient_failure(job)):
         return None
     step = STEPS.get(prior.tool)
     if not step or not step.gate:
