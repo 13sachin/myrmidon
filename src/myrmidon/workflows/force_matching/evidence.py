@@ -512,7 +512,8 @@ def study_context(ws, protocol) -> tuple[dict, list[ArtifactRef]]:
                    and ev.result.final]
     opened = {ev.result.dataset for ev in evaluations}
     sealed = [path for ev in events if isinstance(ev.result, DatasetSummary)
-              and ev.result.name not in opened for path in ev.result.sealed]
+              and ev.result.name not in opened
+              for path in (*ev.result.sealed, *ev.result.sealed_sources)]
     scored = measured_calibration(ws, evaluations[-1] if evaluations else None)
     files = []
     if scored and (top := ws.root / scored["topology"]).is_file():

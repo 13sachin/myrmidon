@@ -855,7 +855,7 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
         return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
     if _enforced(ctx):
-        require_unsealed(script)
+        require_unsealed(ctx.workspace, script)
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
@@ -893,7 +893,7 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
                 needs=["inputs"]))
         target = _resolve_input(ctx, path, params.cwd)
         if _enforced(ctx):
-            require_unsealed(target)
+            require_unsealed(ctx.workspace, target)
         if not target.exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))

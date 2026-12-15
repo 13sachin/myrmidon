@@ -443,7 +443,7 @@ def _workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
 
 def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
     """Only the public context goes to a script or figure. The workflow reserves
-    ``sealed_files`` for study-relative paths withheld from readers."""
+    ``sealed_files`` for paths withheld from readers."""
     stated, files = _workflow_context(ws, spec)
     return {k: v for k, v in stated.items() if k != "sealed_files"}, files
 
@@ -457,9 +457,9 @@ def sealed_files(root: Path) -> set[Path]:
     return {(ws.root / p).resolve() for p in stated.get("sealed_files", ())}
 
 
-def require_unsealed(target: Path) -> None:
-    """Check a resolved file against its owning study, including a sibling study."""
-    if any(target in sealed_files(root) for root in target.parents):
+def require_unsealed(ws: Workspace, target: Path) -> None:
+    """Check a resolved file against both the current study and its owning study."""
+    if any(target in sealed_files(root) for root in {ws.root, *target.parents}):
         raise Refused([Precondition(
             id="FILE_SEALED", message=f"{target.name} is sealed by this study's workflow",
             suggestion="read it after the workflow opens it")])

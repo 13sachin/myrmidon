@@ -301,7 +301,7 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
 # A freeze, a booking and a failed evaluation all leave the files closed to readers.
 @CONFINED
 @pytest.mark.parametrize("records,opened", [
-    pytest.param([], False, id="assembled"),
+    pytest.param([], False, id="assembled-sibling-source"),
     pytest.param([("d", [], False, True)], False, id="frozen"),
     pytest.param([("d", ["x"], False, True)], False, id="booked"),
     pytest.param([("d", ["x"], False, False)], False, id="failed"),
@@ -315,6 +315,7 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
     from myrmidon.core.fitting import FinalComparison, ForceErrors, FrozenEvaluationSummary
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import write_protocol
+    from myrmidon.core.workspace import Workspace
     from myrmidon.execution.files import FileReadRequest, read_file
     from myrmidon.execution.scripts import ScriptRequest, run_script
 
@@ -324,11 +325,14 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
     directory = ws.stage("data") / "d"
     directory.mkdir()
     reference, trajectory, training = [directory / name for name in ("f.h5", "f.trr", "t.h5")]
-    for path in (reference, trajectory, training):
+    sibling = Workspace.create(ws.root.parent / "source", "source", origin=ws.origin)
+    source = sibling.stage("final") / "reference.json"
+    for path in (reference, trajectory, training, source):
         path.write_text(path.name)
     alias = ws.root / "alias"
-    alias.symlink_to(reference)
+    alias.symlink_to(source)
     data = _sealed("d", "x")
+    data.sealed_sources = [str(source)]
     data.sealed = {ws.relpath(p): sha256_file(p) for p in (reference, trajectory)}
     ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=data))
     errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
@@ -342,7 +346,7 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
 
     # An overlapping read grant cannot reopen a file the study withholds.
     confined_ctx.config.sandbox.read = [str(directory)]
-    paths = [reference, trajectory, alias, training]
+    paths = [reference, trajectory, source, alias, training]
     pages = [read_file(confined_ctx, FileReadRequest(path=str(p))) for p in paths]
     declared = run_script(confined_ctx, ScriptRequest(
         code="pass", inputs=[str(alias)], preview=True, walltime_min=2))
@@ -358,7 +362,7 @@ json.dump(read, open('read.json', 'w'))
 """, args=list(map(str, paths)), results="read.json", walltime_min=2))
     assert script.ok, script.summary
     assert [obs.error.code if obs.error else None for obs in [declared, *pages]] == (
-        [None if opened else "FILE_SEALED"] * 4 + [None])
+        [None if opened else "FILE_SEALED"] * 5 + [None])
     assert script.results == {str(p): p.read_text() if opened or p == training else None
                               for p in paths}
 

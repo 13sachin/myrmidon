@@ -141,11 +141,14 @@ class DatasetSummary(Result):
     independence: Literal["independent_sources", "single_trajectory_blocks"] | None = None
     #: the final groups' sealed reference and trajectory -> their SHA-256
     sealed: dict[str, str] = Field(default_factory=dict)
+    #: resolved source files withheld alongside the pooled pair
+    sealed_sources: list[str] = Field(default_factory=list, exclude_if=lambda v: not v)
     final_frames: int = 0
 
     def shown(self) -> dict:
         shown = self.model_dump(mode="json", exclude={"result_type", "training_frames",
-                                                      "held_out_frames", "roles", "groups"},
+                                                      "held_out_frames", "roles", "groups",
+                                                      "sealed_sources"},
                                 exclude_none=True)
         shown["training_frames"] = len(self.training_frames)
         shown["held_out_frames"] = len(self.held_out_frames)

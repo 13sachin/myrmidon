@@ -461,12 +461,17 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
                      "name each source's group, one the split declares")
     directory.mkdir(parents=True, exist_ok=True)
     sources = []
+    sealed_sources = set()
     for k, source in enumerate(request.sources):
+        role = split.groups[source.group].role if split is not None else ""
         pieces, counts = [], []
         for j, (named, traj) in enumerate(zip(source.references, source.trajectories,
                                               strict=True)):
             trajectory = resolve_in_ws(ctx, traj)
-            h5 = _converted(ctx, resolve_in_ws(ctx, named), directory / f"source{k}_{j}.h5")
+            reference = resolve_in_ws(ctx, named)
+            h5 = _converted(ctx, reference, directory / f"source{k}_{j}.h5")
+            if role == "final":
+                sealed_sources.update(str(p.resolve()) for p in (reference, h5, trajectory))
             configs, frames = _counts(h5, trajectory, files["coords"])
             if configs != frames:
                 raise refuse("FM_FRAME_ALIGNMENT_MISMATCH", f"{named} holds {configs} "
@@ -474,7 +479,6 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
                              "pool a reference with the trajectory of the same run")
             pieces.append((h5, trajectory))
             counts.append(configs)
-        role = split.groups[source.group].role if split is not None else ""
         sources.append(_Source(pieces, counts, _split(sum(counts), source, fraction, role),
                                source.weight,
                                resolve_in_ws(ctx, source.qm_input) if source.qm_input else None,
@@ -556,6 +560,7 @@ def assemble(ctx: ToolContext, request: DatasetRequest, directory: Path,
         training=force_errors(reference, classical, training, residual_groups),
         held_out=force_errors(reference, classical, held, residual_groups),
         groups=groups, independence=independence, final_frames=final,
+        sealed_sources=sorted(sealed_sources),
         sealed={ctx.workspace.relpath(f): sha256_cached(f) for pair in pairs[1:]
                 for f in pair})
     root = ctx.workspace.root

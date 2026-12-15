@@ -130,7 +130,7 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         return failed("FILE_NOT_FOUND", f"file not found: {path} (looked in "
                       f"{searched(ctx)})", "file_read on the directory that should hold it "
                       "lists what is there")
-    require_unsealed(target)
+    require_unsealed(ctx.workspace, target)
     text = target.read_text(errors="replace")
     end = min(len(text), offset + max_chars)
     page = text[offset:end]

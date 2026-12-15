@@ -147,7 +147,12 @@ _SPLIT = ({"group": "a", "end_frame": 2}, {"group": "b", "end_frame": 1},
           {"group": "c", "burn_in_frames": 2})
 
 
-def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_groups(fm_ctx):
+@pytest.mark.parametrize("reference,converted", [
+    ("inputs/c.h5", []),
+    pytest.param("inputs/FMTRAJECTORY.json", ["dataset/source2_0.h5"], id="converted-source"),
+])
+def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_groups(
+        fm_ctx, reference, converted):
     """The candidates' reference and trajectory hold the training frames, then the
     selection's; the final group's frames are in a sealed pair of their own, whose hashes
     the dataset records."""
@@ -157,7 +162,9 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
     from myrmidon.engines.mimic.dataset import assemble
 
     root = fm_ctx.workspace.root
-    found = assemble(fm_ctx, _grouped(root / "inputs", *map(dict, _SPLIT)), root / "dataset").result
+    request = _grouped(root / "inputs", *map(dict, _SPLIT))
+    request.sources[-1].references = [reference]
+    found = assemble(fm_ctx, request, root / "dataset").result
     with h5py.File(root / found.reference, "r") as f:
         pooled = len(f)
     assert (found.training_frames, found.held_out_frames, pooled, found.final_frames) == (
@@ -169,6 +176,8 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
     assert found.sealed == {f"dataset/final_sealed.{x}": sha256_file(root / "dataset" /
                                                                      f"final_sealed.{x}")
                             for x in ("h5", "trr")}
+    assert set(found.sealed_sources) == {
+        str(root / name) for name in (reference, "inputs/reference.trr", *converted)}
 
 
 # (the sealed or bundled file altered after it was hashed) -> the evaluation's refusal, None
