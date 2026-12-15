@@ -7,6 +7,7 @@ from pathlib import Path
 
 import yaml
 
+from myrmidon.core.study_spec import Workflow
 from myrmidon.core.tool import ToolRegistry, ToolSpec
 from myrmidon.errors import MyrmidonError
 
@@ -42,15 +43,19 @@ def by_name(profile: str) -> frozenset[str]:
     return frozenset(_file().get(BY_NAME, {}).get(profile, ()))
 
 
-def shown(profile: str) -> set[str] | None:
-    """The tool names a profile shows, or None for every tool. A profile nobody defined is
-    an error naming those that are."""
+def shown(profile: str, workflow: Workflow | None = None) -> set[str] | None:
+    """The tool names a profile shows, or None for every tool. A workflow can replace
+    the names of any lead phase it declares."""
     if profile == ALL:
         return None
     known = profiles()
     if profile not in known:
         raise MyrmidonError(f"tool_profile {profile!r}: no such profile; the profiles are "
                             f"{ALL}, " + ", ".join(sorted(known)))
+    if profile.startswith(LEAD_PHASE) and workflow and workflow.phase_tools is not None:
+        phase = profile.removeprefix(LEAD_PHASE)
+        if phase in workflow.phase_tools:
+            return set(workflow.phase_tools[phase])
     return set(known[profile])
 
 
@@ -65,10 +70,9 @@ def lead_phases() -> list[str]:
             if profile.startswith(LEAD_PHASE)]
 
 
-def phases_showing(name: str) -> list[str]:
-    """The phases of a workflow's lead whose profile (``lead_<phase>``) shows ``name``."""
-    return [profile.removeprefix(LEAD_PHASE) for profile, tools in profiles().items()
-            if profile.startswith(LEAD_PHASE) and name in tools]
+def phases_showing(name: str, workflow: Workflow | None = None) -> list[str]:
+    """The phases in which the workflow's lead is shown ``name``."""
+    return [phase for phase in lead_phases() if name in shown(LEAD_PHASE + phase, workflow)]
 
 
 def exposed(registry: ToolRegistry, engines: dict, profile: str, *,

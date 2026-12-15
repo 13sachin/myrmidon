@@ -10,6 +10,7 @@ import pytest
 
 import myrmidon
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.tools.profiles import by_name, exposed, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
@@ -33,7 +34,8 @@ def hidden(registry) -> re.Pattern:
 
 def test_every_tool_a_profile_names_is_registered(registry):
     registered = {s.name for s in registry.specs()}
-    assert [t for tools in profiles().values() for t in tools if t not in registered] == []
+    for sets in [profiles(), *(w.phase_tools or {} for w in workflows())]:
+        assert {t for tools in sets.values() for t in tools} <= registered
     # a tool a profile sends by name is one of the profile's
     assert [(p, t) for p, tools in profiles().items() for t in by_name(p) - set(tools)] == []
 
@@ -131,34 +133,58 @@ def test_the_orientation_a_lead_is_given_is_short_and_names_tools_the_lead_is_sh
             topic in topics()) == (True, [], True)
 
 
-# (a tool, the phases of a workflow's lead in which a skill has it used, those of them that
-# send it by name): a force-matching study assembles, fits and freezes once its approved
+# (a tool, its default and QM/MM phases, its placement phases, the phases that send it
+# by name): a force-matching study assembles, fits and freezes once its approved
 # reference has run, at a check or in the analysis; a QM region is read again, and a locked
 # length revised by a mandate revision, at a check; the lab's listings serve every phase.
 # The analysis and the revision of its report seldom call a tool of the setup or the walk,
-# and send those by name; every phase keeps each tool
+# and send those by name.
 EVERY = {"setup", "running", "analysis", "report"}
 WRITING = {"analysis", "report"}
 
 
-@pytest.mark.parametrize(("tool", "phases", "named"), [
-    ("force_matching_dataset", EVERY, WRITING),
-    ("force_matching_fit", EVERY, WRITING),
-    ("force_matching_evaluate", EVERY, WRITING),
-    ("snapshot_select", EVERY, WRITING),
-    ("qm_region", EVERY, WRITING),
-    ("mandate_write", EVERY, WRITING),
-    ("protocol_write", EVERY, WRITING),
-    ("study_attention", EVERY, WRITING),
-    ("study_list", EVERY, WRITING),
-    ("observable_measure", EVERY, set()),
-    ("study_report", WRITING, set()),
-    ("stage_run", {"running"}, set()),
+@pytest.mark.parametrize(("tool", "phases", "placement", "named"), [
+    ("force_matching_dataset", EVERY, set(), WRITING),
+    ("force_matching_fit", EVERY, set(), WRITING),
+    ("force_matching_evaluate", EVERY, set(), WRITING),
+    ("snapshot_select", EVERY, EVERY, WRITING),
+    ("qm_region", EVERY, set(), WRITING),
+    ("mandate_write", EVERY, EVERY, WRITING),
+    ("protocol_write", EVERY, EVERY, WRITING),
+    ("study_attention", EVERY, EVERY, WRITING),
+    ("study_list", EVERY, EVERY, WRITING),
+    ("observable_measure", EVERY, EVERY, set()),
+    ("study_report", WRITING, WRITING, set()),
+    ("stage_run", {"running"}, {"running"}, set()),
 ])
 def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
-        registry, tool, phases, named):
+        registry, tool, phases, placement, named):
     from myrmidon.tools.profiles import LEAD_PHASE, lead_phases, phases_showing
 
     assert lead_phases() == ["setup", "running", "analysis", "report"]
     assert set(phases_showing(tool)) == phases
+    assert set(phases_showing(tool, workflow("qmmm"))) == phases
+    assert set(phases_showing(tool, workflow("ligand_placement"))) == placement
     assert {p for p in lead_phases() if tool in by_name(LEAD_PHASE + p)} == named
+
+
+@pytest.mark.parametrize("kind,omitted", [
+    ("qmmm", set()),
+    ("ligand_placement", {"qm_region", "force_matching_dataset", "force_matching_fit",
+                          "force_matching_evaluate"}),
+], ids=["qmmm", "placement"])
+@pytest.mark.parametrize("phase", sorted(EVERY))
+def test_a_workflows_phase_set_replaces_the_default_for_its_studies(ws_ctx, kind, omitted, phase):
+    from myrmidon.core.mandate import Mandate, Pin, write_mandate
+    from myrmidon.engines.discovery import EngineInfo
+    from myrmidon.orchestration.spec import archive_spec
+    from myrmidon.server.agent.loop import AgentLoop
+
+    ws = ws_ctx.workspace
+    text = (SRC / "workflows" / kind / "specs" / f"{kind}.yaml").read_text()
+    pin = Pin(path=archive_spec(ws, text), sha256="")
+    write_mandate(ws, Mandate(question="Compare states", system_pins=[pin]))
+    ws_ctx.engines["viz"] = EngineInfo(name="viz", available=True)
+    lead = AgentLoop("fake", ws_ctx)
+    lead.phase = phase
+    assert {s["function"]["name"] for s in lead._all_tools()} == shown("lead_" + phase) - omitted

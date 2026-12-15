@@ -29,6 +29,7 @@ from myrmidon.core.observation import (
     failed,
     model_view,
 )
+from myrmidon.core.study_spec import Workflow, workflow
 from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.files import PAGE_CHARS
@@ -40,6 +41,7 @@ from myrmidon.orchestration.continuation import (
     _lock,
     claim_operator_turn,
 )
+from myrmidon.orchestration.spec import pinned_spec
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
@@ -395,9 +397,10 @@ class AgentLoop:
         # fails the call visibly rather than running with its own default
         self.sampling = dict(sampling or {})
         self.tool_profile = tool_profile or ctx.config.tool_profile
-        # the phase of a workflow the session works in: its tools are those of the profile
-        # that the phase's (``lead_<phase>``, tools/profiles.yaml) shows; None: all of them
+        # A lead session offers the configured profile's tools for the pinned workflow's
+        # phase. A session without a phase offers the whole profile.
         self.phase: str | None = None
+        self._workflow: Workflow | None = None
         if self.tool_profile in ("critic", "operator"):
             config = ctx.config.model_copy(update={"tool_profile": self.tool_profile})
             ctx = replace(ctx, config=config, person=None, unattended=True, recovery=None)
@@ -626,7 +629,9 @@ class AgentLoop:
             offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
             self._whole, self._asked = {}, set()
             if self.phase is not None:
-                names = shown(LEAD_PHASE + self.phase)
+                pinned = pinned_spec(self.ctx.workspace)
+                self._workflow = workflow(pinned[1].design.kind) if pinned else None
+                names = shown(LEAD_PHASE + self.phase, self._workflow)
                 offered = [s for s in offered if s["function"]["name"] in names]
                 called = {call["function"]["name"] for m in self.messages
                           for call in m.get("tool_calls") or ()}
@@ -953,7 +958,8 @@ class AgentLoop:
                         # told like unparsable arguments; raising would end the episode as
                         # a harness error and excuse the model. A tool of another phase of
                         # the workflow is named with the phases that offer it
-                        owners = [p for p in phases_showing(name) if p != self.phase] if (
+                        owners = [p for p in phases_showing(name, self._workflow)
+                                  if p != self.phase] if (
                             self.phase and name not in {s["function"]["name"]
                                                         for s in self._schemas}) else []
                         summary = (f"{name} is offered in the {', '.join(owners)} phase of "

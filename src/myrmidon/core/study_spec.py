@@ -13,7 +13,7 @@ import hashlib
 import importlib.util
 import json
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from functools import cache
 from pathlib import Path
@@ -522,6 +522,9 @@ class Workflow:
     #: of the workflow's does not show its design whole, as (a reason's name, the reason),
     #: ("", "") where it does; None for a plot that is none of its own
     plots: Callable[[dict, dict], tuple[str, str] | None] | None = None
+    #: The lead's tool names by phase, within the configured profile. A phase left out
+    #: keeps the framework's tools for that phase.
+    phase_tools: Mapping[str, frozenset[str]] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
@@ -530,7 +533,7 @@ class Workflow:
 WORKFLOWS = "myrmidon.workflows"
 
 
-def _workflows() -> dict[str, EntryPoint]:
+def workflow_entries() -> dict[str, EntryPoint]:
     """Each registered workflow by the design kind it answers. The built-in table is read by
     the package's name, so no framework module imports a workflow."""
     return registered(WORKFLOWS, importlib.import_module(WORKFLOWS).BUILT_IN)
@@ -540,19 +543,19 @@ def _workflows() -> dict[str, EntryPoint]:
 def workflow(kind: str) -> Workflow | None:
     """The workflow that answers a design kind: the ``WORKFLOW`` registered under it, loaded
     as the engine registry loads an engine; None for a kind none answers."""
-    entry = _workflows().get(kind)
+    entry = workflow_entries().get(kind)
     return entry.load() if entry is not None else None
 
 
 def workflows() -> list[Workflow]:
     """Every registered workflow, each once however many kinds name it."""
-    return list({id(held): held for held in map(workflow, _workflows())}.values())
+    return list({id(held): held for held in map(workflow, workflow_entries())}.values())
 
 
 def workflow_root(kind: str) -> Path | None:
     """The directory of the package that answers a design kind, where its data ships beside
     its code, found without importing the package; None for a kind none answers."""
-    entry = _workflows().get(kind)
+    entry = workflow_entries().get(kind)
     return Path(importlib.util.find_spec(entry.module).origin).parent if entry else None
 
 
@@ -560,7 +563,7 @@ def workflow_data(folder: str, pattern: str) -> list[Path]:
     """The data files the registered workflow packages ship in ``<package>/<folder>/`` that
     match ``pattern`` (starting specs, criteria sets, skill topics), found by their path, so
     no package is imported."""
-    roots = {workflow_root(kind) for kind in _workflows()}
+    roots = {workflow_root(kind) for kind in workflow_entries()}
     return sorted(path for root in roots for path in (root / folder).glob(pattern))
 
 
