@@ -452,6 +452,9 @@ class Workflow:
     design: TypeAdapter | None = None
     #: What the workflow pins when the researcher approves the protocol.
     approval: Callable[[SimulationSpec], dict] | None = None
+    #: (workspace, approved design) -> the parent SHA-256 and verified file hashes
+    #: derived from it, or None. Only a parent pinned by the mandate qualifies.
+    derived_files: Callable[[Workspace, dict], tuple[str, set[str]] | None] | None = None
     #: Refusals and the resolved design data to show on a successful write.
     protocol_checks: Callable[[ToolContext, SimulationSpec],
                               tuple[list[Precondition], dict]] | None = None

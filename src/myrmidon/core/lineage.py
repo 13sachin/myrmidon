@@ -663,16 +663,14 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     other value is the model's. The gate supplies the names of stages whose seed is a compiled
     system of its own. Empty when it may run."""
     from myrmidon.core.artifacts import consumed_inputs
-    from myrmidon.core.mandate import fitted_pins
+    from myrmidon.core.mandate import system_hashes
     from myrmidon.core.validation import Finding, Precondition
 
-    # the approved system: its files, the files of this stage's compiled seed, which is a
-    # system of its own, by their pins, and its one frozen force-matching candidate's
+    # A compiled seed supplies its own system for this stage alone.
     stage = spec.stage(params.get("stage")) if spec is not None else None
     compiled = stage is not None and stage.seed is not None and stage.name in compiled_stages
     seeded = [f for f in stage.seed.files if f.pin is not None] if compiled else []
-    system = ({p.sha256 for p in mandate.system_pins} | {f.pin.sha256 for f in seeded}
-              | fitted_pins(ws, mandate))
+    system = system_hashes(ws, mandate) | {f.pin.sha256 for f in seeded}
     names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
                                      *(f.pin.path for f in seeded)])) or "none"
     inputs = consumed_inputs(params, ws.root, ws.origin)
