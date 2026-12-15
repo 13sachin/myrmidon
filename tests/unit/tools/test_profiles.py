@@ -165,6 +165,8 @@ def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
     assert lead_phases() == ["setup", "running", "analysis", "report"]
     assert set(phases_showing(tool)) == phases
     assert set(phases_showing(tool, workflow("qmmm"))) == phases
+    assert (tool in shown("qmmm")) == bool(phases)
+    assert set(phases_showing(tool, workflow("force_matching"))) == phases
     assert set(phases_showing(tool, workflow("ligand_placement"))) == placement
     assert {p for p in lead_phases() if tool in by_name(LEAD_PHASE + p)} == named
 

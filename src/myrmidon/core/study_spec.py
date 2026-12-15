@@ -39,7 +39,7 @@ if TYPE_CHECKING:
     from pydantic import TypeAdapter
 
     from myrmidon.core.artifacts import ArtifactRef
-    from myrmidon.core.observation import Observation
+    from myrmidon.core.observation import Observation, Result
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.tool import ToolContext
@@ -440,8 +440,18 @@ class Workflow:
     #: (ws, spec, protocol, events, the digests reviewed, since) -> (its Results lines, its
     #: record): its own evidence check over the ledger
     report_rows: Callable[
-        [Workspace, StudySpec, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
+        [Workspace, StudySpec | None, SimulationSpec, list[ProvenanceEvent], frozenset[str], Any],
         tuple[list[str], dict]] | None = None
+    #: Typed results this workflow also reports for standalone steps in a study
+    #: with no workflow. A protocol design always selects its own report alone.
+    standalone_results: tuple[type[Result], ...] = ()
+    #: (workspace, protocol, events, since) -> fields shown to the reviewer, evidence
+    #: bound after analysis, and whether work remains. Defaults to the full report record.
+    review_evidence: Callable[
+        [Workspace, SimulationSpec, list[ProvenanceEvent], Any], tuple[dict, dict, bool]
+    ] | None = None
+    #: (protocol, verified plot, measurements shown) -> the role the figure fills, or "".
+    figure_role: Callable[[SimulationSpec, str, list[str]], str] | None = None
     #: (pinned spec or None, protocol) -> the figure roles its report owes
     figure_roles: Callable[[StudySpec | None, SimulationSpec], list[str]] | None = None
     #: (ctx) -> its own evaluation, run by the walk once every stage is walked

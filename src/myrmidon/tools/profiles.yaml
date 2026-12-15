@@ -1,5 +1,5 @@
 # Which tools the model is shown (config: `tool_profile`). A profile lists every tool it
-# shows; a registered tool it does not list is not reachable by the model, and stays
+# shows, supplemented by workflow phase tools for study and lead sessions. Other tools stay
 # callable by the harness (stage_prepare calls inputset_apply through the registry) and by a
 # person (`myrmidon call`). `tool_profile = "all"` shows every tool whose engines this
 # machine has.
@@ -38,9 +38,6 @@ study:
   # QM/MM
   - qm_region
   - snapshot_select
-  - force_matching_dataset
-  - force_matching_fit
-  - force_matching_evaluate
   # knowledge
   - skill_lookup
   - catalog_lookup
@@ -53,46 +50,9 @@ study:
   - script_run
   - doctor
 
-# QM/MM dynamics and observables.
+# A named workflow profile offers the tools its lead uses across all phases.
 qmmm:
-  - study_create
-  - study_open
-  - study_report
-  - decision_record
-  - study_list
-  - study_attention
-  - study_status
-  - study_ledger
-  - fetch_pdb
-  - structure_select
-  - ligand_parametrize
-  - system_build
-  - protocol_preview
-  - protocol_write
-  - mandate_write
-  - mandate_show
-  - stage_prepare
-  - stage_run
-  - job_status
-  - job_cancel
-  - stage_inspect
-  - observable_measure
-  - viz_open
-  - viz_command
-  - qm_region
-  - snapshot_select
-  - force_matching_dataset
-  - force_matching_fit
-  - force_matching_evaluate
-  - skill_lookup
-  - catalog_lookup
-  - knowledge_search
-  - lookup
-  - file_read
-  - file_write
-  - file_check
-  - script_run
-  - doctor
+  workflow: qmmm
 
 # Reading a study without changing it: what an independent reviewer of a study is shown.
 # Nothing here writes a study's file, records a decision, prepares a stage or books a run.
@@ -141,9 +101,6 @@ lead_setup:
   - viz_command
   - qm_region
   - snapshot_select
-  - force_matching_dataset
-  - force_matching_fit
-  - force_matching_evaluate
   - skill_lookup
   - catalog_lookup
   - knowledge_search
@@ -154,9 +111,8 @@ lead_setup:
   - script_run
   - doctor
 
-# The walk's requests: a decision at a check, a running job's watch event. A force-matching
-# study assembles, fits and freezes once its approved reference has run, at a check or in
-# the analysis; a locked length changes by a mandate revision.
+# The walk's requests: a decision at a check, a running job's watch event.
+# A locked length changes by a mandate revision.
 lead_running:
   - study_open
   - decision_record
@@ -178,9 +134,6 @@ lead_running:
   - viz_command
   - qm_region
   - snapshot_select
-  - force_matching_dataset
-  - force_matching_fit
-  - force_matching_evaluate
   - skill_lookup
   - catalog_lookup
   - knowledge_search
@@ -210,9 +163,6 @@ lead_analysis: &analysis
   - viz_command
   - qm_region
   - snapshot_select
-  - force_matching_dataset
-  - force_matching_fit
-  - force_matching_evaluate
   - skill_lookup
   - catalog_lookup
   - knowledge_search
@@ -242,7 +192,4 @@ by_name:
     - viz_command
     - qm_region
     - snapshot_select
-    - force_matching_dataset
-    - force_matching_fit
-    - force_matching_evaluate
   lead_report: *seldom

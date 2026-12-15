@@ -54,7 +54,8 @@ between the two blocks, say which.
 
 ## Grouped split of a guided calibration
 
-State `force_matching` with `protocol_write` before the first dataset: once one is
+Give the calibration its own study. Before the first dataset, use `protocol_write` with
+`workflow.kind: force_matching` and the design under `workflow.design`. Once a dataset is
 assembled, its endpoint, bounds and split stand. Each source names its `group`; each group
 one role.
 

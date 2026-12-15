@@ -7,7 +7,7 @@ from pathlib import Path
 
 import yaml
 
-from myrmidon.core.study_spec import Workflow
+from myrmidon.core.study_spec import Workflow, workflow, workflows
 from myrmidon.core.tool import ToolRegistry, ToolSpec
 from myrmidon.errors import MyrmidonError
 
@@ -33,14 +33,34 @@ def _file() -> dict:
 @cache
 def profiles() -> dict[str, tuple[str, ...]]:
     data = _file()
-    return {name: tuple([*data["critic"], *tools] if name == "operator" else tools)
-            for name, tools in data.items() if name != BY_NAME}
+    # Before a lead has chosen a workflow, it can start any study. A workflow with
+    # a phase of its own still replaces that phase's default in shown().
+    names = {}
+    for name, tools in data.items():
+        if name == BY_NAME:
+            continue
+        if isinstance(tools, dict):
+            held = workflow(tools["workflow"])
+            tools = sorted(set().union(*(held.phase_tools or {}).values())) if held else []
+        names[name] = tuple(tools)
+    names["operator"] = names["critic"] + names["operator"]
+    for held in workflows():
+        for phase, tools in (held.phase_tools or {}).items():
+            for profile in ("study", LEAD_PHASE + phase):
+                if profile in names:
+                    names[profile] += tuple(sorted(tools.difference(names[profile])))
+    return names
 
 
 def by_name(profile: str) -> frozenset[str]:
     """Those of a profile's tools a session is sent as name and description, without their
     parameters, until it first calls them; none for a profile that lists none."""
-    return frozenset(_file().get(BY_NAME, {}).get(profile, ()))
+    data = _file()
+    brief = data.get(BY_NAME, {}).get(profile)
+    if brief is None:
+        return frozenset()
+    # Writing phases introduce additional workflow tools by name, too.
+    return frozenset(brief) | frozenset(profiles()[profile]).difference(data[profile])
 
 
 def shown(profile: str, workflow: Workflow | None = None) -> set[str] | None:

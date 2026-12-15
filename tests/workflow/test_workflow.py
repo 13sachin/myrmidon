@@ -1711,7 +1711,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
 
     from myrmidon.core.fitting import FrozenEvaluationSummary
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.orchestration.report import CALIBRATION_FIGURE_ROLES, CALIBRATION_GUIDE
+    from myrmidon.workflows.force_matching.evidence import FIGURE_ROLES, GUIDE
 
     eps = tmp_path / "eps"
     ws = calibration_ctx.workspace
@@ -1788,7 +1788,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
             refused,
             [(v.checkpoint, v.decision, v.visual_inspection)
              for v in proposed.critic_verdicts + result.critic_verdicts]) == (
-        [], "needs_researcher", True, "completed", CALIBRATION_GUIDE, [],
+        [], "needs_researcher", True, "completed", GUIDE, [],
         [("pre_spend", "approve", "unavailable"), ("post_analysis", "approve", "inspected")])
     # the referee was shown the three figures as the study holds them
     assert referee.images[-1] == [((ws.root / f["path"]).read_bytes(), "image/png")
@@ -1803,7 +1803,7 @@ def test_a_calibration_is_frozen_scored_once_and_approved_on_its_paired_runs_and
         (3, 1, 1), ("fit_001.r0", 1, ["fit_001.r0"], []),
         [(2, [], "between_starts")],
         [("endpoint_reduction", ""), ("endpoint_reduction", ""), ("paired_change", "")], None,
-        list(CALIBRATION_FIGURE_ROLES))
+        list(FIGURE_ROLES))
 
 
 #: the lead's analysis once the workflow has scored every release and opened the reserved

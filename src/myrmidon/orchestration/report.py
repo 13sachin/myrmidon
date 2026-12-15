@@ -254,10 +254,8 @@ def mandate_report(ctx, mandate, data_file: str = "report.json", *, compact=Fals
     table, found, delivered = deliverable_rows(spec, events, digests, since)
     s["results"] = table if spec.observables else ["(the protocol names no deliverables)"]
     s["figures"], figures = figure_rows(view.calls)
-    fitted, fit_record = force_matching_rows(ws, spec, events, since)
-    s["results"] += fitted
-    screened, pose_record, kind = workflow_rows(ws, spec, events, digests, since)
-    s["results"] += screened
+    lines, sections = result_sections(ws, spec, events, digests, since)
+    s["results"] += lines
     values += found
     # what a script or a call naming no deliverable measured, its numbers not stated above:
     # one of a deliverable's own definition is that deliverable's, the latest or an earlier
@@ -326,8 +324,7 @@ def mandate_report(ctx, mandate, data_file: str = "report.json", *, compact=Fals
                                           for m in measurement_records(measured_of(ev))],
               "stages": stages, "decisions": decided,
               "refused_or_failed_calls": raw, "deviations": deviations,
-              **({"force_matching": fit_record} if fit_record else {}),
-              **({kind: pose_record} if pose_record else {}),
+              **sections,
               **({"criteria": spec.criteria.model_dump(mode="json")} if spec.criteria else {})}
     evidence = _claim_evidence(ws, spec, view, compact)
     if evidence:
@@ -350,8 +347,8 @@ def ledger_report(ctx, data_file: str = "report.json", *, compact=False
     s["results"], values = measurement_rows(view.calls)
     s["figures"], figures = figure_rows(view.calls)
     spec = read_protocol(ws) or SimulationSpec()
-    fitted, fit_record = force_matching_rows(ws, spec, view.events)
-    s["results"] += fitted
+    lines, sections = result_sections(ws, spec, view.events)
+    s["results"] += lines
     s["decisions"], decided = decision_rows(view.events)
     steps = [e for e in view.calls if e.ok and not bookkeeping(e.tool)]
     s["record"] = [*trace_lines(steps),
@@ -361,7 +358,7 @@ def ledger_report(ctx, data_file: str = "report.json", *, compact=False
     record = {"question": question, "mandate_digest": "", "decisions": decided,
               "figures": figures, "steps": [e.event_id for e in steps],
               "synthetic": any(e.synthetic for e in steps),
-              **({"force_matching": fit_record} if fit_record else {})}
+              **sections}
     evidence = _claim_evidence(ws, spec, view, compact)
     if evidence:
         record["claim_evidence"] = {key: item["record"] for key, item in evidence.items()}
@@ -563,32 +560,17 @@ def quantity_rows(name: str, over: str, stated: dict, event: str, step: str
     return lines, values
 
 
-def _relative(errors) -> str:
-    return f"{errors.relative_force_rmse:.3f}" if errors is not None else "—"
-
-
-def _num(value) -> str:
+def report_number(value) -> str:
+    """A number as printed in the report, with a dash for a missing measurement."""
     return "—" if value is None else _fmt(value)
 
 
-def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
-    """(the Results lines, the record) of a study's force matching, read from the typed
-    results its ledger holds: each reference dataset with its split, what its checks said
-    and the parent force field's errors on it; each candidate revision with the revision it
-    was fitted from, its force closure, its training and held-out errors and whether it was
-    kept; and each classical arm's comparison with the reference ensemble. Each of the
-    three is a table only where the study has a row of it, and a study with none has no
-    force-matching lines at all. Under a calibration design the selection evidence, the
-    sealed final force evaluation and the paired ensemble validation follow, each its own
-    section and record, then the criteria table and the decision recorded on the candidate
-    (``calibration_evidence``)."""
+def ensemble_rows(ws, spec, events, since=None) -> tuple[list[str], list[dict]]:
+    """Compare measured reference and classical ensembles, naming any fitted revision."""
     from myrmidon.analysis.comparison import PARENT, comparisons
-    from myrmidon.core.fitting import DatasetSummary, FitSummary
+    from myrmidon.core.fitting import FitSummary
     from myrmidon.core.lineage import fit_chain
-    from myrmidon.core.observable import Measurement
 
-    datasets = [ev for ev in events if ev.ok and isinstance(ev.result, DatasetSummary)]
-    fits = [ev for ev in events if isinstance(ev.result, FitSummary)]
     measured = [(ev.result, stage) for ev in events
                 if ev.ok and isinstance(ev.result, Measurement)
                 and (since is None or ev.timestamp >= since)
@@ -597,31 +579,8 @@ def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
     for row in compared:  # a fitted arm by the revision that wrote its topology
         chain = fit_chain(ws, row["arm"]) if row["arm"] != PARENT else []
         row["revision"] = chain[0].fit if chain and isinstance(chain[0], FitSummary) else ""
-    if not (datasets or fits or compared):
-        return [], {}
-    # with no dataset and no revision, the one table is of ensembles, not of a fit
-    lines = ["", "### Force matching" if datasets or fits
-             else "### Reference and classical ensembles compared"]
-    if datasets:
-        lines += ["", "| Dataset | Training / held-out frames | Parent force error, training "
-                  "/ held out (relative) | Potential / field error | Findings |",
-                  "|---|---|---|---|---|"]
-    for ev in datasets:
-        d = ev.result
-        lines.append(f"| {d.name} | {len(d.training_frames)} / {len(d.held_out_frames)} | "
-                     f"{_relative(d.training)} / {_relative(d.held_out)} | "
-                     f"{_num(d.esp_relative_error)} / {_num(d.field_relative_error)} | "
-                     f"{', '.join(f.id for f in ev.findings) or 'none'} |")
-    if fits:
-        lines += ["", "| Revision | Stage | From | Force closure | Training / held out "
-                  "(relative) | Potential error | Kept |", "|---|---|---|---|---|---|---|"]
-    for ev in fits:
-        f = ev.result
-        closure = f"{f.force_closure_error:.2%}" if f.force_closure_error is not None else "—"
-        lines.append(f"| {f.fit} | {f.stage} | {f.parent_fit or 'parent'} | {closure} | "
-                     f"{_relative(f.training)} / {_relative(f.held_out)} | "
-                     f"{_num(f.esp_relative_error)} | "
-                     f"{'yes' if ev.ok else ev.error.code if ev.error else 'no'} |")
+
+    lines = []
     if compared:
         lines += ["", "| Observable | Quantity | Arm | Reference mean ± sd | Classical mean ± sd "
                   "| Mean deviation | Fluctuation ratio | Retention difference |",
@@ -631,42 +590,58 @@ def force_matching_rows(ws, spec, events, since=None) -> tuple[list[str], dict]:
             label = (f"fitted ({row['revision']})" if row["revision"] else row["arm"])
             lines.append(
                 f"| {row['observable']} | {row['quantity']} | {label} | "
-                f"{_num(ref['mean'])} ± {_num(ref['sd'])} ({ref['replicas']}) | "
-                f"{_num(arm['mean'])} ± {_num(arm['sd'])} ({arm['replicas']}) | "
-                f"{_num(row['mean_deviation'])} | {_num(row['fluctuation_ratio'])} | "
-                f"{_num(row['retention_difference'])} |")
-    record = {"datasets": [{**ev.result.shown()["dataset"], "event": ev.event_id,
-                            "findings": [f.id for f in ev.findings]} for ev in datasets],
-              "revisions": [{**ev.result.shown()["fit"], "event": ev.event_id, "kept": ev.ok,
-                             "error": ev.error.code if ev.error else ""} for ev in fits],
-              "ensemble_comparison": compared}
-    scored = calibration_evidence(ws, spec, events, since)
-    if scored is not None:
-        lines += calibration_lines(scored)
-        record |= scored
-    return lines, record
-
-
-#: the figures a guided calibration's report rests on: the parameters the candidate moved
-#: from the parent's, the parent's and the candidate's force errors on the sealed final
-#: groups, and a non-regression observable over the reference, parent and fitted runs
-CALIBRATION_FIGURE_ROLES = ("parameter_shifts", "final_force_residuals", "ensemble_retention")
+                f"{report_number(ref['mean'])} ± {report_number(ref['sd'])} ({ref['replicas']}) | "
+                f"{report_number(arm['mean'])} ± {report_number(arm['sd'])} ({arm['replicas']}) | "
+                f"{report_number(row['mean_deviation'])} | "
+                f"{report_number(row['fluctuation_ratio'])} | "
+                f"{report_number(row['retention_difference'])} |")
+    return lines, compared
 
 
 def workflow_rows(ws, spec, events, digests=frozenset(), since=None
                   ) -> tuple[list[str], dict, str]:
-    """The protocol workflow's Results lines and record, given its pinned spec.
-    A study with only a pinned spec uses that spec's workflow."""
+    """Read the protocol workflow's rows, using its pinned spec when present."""
     pinned = pinned_spec(ws)
-    if not pinned:
-        return [], {}, ""
-    stated = pinned[1].design.kind
+    stated = pinned[1].design.kind if pinned else ""
     kind = spec.workflow.kind if spec and spec.workflow else stated
-    held = workflow(kind)
-    if not held or not held.report_rows or workflow(stated) is not held:
+    held = workflow(kind) if kind else None
+    if not held or not held.report_rows or (stated and workflow(stated) is not held):
         return [], {}, ""
-    lines, record = held.report_rows(ws, pinned[1], spec, events, digests, since)
+    if held.spec and not pinned:
+        return [], {}, ""
+    lines, record = held.report_rows(
+        ws, pinned[1] if pinned else None, spec, events, digests, since)
     return lines, record, kind if record else ""
+
+
+def result_sections(ws, spec, events, digests=frozenset(), since=None) -> tuple[list[str], dict]:
+    """The workflow's sections and any independent comparison of measured ensembles."""
+    from myrmidon.core.study_spec import workflow_entries
+
+    lines, record, kind = workflow_rows(ws, spec, events, digests, since)
+    sections = {kind: record} if record else {}
+    if spec.workflow is None and not pinned_spec(ws):
+        # A ledger of standalone steps can contain results from several packages.
+        seen = set()
+        for name in workflow_entries():
+            held = workflow(name)
+            if not held or id(held) in seen or not held.report_rows or not held.standalone_results:
+                continue
+            seen.add(id(held))
+            if any(isinstance(ev.result, held.standalone_results) for ev in events):
+                extra, data = held.report_rows(ws, None, spec, events, digests, since)
+                lines += extra
+                if data:
+                    sections[name] = data
+    if not any("ensemble_comparison" in section for section in sections.values()):
+        table, compared = ensemble_rows(ws, spec, events, since)
+        if compared:
+            lines = ["", "### Reference and classical ensembles compared", *table, *lines]
+            # Standalone ensemble comparisons share the fitting steps' record key.
+            from myrmidon.execution.fitting import STAGE
+
+            sections[STAGE] = {"datasets": [], "revisions": [], "ensemble_comparison": compared}
+    return lines, sections
 
 
 def design_source(spec: SimulationSpec) -> str:
@@ -686,295 +661,6 @@ def workflow_figure_roles(ws, spec) -> list[str]:
     pinned = pinned_spec(ws)
     stated = pinned is not None and workflow(getattr(pinned[1].design, "kind", "")) is held
     return held.figure_roles(pinned[1] if stated else None, spec)
-
-
-#: the decision a calibration's recommendation is recorded as (``decision_record``): its
-#: category and subject
-RECOMMENDATION_DECISION = ("method", "calibrated force field")
-
-
-def _criterion(criterion: str, subject: str, value, bound, source: str, formula: str,
-               inputs: dict, *, unit: str = "", kind: str = "", uncertainty=None,
-               uncertainty_of: str = "not estimated", missing: str = "") -> dict:
-    """One row of a calibration's criteria table: a measured ``value`` with its
-    ``uncertainty`` (and what that is of), the ``bound`` it is read beside, whether the
-    bound is a least or a greatest value (``bound_kind``), where the bound comes from
-    (``bound_source``), ``value_minus_bound``, the formula and its inputs, and why a value
-    is ``missing``. A row states no conclusion."""
-    return {"criterion": criterion, "subject": subject, "value": value, "unit": unit,
-            "uncertainty": uncertainty, "uncertainty_of": uncertainty_of, "bound": bound,
-            "bound_kind": kind if bound is not None else "", "bound_source": source,
-            "value_minus_bound": value - bound if None not in (value, bound) else None,
-            "formula": formula, "inputs": inputs, "missing": missing}
-
-
-def _method_bound(name: str) -> tuple[float | None, str]:
-    """(a bound of the force matcher's method, where it comes from): the method value
-    ``name`` and the source the method cites for it; no bound where the method cites none
-    for the value, which is then no limit of the method."""
-    from myrmidon.engines.registry import force_matcher
-    from myrmidon.knowledge.methods import MethodStore
-
-    engine = force_matcher()
-    method = MethodStore.builtin().get(engine.method) if engine is not None else None
-    held = method.parameters.get(name) if method is not None else None
-    if held is None or held.source is None:
-        return None, "not declared"
-    cited = method.sources[held.source]
-    return float(held.value), f"method limit: {method.id} {name} ({cited.locator})"
-
-
-def calibration_evidence(ws, spec, events, since=None) -> dict | None:
-    """The evidence of a guided calibration, its measurements
-    beside the bounds they are read against, and the decision recorded on it; None without
-    a design. Nothing here concludes: the recommendation is the decision the lead records.
-
-    - ``selection_evidence``: the parent's and each candidate revision's error on the
-      selection groups, by the design's endpoint (its metric over its atoms), and each one's
-      reduction of the parent's.
-    - ``final_force_evaluation``: the latest frozen candidate scored on its dataset's sealed
-      final groups: the endpoint for the parent and the candidate over all final frames, the
-      reduction, each final group's, the largest rise of a group's error, the revisions the
-      candidate was fitted through, the stages left unassessed and the bundle files that are
-      not the bytes frozen (``bundle_changed``); empty where none is scored.
-    - ``ensemble_validation``: each non-regression bound's observable over paired classical
-      runs of the parent and the frozen candidate's bundled topology
-      (``analysis/comparison.py::paired_changes``), one row per quantity.
-    - ``criteria``: one row per criterion (``_criterion``): the endpoint's reduction on the
-      selection groups (the selected revision), where the design declares its
-      ``required_improvement``, and on the sealed final groups beside the same number;
-      each bonded revision's force closure beside the
-      method's limit; each Lennard-Jones revision's condition number, which has no declared
-      bound; each non-regression quantity's mean paired change, taken in its bound's
-      direction, with its standard error across starts, beside the design's ``max_change``;
-      and, for a shell the reference holds fixed, the share of its coordinators the fitted
-      arm keeps minus the parent's, at the start where that is lowest, which has no declared
-      bound. A row whose value cannot be given says why (``missing``).
-    - ``decision``: the latest decision of ``RECOMMENDATION_DECISION`` recorded after the
-      evaluation that scored this candidate, as ``decision_rows`` states it; None where
-      none is, as for one recorded before it or for an earlier candidate."""
-    design = spec.design_of("force_matching")
-    if design is None:
-        return None
-    from myrmidon.analysis.comparison import FITTED, PARENT, paired_changes
-    from myrmidon.core.artifacts import sha256_file
-    from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
-    from myrmidon.core.observable import Measurement
-
-    endpoint = design.endpoint
-    scope = f"{endpoint.metric} over {endpoint.atoms}"
-    declared = "design: endpoint.required_improvement, declared on the selection groups"
-    carried = f"{declared}; shown beside the final groups' reduction"
-    reduced = "(parent - candidate) / parent"
-
-    def value(errors) -> float | None:
-        if errors is not None and endpoint.atoms == "target_heavy":
-            errors = next((g for g in errors.groups if g.group == "target_heavy"), None)
-        return getattr(errors, endpoint.metric) if errors is not None else None
-
-    def reduction(parent, candidate) -> float | None:
-        return (parent - candidate) / parent if parent and candidate is not None else None
-
-    ok = [ev for ev in events if ev.ok]
-    evaluated = next((ev for ev in reversed(ok) if isinstance(ev.result, FrozenEvaluationSummary)
-                      and ev.result.final), None)
-    frozen = evaluated.result if evaluated is not None else None
-    datasets = {ev.result.name: ev.result for ev in ok if isinstance(ev.result, DatasetSummary)}
-    data = (datasets.get(frozen.dataset) if frozen is not None
-            else next(reversed(datasets.values()), None))
-    parent = value(data.held_out) if data is not None else None
-    fits = {f.fit: f for ev in events if isinstance(f := ev.result, FitSummary)
-            and data is not None and f.dataset == data.name}
-    selection = {
-        "dataset": data.name if data is not None else "", "parent": parent,
-        "selected_fit": frozen.selected_fit if frozen is not None else "",
-        "candidates": [{"fit": f.fit, "stage": f.stage, "kept": ev.ok,
-                        "selection": value(f.held_out),
-                        "reduction": reduction(parent, value(f.held_out))}
-                       for ev in events if isinstance(f := ev.result, FitSummary)
-                       and f.fit in fits]}
-    final: dict = {}
-    ensemble: list[dict] = []
-    criteria: list[dict] = []
-    if frozen is None:
-        criteria.append(_criterion(
-            "endpoint_reduction", f"sealed final groups, {scope}", None,
-            endpoint.required_improvement, carried, reduced, {}, unit="fraction",
-            kind="at least", missing="no frozen candidate is scored on sealed final groups"))
-    else:
-        overall = next(c for c in frozen.final if c.group == "all")
-        found = reduction(value(overall.parent), value(overall.candidate))
-        changed = [path for path, sha in frozen.bundle_files.items()
-                   if not (held := ws.root / frozen.bundle / path).is_file()
-                   or sha256_file(held) != sha]
-        # a record written with a label per revision names its revisions by those labels
-        chain = frozen.revisions or list(frozen.verification)
-        final = {"evaluation": evaluated.event_id, "selected_fit": frozen.selected_fit,
-                 "endpoint": endpoint.model_dump(mode="json"),
-                 "unit": frozen.unit if endpoint.metric == "force_rmse" else "",
-                 "final_frames": frozen.final_frames, "parent": value(overall.parent),
-                 "candidate": value(overall.candidate), "reduction": found,
-                 "groups": [{"group": c.group, "parent": value(c.parent),
-                             "candidate": value(c.candidate)} for c in frozen.final],
-                 "worst_group": frozen.worst_group, "worst_regression": frozen.worst_regression,
-                 "revisions": chain, "unassessed": frozen.unassessed,
-                 "prior_access": frozen.prior_access, "topology": frozen.topology,
-                 "bundle": frozen.bundle, "bundle_manifest_sha256":
-                 frozen.bundle_manifest_sha256, "bundle_changed": changed}
-        selected = fits.get(frozen.selected_fit)
-        on_selection = value(selected.held_out) if selected is not None else None
-        criteria += [
-            _criterion("endpoint_reduction", f"selection groups, {scope}",
-                       reduction(parent, on_selection), endpoint.required_improvement,
-                       declared, reduced, {"parent": parent, "candidate": on_selection,
-                                           "revision": frozen.selected_fit},
-                       unit="fraction", kind="at least",
-                       uncertainty_of="not estimated: one value over the selection frames"),
-            _criterion("endpoint_reduction", f"sealed final groups, {scope}", found,
-                       endpoint.required_improvement, carried, reduced,
-                       {"parent": final["parent"], "candidate": final["candidate"],
-                        "frames": frozen.final_frames, "evaluation": evaluated.event_id},
-                       unit="fraction", kind="at least",
-                       uncertainty_of="not estimated: one value over the final frames")]
-        closure = _method_bound("max_force_closure_error")
-        for fit in (fits[name] for name in chain if name in fits):
-            if fit.stage == "bonded":
-                criteria.append(_criterion(
-                    "force_closure", fit.fit, fit.force_closure_error, *closure,
-                    "RMS(dF_engine - dF_model) / RMS(dF_model)", {"revision": fit.fit},
-                    unit="fraction", kind="at most",
-                    missing="" if fit.force_closure_error is not None
-                    else "the fit stated no force closure"))
-            if fit.identifiability is not None:
-                held = fit.identifiability
-                criteria.append(_criterion(
-                    "condition_number", fit.fit, held.condition_number, None, "not declared",
-                    "largest / smallest singular value of the weighted Jacobian",
-                    {"revision": fit.fit, "parameters": held.parameters,
-                     "singular_values": held.singular_values}))
-        measured = [(ev.result, stage) for ev in ok if isinstance(ev.result, Measurement)
-                    and (since is None or ev.timestamp >= since)
-                    and (stage := spec.stage(ev.result.observable.over)) is not None]
-        fitted = next((s.parameters_from for s in spec.stages if s.parameters_from
-                       and ws.relpath(ws.resolve(s.parameters_from)) == frozen.topology),
-                      frozen.topology)
-        for n, bound in enumerate(design.non_regression):
-            source = f"design: non_regression[{n}].max_change"
-            mean = "mean over paired starts of (fitted - parent)"
-            change = {"loss": f"-({mean})", "gain": mean,
-                      "either": f"abs({mean})"}[bound.direction]
-            rows = paired_changes(measured, spec.observables[bound.observable].digest(),
-                                  fitted, bound.model_dump(mode="json"))
-            ensemble += [{"observable": bound.observable, **row} for row in rows]
-            if not rows:
-                criteria.append(_criterion(
-                    "paired_change", bound.observable, None, bound.max_change, source,
-                    change, {}, unit=bound.unit,
-                    kind="at most", missing="no paired run of the observable is measured"))
-            for row in rows:
-                subject = (bound.observable if row["quantity"] in ("", bound.observable)
-                           else f"{bound.observable}: {row['quantity']}")
-                moved = (row["change_minus_bound"] + bound.max_change
-                         if row["change_minus_bound"] is not None else None)
-                criteria.append(_criterion(
-                    "paired_change", subject, moved, bound.max_change, source,
-                    change,
-                    {"mean_change": row["mean_change"], "starts": row["n_starts"],
-                     "unpaired": row["unpaired"], "between_start_sd": row["between_start_sd"]},
-                    unit=bound.unit, kind="at most", uncertainty=row["standard_error"],
-                    uncertainty_of=(f"standard error across {row['n_starts']} paired starts"
-                                    if row["standard_error"] is not None else
-                                    "unavailable below two paired starts"),
-                    missing="" if moved is not None else "no start holds both arms"))
-                kept = [r["retention"] for r in row["starts"] if "retention" in r]
-                if kept:
-                    least = min(kept, key=lambda r: r[FITTED] - r[PARENT])
-                    criteria.append(_criterion(
-                        "fixed_shell_retention", subject, least[FITTED] - least[PARENT],
-                        None, "not declared",
-                        "fitted minus parent share of the reference's fixed coordinators "
-                        "kept, at the start where it is lowest",
-                        {"fixed_shell": row["fixed_shell"],
-                         "starts": [{"start": r["start"], **r["retention"]}
-                                    for r in row["starts"] if "retention" in r]},
-                        unit="fraction"))
-    # a decision is this candidate's only where it was recorded after the evaluation scored
-    since_scored = (events[events.index(evaluated) + 1:] if evaluated is not None else [])
-    decided = [row for row in decision_rows(since_scored)[1] if not row.get("superseded")
-               and (row["category"], row["subject"]) == RECOMMENDATION_DECISION]
-    return {"candidate": {"topology": frozen.topology if frozen is not None else ""},
-            "selection_evidence": selection, "final_force_evaluation": final,
-            "ensemble_validation": ensemble, "criteria": criteria,
-            "decision": decided[-1] if decided else None}
-
-
-def _pct(value) -> str:
-    return "—" if value is None else f"{value:.1%}"
-
-
-def calibration_lines(scored: dict) -> list[str]:
-    """The Results lines of a guided calibration's evidence (``calibration_evidence``):
-    the selection evidence, the sealed final force evaluation, the paired ensemble
-    validation and the criteria table, each its own section, then the decision recorded on
-    the candidate, or that none is."""
-    sel, final = scored["selection_evidence"], scored["final_force_evaluation"]
-    lines = ["", "### Selection evidence", "",
-             f"Parent on the selection groups of {sel['dataset'] or '—'}: {_num(sel['parent'])}",
-             "", "| Revision | Stage | Selection error | Reduction | Kept | Selected |",
-             "|---|---|---|---|---|---|"]
-    lines += [f"| {c['fit']} | {c['stage']} | {_num(c['selection'])} | {_pct(c['reduction'])} "
-              f"| {_fmt(c['kept'])} | {_fmt(c['fit'] == sel['selected_fit'])} |"
-              for c in sel["candidates"]]
-    lines += ["", "### Final force evaluation (sealed final groups)", ""]
-    if final:
-        e, unit = final["endpoint"], f" {final['unit']}" if final["unit"] else ""
-        lines += [
-            f"- {final['selected_fit']}: {e['metric']} over {e['atoms']} on "
-            f"{final['final_frames']} sealed frames, parent {_num(final['parent'])}{unit}, "
-            f"candidate {_num(final['candidate'])}{unit}: reduction {_pct(final['reduction'])}",
-            *(f"- group {g['group']}: parent {_num(g['parent'])}, candidate "
-              f"{_num(g['candidate'])}" for g in final["groups"] if g["group"] != "all"),
-            f"- largest rise of a group's force error (candidate − parent): "
-            f"{final['worst_group'] or '—'} {_num(final['worst_regression'])} kJ/mol/nm",
-            "- fitted through: " + (", ".join(final["revisions"]) or "none")
-            + "; unassessed stages: " + (", ".join(final["unassessed"]) or "none"),
-            f"- bundle `{final['bundle']}` (manifest {final['bundle_manifest_sha256'][:12]}): "
-            + ("changed since frozen: " + ", ".join(final["bundle_changed"])
-               if final["bundle_changed"] else "as frozen")]
-    else:
-        lines.append("- no frozen candidate is scored on sealed final groups")
-    lines += ["", "### Ensemble validation (paired classical runs)", "",
-              "| Observable | Quantity | Starts paired | Unpaired | Mean change "
-              "(fitted − parent) | Between-start sd | Standard error |",
-              "|---|---|---|---|---|---|---|"]
-    for row in scored["ensemble_validation"]:
-        lines.append(f"| {row['observable']} | {row['quantity'] or '—'} | {row['n_starts']} | "
-                     f"{', '.join(row['unpaired']) or 'none'} | {_num(row['mean_change'])} | "
-                     f"{_num(row['between_start_sd'])} | {_num(row['standard_error'])} |")
-    lines += ["", "### Criteria", "",
-              "Each value is computed as its formula states: a paired change is taken in "
-              "its bound's direction, so its sign can differ from the fitted − parent mean "
-              "of the table above.", "",
-              "| Criterion | Of | Formula | Value | Uncertainty | Bound | Source of the bound "
-              "| Value − bound |", "|---|---|---|---|---|---|---|---|"]
-    for row in scored["criteria"]:
-        unit = f" {row['unit']}" if row["unit"] and row["unit"] != "fraction" else ""
-        lines.append(
-            f"| {row['criterion']} | {row['subject']} | {row['formula']} | "
-            + (f"{_num(row['value'])}{unit}" if not row["missing"] else row["missing"])
-            + f" | {_num(row['uncertainty']) if row['uncertainty'] is not None else ''}"
-            f"{' ' if row['uncertainty'] is not None else ''}({row['uncertainty_of']}) | "
-            + (f"{row['bound_kind']} {_num(row['bound'])}{unit}" if row["bound"] is not None
-               else "none") + f" | {row['bound_source']} | {_num(row['value_minus_bound'])} |")
-    decision = scored["decision"]
-    category, subject = RECOMMENDATION_DECISION
-    lines += ["", "### Recommendation", "",
-              f"- candidate `{scored['candidate']['topology'] or '—'}`: "
-              + (f"{decision['choice']} ({decision['by']})"
-                 + (f" — {decision['basis']['says']}" if decision["basis"].get("says") else "")
-                 if decision else
-                 f"pending: no decision of category {category} on \"{subject}\" is recorded")]
-    return lines
 
 
 def measurement_rows(calls) -> tuple[list[str], list]:
@@ -2013,19 +1699,11 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
     that design's name (``design_source``): where the design binds measurements
     (``resolved_design``), in the order saved, the first role by the first figure that
     shows a measurement the design binds and the others by the figures that show any
-    measurement; else the role its ``plot`` states. Under a calibration design a figure
-    takes one of ``CALIBRATION_FIGURE_ROLES``, the first of each: the calibration plot its
-    evidence verifiably draws of the frozen candidate's evaluation
-    (``study_context.measured_calibration``), or ``ensemble_retention`` where it shows a
-    deliverable of a non-regression observable's definition."""
+    measurement. Other workflows may assign a role from the plot and what it shows."""
     import mimetypes
 
     from myrmidon.execution.scripts import figure_evidence
-    from myrmidon.execution.study_context import (
-        measured_calibration,
-        measured_deliverables,
-        workflow_context,
-    )
+    from myrmidon.execution.study_context import measured_deliverables, workflow_context
 
     counted = {ev.event_id for ev in recorded_measurements(view.events, digests, since)}
     measured = {name: entry if entry.get("event", "") in counted or not entry["available"]
@@ -2034,38 +1712,33 @@ def figure_references(ws, spec: SimulationSpec, view: LedgerView, digests: set[s
                 for name, entry in measured_deliverables(ws, spec).items()}
     design, source = resolved_design(spec), design_source(spec)
     primary = {row["deliverable"] for row in design["bindings"]} if design else set()
-    fm = spec.design_of("force_matching")
-    calibration = measured_calibration(ws) if fm is not None else None
-    bounded = {spec.observables[b.observable].digest() for b in fm.non_regression} if fm else ()
-    retained = {name for name, d in spec.observables.items() if d.digest() in bounded}
+    held = workflow(source) if source else None
     open_roles = workflow_figure_roles(ws, spec)
     first = open_roles[0] if open_roles else ""
-    calibration_roles = list(CALIBRATION_FIGURE_ROLES)
     stated = workflow_context(ws, spec)[0]
     out = []
     for figure in figure_rows(view.calls)[1]:
-        found = figure_evidence(ws.root, figure["path"], measured, calibration, stated)
+        found = figure_evidence(ws.root, figure["path"], measured, stated)
         shows = sorted({*found.counted, *(
             name for name in found.cited.get("measurements") or [] if name not in measured
             and _ledger_measurement(name, view.events, digests, since))})
         reason = ("figure_missing" if not found.sha256 else
                   "figure_changed" if found.sha256 != figure["sha256"] else
                   found.findings[0].details["reason"] if found.findings else "")
+        role = ""
+        if not reason:
+            if held and held.figure_role:
+                role = held.figure_role(spec, found.plot, shows)
+            elif design:
+                if shows:
+                    role = (first if first in open_roles and primary & set(shows) else
+                            next((r for r in open_roles if r != first), ""))
+            else:
+                role = found.plot
         roles = {}
-        if design:
-            role = "" if reason or not shows else (
-                first if first in open_roles and primary & set(shows) else
-                next((r for r in open_roles if r != first), ""))
-        else:
-            role = found.plot if not reason and found.plot in open_roles else ""
-        if role:
+        if role in open_roles:
             roles[source] = role
             open_roles.remove(role)
-        if not reason and fm:
-            role = found.calibration or ("ensemble_retention" if retained & set(shows) else "")
-            if role in calibration_roles:
-                roles["force_matching"] = role
-                calibration_roles.remove(role)
         out.append({"path": figure["path"], "type": mimetypes.guess_type(figure["path"])[0]
                     or "", "sha256": found.sha256, "event": figure["event"],
                     "plot": found.plot, "shows": shows, "role": next(iter(roles.values()), ""),
@@ -2083,8 +1756,7 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
     names (``workflow_figure_roles``, ``figure_references``), the first of them, under such
     a design, the primary state trace or occupancy of one state, or the primary contrast
     (``WORKFLOW_FIGURES_MISSING``, naming the roles ``missing`` and each figure refused with
-    its reason). A calibration design owes a figure of
-    each of ``CALIBRATION_FIGURE_ROLES``."""
+    its reason)."""
     spec = read_protocol(ws)
     if spec is None or spec.workflow is None:
         return []
@@ -2108,8 +1780,7 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
                      "reason": "primary_claim_unbound" if primary else "no_primary_claim"}))
     view = LedgerView.read(ws)
     figures = figure_references(ws, spec, view, *_counted(ws))
-    roles = (CALIBRATION_FIGURE_ROLES if spec.design_of("force_matching")
-             else workflow_figure_roles(ws, spec))
+    roles = workflow_figure_roles(ws, spec)
     missing = [r for r in roles if not any(f["roles_by_design"].get(named) == r
                                            for f in figures)]
     if missing:
@@ -2124,11 +1795,7 @@ def workflow_requirements(ws, claims: list[ClaimVerdict]) -> list[Precondition]:
             "plot_deliverable for a measured deliverable's trace, save_figure with "
             "evidence for any other; "
             + (f"the {roles[0]} figure shows one of " + ", ".join(sorted({n for _, n in bound}))
-               if design else "plot_calibration for the parameter shifts "
-               "and the final force residuals, and the retention figure shows a non-regression "
-               "observable's deliverable" if named == "force_matching" else
-               "save_figure with evidence whose plot is the role, naming every candidate "
-               "under candidates and the map it reads among its sources"),
+               if design else "follow the workflow guide for the evidence of each role"),
             details={"source_design": named, "missing": missing,
                      "refused": [{"figure": f["path"], "reason": f["reason"]}
                                  for f in figures if f["reason"]]}))
@@ -2400,9 +2067,6 @@ def answer_rows(claims: list[ClaimVerdict], evidence: dict[str, dict],
     return lines[:-1], values
 
 
-CALIBRATION_GUIDE = 'skill_lookup(skill="force-matching")'
-
-
 def execution_digest(ctx: ToolContext, operator_events=(), *, compact=True) -> dict:
     """The report's measured quantities, plus the outstanding work and its sources."""
     from myrmidon.core.mandate import read_mandate
@@ -2520,15 +2184,8 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
       it (``SimulationSpec.criteria``), None without one; the digest binds it where the
       protocol states one, and a study without one has the digest it had before criteria
       existed.
-    - ``calibration``: under a calibration design, its evidence as it stands
-      (``calibration_evidence``: the measurements, the criteria table and the decision
-      recorded on the candidate), None without one; for ``post_analysis`` the digest also
-      binds every dataset, revision and frozen evaluation the ledger records, the frozen
-      bundle's manifest and the files of it that changed; the decision is bound with the
-      study's decisions.
-    - ``workflow_findings``: the record of the workflow of the design's kind
-      (``workflow_rows``), None without one; for ``post_analysis`` the digest binds it
-      whole, so the referee reviews the measurements and references the report states."""
+    - The workflow supplies its review evidence and what binds it after analysis.
+      By default this is its full report record under ``workflow_findings``."""
     import hashlib
     import json
 
@@ -2579,7 +2236,6 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                 "design": spec.guided_design()}
     if spec.criteria:  # bound only where stated, so a study without one keeps its digest
         evidence["criteria"] = spec.criteria.model_dump(mode="json")
-    scored = calibration_evidence(ws, spec, view.events, since)
     if checkpoint == "post_analysis":
         evidence |= {"runs": [run.run_id for run in StageRun.all(ws, include_failed=True)],
                      "collections": [e.event_id for e in view.collections.values()],
@@ -2587,15 +2243,16 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
                      "measurements": [ev.event_id for ev in measuring],
                      "figures": {f["path"]: f["sha256"] for f in figures},
                      "report": report["files"]}
-    if checkpoint == "post_analysis" and scored is not None:
-        from myrmidon.core.fitting import DatasetSummary, FitSummary, FrozenEvaluationSummary
-
-        final = scored["final_force_evaluation"]
-        evidence["calibration"] = {
-            "results": [ev.event_id for ev in view.events if isinstance(
-                ev.result, DatasetSummary | FitSummary | FrozenEvaluationSummary)],
-            "bundle_manifest_sha256": final.get("bundle_manifest_sha256", ""),
-            "bundle_changed": final.get("bundle_changed", [])}
+    answers = workflow(spec.workflow.kind) if spec.workflow else None
+    if answers and answers.review_evidence:
+        findings, bound, unfinished = answers.review_evidence(ws, spec, view.events, since)
+    else:
+        _, record, kind = workflow_rows(ws, spec, view.events, digests, since)
+        findings = {"workflow_findings": record or None}
+        bound = {kind: record} if record else {}
+        unfinished = False
+    if checkpoint == "post_analysis":
+        evidence.update(bound)
     from myrmidon.core.mandate import approved_protocol, holding, why_not_holding
     from myrmidon.execution.jobs import collection_recorded, existing_jobstore
     from myrmidon.orchestration.protocol import workflow_change
@@ -2612,13 +2269,10 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     outstanding = (bool(pending)
                    or any(s.name not in latest or latest[s.name].state != "collected, unmeasured"
                           for s in spec.stages) or bool(unmeasured_deliverables(ws))
-                   or bool(scored and not scored["final_force_evaluation"]))
+                   or unfinished)
     if checkpoint == "post_analysis":
         evidence["outstanding_jobs"] = pending
-    answers = workflow(spec.workflow.kind) if spec.workflow is not None else None
-    guide = (CALIBRATION_GUIDE if spec.design_of("force_matching") else
-             answers.guide if answers else "")
-    guides = [guide] if guide else []
+    guides = [answers.guide] if answers and answers.guide else []
     funded = [(j.submitted_at, j.meta["mandate"]) for j in jobs
               if j.meta.get("mandate") in digests - {""}]
     funded += [(ev.timestamp.isoformat(), ev.mandate) for ev in view.events
@@ -2626,9 +2280,6 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     original = min(funded, default=("", ""))[1]
     begun = bool(original) or bool(digests - {""} and any(
         since and ev.timestamp >= since for ev in view.collections.values()))
-    _, screened, kind = workflow_rows(ws, spec, view.events, digests, since)
-    if checkpoint == "post_analysis" and screened:  # the whole record the referee reads
-        evidence[kind] = screened
     return {"checkpoint": checkpoint, "guides": guides,
             "approval": held.digest if held and not blocker else "", "execution_begun": begun,
             "work_outstanding": outstanding,
@@ -2643,7 +2294,7 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
             "figures": [{k: f[k] for k in ("path", "type", "sha256", "role",
                                            "roles_by_design", "shows")}
                         for f in figures if not f["reason"]],
-            "calibration": scored, "workflow_findings": screened or None,
+            **findings,
             "criteria": evidence.get("criteria"), "evidence": evidence}
 
 
@@ -2667,9 +2318,9 @@ def write_study_report(ctx: ToolContext, params: StudyReportRequest, *,
     every value the harness's, read from the ledger, the caller's prose per section after
     it; what the harness states of each claim's evidence (``claim_results``) in the Answer
     and the record alike; under a guided design, that design as it resolves and each
-    figure's role, and under a calibration design each figure's role. ``drafted``: the
-    harness's own draft (``draft_report``), its facts alone, written whatever the claims'
-    gate holds, its interpretation stated missing in the Answer and the record."""
+    figure's role. ``drafted``: the harness's own draft (``draft_report``), its facts alone,
+    written whatever the claims' gate holds, its interpretation stated missing in the
+    Answer and the record."""
     if drafted:
         params = StudyReportRequest(output=params.output,
                                     narrative={"answer": INTERPRETATION_MISSING_TEXT})

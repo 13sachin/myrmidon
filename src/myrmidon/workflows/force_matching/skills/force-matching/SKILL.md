@@ -33,7 +33,7 @@ metadata:
 | researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
 | researcher | the reference: dynamics, single points, scans, and their cost | the protocol and mandate |
 | researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
-| researcher | a guided calibration: targets, applicability, endpoint and its required improvement, fitted stages, non-regression bounds, grouped split | `protocol_write` `force_matching`, before the first dataset |
+| researcher | a guided calibration: targets, applicability, endpoint and its required improvement, fitted stages, non-regression bounds, grouped split | `protocol_write` with `workflow.kind: force_matching` and `workflow.design`, before the first dataset |
 | defaults | weights, regularization, bounds, the held-out block | `catalog_lookup kind=method` (`mimic_force_matching`) |
 | yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
 | yours | a guided calibration's recommendation on the frozen candidate, with its reasons | `decision_record` category `method`, subject `calibrated force field`, citing the evaluation and the measurements |
@@ -44,7 +44,8 @@ metadata:
    reference; `coordination_number` on a preliminary run says so.
 2. Design the reference to excite what is fitted
    (`skill_lookup(topic="force-matching-dataset")`); run it under the mandate.
-3. `force_matching_dataset` over the reference stages. Read every refusal and finding, the
+3. In the calibration study, call `force_matching_dataset` with each source's `study` and
+   reference stage. Read every refusal and finding, the
    `training` and `held_out` blocks, the roles, and the parent's `force_rmse`,
    `relative_force_rmse`, `esp_relative_error` and `field_relative_error`: the baseline every
    revision beats or not.
@@ -62,7 +63,7 @@ metadata:
    measure the same observables over them and the reference; `study_report` states the
    comparison.
 
-A guided calibration (`force_matching` stated) replaces steps 7–8:
+A guided calibration (`workflow.kind: force_matching`) replaces steps 7–8:
 
 1. Revisions are compared on the `selection` groups; keep one.
 2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`

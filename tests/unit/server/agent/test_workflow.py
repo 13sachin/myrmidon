@@ -10,8 +10,6 @@ from tests.conftest import planted_segments, sign, structure_mandate
 from tests.unit.orchestration.test_report import (
     PRIMARY,
     THREE_FIGURES,
-    _calibration_figures,
-    _calibration_study,
     _claimed_study,
     _figure_replaced,
     _figures,
@@ -22,6 +20,7 @@ from tests.unit.orchestration.test_report import (
 )
 from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, HTTPError, scripted
 from tests.unit.server.agent.test_transcript import Provider
+from tests.unit.workflows.test_force_matching import _calibration_figures, _calibration_study
 
 from myrmidon.core import mandate as mandates
 from myrmidon.core.simulation import read_protocol, write_protocol
@@ -30,7 +29,6 @@ from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.report import (
-    CALIBRATION_GUIDE,
     RECORD_SECTIONS,
     report_for_request,
     review_snapshot,
@@ -50,6 +48,7 @@ from myrmidon.server.agent.workflow import (
     review_section,
     run_critic,
 )
+from myrmidon.workflows.force_matching.evidence import GUIDE as CALIBRATION_GUIDE
 from myrmidon.workflows.qmmm.evidence import GUIDE
 
 PROMPTS = {"pre_spend": PRE_SPEND_CRITIC_PROMPT, "post_analysis": POST_ANALYSIS_REFEREE_PROMPT}
