@@ -113,6 +113,13 @@ class SlurmDefaults(BaseModel):
 PACE_FILE = ".pace.json"
 
 
+class GPUProfile(BaseModel, extra="forbid"):
+    """The rank and thread policy of a GPU partition."""
+
+    ranks_per_gpu: int = Field(ge=1)
+    threads_per_rank: int = Field(ge=1)
+
+
 class PartitionCompute(BaseModel):
     """How one scheduler partition charges, as the scheduler states it.
 
@@ -125,6 +132,7 @@ class PartitionCompute(BaseModel):
 
     cores_per_node: int = Field(ge=1)
     billed_per_node_h: float = Field(gt=0, allow_inf_nan=False)
+    gpu: GPUProfile | None = None
     gpus_per_node: int = Field(default=0, ge=0, exclude_if=lambda n: not n)
     node_exclusive: bool = True
     note: str = ""  # what the scheduler bills that this price leaves out

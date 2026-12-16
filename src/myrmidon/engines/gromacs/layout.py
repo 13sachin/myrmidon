@@ -6,6 +6,9 @@ from __future__ import annotations
 import math
 from collections.abc import Mapping
 
+from myrmidon.config import PartitionCompute
+from myrmidon.core.simulation import Stage
+from myrmidon.core.validation import Precondition
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import Layout
 from myrmidon.knowledge.catalog import load
@@ -65,6 +68,28 @@ def layout_facts(inputs: Mapping, stage=None) -> Reading[dict]:
     if inputs.get("mdp") is not None:
         facts["integrator"] = lookup("mdp", inputs["mdp"], "integrator")
     return reading
+
+
+def gpu_layout(stage: Stage, node: PartitionCompute, facts: Mapping) -> Layout:
+    """Check the requested ranks against one node and the decomposition rules."""
+    profile = node.gpu
+    ranks = stage.gpus * profile.ranks_per_gpu
+    threads = profile.threads_per_rank
+    rules = load("gromacs").decomposition
+    integrator = getattr(facts.get("integrator"), "value", facts.get("integrator"))
+    why = f"{stage.gpus} GPU(s), {ranks} ranks of {threads} threads"
+    problem = ""
+    if stage.kind != "molecular_dynamics":
+        problem = f"GPU launch is unavailable for {stage.kind}"
+    elif stage.gpus > node.gpus_per_node or ranks * threads > node.cores_per_node:
+        problem = f"a node has {node.gpus_per_node} GPU(s) and {node.cores_per_node} cores"
+    elif ranks > 1 and integrator in rules["single_rank_integrators"]:
+        problem = f"{integrator} takes one rank"
+    elif smooth_at_most(ranks, rules["dd_primes"]) != ranks:
+        problem = f"the rank count must factor into {rules['dd_primes']}"
+    return Layout(ranks, threads, why=why, findings=(Precondition(
+        id="STAGE_LAYOUT_CAPACITY", message=f"{why}: {problem}",
+        suggestion="revise the GPU count or the machine profile"),) if problem else ())
 
 
 def resolve_layout(cores: int, facts: Mapping) -> Layout:

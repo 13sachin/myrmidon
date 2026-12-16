@@ -18,6 +18,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from myrmidon import registered
+from myrmidon.config import PartitionCompute
 from myrmidon.core.artifacts import Splice
 from myrmidon.core.contracts import canonical
 from myrmidon.core.manifest import Context, Manifest
@@ -371,7 +372,7 @@ class EngineAdapter:
     progress: Mapping[str, tuple[str, ...]] | None = None
     #: a job record -> the file its run wrote its account into; None when there is none
     run_log: Callable[[object], Path | None] | None = None
-    gpu_stage_kinds: tuple[str, ...] = ()
+    gpu_layout: Callable[[Stage, PartitionCompute, Mapping], Layout] | None = None
     #: (cores, system facts) -> the ranks and threads a run takes on them
     resolve_layout: Callable[[int, Mapping[str, object]], Layout] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left

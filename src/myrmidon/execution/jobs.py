@@ -972,24 +972,31 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
               if k in run_kinds() or k.startswith(COMPANION) or k in params.inputs}
     files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
     compute = ctx.config.compute
-    partition = params.partition
+    layout_reading = engine.layout_facts(files, stage)
     if stage.gpus or params.gpus:
         partition = compute.gpu_partition
         node = compute.partitions.get(partition)
-        if (stage.kind not in engine.gpu_stage_kinds or params.gpus not in (None, stage.gpus)
+        if (not engine.gpu_layout or params.gpus not in (None, stage.gpus)
                 or params.partition not in (None, partition) or not node
-                or not node.node_exclusive or stage.gpus > node.gpus_per_node
+                or not node.gpu or not node.node_exclusive
                 or (ctx.backend.name != "simulated"
                     and backend_family(ctx.backend.name) != "slurm")):
             problem = Precondition(id="STAGE_GPU_REQUEST", message=(
                 f"cannot book {stage.gpus} GPU(s) for {stage.name} on {partition}"),
                 suggestion="check the stage, its resource overrides and the GPU partition")
             return params.model_copy(update={"layout": {"findings": [problem]}})
+        found = engine.gpu_layout(stage, node, layout_reading.value)
+        if params.cores not in (None, found.cores):
+            problem = Precondition(id="STAGE_GPU_REQUEST", message=(
+                f"the GPU layout uses {found.cores} cores, requested {params.cores}"),
+                suggestion="omit cores to use the configured GPU layout")
+            return params.model_copy(update={"layout": {"findings": [problem]}})
+        cores = found.cores
         params = params.model_copy(update={"partition": partition, "gpus": stage.gpus})
-    _, node = compute.billing(partition)
-    cores = params.cores or node.cores_per_node
-    layout_reading = engine.layout_facts(files, stage)
-    found = engine.resolve_layout(cores, layout_reading.value)
+    else:
+        _, node = compute.billing(params.partition)
+        cores = params.cores or node.cores_per_node
+        found = engine.resolve_layout(cores, layout_reading.value)
     # a compiled seed's layout is its own to fit: no smaller one is compiled for it
     capacity = [Precondition(id="STAGE_LAYOUT_CAPACITY", needs=["cores"], message=(
         f"stage {stage.name}'s layout takes {found.cores} cores, given {cores}"))

@@ -2847,7 +2847,8 @@ def test_a_walk_books_the_gpu_stage_even_within_the_session_envelope(ws_ctx):
     ctx = ws_ctx
     ctx.config.session.max_minutes = 60
     ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
-        "accelerated": {"cores_per_node": 1, "gpus_per_node": 1, "billed_per_node_h": 8}})
+        "accelerated": {"cores_per_node": 1, "gpus_per_node": 1, "billed_per_node_h": 8,
+                        "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 1}}})
     files = planted_complex(ctx)
     compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
     approved_study(ctx, files["structure"], files["topology"], [
@@ -2862,7 +2863,7 @@ def test_a_walk_books_the_gpu_stage_even_within_the_session_envelope(ws_ctx):
     for request in (StageRunRequest(stage="sample", preview=True),
                     StageRunRequest(stage="sample", continue_run=True)):
         assert request.sized(ctx).resources().gpus == 1
-    for override in ({"partition": "other"}, {"gpus": 0}):
+    for override in ({"partition": "other"}, {"gpus": 0}, {"cores": 2}):
         conflict = submit_stage(ctx, StageRunRequest(stage="sample", **override))
         assert conflict.error.code == "STAGE_GPU_REQUEST"
     assert len(open_jobstore(ctx.workspace).list()) == 2
