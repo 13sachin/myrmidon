@@ -587,8 +587,13 @@ def test_density_guided_stage_refuses_transposed_mrc_axes_and_verifies_off_relea
             if made.ok else None) == stated
 
 
-@pytest.mark.parametrize("continuing", [False, True])
-def test_gpu_offload_and_threads_follow_the_allocation(ws_ctx, engine, tmp_path, continuing):
+@pytest.mark.parametrize("continuing,ranks,pme,extra", [
+    (False, 2, "cpu", []), (True, 2, "cpu", []),
+    (False, 1, "gpu", []), (False, 2, "gpu", ["-npme", "1"]),
+    (True, 2, "gpu", ["-npme", "1"]),
+])
+def test_gpu_offload_and_threads_follow_the_allocation(
+        ws_ctx, engine, tmp_path, continuing, ranks, pme, extra):
     from types import SimpleNamespace as NS
 
     from myrmidon.config import GPUProfile
@@ -597,14 +602,15 @@ def test_gpu_offload_and_threads_follow_the_allocation(ws_ctx, engine, tmp_path,
     from myrmidon.execution.backend import Resources
 
     profile = GPUProfile(ranks_per_gpu=1, threads_per_rank=3,
-                         offload={"nb": "gpu", "pme": "cpu", "bonded": "gpu", "update": "auto"})
-    res = Resources(gpus=2, ntasks=2, cpus_per_task=3, gpu=profile)
+                         offload={"nb": "gpu", "pme": pme, "bonded": "gpu", "update": "auto"})
+    res = Resources(gpus=ranks, ntasks=ranks, cpus_per_task=3, gpu=profile)
     inputs = {"tpr": _outside(tmp_path, "md.tpr")}
     if continuing:
         inputs["checkpoint"] = _outside(tmp_path, "md.cpt")
         engine.answer("gromacs", "convert-tpr", writes={"-o": "extended"})
     job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="md"), inputs,
-                    Layout(2, 3), NS(resources=lambda: res, extend_ps=1))
-    assert job.spec.argv[-10:] == ["-ntomp", "3", "-nb", "gpu", "-pme", "cpu",
-                                    "-bonded", "gpu", "-update", "auto"]
+                    Layout(ranks, 3), NS(resources=lambda: res, extend_ps=1))
+    argv = job.spec.argv
+    assert argv[argv.index("-ntomp"):] == [
+        "-ntomp", "3", "-nb", "gpu", "-pme", pme, "-bonded", "gpu", "-update", "auto", *extra]
     assert ("-cpi" in job.spec.argv, job.spec.env["OMP_NUM_THREADS"]) == (continuing, "3")

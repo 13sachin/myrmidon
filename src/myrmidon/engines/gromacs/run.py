@@ -776,6 +776,9 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
     if resources.gpu:
         for option, target in resources.gpu.offload.items():
             argv += [f"-{option}", target]
+        if layout.ntasks > 1 and resources.gpu.offload.get("pme") == "gpu":
+            # GROMACS requires an explicit PME rank count for multi-rank GPU PME.
+            argv += ["-npme", "1"]
     spec = JobSpec(argv=argv, cwd=run_dir, stdout=f"{name}.stdout", stderr=f"{name}.stderr",
                    resources=resources, receipt_inputs=receipt_inputs,
                    env={"OMP_NUM_THREADS": str(layout.cpus_per_task)})
