@@ -21,6 +21,7 @@ from pathlib import Path
 from typing import Annotated, ClassVar, Literal, NamedTuple
 
 from pydantic import BaseModel, Field, WithJsonSchema, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from myrmidon.config import ComputeDefaults, SlurmDefaults, backend_family
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
@@ -111,7 +112,7 @@ class StageRunRequest(BaseModel):
     stages walked in order."""
 
     #: the fields this submission's cost is computed from
-    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition")
+    RESOURCE_FIELDS: ClassVar[tuple[str, ...]] = ("cores", "walltime_min", "partition", "gpus")
     #: a run whose resources fit the session envelope runs in the session
     SESSION_OK: ClassVar[bool] = True
     #: and leaves a job record, charged to the approval that holds, if one does
@@ -131,6 +132,8 @@ class StageRunRequest(BaseModel):
         default=None, ge=1, description="scheduler time limit; unset, sized from the stage's "
         "length at the pace measured on this machine, within what the partition grants. "
         "Required for what no template prices: a task, a compiled seed")
+    gpus: SkipJsonSchema[int | None] = Field(default=None, ge=0, strict=True,
+                                             exclude_if=lambda n: not n)
     cores: int | None = Field(
         default=None, ge=1, description="cores to divide among the engine's ranks and threads; "
         "unset, one node of the partition, which is what a whole-node partition bills")
@@ -184,7 +187,7 @@ class StageRunRequest(BaseModel):
             ntasks=(self.layout.get("ntasks", 1) + self.layout.get("partner_ntasks", 0)),
             cpus_per_task=self.layout.get("cpus_per_task", 1),
             walltime_min=self.walltime_min or 60,
-            partition=self.partition, account=self.account)
+            gpus=self.gpus or 0, partition=self.partition, account=self.account)
 
     def sized(self, ctx: ToolContext) -> StageRunRequest:
         """The call with what it leaves to the harness filled (``size_run``)."""
@@ -968,7 +971,22 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     inputs = {k: v for k, v in inputs.items()
               if k in run_kinds() or k.startswith(COMPANION) or k in params.inputs}
     files = {k: ctx.workspace.resolve(v) for k, v in inputs.items()}
-    _, node = ctx.config.compute.billing(params.partition)
+    compute = ctx.config.compute
+    partition = params.partition
+    if stage.gpus or params.gpus:
+        partition = compute.gpu_partition
+        node = compute.partitions.get(partition)
+        if (stage.kind not in engine.gpu_stage_kinds or params.gpus not in (None, stage.gpus)
+                or params.partition not in (None, partition) or not node
+                or not node.node_exclusive or stage.gpus > node.gpus_per_node
+                or (ctx.backend.name != "simulated"
+                    and backend_family(ctx.backend.name) != "slurm")):
+            problem = Precondition(id="STAGE_GPU_REQUEST", message=(
+                f"cannot book {stage.gpus} GPU(s) for {stage.name} on {partition}"),
+                suggestion="check the stage, its resource overrides and the GPU partition")
+            return params.model_copy(update={"layout": {"findings": [problem]}})
+        params = params.model_copy(update={"partition": partition, "gpus": stage.gpus})
+    _, node = compute.billing(partition)
     cores = params.cores or node.cores_per_node
     layout_reading = engine.layout_facts(files, stage)
     found = engine.resolve_layout(cores, layout_reading.value)
@@ -1021,7 +1039,8 @@ def run_findings(ctx: ToolContext, params: StageRunRequest, rules: Sequence = ()
     ``rules`` (omitted, the locks are checked at submission), with what its sizing read,
     including on early refusals."""
     sized = [Finding.read(value) for value in params.layout.get("findings", [])]
-    if any(f.id.startswith("RECOVERY_") and f.severity == "block" for f in sized):
+    if any(f.id.startswith(("RECOVERY_", "STAGE_GPU_")) and f.severity == "block"
+           for f in sized):
         return sized
     found = _run_checks(ctx, params, rules)
     return [*found, *(f for f in sized if f not in found)]
@@ -1045,6 +1064,9 @@ def _run_checks(ctx: ToolContext, params: StageRunRequest, rules: Sequence) -> l
                 message=f"{params.through} comes before {params.stage} in the protocol's "
                 f"order ({', '.join(order)})")]
         return []
+    if stage.gpus != (params.gpus or 0):
+        return [Precondition(id="STAGE_GPU_REQUEST", needs=["stage"],
+                             message=f"the run must request the stage's {stage.gpus} GPU(s)")]
     if problem := seed_problem(stage):
         return [Precondition(id="MANDATE_STAGE", message=problem, needs=["stage"])]
     engine = _engine_of(stage)

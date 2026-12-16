@@ -124,7 +124,8 @@ class PartitionCompute(BaseModel):
     """
 
     cores_per_node: int = Field(ge=1)
-    billed_per_node_h: float = Field(gt=0)
+    billed_per_node_h: float = Field(gt=0, allow_inf_nan=False)
+    gpus_per_node: int = Field(default=0, ge=0, exclude_if=lambda n: not n)
     node_exclusive: bool = True
     note: str = ""  # what the scheduler bills that this price leaves out
     # the longest a job may run here, by the partition's own limit and its QoS; None: no limit
@@ -181,6 +182,7 @@ class ComputeDefaults(BaseModel):
     # per partition, read from the scheduler by `myrmidon init`; a partition not listed is
     # priced from the machine-wide numbers above
     partitions: dict[str, PartitionCompute] = Field(default_factory=dict)
+    gpu_partition: str | None = None
     default_partition: str | None = None  # the scheduler's own default, read by `init`
     # where a submission that names no partition goes: [slurm] partition, else the default
     _submit_partition: str | None = PrivateAttr(default=None)

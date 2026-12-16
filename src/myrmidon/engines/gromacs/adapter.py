@@ -291,6 +291,7 @@ ADAPTER = EngineAdapter(
     progress=parse.PROGRESS,
     run_log=_run_log,
     resolve_layout=layout.resolve_layout,
+    gpu_stage_kinds=("molecular_dynamics",),
     layout_facts=layout.layout_facts,
     stage_inputs=run.stage_inputs,
     job_findings=run.job_findings,

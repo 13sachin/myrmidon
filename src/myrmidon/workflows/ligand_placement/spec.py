@@ -107,6 +107,7 @@ class Refinement(_Section):
     and whether the engine scales that force adaptively."""
 
     length_ns: Positive
+    gpus: int = Field(default=0, ge=0, strict=True, exclude_if=lambda n: not n)
     force_constant: Positive | None
     adaptive_scaling: bool
 
@@ -117,6 +118,7 @@ class Releases(_Section):
 
     count: int = Field(ge=1)
     length_ns: Positive
+    gpus: int = Field(default=0, ge=0, strict=True, exclude_if=lambda n: not n)
 
 
 class Evaluation(_Section):

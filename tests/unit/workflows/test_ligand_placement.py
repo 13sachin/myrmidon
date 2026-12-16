@@ -100,6 +100,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     assert undecided(spec_model(template).model_validate(template)) == list(DECIDED)
     data = copy.deepcopy(template)
     for path, value in {**DECIDED, "design.candidates": {c: f"in/{c}.pdb" for c in candidates},
+                        "refinement.gpus": 1, "releases.gpus": 2,
                         "releases.count": releases, "maps.work": "maps/half_1.mrc",
                         "maps.reserved": reserved, "design.regime": regime,
                         "system.states.LIG.smiles": SMILES}.items():
@@ -129,6 +130,9 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     protocol = SimulationSpec.model_validate({
         "system": {"files": out.protocol.get("system_files", [])},
         "stages": out.protocol.get("stages", [])})
+    assert {s.name: s.gpus for s in protocol.stages if s.gpus} == {
+        name: 1 if name.endswith("_refine") else 2 for name in stages
+        if name.endswith("_refine") or "_release_" in name}
     keys = {lock["target"]: lock["keys"] for lock in out.mandate.get("locks", [])}
     refined = {"density-guided-simulation-active": "yes",
                "density-guided-simulation-group": "LIG",

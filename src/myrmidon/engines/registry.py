@@ -371,6 +371,7 @@ class EngineAdapter:
     progress: Mapping[str, tuple[str, ...]] | None = None
     #: a job record -> the file its run wrote its account into; None when there is none
     run_log: Callable[[object], Path | None] | None = None
+    gpu_stage_kinds: tuple[str, ...] = ()
     #: (cores, system facts) -> the ranks and threads a run takes on them
     resolve_layout: Callable[[int, Mapping[str, object]], Layout] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left

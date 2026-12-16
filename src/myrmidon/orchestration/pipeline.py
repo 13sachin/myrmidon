@@ -125,8 +125,8 @@ def _walk_stage(ctx: ToolContext, spec, stage, deadline: float, rules: Sequence,
             prepared = prepare_stage(ctx, StagePrepareRequest(stage=name), rules=rules)
             if _stopping(prepared):
                 return f"{name}: stopped at its preparation", prepared, None
-        submitted = submit_stage(ctx, own if stated else StageRunRequest(stage=name),
-                                 rules=rules)
+        request = own if stated else StageRunRequest(stage=name, gpus=stage.gpus or None)
+        submitted = submit_stage(ctx, request, rules=rules)
         if _stopping(submitted):
             return f"{name}: stopped at its submission", submitted, None
         job_id, submission = submitted.job_id, submitted.provenance_id

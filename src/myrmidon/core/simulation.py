@@ -29,6 +29,7 @@ from pydantic import (
     Field,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from myrmidon.core.artifacts import sha256_cached
 from myrmidon.core.contracts import canonical
@@ -333,6 +334,7 @@ class Stage(_Strict):
 
     name: str = Field(pattern=r"^[A-Za-z][A-Za-z0-9_-]*$")
     kind: StageKind
+    gpus: SkipJsonSchema[int] = Field(default=0, ge=0, strict=True, exclude_if=lambda n: not n)
     #: the researcher's own decks and companion files the stage is compiled on
     seed: StageSeed | None = Field(default=None, exclude_if=lambda v: v is None)
     regime: Regime = "mm"

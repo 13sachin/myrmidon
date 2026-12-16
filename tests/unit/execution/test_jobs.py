@@ -856,6 +856,7 @@ def test_a_stage_run_is_refused_before_it_books(request, ws_ctx, study, stage, c
     ({"continue_run": True, "extend_ps": 2.0, "wait_seconds": 60}, True),
     ({"walltime_min": 30, "wait_seconds": 60}, True),
     ({"through": "prod", "wait_seconds": 60}, True),
+    ({"through": "prod", "gpus": 1}, False),
     ({"through": "prod", "continue_run": True}, False),
     ({"through": "prod", "walltime_min": 30, "wait_seconds": 60}, False),
 ])
@@ -2828,3 +2829,40 @@ def test_a_stage_beyond_the_session_envelope_is_submitted_as_a_job(ws_ctx, nvt_s
     record = open_jobstore(ws_ctx.workspace).get(run.job_id)
     assert (run.ok, run.state, "placement" in record.meta, record.state) == (
         True, "QUEUED", False, JobState.QUEUED)
+
+
+def test_a_walk_books_the_gpu_stage_even_within_the_session_envelope(ws_ctx):
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+    )
+
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+    from myrmidon.orchestration.pipeline import run_through
+
+    ctx = ws_ctx
+    ctx.config.session.max_minutes = 60
+    ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 1, "gpus_per_node": 1, "billed_per_node_h": 8}})
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ctx, files["structure"], files["topology"], [
+        NVT_STAGE, {**NVT_STAGE, "name": "sample", "gpus": 1}])
+    walk = run_through(ctx, StageRunRequest(stage="nvt", through="sample"),
+                       read_protocol(ctx.workspace))
+    assert walk.ok, walk.summary
+    cpu, gpu = open_jobstore(ctx.workspace).list()
+    assert (cpu.meta["placement"], cpu.spec.resources.gpus, "placement" in gpu.meta,
+            gpu.spec.resources.gpus, gpu.spec.resources.partition) == (
+        "session", 0, False, 1, "accelerated")
+    for request in (StageRunRequest(stage="sample", preview=True),
+                    StageRunRequest(stage="sample", continue_run=True)):
+        assert request.sized(ctx).resources().gpus == 1
+    for override in ({"partition": "other"}, {"gpus": 0}):
+        conflict = submit_stage(ctx, StageRunRequest(stage="sample", **override))
+        assert conflict.error.code == "STAGE_GPU_REQUEST"
+    assert len(open_jobstore(ctx.workspace).list()) == 2

@@ -134,11 +134,13 @@ def placement_stages(spec: LigandPlacementSpec, systems: dict[str, dict[str, str
         stages.append(Stage.model_validate({
             "name": refine, "kind": "molecular_dynamics", "ensemble": "NVT", **heat,
             "starts_from": before, "duration_ps": spec.refinement.length_ns * PS_PER_NS,
+            "gpus": spec.refinement.gpus,
             "seed": {"files": [{"source": work, "destination": PurePosixPath(work).name,
                                 "role": "companion"}]}, **own}))
         stages += [Stage.model_validate({
             "name": _release(candidate, n), "kind": "molecular_dynamics", "ensemble": "NVT",
             **heat, "starts_from": refine, "duration_ps": spec.releases.length_ns * PS_PER_NS,
+            "gpus": spec.releases.gpus,
             **own, **({"parallel_group": f"{candidate}_release"} if count > 1 else {})})
             for n in range(1, count + 1)]
     return stages
