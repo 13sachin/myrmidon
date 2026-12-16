@@ -8,6 +8,7 @@ State machine per poll:
 
 from __future__ import annotations
 
+import os
 import re
 import subprocess
 import time
@@ -48,6 +49,12 @@ _SQUEUE_STATE = {
 }
 _ACCOUNTING_ID = "JobIDRaw,JobID%64,JobName%64"
 _ACCOUNTING_FIELDS = f"{_ACCOUNTING_ID},State%64,ExitCode,ElapsedRaw,AllocCPUS"
+
+
+def sbatch_environment() -> dict[str, str]:
+    """Keep the caller's environment except for sbatch options that supersede the script."""
+    return {key: value for key, value in os.environ.items()
+            if not key.startswith("SBATCH_") and key not in {"SLURM_CLUSTERS", "SLURM_HINT"}}
 
 
 def _walltime(minutes: int) -> str:
@@ -274,7 +281,8 @@ class SlurmBackend(ExecutionBackend):
         while True:
             try:
                 proc = subprocess.run(  # noqa: S603
-                    argv, cwd=spec.cwd, capture_output=True, text=True, timeout=60)
+                    argv, cwd=spec.cwd, env=sbatch_environment(),
+                    capture_output=True, text=True, timeout=60)
             except FileNotFoundError as exc:
                 raise SubmissionRejected(str(exc)) from exc
             if proc.returncode == 0:

@@ -42,6 +42,7 @@ def isolated_commands(tmp_path, monkeypatch):
         (commands / name).symlink_to(Path("/usr/bin") / name)
     fixtures = {
         "sbatch": """
+            test -z "${SBATCH_GPUS+x}" || exit 98
             if [ -e "$FAKE_SLURM_STATE/reject" ]; then
                 printf '%s\n' 'Invalid account or account/partition combination'
                 exit 1
@@ -719,7 +720,9 @@ def _check_gpu_stage(root):
         argv=["gmx", "mdrun", "-ntomp", "3", "-nb", "gpu"], env={"OMP_NUM_THREADS": "3"},
         resources=Resources(ntasks=2, cpus_per_task=3, gpus=2, gpu=profile, partition="compute"))
     backend.validate_submission(spec)
+    os.environ["SBATCH_GPUS"] = "4"
     handle = backend.submit(spec)
+    assert os.environ["SBATCH_GPUS"] == "4"
     batch = Path((root / "state" / f"submit.{handle}").read_text().strip()).read_text()
     assert [line for line in batch.splitlines() if line.startswith(("#SBATCH --gpu",
                                                                   "#SBATCH --gres"))] == [

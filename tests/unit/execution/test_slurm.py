@@ -544,3 +544,23 @@ def test_step_binding_cannot_override_the_configured_ranks(tmp_path):
     spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1, gpu=profile))
     with pytest.raises(SubmissionRejected):
         SlurmBackend().validate_submission(spec)
+
+
+@pytest.mark.parametrize("gpus", [0, 1])
+def test_sbatch_cannot_inherit_allocation_overrides(tmp_path, monkeypatch, gpus):
+    import os
+
+    overrides = {"SBATCH_GPUS": "4", "SBATCH_ARRAY_INX": "1-3", "SBATCH_PARTITION": "other",
+                 "SBATCH_TIMELIMIT": "90", "SLURM_CLUSTERS": "other", "SLURM_HINT": "compute_bound"}
+    for key, value in overrides.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.setenv("OMP_NUM_THREADS", "2")
+    command = tmp_path / "submit"
+    command.write_text("#!/bin/sh\n" + "".join(
+        f'test -z "${{{key}+x}}" || exit 1\n' for key in overrides)
+        + 'test "$OMP_NUM_THREADS" = 2 || exit 1\necho Submitted batch job 42\n')
+    command.chmod(0o700)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path,
+                   resources=Resources(gpus=gpus, partition="compute", cpus_per_task=2))
+    assert SlurmBackend(sbatch=str(command)).submit(spec) == "42"
+    assert overrides.items() <= os.environ.items()

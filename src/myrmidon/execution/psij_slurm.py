@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+import subprocess
 from datetime import timedelta
 from functools import cache
 from hashlib import sha256
@@ -11,6 +12,7 @@ from typing import IO, TYPE_CHECKING
 
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution.backend import SubmissionRejected
+from myrmidon.execution.slurm import sbatch_environment
 
 if TYPE_CHECKING:
     from psij import Job, JobExecutor
@@ -168,6 +170,16 @@ def __getattr__(name: str) -> object:
                 source.rstrip() + ' || exit 1\nexit "$_PSIJ_EXIT_CODE"\n'
             )
             super().__init__(url=url, config=config)
+
+        def _run_command(self, cmd: list[str]) -> str:
+            if cmd[0] != "sbatch":
+                return super()._run_command(cmd)
+            result = subprocess.run(cmd, env=sbatch_environment(), capture_output=True, text=True)
+            if result.returncode:
+                # PSI/J uses the exception's output to distinguish a refusal from a lost reply.
+                raise subprocess.CalledProcessError(result.returncode, cmd,
+                                                     output=result.stdout + result.stderr)
+            return result.stdout
 
         def job_id_from_submit_output(self, out: str) -> str:
             """Require an unambiguous sbatch acknowledgment before binding an allocation."""
