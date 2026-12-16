@@ -60,7 +60,7 @@ from myrmidon.core.simulation import (
 )
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.validation import Finding, Locks, Precondition, Theirs
-from myrmidon.core.workspace import ALLOWANCE_FILE, MANDATE_FILE, PROTOCOL_FILE
+from myrmidon.core.workspace import ALLOWANCE_FILE, MANDATE_FILE, PROTOCOL_FILE, STUDIES_FILE
 from myrmidon.text import YAML_LOADER
 
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -218,12 +218,26 @@ def allowances(ws) -> list[Allowance]:
 
 
 def allowance_studies(ws, grants: list[Allowance]) -> set[Path]:
-    """The listed studies whose bookings count against the project allowance."""
-    from myrmidon.core.studies import iter_workspaces
-    from myrmidon.core.workspace import of_project
+    """The studies whose bookings count against the project allowance: each the project
+    recorded as it was made (``STUDIES_FILE``) whose manifest names the project, under an
+    approved studies root as a study there, in no hidden directory and no other study."""
+    from myrmidon.core.workspace import META_FILENAME, of_project
 
-    return {path.resolve() for root in {grant.studies_root for grant in grants}
-            for path in iter_workspaces(root) if of_project(path, ws.origin)}
+    try:
+        listed = (Path(ws.origin) / STUDIES_FILE).read_text().splitlines()
+    except OSError:
+        return set()
+    roots = {grant.studies_root.resolve() for grant in grants}
+
+    def placed(path: Path) -> bool:
+        return any(path != root and path.is_relative_to(root)
+                   and not any(p.startswith(".") for p in path.relative_to(root).parts)
+                   and not any((above / META_FILENAME).is_file() for above in path.parents
+                               if above != root and above.is_relative_to(root))
+                   for root in roots)
+
+    return {path for path in map(Path, filter(None, listed))
+            if placed(path) and of_project(path, ws.origin)}
 
 
 def project_allowance(ws) -> Allowance | None:

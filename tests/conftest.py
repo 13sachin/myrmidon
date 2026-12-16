@@ -483,6 +483,14 @@ _MARKERS_AT_START = {path: path.exists() for path in PROJECT_MARKERS}
 
 
 @pytest.fixture(autouse=True)
+def _run_in_a_project_of_its_own(tmp_path_factory, monkeypatch):
+    """Each test starts in an empty directory of its own: a study a test makes from where it
+    runs is recorded by that directory, never by the checkout. A test that needs another
+    project directory changes to it."""
+    monkeypatch.chdir(tmp_path_factory.mktemp("project"))
+
+
+@pytest.fixture(autouse=True)
 def _never_make_the_checkout_a_project():
     """No test may turn the directory it runs in into a myrmidon project.
 

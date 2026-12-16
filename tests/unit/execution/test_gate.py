@@ -3,6 +3,7 @@ mandate carries it, over the protocol as it stands and the files written for it.
 
 import re
 import shutil
+from dataclasses import replace
 
 import pytest
 from tests.conftest import NVT_STAGE, RENDERS, _approved, _prepared
@@ -524,6 +525,47 @@ def test_project_jobs_share_spend_and_keep_their_approval(
     assert next(f.details["remaining_core_h"] for f in refused.findings
                 if f.id == refused.error.code) == 0.01
     assert existing_jobstore(ctx.workspace) is None
+
+
+def test_the_allowance_counts_the_studies_its_project_recorded_without_a_walk(
+        project, ws_ctx, monkeypatch):
+    """The project's studies are those it recorded as they were made: the studies root,
+    shared with unrelated directories, is never listed, and a study the project never
+    recorded does not book under its allowance."""
+    from pathlib import Path
+
+    from myrmidon.core import studies
+    from myrmidon.core.workspace import META_FILENAME, Workspace
+    from myrmidon.execution.backend import JobSpec, Resources
+    from myrmidon.execution.jobs import approval_spend, submit_job
+
+    ws = ws_ctx.workspace
+    (ws.root / mandates.MANDATE_FILE).unlink(missing_ok=True)
+    grant = _grant(ws_ctx, ceiling=5)
+    root = ws.root.parent
+    for n in range(50):
+        (root / f"unrelated{n}" / "nested").mkdir(parents=True)
+    other = Workspace.create(root / "other", "other", origin=project)
+    unrecorded = root / "unrecorded"
+    unrecorded.mkdir()
+    shutil.copy(other.root / META_FILENAME, unrecorded / META_FILENAME)
+    listed = Path.iterdir
+
+    def iterdir(path):
+        assert path != root and not path.name.startswith("unrelated"), path
+        return listed(path)
+
+    monkeypatch.setattr(studies, "iter_workspaces", lambda *_: pytest.fail("walked"))
+    monkeypatch.setattr(Path, "iterdir", iterdir)
+    spec = JobSpec(argv=["test"], cwd=other.root, resources=Resources(walltime_min=60))
+    token = CALL_MANDATE.set(grant.digest)
+    try:
+        submit_job(replace(ws_ctx, workspace=other, person=None), spec, kind="script", label="t")
+    finally:
+        CALL_MANDATE.reset(token)
+    assert [mandates.project_allowance(Workspace.open(p)) is not None
+            for p in (ws.root, other.root, unrecorded)] == [True, True, False]
+    assert approval_spend(ws, grant, None, ws_ctx.config.compute).in_flight == 1
 
 
 def test_two_studies_cannot_reserve_the_same_remaining_core_hours(project, ws_ctx):

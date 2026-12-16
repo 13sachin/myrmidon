@@ -36,6 +36,7 @@ from myrmidon.core.workspace import (
     LEDGER_FILENAME,
     META_FILENAME,
     PROTOCOL_FILE,
+    STUDIES_FILE,
     STUDY_RECORDS,
     STUDY_VIEWS,
     WORKSPACE_DIRNAME,
@@ -170,9 +171,9 @@ def records(study: Path) -> tuple[Path, ...]:
 
 def is_record(study: Path, path: Path) -> bool:
     """Whether ``path``, resolved, is one of the study's records or inside its state
-    directory: no file tool writes it."""
+    directory, or a project's allowance or record of its studies: no file tool writes it."""
     target = path.resolve()
-    return target.parts[-2:] == ALLOWANCE_FILE.parts or any(
+    return target.parts[-2:] in (ALLOWANCE_FILE.parts, STUDIES_FILE.parts) or any(
         target.is_relative_to(record) for record in records(study))
 
 

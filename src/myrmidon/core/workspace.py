@@ -21,6 +21,9 @@ STATE_DIRNAME = ".myrmidon"  # job store, run scratch, `run` transcripts — not
 #: files); everything else in a study is written by the harness
 WORKSPACE_DIRNAME = "workspace"
 ALLOWANCE_FILE = Path(STATE_DIRNAME) / "allowance.jsonl"
+#: under a project directory: every study made from the project, one path a line, appended
+#: before the study's manifest is written; what the project's allowance is counted over
+STUDIES_FILE = Path(STATE_DIRNAME) / "studies"
 MANDATE_FILE = "mandate.yaml"
 #: what is simulated and how (core/simulation.py)
 PROTOCOL_FILE = "protocol.yaml"
@@ -72,6 +75,9 @@ class Workspace:
         # because the question is asked about a study before anything of it has been read.
         if origin is not None:
             meta["origin"] = str(Path(origin).resolve())
+            (Path(origin) / STATE_DIRNAME).mkdir(parents=True, exist_ok=True)
+            with (Path(origin) / STUDIES_FILE).open("a") as listed:
+                listed.write(f"{root}\n")
         (root / META_FILENAME).write_text(json.dumps(meta, indent=2) + "\n")
         (root / LEDGER_FILENAME).touch()
         return cls(root)
