@@ -21,6 +21,7 @@ from pydantic import BaseModel, Field, ValidationError, create_model
 
 from myrmidon.core.artifacts import KEEP_HASHES
 from myrmidon.core.observation import Observation, failed
+from myrmidon.core.provenance import SESSION_START
 from myrmidon.core.studies import SCRATCH_DIRNAME, iter_workspaces
 from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.core.tool import recorded
@@ -441,6 +442,10 @@ class Spend(BaseModel):
 class _BoardDetails(StudyCard):
     #: The configured adapter for this session. Older boards omit it.
     backend: str = Field(default="", exclude_if=lambda name: not name)
+    #: the sandbox mode this configuration starts a client under, and those the sessions
+    #: that reached the study ran under, as their ledger records state them
+    sandbox: str = Field(default="", exclude_if=lambda mode: not mode)
+    session_sandboxes: list[str] = Field(default_factory=list, exclude_if=lambda modes: not modes)
     mandate_digest: str = ""
     allowance_digest: str = Field(default="", exclude_if=lambda value: not value)
     #: whether a simulated run wrote any of the study's evidence
@@ -485,11 +490,15 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     look = replace(ctx, backend=None)
     with _looking():
         card = _card(ws.root, studies_root, None)
-        board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""))
+        board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""),
+                           sandbox=getattr(getattr(ctx.config, "sandbox", None), "mode", ""))
         try:
             view = LedgerView.read(ws)
         except (OSError, ValueError, ValidationError):
             return board
+        board.session_sandboxes = list(dict.fromkeys(
+            str(ev.params.get("sandbox", "")) for ev in ws.ledger.events()
+            if ev.kind == SESSION_START))
         digest = execution_digest(look)
         board.watch_events = digest.get("watch_events", []) if digest else watch_records(ws)
         snapshot = review_snapshot(look, "post_analysis")
@@ -840,6 +849,10 @@ def render_board(board: StudyBoard) -> str:
              + (f" · mandate {board.mandate_digest}" if board.mandate_digest else "")]
     if board.allowance_digest:
         lines[-1] += f" · project allowance {board.allowance_digest[:12]}"
+    if board.sandbox or board.session_sandboxes:
+        ran = [m for m in board.session_sandboxes if m != "enforce"]
+        lines.insert(0, f"Sandbox       {board.sandbox or 'not configured'}" + (
+            f" · sessions here ran under {', '.join(board.session_sandboxes)}" if ran else ""))
     if board.backend:
         lines.insert(0, f"Backend       {board.backend}")
     for key in ("execution", "evidence", "workflow", "conclusion", "decision"):
