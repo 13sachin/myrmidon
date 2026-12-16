@@ -568,6 +568,26 @@ def test_the_allowance_counts_the_studies_its_project_recorded_without_a_walk(
     assert approval_spend(ws, grant, None, ws_ctx.config.compute).in_flight == 1
 
 
+def test_a_collected_job_is_held_at_what_it_was_billed(project, ws_ctx):
+    """Collecting an ended job settles what it was billed, which the board then shows in
+    place of its booking."""
+    from myrmidon.execution.simulated import SimulatedBackend
+    from myrmidon.orchestration.lab import study_board
+
+    ctx, ws = ws_ctx, ws_ctx.workspace
+    (ws.root / mandates.MANDATE_FILE).unlink(missing_ok=True)
+    _grant(ctx, ceiling=5)
+    ctx.person = None
+    ctx.backend = SimulatedBackend(lambda spec: Completed(elapsed_s=360), writers=[lambda *_: 0])
+    run = REGISTRY.call("script_run", ctx, {"code": "pass", "walltime_min": 60})
+    assert run.ok, run.summary
+    started = REGISTRY.call("job_status", ctx, {"job_id": run.job_id})
+    done = REGISTRY.call("job_status", ctx, {"job_id": run.job_id})
+    assert (started.state, done.state) == ("RUNNING", "COMPLETED")
+    spend = study_board(ctx, ws.root.parent).spend
+    assert (done.core_h_actual, spend.used, spend.in_flight) == (0.1, 0.1, 0)
+
+
 def test_two_studies_cannot_reserve_the_same_remaining_core_hours(project, ws_ctx):
     from concurrent.futures import ThreadPoolExecutor
     from dataclasses import replace

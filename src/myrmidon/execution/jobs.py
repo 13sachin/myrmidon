@@ -1666,6 +1666,8 @@ def collected(ctx: ToolContext, job_id: str, state: JobState,
     A later look at a final collection cannot replace it.
     """
     store = open_jobstore(ctx.workspace)
+    # settled here, so every later reader of the job holds it at what it was billed
+    billed_core_h(store, store.get(job_id), ctx.backend, ctx.config.compute)
     record = store.get(job_id)
     already = collection_recorded(ctx.workspace, record)
     from myrmidon.execution.collect import collect_job
