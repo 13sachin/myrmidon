@@ -180,6 +180,8 @@ def booking_resources(ctx: ToolContext, resources: Resources, backend: str) -> R
     if getattr(ctx.backend, "name", None) == backend:
         defaults = getattr(ctx.backend, "defaults", defaults)
     partition = resources.partition or defaults.partition or ctx.config.compute.default_partition
+    if not partition and resources.gpus:
+        partition = ctx.config.compute.gpu_partition
     if partition and "," in partition:
         raise SubmissionRejected("A Slurm partition list cannot be priced. Choose one partition.")
     return resources.model_copy(update={

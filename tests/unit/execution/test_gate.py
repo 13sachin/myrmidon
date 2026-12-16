@@ -689,6 +689,7 @@ def test_backend_families_share_compute_limits(
      ("batch", "project"), []),
     ((None, None, None), {}, True, None, ["MANDATE_DECISION"] * 2),
     ((None, None, None), {}, False, (None, None), []),
+    ((None, None, None), {"gpus": 1}, False, ("accelerated", None), []),
     ((None, None, None), {"partition": "cheap,exclusive"}, False, None,
      ["SLURM_PARTITION_LIST"]),
     (("cheap,exclusive", None, None), {}, False, None, ["SLURM_PARTITION_LIST"]),
@@ -697,7 +698,8 @@ def test_backend_families_share_compute_limits(
     ((None, None, None), {"partition": "exclusive"}, False, None, ["COMPUTE_BUDGET_EXCEEDED"]),
 ], ids=["conflicting-slurm-defaults", "conflicting-default-partition",
         "matching-defaults", "explicit-routing", "unknown-route-with-lock",
-        "unknown-route-without-lock", "request-list", "slurm-default-list", "compute-default-list",
+        "unknown-route-without-lock", "gpu-partition", "request-list", "slurm-default-list",
+        "compute-default-list",
         "affordable-single-partition", "unaffordable-single-partition"])
 def test_slurm_routing_is_checked_before_booking(
         ws_ctx, monkeypatch, tmp_path, backend, site, request_route, locked, route, refusals):
@@ -718,9 +720,11 @@ def test_slurm_routing_is_checked_before_booking(
         backend=backend,
         slurm=SlurmDefaults(partition=partition, account=account),
         compute=ComputeDefaults(
-            default_partition=default_partition,
+            default_partition=default_partition, gpu_partition="accelerated",
             block_core_h=10,
             partitions={
+                "accelerated": PartitionCompute(cores_per_node=16, gpus_per_node=4,
+                                                billed_per_node_h=48),
                 "cheap": PartitionCompute(cores_per_node=8, billed_per_node_h=8),
                 "exclusive": PartitionCompute(cores_per_node=128, billed_per_node_h=128,
                                               node_exclusive=True),
