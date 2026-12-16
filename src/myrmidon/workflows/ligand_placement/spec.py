@@ -159,6 +159,8 @@ class LigandPlacementSpec(StudySpec):
     releases: Releases | None = None
     evaluation: Evaluation
     figures: Figures
+    #: Retrospective comparison only. The session never receives these coordinates.
+    reference_structure: FilePath | None = Field(default=None, exclude_if=lambda p: p is None)
 
     @model_validator(mode="after")
     def _placed(self) -> LigandPlacementSpec:
@@ -176,7 +178,7 @@ class LigandPlacementSpec(StudySpec):
         return self
 
     def reserved_files(self) -> tuple[str, ...]:
-        return (self.maps.reserved,) if self.maps.reserved else ()
+        return tuple(p for p in (self.maps.reserved, self.reference_structure) if p)
 
     def readings(self) -> dict:
         """The three resolutions a placement reports, each labelled for what it is: the
