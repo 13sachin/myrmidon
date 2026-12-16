@@ -410,10 +410,11 @@ WRAPS = [("/study/.myrmidon/sandbox-1.json", True), (None, False)]
 @pytest.mark.parametrize("policy,wrapped", WRAPS)
 def test_a_model_written_command_is_wrapped_and_an_engine_command_is_not(tmp_path, policy,
                                                                          wrapped):
-    spec = JobSpec(argv=["analysis.py"], cwd=tmp_path, sandbox=policy)
+    spec = JobSpec(argv=["analysis.py"], cwd=tmp_path, sandbox=policy, env={"LABEL": "data"})
     lines = SlurmBackend().render_script(spec, "job").splitlines()
     run = next(line for line in lines if "analysis.py" in line)
-    assert ("-m myrmidon.execution.sandbox --policy" in run) is wrapped
+    assert ("sandbox.py --policy" in run, "LABEL=data" in run,
+            "export LABEL=data" in lines) == (wrapped, wrapped, not wrapped)
 
 
 def _coupled(tmp_path) -> list[str]:

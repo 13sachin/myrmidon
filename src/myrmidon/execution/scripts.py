@@ -986,7 +986,8 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
     killed = None
     started = time.monotonic()
     try:  # the researcher's program, run through the process port as an engine's is
-        proc = process.run(ctx, "script", confined(spec), cwd, env={**os.environ, **spec.env},
+        proc = process.run(ctx, "script", confined(spec), cwd,
+                           env={**os.environ, **spec.launch_env},
                            timeout=limit * 60, cpus=session_cpus(envelope))
         (cwd / spec.stdout).write_text(proc.stdout)
         (cwd / spec.stderr).write_text(proc.stderr)

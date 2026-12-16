@@ -282,11 +282,17 @@ def confine(allow: Allowlist) -> None:
         os.close(ruleset)
 
 
-def wrapped(argv: list[str], policy: str) -> list[str]:
+def wrapped(argv: list[str], policy: str, env: dict[str, str]) -> list[str]:
     """``argv`` run confined to the allowlist in the file ``policy``: this module first, which
     confines itself and becomes the command (on a node whose kernel cannot, it ends with
     ``SANDBOX_UNAVAILABLE`` before the command starts)."""
-    return [sys.executable, "-m", "myrmidon.execution.sandbox", "--policy", policy, "--", *argv]
+    # No startup hooks or imports from cwd. Apply the guest environment inside the
+    # sandbox, including settings the dynamic loader consumes before Python starts.
+    # env treats a leading argument containing '=' as an assignment, even after --.
+    if "=" in argv[0]:
+        argv = ["/bin/bash", "-c", 'exec -- "$@"', "job-payload", *argv]
+    return [sys.executable, "-I", "-S", str(Path(__file__).resolve()), "--policy", policy,
+            "--", "/usr/bin/env", "--", *(f"{k}={v}" for k, v in env.items()), *argv]
 
 
 def main(argv: list[str] | None = None) -> int:

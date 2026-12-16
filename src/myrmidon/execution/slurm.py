@@ -108,7 +108,7 @@ class SlurmBackend(ExecutionBackend):
 
             lines.append(source_line(self.env_script))
         lines.extend(self.defaults.extra_sbatch_lines)
-        for key, value in spec.env.items():
+        for key, value in spec.launch_env.items():
             lines.append(f"export {key}={shquote(value)}")
         before, after = receipt.wrap(spec.receipt, spec.receipt_inputs,
                                      "${SLURM_JOB_ID:-}")

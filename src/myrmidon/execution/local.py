@@ -134,7 +134,7 @@ class LocalBackend(ExecutionBackend):
             parts.insert(1, limit)
         inner = "(" + "\n".join(parts) + "\n)"
         wrapper = f"{inner} & echo $! > {shquote(str(run_dir / '.pid'))}"
-        env = {**os.environ, **spec.env}
+        env = {**os.environ, **spec.launch_env}
         cpus = self._cpus
         proc = subprocess.Popen(  # noqa: S603
             ["sh", "-c", wrapper],

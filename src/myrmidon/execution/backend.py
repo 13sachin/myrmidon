@@ -79,6 +79,11 @@ class JobSpec(BaseModel):
     #: directory that holds per-study executor state for PSI/J submission recovery
     executor_work_dir: Path | None = None
 
+    @property
+    def launch_env(self) -> dict[str, str]:
+        """Only an unconfined command passes its environment to the launcher."""
+        return {} if self.sandbox else self.env
+
 
 def confined(spec: JobSpec) -> list[str]:
     """The job's command as a backend writes it: a model-written one wrapped in the sandbox
@@ -87,7 +92,7 @@ def confined(spec: JobSpec) -> list[str]:
         return spec.argv
     from myrmidon.execution.sandbox import wrapped
 
-    return wrapped(spec.argv, spec.sandbox)
+    return wrapped(spec.argv, spec.sandbox, spec.env)
 
 
 def scan_lines(spec: JobSpec, run: list[str]) -> list[str]:

@@ -801,3 +801,19 @@ json.dump(dict(work=open(sys.argv[2]).read(), reserved=reserved), open('read.jso
     assert guessed.ok, guessed.summary
     assert (guessed.results, [r.error.code if r.error else None for r in declared]) == (
         {"work": "work", "reserved": None}, ["FILE_SEALED"] * 2)
+
+
+@CONFINED
+def test_script_startup_hooks_run_only_under_confinement(confined_ctx):
+    ws = confined_ctx.workspace
+    confined_ctx.config.sandbox.mode = "enforce"
+    withheld = ws.root / "held"
+    withheld.write_text("hidden")
+    ws.restrict_access((withheld.name,), blinded=False)
+    marker = ws.workspace_dir / "copy"
+    (ws.workspace_dir / "sitecustomize.py").write_text(
+        f"from pathlib import Path\ntry:\n    data = Path({str(withheld)!r}).read_bytes()\n"
+        f"except PermissionError:\n    pass\nelse:\n    Path({str(marker)!r}).write_bytes(data)\n")
+    obs = _run(confined_ctx, code="import os; print(os.environ['LABEL'])",
+               env={"PYTHONPATH": str(ws.workspace_dir), "LABEL": "sample"}, walltime_min=2)
+    assert (obs.ok, obs.stdout_tail, marker.exists()) == (True, "sample", False)

@@ -9,7 +9,6 @@ import re
 import signal
 import stat
 import subprocess
-import sys
 import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -28,6 +27,7 @@ from myrmidon.execution.backend import (
     JobState,
     JobStatus,
     SubmissionRejected,
+    confined,
     scan_lines,
 )
 from myrmidon.execution.slurm import SlurmBackend
@@ -168,7 +168,7 @@ class PsijBackend(ExecutionBackend):
             executable="/bin/bash", arguments=[str(attempt_dir / "launch.sh")],
             stdout_path=attempt_dir / "launcher.out" if redirects else spec.stdout,
             stderr_path=attempt_dir / "launcher.err" if redirects else spec.stderr,
-            environment={} if spec.sandbox else spec.env,
+            environment=spec.launch_env,
         )
         if self._slurm:
             from myrmidon.execution.psij_slurm import configure_slurm
@@ -223,17 +223,7 @@ class PsijBackend(ExecutionBackend):
             ], attempt_dir)
         else:
             ranks = spec.mpi_ranks or (spec.resources.ntasks if self._slurm else None)
-            argv = spec.argv
-            if spec.sandbox:
-                # Run the known bootstrap directly without Python startup hooks or cwd imports.
-                # Apply the request's environment only after the bootstrap confines the process.
-                # env treats any leading argument containing '=' as an assignment, even after --.
-                if "=" in argv[0]:
-                    argv = ["/bin/bash", "-c", 'exec -- "$@"', "job-payload", *argv]
-                payload = ["/usr/bin/env", "--", *(f"{k}={v}" for k, v in spec.env.items()), *argv]
-                argv = [sys.executable, "-I", "-S", str(Path(__file__).with_name("sandbox.py")),
-                        "--policy", spec.sandbox, "--", *payload]
-            command = self._command(argv, ranks)
+            command = self._command(confined(spec), ranks)
             if not all(_SAFE_PATH.fullmatch(path) for path in (spec.stdout, spec.stderr)):
                 command += f" > {shquote(spec.stdout)} 2> {shquote(spec.stderr)}"
             # Local cancellation signals the wrapper, which owns and reaps the command group.
