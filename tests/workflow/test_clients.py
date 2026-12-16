@@ -39,7 +39,12 @@ else:
 assert not state.is_relative_to(Path(env["TMPDIR"]))
 assert not (state / "auth.json").exists()
 assert not (state / ".credentials.json").exists()
-(state / "session").write_text("ok")
+for root in (state, Path(env["TMPDIR"])):
+    locked = root / "session"
+    locked.mkdir()
+    (locked / "history").write_text("ok")
+    (locked / "outside").symlink_to(Path.cwd())
+    locked.chmod(0)
 for path in ("secrets.env", "codex/auth.json", "claude/.credentials.json"):
     try:
         (Path(env["HOME"]) / path).read_bytes()
@@ -86,6 +91,7 @@ print(json.dumps([sys.argv[1:], str(state)]))
 def test_confined_subscription_client(cli_env, tmp_path, client, args, expected):
     project = tmp_path / "project"
     project.mkdir()
+    mode = project.stat().st_mode
     package = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}[client]
     install = tmp_path / "node_modules" / package
     target = install / "bin" / client
@@ -115,6 +121,8 @@ def test_confined_subscription_client(cli_env, tmp_path, client, args, expected)
     launched, state = json.loads(result.stdout.splitlines()[-1])
     assert launched == expected
     deadline = time.monotonic() + 5
-    while Path(state).exists() and time.monotonic() < deadline:
+    disposable = (Path(state), Path(state).with_name("tmp"))
+    while any(p.exists() for p in disposable) and time.monotonic() < deadline:
         time.sleep(0.05)
-    assert not Path(state).exists()
+    assert [p for p in disposable if p.exists()] == []
+    assert project.stat().st_mode == mode

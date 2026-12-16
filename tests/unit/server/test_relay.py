@@ -682,3 +682,34 @@ def test_subscription_redacts_provider_echoes(
     assert KEY.encode() not in answer.content
     assert KEY not in str(answer.headers)
     assert KEY not in caplog.text + capsys.readouterr().err + usage.read_text()
+
+
+def test_relay_reports_incomplete_cleanup(cli_env, tmp_path, monkeypatch, capsys):
+    import errno
+    import io
+    import os
+    import sys
+
+    from myrmidon.server.relay import main
+
+    (tmp_path / "secrets.env").write_text(f"CLAUDE_CODE_OAUTH_TOKEN={KEY}\n")
+    state = tmp_path / "client"
+    state.mkdir()
+    (state / "history").write_text("session")
+    (tmp_path / "tmp").mkdir()
+    settings = {"token": TOKEN, "parent": -1, "subscription": "claude",
+                "max_tokens": 1000, "max_uncached_tokens": 1000,
+                "max_stall_turns": 10, "max_repeated_refusals": 5,
+                "usage": str(tmp_path / "usage.json")}
+    monkeypatch.setattr(sys, "stdin", io.StringIO(json.dumps(settings)))
+    unlink = os.unlink
+
+    def disk_error(path, **kwargs):
+        if Path(path).name == "history":
+            raise OSError(errno.EIO, "I/O error", path)
+        unlink(path, **kwargs)
+
+    monkeypatch.setattr(os, "unlink", disk_error)
+    status = main()
+    assert (status, str(state) in capsys.readouterr().err, (tmp_path / "tmp").exists()) == (
+        1, True, False)

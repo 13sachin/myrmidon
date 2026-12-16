@@ -59,6 +59,7 @@ import logging
 import os
 import shutil
 import sqlite3
+import stat
 import sys
 import tempfile
 import threading
@@ -850,6 +851,25 @@ def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
     server.shutdown()
 
 
+def _remove_state(path: Path) -> None:
+    """Remove a disposable tree, including directories the client left inaccessible."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return  # the client never started
+    try:
+        shutil.rmtree(path)
+    except PermissionError:
+        # Restore traversal before descending. Never chmod file links or follow a
+        # directory symlink out of the session.
+        path.chmod(0o700, follow_symlinks=False)
+        for _, directories, _, fd in os.fwalk(path):
+            for name in directories:
+                if stat.S_ISDIR(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode):
+                    os.chmod(name, 0o700, dir_fd=fd, follow_symlinks=False)
+        shutil.rmtree(path)
+
+
 def main() -> int:
     """Read the settings, load the endpoints and their keys, listen, say where, serve."""
     from myrmidon.server.endpoints import cached_models, load_endpoints, load_secrets
@@ -887,14 +907,21 @@ def main() -> int:
     sys.stdout.write(json.dumps({"port": server.server_address[1], "endpoints": listed}) + "\n")
     sys.stdout.flush()
     threading.Thread(target=_until_orphaned, args=(parent, server), daemon=True).start()
-    relay.record()
+    status = 0
     try:
+        relay.record()
         server.serve_forever()
     finally:
         if subscription:
-            # The relay outlives the confined client and owns its temporary state.
-            shutil.rmtree(Path(settings["usage"]).parent / "client", ignore_errors=True)
-    return 0
+            # Keep the usage record for the tool server after the client exits.
+            for name in ("client", "tmp"):
+                path = Path(settings["usage"]).parent / name
+                try:
+                    _remove_state(path)
+                except OSError as exc:
+                    print(f"Cannot remove session state {path}: {exc.strerror}", file=sys.stderr)
+                    status = 1
+    return status
 
 
 if __name__ == "__main__":
