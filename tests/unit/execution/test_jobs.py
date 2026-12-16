@@ -2882,3 +2882,49 @@ def test_a_coupled_engine_cannot_book_a_gpu_stage(ws_ctx):
     result = submit_stage(ws_ctx, StageRunRequest(stage="md"))
     assert result.error.code == "STAGE_GPU_REQUEST"
     assert not open_jobstore(ws_ctx.workspace).list()
+
+
+@pytest.mark.parametrize("recover", [False, True])
+def test_a_gpu_run_keeps_its_booking_on_continuation_or_recovery(ws_ctx, recover):
+    from dataclasses import replace
+
+    from tests.conftest import (
+        GROMACS_FIXTURES,
+        NVT_STAGE,
+        approved_study,
+        compiles,
+        planted_complex,
+        prepare_and_run,
+        wait_for,
+    )
+
+    from myrmidon.core.tool import RecoveryAssignment
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+
+    ctx = ws_ctx
+    ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 8, "gpus_per_node": 2, "billed_per_node_h": 24,
+                        "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2,
+                                "offload": {"nb": "gpu"}}}})
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    held = approved_study(ctx, files["structure"], files["topology"], [{**NVT_STAGE, "gpus": 2}])
+    ctx.backend.outcomes = lambda spec: TimedOut()
+    _, first = prepare_and_run(ctx, "nvt")
+    assert not wait_for(ctx, first.job_id).ok
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=300)
+    if recover:
+        assignment = RecoveryAssignment("nvt", first.provenance_id, held.digest, lambda: "")
+        ctx = replace(ctx, recovery=assignment)
+    else:
+        ctx.process.answer("gromacs", "convert-tpr", writes={"-o": "extended run input"})
+    next_run = submit_stage(ctx, StageRunRequest(stage="nvt", continue_run=not recover))
+    assert next_run.ok, next_run.summary
+    assert wait_for(ctx, next_run.job_id).ok
+    original, resumed = open_jobstore(ctx.workspace).list()
+    for job in (original, resumed):
+        res, argv = job.spec.resources, job.spec.argv
+        assert (res.partition, res.gpus, res.ntasks, res.cpus_per_task,
+                argv[argv.index("-nb") + 1]) == ("accelerated", 2, 2, 2, "gpu")
+    assert ("-cpi" in resumed.spec.argv, "-append" in resumed.spec.argv,
+            resumed.meta["core_h_billed"]) == (not recover, not recover, 2)

@@ -838,3 +838,37 @@ def test_gpu_spend_is_reserved_before_submission_and_settled_at_the_saved_rate(
     ctx.config.compute.partitions["accelerated"].gpu_weight = 80
     assert wait_for(ctx, run.job_id).ok
     assert store.get(run.job_id).meta["core_h_billed"] == 5
+
+
+@pytest.mark.parametrize("grant,code", [
+    (None, "MANDATE_ABSENT"), ((9, 20), "ALLOWANCE_CEILING"), ((20, 9), "ALLOWANCE_MAX_JOB"),
+    ((10, 10), None),
+])
+def test_an_interactive_gpu_run_requires_room_in_its_project_approval(
+        project, ws_ctx, monkeypatch, grant, code):
+    from tests.conftest import GROMACS_FIXTURES, approved_study, compiles, planted_complex
+
+    from myrmidon.config import ComputeDefaults
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ctx = ws_ctx
+    ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 4, "gpus_per_node": 2, "billed_per_node_h": 20,
+                        "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2}}})
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    with monkeypatch.context() as draft:
+        draft.setattr(mandates, "record_approval", lambda *args, **kwargs: None)
+        approved_study(ctx, files["structure"], files["topology"], [{**NVT_STAGE, "gpus": 2}])
+    _outside_mandate(ctx)
+    if grant:
+        _grant(ctx, *grant)
+    ctx.person = "researcher"
+    assert REGISTRY.call("stage_prepare", ctx, {"stage": "nvt"}).ok
+    params = {"stage": "nvt", "walltime_min": 30}
+    preview = REGISTRY.call("stage_run", ctx, {**params, "preview": True})
+    run = REGISTRY.call("stage_run", ctx, params)
+    assert (preview.ok, run.ok, len(open_jobstore(ctx.workspace).list())) == (
+        code is None, code is None, int(code is None))
+    if code:
+        assert preview.error.code == run.error.code == code

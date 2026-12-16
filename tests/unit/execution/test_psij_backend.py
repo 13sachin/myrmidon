@@ -702,3 +702,30 @@ def test_psij_refuses_a_gpu_profile_it_cannot_launch(isolated_commands, tmp_path
     spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1, gpu=profile))
     with pytest.raises(SubmissionRejected):
         configure_slurm(PsijJobSpec(), spec, MyrmidonConfig(backend="psij-slurm"))
+
+
+def test_psij_renders_a_single_node_for_a_generic_gpu_stage(isolated_commands, tmp_path):
+    _in_isolated_process("_check_gpu_stage", tmp_path)
+
+
+def _check_gpu_stage(root):
+    from myrmidon.config import GPUProfile
+
+    root = Path(root)
+    backend = PsijBackend(MyrmidonConfig(backend="psij-slurm"))
+    profile = GPUProfile(ranks_per_gpu=1, threads_per_rank=3, offload={"nb": "gpu"})
+    spec = JobSpec(
+        attempt_id="stage", cwd=root, executor_work_dir=root / "psij",
+        argv=["gmx", "mdrun", "-ntomp", "3", "-nb", "gpu"], env={"OMP_NUM_THREADS": "3"},
+        resources=Resources(ntasks=2, cpus_per_task=3, gpus=2, gpu=profile, partition="compute"))
+    backend.validate_submission(spec)
+    handle = backend.submit(spec)
+    batch = Path((root / "state" / f"submit.{handle}").read_text().strip()).read_text()
+    assert [line for line in batch.splitlines() if line.startswith(("#SBATCH --gpu",
+                                                                  "#SBATCH --gres"))] == [
+        '#SBATCH --gpus="2"']
+    assert '#SBATCH --nodes="1"' in batch
+    assert "#SBATCH --ntasks=2" in batch and "#SBATCH --cpus-per-task=3" in batch
+    wrapper = (spec.executor_work_dir / spec.attempt_id / "launch.sh").read_text()
+    assert "export OMP_NUM_THREADS=3" in wrapper
+    assert "srun --ntasks=2 --exact gmx mdrun -ntomp 3 -nb gpu" in wrapper

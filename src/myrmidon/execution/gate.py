@@ -65,7 +65,7 @@ def _allowance(ctx: ToolContext) -> mandates.Allowance | None:
 
 
 @contextmanager
-def booking_limit(ctx: ToolContext):
+def booking_limit(ctx: ToolContext, *, gpus: int):
     """Recheck the approval at reservation. Serialize project charges across study stores
     on the approval ledger itself, which also serializes a person's changes to the terms."""
     ws = ctx.workspace
@@ -74,7 +74,7 @@ def booking_limit(ctx: ToolContext):
     if held and held.digest == digest:
         yield held.ceiling_core_h, mandates.approved_digests(ws), None
         return
-    if not held and not digest and ctx.person:
+    if not held and not digest and ctx.person and not gpus:
         yield float("inf"), set(), None
         return
     if not held and digest and _allowance(ctx):
@@ -84,7 +84,7 @@ def booking_limit(ctx: ToolContext):
             if grant and grant.digest == digest:
                 from myrmidon.execution.jobs import approval_spend
 
-                if ctx.person:
+                if ctx.person and not gpus:
                     yield float("inf"), set(), None
                     return
                 # SQLite charges this study under its writer lock, after matching retries.
@@ -291,7 +291,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
         _REQUEST.set((CALL_EVENT.get(), identity))
         if isinstance(held, mandates.Allowance):
             checked.append("project_allowance")
-            return list(_within(ctx, held, est, findings)), checked
+            return list(_within(ctx, held, est, findings, gpus=resources.gpus)), checked
         checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
         spec = read_protocol(ws)
         compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
@@ -310,7 +310,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
     if ctx.operator_events is None:
         reason += "; or the researcher sets a project allowance with myrmidon allowance"
     return [*(w for w in findings if w.id != "COMPUTE_ESTIMATE"),
-            Theirs(
+            (Precondition if resources.gpus else Theirs)(
                 id="MANDATE_ABSENT",
                 message=f"not submitted: the job needs {est:g} core-h, and {reason}",
                 suggestion="protocol_write the stages, then mandate_write with the question "
@@ -558,7 +558,7 @@ def _reserved(ws):
 
 
 def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
-            findings: list[Finding], *, gpus: int = 0):
+            findings: list[Finding], *, gpus: int):
     """The price against what the mandate has left: the ceiling less what ended jobs were
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
@@ -573,7 +573,10 @@ def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: 
     if isinstance(held, mandates.Allowance):
         if refusal := held.refusal(est, left):
             if not _reserved(ws):
-                yield refusal
+                if gpus:
+                    yield Precondition(**refusal.model_dump(exclude={"severity"}))
+                else:
+                    yield refusal
             return
         yield Finding(id="ALLOWANCE_WITHIN",
                       message=f"{est:g} core-h under project allowance {held.digest[:12]} "

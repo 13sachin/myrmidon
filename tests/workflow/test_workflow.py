@@ -1969,6 +1969,17 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: str = "",
     ctx, eps, path = placement_ctx, tmp_path / "eps", tmp_path / "spec.yaml"
     ws = ctx.workspace
     held = _placements(ctx, case)
+    if case == "gpu":
+        from myrmidon.config import ComputeDefaults
+
+        ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+            "accelerated": {"cores_per_node": 16, "gpus_per_node": 4, "node_exclusive": False,
+                            "cpu_weight": 1, "gpu_weight": 8, "billing_rule": "sum",
+                            "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2,
+                                    "offload": {"nb": "gpu"}}}})
+        held["spec"]["refinement"]["gpus"] = 1
+        held["spec"]["releases"]["gpus"] = 2
+        ctx.backend.outcomes = lambda spec: Completed(elapsed_s=360 if spec.resources.gpus else 0)
     path.write_text(yaml.safe_dump(held["spec"]))
     engine, fitted = ctx.process, _fitted_as_given([])
     ctx.process = (lambda name, argv, *rest: fitted(name, argv, *rest) if name == "chimerax"
@@ -2059,8 +2070,9 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: str = "",
     return ws, held, proposed, result, referee
 
 
+@pytest.mark.parametrize("case", ["", "gpu"], ids=["cpu", "gpu"])
 def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tmp_path,
-                                                                monkeypatch):
+                                                                monkeypatch, case):
     """A ligand placement spec carried from its file to a refereed report with no model
     writing the setup. The workflow selects the receptor, assesses the candidates on the work
     map, builds each candidate (``_placement_ran``), compiles the same stages for both, each
@@ -2082,6 +2094,7 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution import sandbox
     from myrmidon.execution.files import FileReadRequest, read_file
+    from myrmidon.execution.jobs import Spend, spent_under_mandates
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement.evidence import FIGURES
@@ -2089,7 +2102,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     if sandbox.abi() >= sandbox.NEEDED_ABI:
         placement_ctx.config.sandbox.mode = "enforce"
     request = FileReadRequest(path="maps/half_2.mrc")
-    ws, held, proposed, result, referee = _placement_ran(placement_ctx, tmp_path, monkeypatch)
+    ws, held, proposed, result, referee = _placement_ran(
+        placement_ctx, tmp_path, monkeypatch, case=case)
     assert read_file(placement_ctx, request).ok
     ctx = placement_ctx
     record = json.loads((ws.root / "report.json").read_text())
@@ -2102,6 +2116,18 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
             [v.checkpoint for v in proposed.critic_verdicts + result.critic_verdicts]) == (
         True, ligand_placement.WORKFLOW.guide, sorted(f"stage:{s}" for s in stages),
         ["pre_spend", "post_analysis"])
+    jobs = {job.label.removeprefix("stage:"): job for job in open_jobstore(ws).list()}
+    for name in stages:
+        count = 0
+        if case == "gpu":
+            count = 2 if "_release_" in name else int(name.endswith("_refine"))
+        job = jobs[name]
+        assert (job.spec.resources.gpus, job.meta["collected"]) == (count, True)
+        if count:
+            assert (job.spec.resources.partition, job.meta["core_h_billed"]) == (
+                "accelerated", count)
+    assert spent_under_mandates(ws, {jobs[stages[0]].meta["mandate"]}, ctx.backend,
+                                ctx.config.compute) == Spend(used=10 if case == "gpu" else 0)
     assert sorted(protocol.design_of("ligand_placement").stages()) == sorted(stages)
     orientation = placed["orientation_discrimination"]
     scored = sorted((e.params["release"], e.params["role"]) for e in ws.ledger.events()
@@ -2120,6 +2146,9 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     from myrmidon.orchestration.report import review_snapshot
 
     by_map = orientation["by_map"]
+    for candidate, row in by_map["work"]["candidates"].items():
+        assert [(r["parent"], r["seed"]) for r in row["releases"]] == [
+            (f"{candidate}_refine", n) for n in (1, 2)]
     assert (orientation["status"], sorted(by_map),
             {role: {c: [r["run_id"] for r in row["releases"]]
                     for c, row in held_map["candidates"].items()}

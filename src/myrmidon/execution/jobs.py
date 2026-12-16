@@ -298,7 +298,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
         reservation["submission"] = event.model_dump(mode="json", exclude_none=True)
         reservation["submission"]["event_id"] = event.event_id
     limit = (nullcontext((float("inf"), set(), None)) if session and not CALL_MANDATE.get()
-             else booking_limit(ctx))
+             else booking_limit(ctx, gpus=spec.resources.gpus))
     with limit as (ceiling, digests, allowance_limit):
         job_id, owner = store.reserve(
             backend.name, spec, label, reservation, key, ceiling, digests,

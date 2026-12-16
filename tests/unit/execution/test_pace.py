@@ -102,3 +102,31 @@ def test_a_shorter_gpu_preview_keeps_the_unmeasured_booking_bound(ws_ctx, solvat
         "stages": spec.stages, "hamiltonian": spec.hamiltonian})
     preview, = preview_stages(ws_ctx, protocol, solvated, {"nvt": {"nsteps": 25000}})
     assert (preview.built, preview.core_h) == (True, 8), preview.said
+
+
+def test_a_guided_gpu_preview_uses_the_log_at_its_own_interval(tmp_path):
+    from tests.unit.engines.gromacs.test_pace import LOGGED, _guided
+
+    from myrmidon.engines.gromacs.pace import gromacs_pace
+    from myrmidon.execution.backend import Resources
+
+    compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 16, "gpus_per_node": 2, "billed_per_node_h": 32,
+                        "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2}}})
+    resources = Resources(partition="accelerated", gpus=1, cpus_per_task=2,
+                          gpu=compute.partitions["accelerated"].gpu)
+    log = tmp_path / "md.log"
+    log.write_text(_guided(LOGGED, "true", 2) + "\nThere are: 1000 Atoms\nPerformance: 10.0 6.0\n")
+    measured, _ = gromacs_pace(log, resources, "guided")
+    spec = SimulationSpec(hamiltonian={"mm": "amber"}, stages=[{**NVT_100PS, "gpus": 1}])
+
+    def preview(interval):
+        lock = LockRule(said="guided", target="nvt", keys={
+            "density-guided-simulation-active": "yes", "density-guided-simulation-nst": interval})
+        price = price_stage(spec, spec.stages[0], templates=TemplateStore.builtin(),
+                            methods=methods_for(spec, MethodStore.builtin()), atoms=1000,
+                            paces=[measured], compute=compute, rules=[lock])
+        return price.measured, price.walltime_min
+
+    assert preview(2) == (True, 25)
+    assert preview(10) == (False, compute.unmeasured_walltime_min)
