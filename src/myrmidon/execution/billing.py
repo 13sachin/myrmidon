@@ -100,8 +100,8 @@ def parse_partitions(sinfo: str, scontrol: str, qos: str = "", assoc: str = ""
             cpu_count = int(cpus)
         except ValueError:
             continue
-        gpus = _GPUS.search(parts[5]) if len(parts) > 5 else None
-        shapes.setdefault(name, []).append((physical, cpu_count, int(gpus.group(1)) if gpus else 0))
+        gpus = sum(map(int, _GPUS.findall(parts[5]))) if len(parts) > 5 else 0
+        shapes.setdefault(name, []).append((physical, cpu_count, gpus))
         own = walltime_minutes(parts[6]) if len(parts) > 6 else None
         if own is not None:
             limits.setdefault(name, []).append(own)

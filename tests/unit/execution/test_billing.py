@@ -34,6 +34,9 @@ def test_a_partition_is_priced_as_its_scheduler_bills_it(name, cores, billed, ex
 
 # Billing rules no fixture above exercises. (sinfo line, scontrol line, the partition)
 BILLED = [
+    ("acc|1|16|1|16|gpu:x:2,gpu:y:2",
+     "PartitionName=acc OverSubscribe=EXCLUSIVE TRESBillingWeights=CPU=1,GRES/gpu=8",
+     (16, 48.0, True, "", 4, 1, 8)),
     # no weights: SLURM bills one per CPU
     ("cpu|2|32|1|64|(null)", "PartitionName=cpu OverSubscribe=NO",
      (64, 64.0, False, "", 0, None, None)),
