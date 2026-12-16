@@ -183,9 +183,16 @@ class ToolContext:
     # a client that states no such page
     page_chars: int | None = None
 
+    # Changing the active study cannot relax the session's restrictions.
+    session_blinded: bool = False
+
+    def activate(self, workspace) -> None:
+        self.session_blinded = self.blinded
+        self.workspace = workspace
+
     @property
     def blinded(self) -> bool:
-        return self.workspace is not None and self.workspace.blinded
+        return self.session_blinded or (self.workspace is not None and self.workspace.blinded)
 
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}
@@ -390,7 +397,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
                             "this project's studies; study_create makes a new one"),
             failure="no_workspace")
 
-    if step.external and workspace is not None and workspace.blinded:
+    if step.external and ctx is not None and ctx.blinded:
         obs = _refusal(name, [Precondition(
             id="EXTERNAL_LOOKUP_DISABLED",
             message="External lookup is disabled for this blinded study.",

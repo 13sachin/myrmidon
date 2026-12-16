@@ -817,3 +817,23 @@ def test_script_startup_hooks_run_only_under_confinement(confined_ctx):
     obs = _run(confined_ctx, code="import os; print(os.environ['LABEL'])",
                env={"PYTHONPATH": str(ws.workspace_dir), "LABEL": "sample"}, walltime_min=2)
     assert (obs.ok, obs.stdout_tail, marker.exists()) == (True, "sample", False)
+
+
+@CONFINED
+def test_switching_studies_keeps_a_blinded_session_confined(ws_ctx):
+    from myrmidon.orchestration.study import StudyCreateRequest, create_study
+
+    ws_ctx.process = None
+    ws_ctx.config.sandbox.mode = "off"
+    ws = ws_ctx.workspace
+    reserved = ws.root / "held"
+    reserved.write_text("reserved")
+    ws.restrict_access((reserved.name,), blinded=True)
+    assert create_study(ws_ctx, StudyCreateRequest(name="other", description="local")).ok
+    obs = _run(ws_ctx, code=f"""
+try:
+    print(open({str(reserved)!r}).read())
+except PermissionError:
+    print("denied")
+""", walltime_min=2)
+    assert (obs.ok, obs.stdout_tail) == (True, "denied")

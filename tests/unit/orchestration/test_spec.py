@@ -232,7 +232,9 @@ def test_a_reserved_input_stays_sealed_through_setup_and_assessment(ws_ctx, monk
     assert not list(ws.root.rglob(reserved.name))
 
 
-def test_a_blinded_build_uses_local_structures_and_supplied_chemistry(ws_ctx, engine, monkeypatch):
+@pytest.mark.parametrize("sibling", [False, True])
+def test_a_blinded_build_uses_local_structures_and_supplied_chemistry(
+        ws_ctx, engine, monkeypatch, sibling):
     import httpx
     from tests.unit.engines.gromacs.test_ligand import ACPYPE_WROTE, LIGAND, _params
     from tests.unit.workflows.test_ligand_placement import _placement_spec
@@ -251,6 +253,10 @@ def test_a_blinded_build_uses_local_structures_and_supplied_chemistry(ws_ctx, en
     monkeypatch.setattr(httpx, "post", offline)
     spec = _placement_spec(**{"system.source": {"pdb": "1abc"}, "design.blinded": True})
     built = build_spec(ws_ctx, spec, "")
+    if sibling:
+        from myrmidon.orchestration.study import StudyCreateRequest, create_study
+
+        assert create_study(ws_ctx, StudyCreateRequest(name="other", description="local")).ok
     ws = ws_ctx.workspace
     receptor = ws.root / "receptor.pdb"
     receptor.write_bytes((LIGAND / "3htb_excerpt.pdb").read_bytes())

@@ -205,7 +205,7 @@ def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None =
     if workspace is not None:
         from myrmidon.core.workspace import Workspace
 
-        ctx.workspace = Workspace.open(Path(workspace))
+        ctx.activate(Workspace.open(Path(workspace)))
     mcp = _RegistryServer("myrmidon", ctx, delivery_budget, session)
     for spec in exposed_tools(ctx):
         mcp.register(spec)

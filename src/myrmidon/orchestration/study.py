@@ -511,7 +511,7 @@ def create_study(ctx: ToolContext, params: StudyCreateRequest) -> Observation:
         return _name_is_taken(ctx, root, params.name)
     previous = ctx.workspace
     ws = Workspace.create(root, params.name, params.description, origin=project_dir())
-    ctx.workspace = ws
+    ctx.activate(ws)
     mark_active(ctx, ws)
     obs = _ws_observation(ctx, f"Study created and active: {ws.root}" + _left_behind(previous))
     obs.project_files = project_files(ctx)
@@ -625,7 +625,7 @@ def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
                 if note:
                     obs.summary = f"{note}. {obs.summary}"
                 return obs
-            ctx.workspace = active
+            ctx.activate(active)
             return _positioned(_with_studies(ctx, _opened(
                 ctx, f"Active study: {ctx.workspace.root}{_whose(ctx.workspace)}")))
         return _positioned(_with_studies(ctx, _opened(ctx, "Study status")))
@@ -634,7 +634,7 @@ def open_study(ctx: ToolContext, params: StudyOpenRequest) -> Observation:
     except WorkspaceError as exc:
         return failed("STUDY_NOT_OPENED", str(exc), hint="the lab's list names every study "
                       "of this project by its path")
-    ctx.workspace = ws
+    ctx.activate(ws)
     mark_active(ctx, ws)
     return _positioned(_opened(ctx, f"Study active: {ws.root}{_whose(ws)}"))
 
