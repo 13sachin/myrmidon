@@ -118,6 +118,12 @@ class GPUProfile(BaseModel, extra="forbid"):
 
     ranks_per_gpu: int = Field(ge=1)
     threads_per_rank: int = Field(ge=1)
+    allocation: Literal["gpus", "gres"] = "gpus"
+    gpu_type: str | None = Field(default=None, pattern=r"^[a-zA-Z0-9_.-]+$")
+    launcher: str = Field(default="srun", min_length=1)
+    srun_args: list[str] = Field(default_factory=list)
+    offload: dict[Literal["nb", "pme", "pmefft", "bonded", "update"],
+                  Literal["gpu", "cpu", "auto"]] = Field(default_factory=dict)
 
 
 class PartitionCompute(BaseModel):

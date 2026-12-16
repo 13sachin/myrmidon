@@ -76,8 +76,18 @@ class SlurmBackend(ExecutionBackend):
         self.scancel = scancel
         self.use_srun = use_srun
 
+    def validate_submission(self, spec: JobSpec, *, after: bool = False) -> None:
+        """A stage's allocation must be the one priced at the gate."""
+        if spec.resources.gpus and any(
+            re.search(r"^\s*#SBATCH\s+.*(?<!\S)(?:--gres|--gpus|-G)", line, re.MULTILINE)
+            for line in self.defaults.extra_sbatch_lines
+        ):
+            raise SubmissionRejected("Remove GPU directives from extra_sbatch_lines "
+                                     "and use the partition's GPU profile.")
+
     # -- script rendering -------------------------------------------------
     def render_script(self, spec: JobSpec, job_name: str) -> str:
+        self.validate_submission(spec)
         res = spec.resources
         partition = res.partition or self.defaults.partition
         account = res.account or self.defaults.account
@@ -96,7 +106,12 @@ class SlurmBackend(ExecutionBackend):
             f"#SBATCH --error={batch_err}",
         ]
         if res.gpus:
-            lines.append(f"#SBATCH --gpus={res.gpus}")
+            if res.gpu:
+                # A stage occupies one node. GRES counts are per node, --gpus is total.
+                lines.append("#SBATCH --nodes=1")
+            kind = f"{res.gpu.gpu_type}:" if res.gpu and res.gpu.gpu_type else ""
+            option = "gres=gpu:" if res.gpu and res.gpu.allocation == "gres" else "gpus="
+            lines.append(f"#SBATCH --{option}{kind}{res.gpus}")
         if partition:
             lines.append(f"#SBATCH --partition={partition}")
         if account:
@@ -120,6 +135,10 @@ class SlurmBackend(ExecutionBackend):
             lines.append("export SRUN_CPUS_PER_TASK=${SLURM_CPUS_PER_TASK:-1}")
 
         def decorate(argv: list[str], mpi_ranks: int | None) -> str:
+            if res.gpu:
+                return " ".join(shquote(a) for a in [
+                    res.gpu.launcher, f"--ntasks={res.ntasks}",
+                    f"--cpus-per-task={res.cpus_per_task}", *res.gpu.srun_args, *argv])
             joined = " ".join(shquote(a) for a in argv)
             if self.use_srun:
                 if mpi_ranks:

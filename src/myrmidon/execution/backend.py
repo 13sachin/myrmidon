@@ -23,7 +23,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.config import MyrmidonConfig, SessionEnvelope
+from myrmidon.config import GPUProfile, MyrmidonConfig, SessionEnvelope
 from myrmidon.core.observation import JobState
 from myrmidon.errors import MyrmidonError
 
@@ -36,6 +36,7 @@ class Resources(BaseModel):
     ntasks: int = 1
     cpus_per_task: int = 1
     gpus: int = 0
+    gpu: GPUProfile | None = Field(default=None, exclude_if=lambda p: p is None)
     walltime_min: int = 60
     partition: str | None = None
     account: str | None = None

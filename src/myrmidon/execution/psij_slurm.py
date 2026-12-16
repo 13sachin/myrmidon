@@ -43,6 +43,9 @@ def configure_slurm(job_spec: PsijJobSpec, spec: JobSpec, config: MyrmidonConfig
     res = spec.resources
     if min(res.ntasks, res.cpus_per_task, res.walltime_min) < 1 or res.gpus < 0:
         raise SubmissionRejected("Slurm requires positive tasks, CPUs and duration, and GPUs ≥ 0.")
+    if res.gpu and (res.gpu.allocation != "gpus" or res.gpu.gpu_type
+                    or res.gpu.launcher != "srun" or res.gpu.srun_args):
+        raise SubmissionRejected("Use native Slurm for typed GPU requests or custom steps.")
     if config.slurm.extra_sbatch_lines:
         raise SubmissionRejected(
             "PSI/J Slurm cannot apply [slurm] extra_sbatch_lines. Move environment setup "
@@ -85,7 +88,8 @@ def configure_slurm(job_spec: PsijJobSpec, spec: JobSpec, config: MyrmidonConfig
         duration=timedelta(minutes=res.walltime_min),
         queue_name=partition,
         account=account,
-        custom_attributes={"slurm.gpus": res.gpus} if res.gpus else None,
+        custom_attributes={"slurm.gpus": res.gpus, **({"slurm.nodes": 1} if res.gpu else {})}
+        if res.gpus else None,
     )
 
 

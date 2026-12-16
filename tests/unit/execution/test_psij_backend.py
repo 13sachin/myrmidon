@@ -688,3 +688,17 @@ def _recover_ambiguous_response(root):
     recovered, = store.list()
     assert (recovered.job_id, recovered.handle) == (record.job_id, "711")
     assert len(list(state.glob("submit.*"))) == 1
+
+
+@pytest.mark.parametrize("overrides", [{"allocation": "gres", "gpu_type": "fast"},
+                                       {"srun_args": ["--gpu-bind=closest"]}])
+def test_psij_refuses_a_gpu_profile_it_cannot_launch(isolated_commands, tmp_path, overrides):
+    from psij import JobSpec as PsijJobSpec
+
+    from myrmidon.config import GPUProfile
+    from myrmidon.execution.psij_slurm import configure_slurm
+
+    profile = GPUProfile(ranks_per_gpu=1, threads_per_rank=1, **overrides)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1, gpu=profile))
+    with pytest.raises(SubmissionRejected):
+        configure_slurm(PsijJobSpec(), spec, MyrmidonConfig(backend="psij-slurm"))

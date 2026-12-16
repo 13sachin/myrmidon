@@ -769,10 +769,14 @@ def build_job(ctx: ToolContext, stage, inputs: dict[str, Path], layout, request)
                 receipt_inputs.append(str(trajectory))
             argv += ["-rerun", str(trajectory), "-o", f"{name}.trr", "-e", f"{name}.edr",
                      "-g", f"{name}.log"]
-    if layout.cpus_per_task > 1:
+    resources = request.resources()
+    if layout.cpus_per_task > 1 or resources.gpus:
         argv += ["-ntomp", str(layout.cpus_per_task)]
+    if resources.gpu:
+        for option, target in resources.gpu.offload.items():
+            argv += [f"-{option}", target]
     spec = JobSpec(argv=argv, cwd=run_dir, stdout=f"{name}.stdout", stderr=f"{name}.stderr",
-                   resources=request.resources(), receipt_inputs=receipt_inputs,
+                   resources=resources, receipt_inputs=receipt_inputs,
                    env={"OMP_NUM_THREADS": str(layout.cpus_per_task)})
     return StageJob(
         spec=spec, kind="gromacs", label=f"stage:{name}", artifacts=artifacts, findings=findings,

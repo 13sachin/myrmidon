@@ -483,3 +483,31 @@ def test_cancel_commands_distinguish_denial_from_uncertainty(
     result = SlurmBackend().cancel("42", JobSpec(argv=["engine"], cwd=tmp_path))
     assert (result.disposition, result.native_code, result.native_error) == (
         disposition, code, detail)
+
+
+@pytest.mark.parametrize("profile,allocation,step", [
+    ({}, "--gpus=2", "srun --ntasks=4 --cpus-per-task=3 gmx mdrun"),
+    ({"allocation": "gres", "gpu_type": "fast", "srun_args": ["--gpu-bind=closest"]},
+     "--gres=gpu:fast:2", "srun --ntasks=4 --cpus-per-task=3 --gpu-bind=closest gmx mdrun"),
+])
+def test_one_gpu_allocation_and_its_step(tmp_path, profile, allocation, step):
+    from myrmidon.config import GPUProfile
+
+    res = Resources(gpus=2, ntasks=4, cpus_per_task=3, partition="accelerated",
+                    gpu=GPUProfile(ranks_per_gpu=2, threads_per_rank=3, **profile))
+    spec = JobSpec(argv=["gmx", "mdrun"], cwd=tmp_path, resources=res)
+    lines = SlurmBackend().render_script(spec, "job").splitlines()
+    assert [line for line in lines if line.startswith(("#SBATCH --gpu", "#SBATCH --gres"))] == [
+        f"#SBATCH {allocation}"]
+    assert [line for line in lines if line.startswith("srun ")] == [step]
+    assert "#SBATCH --nodes=1" in lines
+
+
+@pytest.mark.parametrize("extra", ["--gres=gpu:4", "--gpus=4", "-G4"])
+def test_a_second_gpu_request_cannot_override_the_priced_count(tmp_path, extra):
+    from myrmidon.execution.backend import SubmissionRejected
+
+    backend = SlurmBackend(SlurmDefaults(extra_sbatch_lines=[f"#SBATCH {extra}"]))
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1))
+    with pytest.raises(SubmissionRejected):
+        backend.validate_submission(spec)

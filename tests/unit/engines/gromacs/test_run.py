@@ -190,6 +190,8 @@ def test_classical_job_sets_thread_environment_from_layout(ws_ctx, tmp_path, thr
                     Layout(ntasks=2, cpus_per_task=threads),
                     NS(resources=Resources, extend_ps=None))
     assert job.spec.env["OMP_NUM_THREADS"] == str(threads)
+    assert job.spec.argv[4:] == ["-deffnm", "md"] + (
+        ["-ntomp", str(threads)] if threads > 1 else [])
 
 
 # (the frames a minimising stage's scan names): each is minimised once, by one batch job
@@ -583,3 +585,26 @@ def test_density_guided_stage_refuses_transposed_mrc_axes_and_verifies_off_relea
                                                                 "restrained_atoms",
                                                                 "velocities"))
             if made.ok else None) == stated
+
+
+@pytest.mark.parametrize("continuing", [False, True])
+def test_gpu_offload_and_threads_follow_the_allocation(ws_ctx, engine, tmp_path, continuing):
+    from types import SimpleNamespace as NS
+
+    from myrmidon.config import GPUProfile
+    from myrmidon.engines.gromacs.run import build_job
+    from myrmidon.engines.registry import Layout
+    from myrmidon.execution.backend import Resources
+
+    profile = GPUProfile(ranks_per_gpu=1, threads_per_rank=3,
+                         offload={"nb": "gpu", "pme": "cpu", "bonded": "gpu", "update": "auto"})
+    res = Resources(gpus=2, ntasks=2, cpus_per_task=3, gpu=profile)
+    inputs = {"tpr": _outside(tmp_path, "md.tpr")}
+    if continuing:
+        inputs["checkpoint"] = _outside(tmp_path, "md.cpt")
+        engine.answer("gromacs", "convert-tpr", writes={"-o": "extended"})
+    job = build_job(ws_ctx, NS(kind="molecular_dynamics", name="md"), inputs,
+                    Layout(2, 3), NS(resources=lambda: res, extend_ps=1))
+    assert job.spec.argv[-10:] == ["-ntomp", "3", "-nb", "gpu", "-pme", "cpu",
+                                    "-bonded", "gpu", "-update", "auto"]
+    assert ("-cpi" in job.spec.argv, job.spec.env["OMP_NUM_THREADS"]) == (continuing, "3")

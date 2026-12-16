@@ -187,7 +187,8 @@ class StageRunRequest(BaseModel):
             ntasks=(self.layout.get("ntasks", 1) + self.layout.get("partner_ntasks", 0)),
             cpus_per_task=self.layout.get("cpus_per_task", 1),
             walltime_min=self.walltime_min or 60,
-            gpus=self.gpus or 0, partition=self.partition, account=self.account)
+            gpus=self.gpus or 0, gpu=self.layout.get("gpu"),
+            partition=self.partition, account=self.account)
 
     def sized(self, ctx: ToolContext) -> StageRunRequest:
         """The call with what it leaves to the harness filled (``size_run``)."""
@@ -1017,6 +1018,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
         "inputs": inputs, "cores": cores, "walltime_min": minutes,
         "continue_run": continuing, "snapshot": snapshot,
         "layout": {"named_inputs": sorted(params.inputs),
+                   **({"gpu": node.gpu.model_dump(mode="json")} if stage.gpus else {}),
                    "ntasks": found.ntasks, "cpus_per_task": found.cpus_per_task,
                    "partner_ntasks": found.partner_ntasks, "why": found.why,
                    "walltime_why": why,
