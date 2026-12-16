@@ -106,16 +106,18 @@ def engine_reads(engines: dict) -> tuple[Path, ...]:
                   info.data_dir) if p))
 
 
-def software_reads(engines: dict | None = None) -> tuple[Path, ...]:
+def software_reads(engines: dict | None = None, *, exclude: tuple[Path, ...] = ()
+                   ) -> tuple[Path, ...]:
     """The software a confined program runs on, beyond the system: the harness's interpreter
     with its installed packages (the harness's own excepted), the directories of this
     process's PATH and library path, and each engine's install and data directory; a
-    directory that would expose a protected path is left out."""
+    directory that would expose a protected path or a separately granted executable
+    in ``exclude`` is left out."""
     import sys
 
     found = [*python_reads(Path(sys.executable), site=True),
              *(Path(d) for key in ("PATH", "LD_LIBRARY_PATH")
                for d in os.environ.get(key, "").split(os.pathsep) if d),
              *engine_reads(engines or {})]
-    kept = protected()
+    kept = protected(*exclude)
     return tuple(p for p in dict.fromkeys(found) if exposes(p, kept) is None)

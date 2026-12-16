@@ -86,8 +86,11 @@ print(json.dumps([sys.argv[1:], str(state)]))
 def test_confined_subscription_client(cli_env, tmp_path, client, args, expected):
     project = tmp_path / "project"
     project.mkdir()
-    target = tmp_path / "install" / "bin" / client
+    package = {"claude": "@anthropic-ai/claude-code", "codex": "@openai/codex"}[client]
+    install = tmp_path / "node_modules" / package
+    target = install / "bin" / client
     target.parent.mkdir(parents=True)
+    (install / "package.json").write_text(json.dumps({"name": package}))
     target.write_text(f"#!{sys.executable} -I\n" + _CLIENT)
     target.chmod(0o700)
     target.with_name("resource").write_text("installed")

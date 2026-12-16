@@ -47,6 +47,7 @@ class ClientDescriptor:
     launch_subcommand: tuple[str, ...] = ()
     headless_args: tuple[str, ...] = ()
     subscription: bool = False  # relay login and fresh state under enforce
+    npm_package: str = ""  # package containing the executable and its supporting files
     #: launch option -> the client's spelling; ``POSITIONAL`` for a bare argument; an
     #: absent option is unsupported and the launcher says so (``unsupported`` names the
     #: client's own way of doing it, when it has one).
@@ -104,6 +105,7 @@ register(ClientDescriptor(
     flag_map={"model": ("--model",), "continue": ("--continue",), "resume": ("--resume",),
               "prompt": POSITIONAL},
     nested_env="CLAUDECODE", subscription=True, state_env="CLAUDE_CONFIG_DIR",
+    npm_package="@anthropic-ai/claude-code",
     headless_args=("--strict-mcp-config", "--mcp-config", ".mcp.json",
                    "--allowedTools", "mcp__myrmidon", "--print"),
     next_hint="Next: set up the subscription with `claude setup-token`, then "
@@ -130,6 +132,7 @@ register(ClientDescriptor(
     flag_map={"model": ("--model",), "prompt": POSITIONAL},
     launch_subcommand=("--no-daemon",), headless_args=("exec", "--skip-git-repo-check"),
     nested_env="CODEX_THREAD_ID", subscription=True, state_env="CODEX_HOME",
+    npm_package="@openai/codex",
     next_hint="Next: sign in with `codex login -c cli_auth_credentials_store=file`, "
               "then run `myrmidon client --client codex` here.",
 ))

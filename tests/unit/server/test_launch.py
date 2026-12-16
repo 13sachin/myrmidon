@@ -92,3 +92,44 @@ def test_a_project_containing_a_login_is_refused(
     (tmp_path / "runtime").mkdir()
     with pytest.raises(LaunchError):
         session_allowlist(project, get(client), sys.executable, tmp_path / "runtime", (1,))
+
+
+@kernel
+@pytest.mark.parametrize("client,source,prefix_readable", [
+    ("claude", "link", False), ("codex", "link", False), ("codex", "direct", False),
+    ("codex", "override", False), ("pi", "link", True), ("pi", "override", False),
+    ("hermes", "override", False), ("goose", "override", False), ("qwen", "override", False),
+])
+def test_standalone_binary_grants_no_siblings(
+        cli_env, tmp_path, monkeypatch, client, source, prefix_readable):
+    import errno
+
+    from myrmidon.server.launch import client_binary
+
+    desc = get(client)
+    project = tmp_path / "project"
+    project.mkdir()
+    target = tmp_path / "downloads" / client
+    target.parent.mkdir()
+    target.write_text("executable")
+    target.chmod(0o700)
+    private = target.with_name("unrelated")
+    private.write_text("private")
+    prefix = tmp_path / "prefix"
+    (prefix / "bin").mkdir(parents=True)
+    resource = prefix / "resource"
+    resource.write_text("installed")
+    link = prefix / "bin" / client
+    link.symlink_to(target)
+    path, override = {"direct": (target.parent, ""), "link": (link.parent, ""),
+                      "override": (tmp_path / "no-engines", str(link))}[source]
+    monkeypatch.setenv("PATH", str(path))
+    monkeypatch.setenv(desc.bin_env, override)
+    runtime = tmp_path / "runtime"
+    runtime.mkdir()
+    binary = client_binary(desc)
+    allow = session_allowlist(project, desc, binary, runtime, (1,))
+    paths = [binary, str(private), str(resource)]
+    found = confined(tmp_path, allow, f"print(json.dumps([attempt(lambda: open(p).read()) "
+                     f"for p in {paths!r}]))")
+    assert found == [0, errno.EACCES, 0 if prefix_readable else errno.EACCES]

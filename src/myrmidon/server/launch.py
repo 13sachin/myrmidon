@@ -456,6 +456,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
         software_reads,
     )
     from myrmidon.execution.sandbox import SYSTEM, Allowlist
+    from myrmidon.server.endpoints import secrets_path
     from myrmidon.server.install import bridge_path
 
     config = MyrmidonConfig.load()
@@ -467,8 +468,8 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     writable.mkdir(mode=0o700, parents=True, exist_ok=True)
     listed = (tuple(Path(p).expanduser().resolve() for p in config.sandbox.read),
               tuple(Path(p).expanduser().resolve() for p in config.sandbox.write))
-    logins = login_files()
-    kept = protected(*logins)
+    logins = login_files() if desc.subscription else ()
+    kept = protected(*logins) if logins else protected(secrets_path())
     for granted in (cwd, root, *listed[0], *listed[1]):
         if (held := exposes(granted, kept)) is not None:
             raise LaunchError(f"the session would be granted {granted}, which holds {held}: "
@@ -480,17 +481,28 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     def narrowest(wide: Path, narrow: Path) -> Path:
         return narrow if exposes(wide, kept) is not None else wide
 
-    binary_path = Path(binary).resolve()
-    install = narrowest(binary_path.parent, binary_path)
-    if not desc.subscription and (installed := shutil.which(desc.binary or "")):
-        install = narrowest(Path(installed).parent.parent, Path(installed).parent)
+    binary_path = Path(binary)
+    install = ()
+    if desc.subscription:
+        # A standalone executable owns no siblings. Only a package boundary identifies
+        # supporting files reached through a link from the command directory.
+        binary_path = binary_path.resolve()
+        for parent in binary_path.parents:
+            if (parent.match(f"node_modules/{desc.npm_package}")
+                    and (parent / "package.json").is_file()):
+                install = (narrowest(parent, binary_path),)
+                break
+    elif installed := shutil.which(desc.binary or ""):
+        directory = Path(installed).parent
+        install = (narrowest(directory.parent, directory),)
+    software = software_reads(exclude=(binary_path,) if desc.subscription else ())
     # the startup file every shell the client starts sources (a site's module system), with
     # the tree it belongs to
     startup = Path(os.environ["BASH_ENV"]).resolve() if os.environ.get("BASH_ENV") else None
     tty = Path(os.ttyname(0)) if os.isatty(0) else None
     allow = SYSTEM | Allowlist(
-        read=(install, binary_path,
-              *python_reads(Path(sys.executable)), *software_reads(), bridge_path(), cwd,
+        read=(*install, binary_path,
+              *python_reads(Path(sys.executable)), *software, bridge_path(), cwd,
               *listed[0],
               *(Path(myrmidon.__file__).parent / f for f in desc.loads),
               *([narrowest(startup.parent.parent, startup)] if startup else []),
@@ -507,7 +519,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     for study in own:
         Workspace.open(study).workspace_dir  # noqa: B018 — made before the kernel grants it
         allow |= allowlist(SessionPolicy(study=study.resolve(), project=cwd, studies=root,
-                                         read=listed[0], write=listed[1], temp=temp))
+                                         read=listed[0], write=listed[1], temp=temp, logins=logins))
     return allow
 
 
