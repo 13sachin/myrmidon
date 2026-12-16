@@ -138,9 +138,11 @@ def test_partial_accounting_preserves_a_conflicting_terminal_exit(
 
 @pytest.mark.parametrize("resources,seconds,charge", [
     (Resources(ntasks=128, walltime_min=5), 18, 0.64),
-    (Resources(ntasks=1, walltime_min=1), 16, 0.004),
+    (Resources(ntasks=1, walltime_min=1), 16, 0.005),
 ])
 def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path, resources, seconds, charge):
+    from myrmidon.core.tool import Refused
+
     job, store, backend = _booked(tmp_path, Completed(elapsed_s=seconds), polls=2,
                                   resources=resources)
     record = store.get(job)
@@ -148,6 +150,10 @@ def test_a_jobs_billing_is_recorded_on_it_once_known(tmp_path, resources, second
     reopened = open_jobstore(NS(state_dir=store.path.parent))
     assert billed_core_h(reopened, reopened.get(job), None, COMPUTE) == charge
     booking = record.meta["core_h_estimate"]
+    with pytest.raises(Refused) as refused:
+        reopened.reserve(backend.name, record.spec, "retry", {"core_h_estimate": booking},
+                         "retry", charge + booking - 0.0001, {DIGEST})
+    assert [finding.id for finding in refused.value.findings] == ["MANDATE_CEILING"]
     _, owner = reopened.reserve(backend.name, record.spec, "retry",
                                 {"core_h_estimate": booking}, "retry", charge + booking, {DIGEST})
     assert owner
@@ -1800,8 +1806,8 @@ def test_interrupted_submission_reconciles_its_reservation(
     assert reservation.meta["event_id"] == "interrupted-call"
     assert reservation.meta["mandate"] == mandate.digest
     assert reservation.spec.resources == resources
-    assert reservation.meta["core_h_estimate"] == 2.133
-    assert balance() == Spend(in_flight=2.133)
+    assert reservation.meta["core_h_estimate"] == 2.134
+    assert balance() == Spend(in_flight=2.134)
 
     def unexpected(*args, **kwargs):
         pytest.fail("the active backend was asked about another backend's attempt")
@@ -1837,7 +1843,7 @@ def test_interrupted_submission_reconciles_its_reservation(
             book(ctx, "unresolved-call")
         assert pending.value.observation.job_id == attempt_id
         assert pending.value.observation.state == "UNKNOWN"
-        assert balance() == Spend(in_flight=2.133)
+        assert balance() == Spend(in_flight=2.134)
         visible[attempt_id] = handle
     else:
         assert book(switched, "switched-call").job_id == attempt_id
@@ -1852,7 +1858,7 @@ def test_interrupted_submission_reconciles_its_reservation(
 
     assert refresh(ctx, attempt_id)[1] is JobState.FAILED
     assert reopen().get(attempt_id).state is JobState.FAILED
-    assert balance() == Spend(used=2.133)
+    assert balance() == Spend(used=2.134)
     assert "core_h_billed" not in reopen().get(attempt_id).meta
     if key_version == "legacy":
         reopen().set_meta(attempt_id, collected=True)
@@ -1867,7 +1873,7 @@ def test_interrupted_submission_reconciles_its_reservation(
     observed_seconds[handle] = 7
     calls = accounting_calls.copy()
     assert spent_under_mandates(ctx.workspace, {mandate.digest}, switched.backend,
-                               compute) == Spend(used=2.133)
+                               compute) == Spend(used=2.134)
     assert accounting_calls == calls
     assert balance() == Spend(used=0.249)
     settled = reopen().get(attempt_id)
@@ -1891,17 +1897,17 @@ def test_interrupted_submission_reconciles_its_reservation(
     assert second.meta["event_id"] == "retry-call"
     assert accepted == [(attempt_id, "42"), (retry.job_id, "43")]
     assert "core_h_billed" not in second.meta
-    assert balance() == Spend(used=0.249, in_flight=2.133)
+    assert balance() == Spend(used=0.249, in_flight=2.134)
 
     assert refresh(ctx, retry.job_id)[1] is JobState.FAILED
-    assert balance() == Spend(used=2.382)
+    assert balance() == Spend(used=2.383)
     observed_seconds[second.handle] = 11
-    assert balance() == Spend(used=0.640)
-    assert reopen().get(retry.job_id).meta["core_h_billed"] == 0.391
+    assert balance() == Spend(used=0.641)
+    assert reopen().get(retry.job_id).meta["core_h_billed"] == 0.392
 
     calls = accounting_calls.copy()
     del observed_seconds[handle], observed_seconds[second.handle]
-    assert balance() == Spend(used=0.640)
+    assert balance() == Spend(used=0.641)
     assert accounting_calls == calls
     input_file.write_text("another retry")
     with pytest.raises(Refused) as refused:
@@ -2805,9 +2811,9 @@ def test_a_stage_that_fits_the_session_runs_there_and_is_collected_as_a_job(
     record = open_jobstore(ws).get(run.job_id)
     assert (run.ok, run.placement, run.state, record.state.value, record.meta["placement"],
             record.meta["booking"]["billed_cores"], record.meta["core_h_estimate"]) == (
-        True, "session", state, state, "session", 1, round(2 / 60, 3))
+        True, "session", state, state, "session", 1, 0.034)
     assert record.meta["core_h_billed"] == run.core_h_actual == (
-        0.1 if state == "COMPLETED" else 0.0 if state == "FAILED" else round(2 / 60, 3))
+        0.1 if state == "COMPLETED" else 0.0 if state == "FAILED" else 0.034)
     collected = REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
     last = StageRun.all(ws, "nvt", include_failed=True)[-1]
     assert (collected.ok, last.root_submission, last.segments[-1].collection,

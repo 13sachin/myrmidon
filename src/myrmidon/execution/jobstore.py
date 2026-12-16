@@ -21,6 +21,7 @@ from myrmidon.core.provenance import CALL_EVENT, CALL_MANDATE
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition, Theirs
 from myrmidon.errors import JobNotFoundError, WorkspaceError
+from myrmidon.execution.accounting import remaining_core_h
 from myrmidon.execution.backend import CancelResult, JobSpec, JobState
 
 _SCHEMA = """
@@ -297,11 +298,11 @@ class JobStore:
                             suggestion=f"Use job_status job_id={job_id} to confirm its outcome.")])
 
             rows = conn.execute("SELECT meta FROM jobs")
-            spent = sum(billed if (billed := m.get("core_h_billed")) is not None
-                        else m.get("core_h_estimate", 0.0)
-                        for (raw,) in rows
-                        if (m := json.loads(raw or "{}")).get("mandate") in digests)
-            left = round(ceiling - spent, 3)
+            left = remaining_core_h(ceiling, (
+                billed if (billed := m.get("core_h_billed")) is not None
+                else m.get("core_h_estimate", 0.0)
+                for (raw,) in rows
+                if (m := json.loads(raw or "{}")).get("mandate") in digests))
             estimate = meta["core_h_estimate"]
             if allowance_limit and (refusal := allowance_limit(estimate, left)):
                 raise Refused([refusal])

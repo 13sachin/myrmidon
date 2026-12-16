@@ -517,7 +517,7 @@ def test_project_jobs_share_spend_and_keep_their_approval(
     cost = job.meta["core_h_estimate"]
     assert cost > 0
     ctx.workspace = Workspace.create(ws.root.parent / "other", "other", origin=project)
-    revised = _grant(ctx, ceiling=cost + 0.01)
+    revised = _grant(ctx, ceiling=round(cost + 0.01, 3))
     assert approval_spend(ctx.workspace, revised, None, ctx.config.compute).in_flight == cost
     ctx.person = None
     refused = REGISTRY.call("script_run", ctx, {"code": "pass", "walltime_min": 30})
@@ -807,9 +807,13 @@ def test_a_stage_run_in_the_session_is_charged_to_the_approval_that_holds(
         Spend(used=0.1) if held else Spend())
 
 
-@pytest.mark.parametrize("ceiling,accepted", [(9, False), (10, True)])
+@pytest.mark.parametrize("gpus,minutes,seconds,ceiling,charge", [
+    (2, 30, 900, 9, None), (2, 30, 900, 10, (10, 5)),
+    (1, 2, 120, 0.333, None), (1, 2, 120, 0.334, (0.334, 0.334)),
+    (1, 2, 120, 0.3339, None),
+])
 def test_gpu_spend_is_reserved_before_submission_and_settled_at_the_saved_rate(
-        ws_ctx, ceiling, accepted):
+        ws_ctx, gpus, minutes, seconds, ceiling, charge):
     from tests.conftest import GROMACS_FIXTURES, approved_study, compiles, planted_complex, wait_for
 
     from myrmidon.config import ComputeDefaults
@@ -824,12 +828,13 @@ def test_gpu_spend_is_reserved_before_submission_and_settled_at_the_saved_rate(
                         "billing_rule": "sum", "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2}}})
     files = planted_complex(ctx)
     compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ctx, files["structure"], files["topology"], [{**NVT_STAGE, "gpus": 2}],
+    approved_study(ctx, files["structure"], files["topology"], [{**NVT_STAGE, "gpus": gpus}],
                    ceiling_core_h=ceiling)
     assert prepare_stage(ctx, StagePrepareRequest(stage="nvt")).ok
-    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=900)
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=seconds)
     store = open_jobstore(ctx.workspace)
-    request = StageRunRequest(stage="nvt", walltime_min=30)
+    request = StageRunRequest(stage="nvt", walltime_min=minutes)
+    accepted = charge is not None
     preview = submit_stage(ctx, request.model_copy(update={"preview": True}))
     assert (preview.ok, store.list()) == (accepted, []), preview.summary
     run = submit_stage(ctx, request)
@@ -838,10 +843,10 @@ def test_gpu_spend_is_reserved_before_submission_and_settled_at_the_saved_rate(
         assert (run.error.code, store.list()) == ("MANDATE_CEILING", [])
         return
     record = store.get(run.job_id)
-    assert (record.meta["core_h_estimate"], record.meta["booking"]["requested_gpus"]) == (10, 2)
+    assert record.meta["booking"]["requested_gpus"] == gpus
     ctx.config.compute.partitions["accelerated"].gpu_weight = 80
     assert wait_for(ctx, run.job_id).ok
-    assert store.get(run.job_id).meta["core_h_billed"] == 5
+    assert (record.meta["core_h_estimate"], store.get(run.job_id).meta["core_h_billed"]) == charge
 
 
 @pytest.mark.parametrize("grant,code", [

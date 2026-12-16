@@ -74,7 +74,7 @@ from myrmidon.engines.registry import (
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
 from myrmidon.errors import ConfigError, JobNotFoundError, MyrmidonError
 from myrmidon.execution import gate, receipt
-from myrmidon.execution.accounting import session_booking, spec_booking, spec_core_h
+from myrmidon.execution.accounting import charge_core_h, session_booking, spec_booking, spec_core_h
 from myrmidon.execution.backend import (
     CancelResult,
     ExecutionBackend,
@@ -282,7 +282,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     store = open_jobstore(ctx.workspace)
     dependencies = [store.get(job_id) for job_id in after or []]
     booking = session_booking(spec) if session else spec_booking(spec, ctx.config.compute)
-    est = round(booking["core_h_per_hour"] * spec.resources.walltime_min / 60, 3)
+    est = charge_core_h(booking["core_h_per_hour"], spec.resources.walltime_min, 60)
     reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
                    **(meta or {}), **({"after": after} if after else {}),
                    "kind": kind, "core_h_estimate": est,
@@ -836,11 +836,11 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
     estimate = record.meta.get("core_h_estimate")
     walltime = record.spec.resources.walltime_min
     if booking is not None:
-        billed = round(booking["core_h_per_hour"] * elapsed / 3600, 3)
+        billed = charge_core_h(booking["core_h_per_hour"], elapsed, 3600)
     elif (estimate is not None and walltime > 0
           and (compute is None or spec_core_h(record.spec, compute) != estimate)):
         # If today's tariff differs, the legacy estimate is the only recorded price.
-        billed = round(estimate * elapsed / (walltime * 60), 3)
+        billed = charge_core_h(estimate, elapsed, walltime * 60)
     else:
         billed = spec_core_h(record.spec, compute, minutes=elapsed / 60)
     fields = {"accounting": {"execution_s": elapsed, "source": backend.name}}

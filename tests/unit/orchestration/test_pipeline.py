@@ -724,12 +724,12 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
         assert "core_h_billed" not in left.meta
         late_seconds = elapsed["left"]
         next_step = pipeline.advance(ws_ctx)
-        assert open_jobstore(ws_ctx.workspace).get(left_id).meta["core_h_billed"] == 0.023
+        assert open_jobstore(ws_ctx.workspace).get(left_id).meta["core_h_billed"] == 0.024
     if not billed_seconds:
         assert next_step.status == "running"
         assert set(next_step.job_ids) == _job_ids(ws_ctx, "right")
         assert events == [*expected, ("submit", "right")]
-        assert balance() == Spend(used=0.023 if billed_seconds is None else 0.0, in_flight=1.0)
+        assert balance() == Spend(used=0.024 if billed_seconds is None else 0.0, in_flight=1.0)
 
 
 @pytest.mark.parametrize(("backend", "poll_seconds", "watch", "waits"), [

@@ -135,7 +135,7 @@ def test_a_walltime_the_partition_cannot_grant_is_refused(tmp_path):
     assert refused.severity == "block"
 
 
-@pytest.mark.parametrize("seconds,expected", [(7, 0.249), (11, 0.391)])
+@pytest.mark.parametrize("seconds,expected", [(7, 0.249), (11, 0.392)])
 def test_whole_node_charges_use_the_booked_shape_and_exact_elapsed(
     tmp_path, monkeypatch, seconds, expected,
 ):
@@ -149,7 +149,7 @@ def test_whole_node_charges_use_the_booked_shape_and_exact_elapsed(
         argv, 0, stdout=rows, stderr=""))
     status = slurm.SlurmBackend().accounting("42", spec)
     assert (status.requested_cpus, status.allocated_cpus) == (3, 256)
-    assert spec_core_h(spec, compute) == 2.133
+    assert spec_core_h(spec, compute) == 2.134
     assert spec_core_h(spec, compute, minutes=status.execution_s / 60) == expected
 
 

@@ -36,7 +36,7 @@ from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import compiled_seed
 from myrmidon.errors import ConfigError
-from myrmidon.execution.accounting import budget_warnings
+from myrmidon.execution.accounting import budget_warnings, remaining_core_h
 from myrmidon.execution.backend import JobState, Resources, SubmissionRejected, place
 from myrmidon.execution.jobstore import JobRecord
 
@@ -90,7 +90,7 @@ def booking_limit(ctx: ToolContext, *, gpus: int):
                 # SQLite charges this study under its writer lock, after matching retries.
                 others = approval_spend(ws, grant, None, ctx.config.compute, others_only=True)
                 digests = {a.digest for a in mandates.allowances(ws)}
-                yield grant.ceiling_core_h - others.total, digests, grant.refusal
+                yield remaining_core_h(grant.ceiling_core_h, [others.total]), digests, grant.refusal
                 return
     raise Refused([Theirs(id="MANDATE_ABSENT", message="no current approval for this booking",
                          suggestion="ask the researcher to approve the current mandate")])
@@ -570,7 +570,7 @@ def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: 
     ws = ctx.workspace
     spent = approval_spend(ws, held, ctx.backend, ctx.config.compute)
     ceiling = held.ceiling_core_h
-    left = round(ceiling - spent.total, 3)
+    left = remaining_core_h(ceiling, [spent.total])
     yield from findings
     if isinstance(held, mandates.Allowance):
         if refusal := held.refusal(est, left):

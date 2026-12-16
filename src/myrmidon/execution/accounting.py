@@ -9,6 +9,8 @@ same way for the time its backend accounts for, in
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
+from decimal import Decimal
 
 from myrmidon.config import ComputeDefaults, backend_family
 from myrmidon.core.validation import Finding, Precondition
@@ -40,11 +42,21 @@ def hourly_rate(resources: Resources, compute: ComputeDefaults) -> float:
     return max(cpu, gpu) if node.billing_rule == "max" else cpu + gpu
 
 
+def charge_core_h(rate: float, duration: float, period: int) -> float:
+    """Scale a charge by elapsed or requested time, rounding up to a thousandth of a core-hour."""
+    return math.ceil(Decimal(str(rate)) * Decimal(str(duration)) * 1000 / period) / 1000
+
+
+def remaining_core_h(ceiling: float, charges: Iterable[float]) -> float:
+    """Subtract recorded charges without rounding the approved ceiling up."""
+    return float(Decimal(str(ceiling)) - sum(Decimal(str(cost)) for cost in charges))
+
+
 def estimate_core_h(resources: Resources, compute: ComputeDefaults,
                     minutes: float | None = None) -> float:
     """The allocation's hourly charge scaled to requested or elapsed time."""
     minutes = resources.walltime_min if minutes is None else minutes
-    return round(hourly_rate(resources, compute) * minutes / 60.0, 3)
+    return charge_core_h(hourly_rate(resources, compute), minutes, 60)
 
 
 def describe_booking(resources: Resources, compute: ComputeDefaults) -> str:

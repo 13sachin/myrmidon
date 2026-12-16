@@ -26,7 +26,7 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines import registry
 from myrmidon.engines.qm import QMStepPricer
 from myrmidon.errors import ConfigError
-from myrmidon.execution.accounting import describe_booking, estimate_core_h
+from myrmidon.execution.accounting import charge_core_h, describe_booking, estimate_core_h
 from myrmidon.execution.backend import Resources
 from myrmidon.knowledge.catalog import load
 from myrmidon.knowledge.methods import (
@@ -308,7 +308,7 @@ def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
         price.core_h = estimate_core_h(price.resources, compute)
         price.basis += f", {describe_booking(price.resources, compute)}"
     else:
-        price.core_h = round(price.walltime_min / 60 * billing.billed_per_node_h, 3)
+        price.core_h = charge_core_h(billing.billed_per_node_h, price.walltime_min, 60)
     return price
 
 
