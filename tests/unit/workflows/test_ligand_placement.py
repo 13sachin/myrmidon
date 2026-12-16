@@ -351,6 +351,11 @@ def test_rigid_decoys_are_symmetry_distinct_and_placed_by_the_candidates_procedu
         receptor_source="in/receptor.pdb", smiles=smiles,
         mask_padding_nm=0.3,
         rotations_deg=[90, 180], flips=flips, translations_nm=[0.2], cluster_rmsd_nm=0.05)
+    ws.restrict_access(("in/half_2.mrc",), blinded=False)
+    ws.resolve("in/alias.mrc").symlink_to(ws.resolve("in/half_2.mrc"))
+    blocked = assessment.assess(ws_ctx, request.model_copy(update={"work_map": "in/alias.mrc"}))
+    assert not list(ws.root.rglob("assessment.json"))
+    assert blocked.error.code == "FILE_SEALED"
     observed = assessment.assess(ws_ctx, request)
     assert observed.ok, observed.summary
     record = json.loads((ws.root / observed.artifacts[0].path).read_text())

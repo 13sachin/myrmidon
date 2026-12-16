@@ -588,3 +588,20 @@ def test_the_box_is_held_physical_and_its_translation_of_the_solute_published(
             (getattr(built, "box_translation_nm", None),
              getattr(built, "map_shift_vector_nm", None)),
             bool(engine.argv("gromacs", "solvate"))) == (refused, translation, solvated)
+
+
+@pytest.mark.parametrize("include", ["inputs/held", "inputs/other.itp", "held"])
+def test_staging_a_topology_cannot_copy_sealed_files(ws_ctx, build_inputs, include):
+    from myrmidon.execution.jobs import BuildRequest, build_system
+
+    ws = ws_ctx.workspace
+    top = ws.resolve(build_inputs["topology"])
+    (top.parent / "inputs").mkdir()
+    (top.parent / "inputs/other.itp").write_text("; parameters")
+    held = (top.parent / include).parent / "held"
+    held.write_text("; withheld")
+    ws.restrict_access((ws.relpath(held),), blinded=False)
+    top.write_text(f'#include "{include}"\n' + top.read_text())
+    obs = build_system(ws_ctx, BuildRequest(**build_inputs))
+    assert list(ws.root.rglob("held")) == [held]
+    assert obs.error.code == "FILE_SEALED"

@@ -52,6 +52,8 @@ def write_file(ctx: ToolContext, params: FileWriteRequest) -> Observation:
                       "views (manifest, ledger, inbox, job store, status page, "
                       "result details), which the harness alone writes",
                       "path: a file in a stage or in workspace/")
+    if target.exists():
+        require_unsealed(SessionPolicy.of(ctx), target)
     link = symlink_component(root, path)
     if link is not None:
         real = link.resolve()

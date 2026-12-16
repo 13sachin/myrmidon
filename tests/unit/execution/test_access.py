@@ -49,3 +49,14 @@ def test_a_file_is_written_inside_the_study_alone(ws_ctx, tmp_path, path, code):
     obs = write_file(ws_ctx, FileWriteRequest(path=path, content="x\n"))
     assert (obs.error.code if obs.error else None, (root / "common" / "x.itp").exists(),
             (tmp_path / "x.itp").exists()) == (code, False, False)
+
+
+def test_a_sealed_file_cannot_be_overwritten(ws_ctx):
+    from myrmidon.execution.files import FileWriteRequest, write_file
+
+    ws = ws_ctx.workspace
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access((held.name,), blinded=False)
+    obs = write_file(ws_ctx, FileWriteRequest(path=held.name, content="replacement"))
+    assert (held.read_text(), obs.error.code if obs.error else None) == ("reserved", "FILE_SEALED")

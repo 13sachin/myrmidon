@@ -514,7 +514,7 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
     gmx_info = ctx.engines.get("gromacs")
     search = (Path(gmx_info.data_dir),) if gmx_info is not None and gmx_info.data_dir else ()
     stage = ctx.workspace.stage("complex")
-    staged = stage_topology(stage, protein_top)
+    staged = stage_topology(ctx, stage, protein_top)
     prefix = stage_output(stage, f"{p.output_prefix}.top").stem
     made = assemble(protein_gro, staged, components, stage, prefix, search)
     if staged.name != f"{prefix}.top":

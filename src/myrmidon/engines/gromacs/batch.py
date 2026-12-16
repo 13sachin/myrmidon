@@ -31,7 +31,7 @@ def minimize_frames_job(ctx, stage, inputs: dict[str, Path], layout, request):
 
     run_dir = ctx.workspace.stage(stage.name)
     (run_dir / "top").mkdir(exist_ok=True)
-    top = stage_topology(run_dir / "top", inputs["topology"])
+    top = stage_topology(ctx, run_dir / "top", inputs["topology"])
     frames = [int(f) for f in stage.scan.values]
     driver = {"stage": str(run_dir), "gmx": gmx_bin(ctx), "topology": str(top),
               "mdp": str(inputs["mdp"]), "structure": str(inputs["structure"]),

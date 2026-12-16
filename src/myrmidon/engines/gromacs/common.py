@@ -172,7 +172,7 @@ def read_gro_info(path: Path) -> tuple[int, tuple[float, float, float] | None]:
     return structure.n_atoms, (box[0], box[1], box[2]) if len(box) >= 3 else None
 
 
-def stage_topology(stage: Path, top: Path) -> Path:
+def stage_topology(ctx: ToolContext, stage: Path, top: Path) -> Path:
     """Copy a topology and its same-directory includes into a stage, and return the copy.
 
     A topology should be edited where the study can see it happen, not where it was
@@ -185,11 +185,13 @@ def stage_topology(stage: Path, top: Path) -> Path:
     Relative includes shipped alongside the topology are staged too, or the copy's
     #include lines would not resolve from its new directory.
     """
-    import shutil
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.engines.inputs import copy_input
 
+    policy = SessionPolicy.of(ctx)
     staged = stage / top.name
     if staged.resolve() != top.resolve():
-        shutil.copy(top, staged)
+        copy_input(policy, top, staged)
         for line in top.read_text(errors="replace").splitlines():
             m = re.match(r'\s*#include\s+"([^"]+)"', line)
             if not m:
@@ -200,9 +202,9 @@ def stage_topology(stage: Path, top: Path) -> Path:
                 top_dir = inc.split("/", 1)[0]
                 src_dir = (top.parent / top_dir).resolve()
                 if src_dir.is_dir() and not (stage / top_dir).exists():
-                    shutil.copytree(src_dir, stage / top_dir)
+                    copy_input(policy, src_dir, stage / top_dir)
             elif (top.parent / inc).exists():
-                shutil.copy(top.parent / inc, stage / inc)
+                copy_input(policy, top.parent / inc, stage / inc)
     return staged
 
 

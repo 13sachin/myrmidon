@@ -354,7 +354,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
     charge: float | None = None
     decisions: dict[str, list[str]] = {}
     if p.topology is not None:
-        top = stage_topology(run, resolve_in_ws(ctx, p.topology))
+        top = stage_topology(ctx, run, resolve_in_ws(ctx, p.topology))
         gro = structure
         forcefield = (fact.value if (fact := system.forcefield(top)) else None)
     elif structure is not None:
@@ -911,7 +911,7 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
     # file the study started from: mutating a planted input destroys the starting point
     # the ledger's input hash names.
     consumed = [artifact(ctx, source, "structure"), artifact(ctx, given, "topology")]
-    staged = stage_topology(stage, given)
+    staged = stage_topology(ctx, stage, given)
     out = stage_output(stage, output)
     args = [
         "solvate", "-cp", str(source), "-cs", solvent_coords,
@@ -988,7 +988,7 @@ def genion(ctx: ToolContext, p: GenionRequest) -> Observation:
             return stopped
     # genion rewrites the topology too — see solvate
     consumed = [artifact(ctx, tpr, "tpr"), artifact(ctx, given, "topology")]
-    topology = stage_topology(stage, given)
+    topology = stage_topology(ctx, stage, given)
     out = stage_output(stage, p.output)
     args = [
         "genion", "-s", str(tpr), "-o", str(out), "-p", str(topology),

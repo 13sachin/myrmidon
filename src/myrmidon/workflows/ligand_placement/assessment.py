@@ -368,6 +368,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
     candidate's atoms are not the declared molecule's (the ligand's refusal codes)."""
     import hashlib
 
+    from myrmidon.core.access import SessionPolicy, require_unsealed
     from myrmidon.core.artifacts import ArtifactRef, sha256_file
     from myrmidon.core.tool import Refused
     from myrmidon_study import poses
@@ -379,6 +380,7 @@ def assess(ctx: ToolContext, params: AssessmentRequest) -> Observation:
         params.model_dump_json().encode()).hexdigest()[:12]
     run.mkdir(exist_ok=True)
     work_path = ws.resolve(params.work_map)
+    require_unsealed(SessionPolicy.of(ctx), work_path.resolve())
     work = poses.read_map(work_path)
     graph, source = chemistry(ws, params.smiles, params.itp)
     names = sorted(params.candidates)

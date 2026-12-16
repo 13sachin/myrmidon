@@ -82,25 +82,30 @@ def symlink_component(root: Path, relpath: str) -> Path | None:
     return None
 
 
-def materialize_symlink(policy: SessionPolicy, link: Path) -> Path:
-    """Replace ``link`` with a real copy of what it points to (a directory tree
-    is copied with symlinks=False). Returns the former target."""
+def copy_input(policy: SessionPolicy, source: Path, destination: Path) -> None:
+    """Copy an input or its directory tree, checking every file before copying its bytes."""
     import shutil
+
+    def copy(src, dst):
+        require_unsealed(policy, Path(src).resolve())
+        return shutil.copy2(src, dst)
+
+    if source.is_dir():
+        shutil.copytree(source, destination, copy_function=copy)
+    else:
+        copy(source, destination)
+
+
+def materialize_symlink(policy: SessionPolicy, link: Path) -> Path:
+    """Replace a link with a private copy and return its former target."""
     from tempfile import TemporaryDirectory
 
     real = link.resolve()
-
-    def copy(source, destination):
-        require_unsealed(policy, Path(source).resolve())
-        return shutil.copy2(source, destination)
-
     with TemporaryDirectory(dir=link.parent) as tmp:
         staged = Path(tmp) / link.name
+        copy_input(policy, real, staged)
         if real.is_dir():
-            shutil.copytree(real, staged, copy_function=copy)
             link.unlink()
-        else:
-            copy(real, staged)
         staged.replace(link)
     return real
 
