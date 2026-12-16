@@ -503,17 +503,37 @@ def test_one_gpu_allocation_and_its_step(tmp_path, profile, allocation, step):
     assert "#SBATCH --nodes=1" in lines
 
 
+@pytest.mark.parametrize("gpus", [0, 1])
 @pytest.mark.parametrize("extra", [
-    "--gres=gpu:4", "--gpus=4", "-G4", "--time=90", "--partition=other", "--nodes=2",
-    "--ntasks=4", "--cpus-per-task=6", "--account=other",
+    "#SBATCH --gres=gpu:4", "#SBATCH --gpus=4", "#SBATCH -G4", "#SBATCH --time=90",
+    "#SBATCH --partition=other", "#SBATCH --nodes=2", "#SBATCH --ntasks=4",
+    "#SBATCH --cpus-per-task=6", "#SBATCH --account=other", "#SBATCH --exclusive",
+    "#SBATCH --array=1-3", "#SBATCH -a1-3", "# comment\n#SBATCH --mem-per-cpu=8G",
+    "#SLURM --exclusive", "#PBS -J 1-3", "#BSUB -n 8",
 ])
-def test_extra_directives_cannot_override_the_priced_allocation(tmp_path, extra):
+def test_extra_directives_cannot_override_the_priced_allocation(tmp_path, extra, gpus):
     from myrmidon.execution.backend import SubmissionRejected
 
-    backend = SlurmBackend(SlurmDefaults(extra_sbatch_lines=[f"#SBATCH {extra}"]))
-    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1))
+    backend = SlurmBackend(SlurmDefaults(extra_sbatch_lines=[extra]))
+    spec = JobSpec(argv=["engine"], cwd=tmp_path,
+                   resources=Resources(gpus=gpus, cpus_per_task=2, partition="accelerated"))
     with pytest.raises(SubmissionRejected):
         backend.validate_submission(spec)
+
+
+@pytest.mark.parametrize("fields", [
+    {"resources": {"account": "project --exclusive"}},
+    {"resources": {"account": "project\n#SBATCH --array=1-3"}},
+    {"resources": {"walltime_min": 0}},
+    {"stdout": "output --array=1-3"},
+    {"stderr": "error\n#SBATCH --exclusive"},
+])
+def test_unpriced_batch_options_are_refused(tmp_path, fields):
+    from myrmidon.execution.backend import SubmissionRejected
+
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, **fields)
+    with pytest.raises(SubmissionRejected):
+        SlurmBackend().render_script(spec, "job")
 
 
 def test_step_binding_cannot_override_the_configured_ranks(tmp_path):

@@ -78,16 +78,24 @@ class SlurmBackend(ExecutionBackend):
 
     def validate_submission(self, spec: JobSpec, *, after: bool = False) -> None:
         """A stage's allocation must be the one priced at the gate."""
-        if not spec.resources.gpus:
-            return
+        res = spec.resources
+        if min(res.ntasks, res.cpus_per_task, res.walltime_min) < 1 or res.gpus < 0:
+            raise SubmissionRejected("Use positive tasks, CPUs and duration, and nonnegative GPUs.")
+        # Slurm also accepts legacy and foreign scheduler directives. Only the
+        # generated header may set options, including arrays and node exclusivity.
+        for extra in self.defaults.extra_sbatch_lines:
+            if any(line.lstrip().startswith(("#SBATCH", "#SLURM", "#PBS", "#BSUB"))
+                   for line in extra.splitlines()):
+                raise SubmissionRejected("Use extra_sbatch_lines for shell setup only. "
+                                         "Set the allocation in the job resources.")
+        partition = res.partition or self.defaults.partition
+        account = res.account or self.defaults.account
+        if any(value and not re.fullmatch(r"[a-zA-Z0-9_.@+-]+", value)
+               for value in (partition, account)):
+            raise SubmissionRejected("Use a single Slurm identifier for partition and account.")
         allocation = re.compile(
             r"(?<!\S)(?:--(?:gres|gpus(?:-per-\w+)?|nodes|ntasks|cpus-per-task|time|"
             r"partition|account)(?==|\s|$)|-[GNnctpA])")
-        for extra in self.defaults.extra_sbatch_lines:
-            for line in extra.splitlines():
-                if line.lstrip().startswith("#SBATCH") and allocation.search(line):
-                    raise SubmissionRejected("Remove allocation directives from extra_sbatch_lines "
-                                             "and use the partition's GPU profile.")
         profile = spec.resources.gpu
         if profile and any(allocation.match(arg) for arg in profile.srun_args):
             raise SubmissionRejected("GPU step binding cannot override the priced allocation.")
@@ -103,6 +111,9 @@ class SlurmBackend(ExecutionBackend):
         # truncate/interleave the QM log).
         batch_out = "slurm-batch.out" if spec.coupled else spec.stdout
         batch_err = "slurm-batch.err" if spec.coupled else spec.stderr
+        if any(re.search(r"""[\s#'"\\\x00]""", value)
+               for value in (job_name, batch_out, batch_err)):
+            raise SubmissionRejected("Use single, unquoted Slurm job names and log paths.")
         lines = [
             "#!/bin/sh",
             f"#SBATCH --job-name={job_name}",
