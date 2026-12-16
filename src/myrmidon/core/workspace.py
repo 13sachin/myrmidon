@@ -24,6 +24,9 @@ ALLOWANCE_FILE = Path(STATE_DIRNAME) / "allowance.jsonl"
 #: under a project directory: every study made from the project, one path a line, appended
 #: before the study's manifest is written; what the project's allowance is counted over
 STUDIES_FILE = Path(STATE_DIRNAME) / "studies"
+#: the line an allowance approval writes in STUDIES_FILE once it has listed every study of
+#: the project under its studies root: from there on the record is the whole of them
+STUDIES_COMPLETE = "# complete"
 MANDATE_FILE = "mandate.yaml"
 #: what is simulated and how (core/simulation.py)
 PROTOCOL_FILE = "protocol.yaml"

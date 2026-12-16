@@ -568,6 +568,30 @@ def test_the_allowance_counts_the_studies_its_project_recorded_without_a_walk(
     assert approval_spend(ws, grant, None, ws_ctx.config.compute).in_flight == 1
 
 
+def test_a_record_of_studies_the_approval_did_not_complete_carries_no_allowance(
+        project, ws_ctx):
+    """A record of the project's studies counts only once an approval has completed it from
+    the studies root: a study that booked before the record was lost stays in the sum."""
+    from myrmidon.core.workspace import STUDIES_FILE, Workspace
+    from myrmidon.execution.backend import JobSpec, Resources
+    from myrmidon.execution.jobs import approval_spend, submit_job
+
+    ws = ws_ctx.workspace
+    (ws.root / mandates.MANDATE_FILE).unlink(missing_ok=True)
+    grant = _grant(ws_ctx, ceiling=5)
+    spec = JobSpec(argv=["test"], cwd=ws.root, resources=Resources(walltime_min=60))
+    token = CALL_MANDATE.set(grant.digest)
+    try:
+        submit_job(replace(ws_ctx, person=None), spec, kind="script", label="t")
+    finally:
+        CALL_MANDATE.reset(token)
+    (project / STUDIES_FILE).unlink()
+    later = Workspace.create(ws.root.parent / "later", "later", origin=project)
+    assert mandates.project_allowance(later) is None
+    regranted = _grant(ws_ctx, ceiling=6)
+    assert approval_spend(later, regranted, None, ws_ctx.config.compute).in_flight == 1
+
+
 def test_a_collected_job_is_held_at_what_it_was_billed(project, ws_ctx):
     """Collecting an ended job settles what it was billed, which the board then shows in
     place of its booking."""

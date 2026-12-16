@@ -60,7 +60,13 @@ from myrmidon.core.simulation import (
 )
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.validation import Finding, Locks, Precondition, Theirs
-from myrmidon.core.workspace import ALLOWANCE_FILE, MANDATE_FILE, PROTOCOL_FILE, STUDIES_FILE
+from myrmidon.core.workspace import (
+    ALLOWANCE_FILE,
+    MANDATE_FILE,
+    PROTOCOL_FILE,
+    STUDIES_COMPLETE,
+    STUDIES_FILE,
+)
 from myrmidon.text import YAML_LOADER
 
 #: the ledger's name for a researcher's approval of a mandate; not a registered tool
@@ -188,8 +194,18 @@ class Allowance(_Strict):
             suggestion="book less or ask the researcher to change the project allowance")
 
     def approve(self, *, approver: str, origin: str, myrmidon_version: str) -> str:
+        """Record the researcher's approval, after completing the project's record of its
+        studies with every one under the studies root, made before the record was kept or
+        while it was lost: the one walk of the studies root, made at the researcher's act."""
+        from myrmidon.core.studies import iter_workspaces
+        from myrmidon.core.workspace import of_project
+
         ledger = ProvenanceLedger(self.project / ALLOWANCE_FILE)
         ledger.path.parent.mkdir(exist_ok=True)
+        found = [path.resolve() for path in iter_workspaces(self.studies_root)
+                 if of_project(path, str(self.project))]
+        with (self.project / STUDIES_FILE).open("a") as listed:
+            listed.write("".join(f"{path}\n" for path in found) + f"{STUDIES_COMPLETE}\n")
         return ledger.append(ProvenanceEvent(
             tool="allowance_approve", mandate=self.digest, myrmidon_version=myrmidon_version,
             params={"allowance": self.model_dump(mode="json"), "digest": self.digest,
@@ -220,12 +236,15 @@ def allowances(ws) -> list[Allowance]:
 def allowance_studies(ws, grants: list[Allowance]) -> set[Path]:
     """The studies whose bookings count against the project allowance: each the project
     recorded as it was made (``STUDIES_FILE``) whose manifest names the project, under an
-    approved studies root as a study there, in no hidden directory and no other study."""
+    approved studies root as a study there, in no hidden directory and no other study. None
+    while no approval has completed the record: a study it would leave out may have booked."""
     from myrmidon.core.workspace import META_FILENAME, of_project
 
     try:
         listed = (Path(ws.origin) / STUDIES_FILE).read_text().splitlines()
     except OSError:
+        return set()
+    if STUDIES_COMPLETE not in listed:
         return set()
     roots = {grant.studies_root.resolve() for grant in grants}
 
