@@ -53,3 +53,55 @@ def test_archive_reads_submitted_files(ws_ctx, parent, seed, bias, expected):
     assert (first["duration_ps"], first["log"]["md_time_ps"], first["restrained"]) == (1, 1, {})
     assert first["approved"] and not archive["runs"]["a"][0]["approved"]
     assert archive["files"]["work.map"] is None and "trajectory" in second["missing"]
+
+
+def test_density_uses_map_axes_shift_and_restart_window(tmp_path):
+    import MDAnalysis as mda
+    import mrcfile
+    import numpy as np
+
+    from myrmidon.workflows.ligand_placement.density import Site, window
+
+    origin = np.array([3, -1, 2])
+    index = np.array([6, 8, 7])
+    point = index + origin
+    values = np.exp(-np.sum((np.indices((14, 16, 18)).T - index)**2, axis=-1)).T
+    path = tmp_path / "work.mrc"
+    with mrcfile.new(path) as m:
+        m.set_data(values.transpose(0, 2, 1).astype("f4"))
+        m.header.mapc, m.header.mapr, m.header.maps = 2, 3, 1
+        m.voxel_size = 1
+        m.header.origin = tuple(origin)
+    site = Site(path, np.array([point, point + [1, 0, 0]]), 2, "nyquist")
+    assert site.voxels == 36
+    u = mda.Universe.empty(2, trajectory=True)
+    u.add_TopologyAttr("names", ["C", "O"])
+    paths = []
+    for i, times in enumerate(([0, 1, 2, 3], [2, 3, 4])):
+        paths.append(tmp_path / f"part{i}.xtc")
+        with mda.Writer(str(paths[-1]), 2) as writer:
+            for time in times:
+                u.trajectory.ts.time = time
+                u.atoms.positions = [point - [2*i, 0, 0], point - [2*i, 1, 0]]
+                writer.write(u)
+    frames = list(window(u, paths, 0.6))
+    assert [(n, time) for n, time, *_ in frames] == [(4, 2), (5, 3), (6, 4)]
+    shifted = frames[0][2] + [2, 0, 0]
+    scores = site.score((["C"], shifted[:1]), (["O"], shifted[1:]))
+    assert scores["correlation"] > scores["receptor_only"]
+    assert 0 < scores["ligand_share"] < 1
+    assert scores == site.score((["C"], [point]), (["O"], [point - [0, 1, 0]]))
+
+
+def test_density_compares_frame_weighted_means_and_excludes_decoys():
+    from myrmidon.workflows.ligand_placement.density import aggregate, fit_only
+
+    values = {"a": [[0.1, 0.3], [0.8]], "b": [[0.1], [0.3]], "c": [[None], [0.1]]}
+    summary = aggregate(values)
+    assert summary["a"]["means"] == pytest.approx([0.2, 0.8])
+    assert summary["a"]["pooled"] == pytest.approx(0.4)
+    assert summary["c"]["pooled"] is None
+    assert summary["a"]["differences"] == {"b": pytest.approx(0.2), "c": None}
+    rigid = {k: {"correlation": v} for k, v in zip("abcd", (0.5, 0.49, 0.4, 0.9), strict=True)}
+    assert fit_only(rigid, values, 0.02) == ["a", "b"]
+    assert fit_only(rigid, values, 0.001) == ["a"]

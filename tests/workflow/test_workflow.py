@@ -2223,6 +2223,16 @@ def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tm
     assert len({rows[f]["basis"] for f in ("evaluation.resolution_a",
                                            "maps.experimental_resolution_a",
                                            "site.local_resolution_a")}) == 3
+    from myrmidon.core.study_spec import workflow
+
+    audit = workflow("ligand_placement").recompute(ws, tie_tolerance=0.0)
+    for role, scores in audit["maps"].items():
+        reported = placed["orientation_discrimination"]["by_map"][role]
+        for name, row in reported["candidates"].items():
+            assert scores["summary"][name]["means"] == pytest.approx(row["release_means"])
+            for release in row["releases"]:
+                frames = scores["releases"][release["release"]]["frames"]
+                assert [f["frame"] for f in frames] == release["frames"]
     measured = placed["release_measurements"]
     assert (placed["orientation_discrimination"]["status"],
             {r["unavailable"][0] for r in measured["releases"].values()},
