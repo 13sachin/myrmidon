@@ -651,3 +651,34 @@ def test_claude_counts_input_without_generation_parameters(relay, cli_env, tmp_p
     body = {"messages": []}
     assert _ask(base, "/claude/v1/messages/count_tokens", body=body).status_code == 200
     assert json.loads(endpoint.seen[0].content) == body
+
+
+@pytest.mark.parametrize("client,path", [("claude", "v1/messages"), ("codex", "responses")])
+@pytest.mark.parametrize("status,kind,prefix", [
+    (401, "application/json", b""),
+    (200, "text/event-stream", b"data: "),
+    (503, "application/octet-stream", b"\xff"),
+])
+def test_subscription_redacts_provider_echoes(
+        relay, cli_env, tmp_path, monkeypatch, caplog, capsys, client, path, status, kind, prefix):
+    (tmp_path / "secrets.env").write_text(f"CLAUDE_CODE_OAUTH_TOKEN={KEY}\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {"access_token": KEY}}))
+    usage = tmp_path / "usage.json"
+    caplog.set_level("INFO", logger="httpx")
+
+    def provider(request):
+        bearer = request.headers["authorization"]
+        payload = prefix + json.dumps({"error": bearer, "detail": KEY + KEY}).encode() + b"\n\n"
+        return httpx.Response(status, content=(bytes([b]) for b in payload),
+                              headers={"content-type": kind, "x-detail": bearer, KEY: "value"},
+                              extensions={"reason_phrase": bearer.encode()})
+
+    made, base = relay(provider, limit=100_000, usage=usage)
+    made.use_subscription(client)
+    answer = _ask(base, f"/{client}/{path}")
+    assert (answer.status_code, answer.headers["content-type"]) == (status, kind)
+    assert answer.content.startswith(prefix + b'{"error": "Bearer ')
+    assert KEY.encode() not in answer.content
+    assert KEY not in str(answer.headers)
+    assert KEY not in caplog.text + capsys.readouterr().err + usage.read_text()

@@ -55,6 +55,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+import logging
 import os
 import shutil
 import sqlite3
@@ -148,9 +149,9 @@ class Relay:
     that stop a session whose active study stalls or repeats a refusal."""
 
     bases: dict[str, str]
-    keys: dict[str, str]
-    token: str
-    person: str
+    keys: dict[str, str] = field(repr=False)
+    token: str = field(repr=False)
+    person: str = field(repr=False)
     ceiling: Ceiling
     apis: dict[str, str] = field(default_factory=dict)
     usage: Path | None = None
@@ -548,6 +549,35 @@ class _ToolCallStream:
         return b"data: " + json.dumps(chunk).encode() + b"\n\n"
 
 
+@contextlib.contextmanager
+def _private_request():
+    """Keep the upstream status line and wire traces out of logs for this request only."""
+    worker = threading.get_ident()
+
+    def other_thread(record: logging.LogRecord) -> bool:
+        return record.thread != worker
+
+    with contextlib.ExitStack() as stack:
+        for name in ("httpx", "httpcore.http11", "httpcore.http2"):
+            logger = logging.getLogger(name)
+            logger.addFilter(other_thread)
+            stack.callback(logger.removeFilter, other_thread)
+        yield
+
+
+def _redact(chunk: bytes, secret: bytes) -> tuple[bytes, bytes]:
+    """Return safe bytes and only the suffix that might start a token in the next chunk."""
+    if not secret:
+        return chunk, b""
+    clean = chunk.replace(secret, b"[redacted]")
+    start = clean.find(secret[:1], max(0, len(clean) - len(secret) + 1))
+    while start != -1:
+        if secret.startswith(clean[start:]):
+            return clean[:start], clean[start:]
+        start = clean.find(secret[:1], start + 1)
+    return clean, b""
+
+
 class _Handler(BaseHTTPRequestHandler):
     relay: Relay
     protocol_version = "HTTP/1.1"
@@ -758,14 +788,21 @@ class _Handler(BaseHTTPRequestHandler):
         headers.update({"x-api-key": secret} if api == _ANTHROPIC and not self.relay.subscription
                        else {"Authorization": f"Bearer {secret}"})
         status, said = 0, {}
+        credential, suffix = secret.encode(), b""
         try:
-            with httpx.Client(transport=self.relay.transport,
-                              timeout=httpx.Timeout(**self.relay.upstream_timeout)) as client, \
-                    client.stream(self.command, url, headers=headers, content=body) as answer:
+            with (
+                _private_request(),
+                httpx.Client(transport=self.relay.transport,
+                             timeout=httpx.Timeout(**self.relay.upstream_timeout)) as client,
+                client.stream(self.command, url, headers=headers, content=body) as answer,
+            ):
                 self.send_response(answer.status_code)
                 for key, value in answer.headers.items():
-                    if key.lower() not in _HOP and key.lower() != "content-encoding":
-                        self.send_header(key, value)
+                    if key.lower() in _HOP or key.lower() == "content-encoding":
+                        continue
+                    if secret and secret.lower() in key.lower():
+                        continue
+                    self.send_header(key, value.replace(secret, "[redacted]") if secret else value)
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 status, pending = answer.status_code, b""
@@ -776,17 +813,24 @@ class _Handler(BaseHTTPRequestHandler):
                     if whole is not None:
                         whole.append(chunk)
                     else:
-                        self._chunk(stream.feed(chunk) if stream else chunk)
+                        data = stream.feed(chunk) if stream else chunk
+                        safe, suffix = _redact(suffix + data, credential)
+                        self._chunk(safe)
                     *lines, pending = (pending + chunk).split(b"\n")
                     for line in lines:
                         _note(line, said)
                 _note(pending, said)
                 if whole is not None:
-                    self._chunk(_unwrap_completion(b"".join(whole), text))
+                    suffix = _unwrap_completion(b"".join(whole), text)
                 elif stream is not None:
-                    self._chunk(stream.close())
+                    suffix += stream.close()
+                self._chunk(suffix.replace(credential, b"[redacted]") if credential else suffix)
                 return status, _spent(said, api), lambda: self.wfile.write(b"0\r\n\r\n")
-        except httpx.TransportError as exc:
+        except (BrokenPipeError, ConnectionResetError):
+            self.close_connection = True
+            return status, None, None
+        except Exception as exc:
+            # Provider errors can contain credentials. Never log the exception or its body.
             if status:  # the answer has begun: the client sees it cut off
                 self.close_connection = True
                 return status, None, None
@@ -796,9 +840,6 @@ class _Handler(BaseHTTPRequestHandler):
                    f"{type(exc).__name__}")
             return code, None, lambda: self._refuse(
                 code, UPSTREAM_TIMEOUT if timeout else UPSTREAM_ERROR, why)
-        except (BrokenPipeError, ConnectionResetError):
-            self.close_connection = True
-            return status, None, None
 
 
 def _until_orphaned(parent: int, server: ThreadingHTTPServer) -> None:
