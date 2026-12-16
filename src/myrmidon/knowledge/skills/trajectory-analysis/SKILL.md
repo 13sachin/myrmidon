@@ -21,8 +21,8 @@ metadata:
 ## Scope
 
 - In: runs the study holds. Out: measurements and the comparisons those runs support.
-- For a new or longer run, or a property the runs did not write, read
-  `skill_lookup(topic="booking-compute")`.
+- A new or longer run, or a property the runs did not write, is not analysis: for it,
+  read `skill_lookup(topic="booking-compute")`.
 
 ## Workflow
 

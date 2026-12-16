@@ -9,7 +9,7 @@ metadata:
 
 A deposit becomes the macromolecule, one file per ligand copy, and what is discarded, through
 `structure_select` (its fields are in its schema). Every state below is the researcher's; the
-harness reads it and never infers chemistry from geometry. Name what was built, kept or changed.
+harness reads it and never infers chemistry from geometry. Name in the report what was built, kept or changed.
 
 ## Read what it returns
 

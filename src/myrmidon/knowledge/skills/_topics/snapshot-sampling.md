@@ -8,8 +8,8 @@ metadata:
 # Snapshot sampling
 
 `snapshot_select` picks starting configurations or reference frames (its fields are in its
-schema). Which frames, and how many, are the researcher's; state their spacing as a
-sampling claim.
+schema). Which frames, and how many, are the researcher's; their spacing is a sampling claim
+the report states.
 
 ## Choosing frames
 

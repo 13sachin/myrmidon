@@ -41,4 +41,7 @@ Reading files and measuring existing trajectories run in the session without boo
 Calls such as `script_run` and `ligand_parametrize` run there without booking when
 their requested cores and time fit the session and they need neither a GPU nor a
 scheduler dependency. A call that requires mandate approval in the session still
-needs that approval.
+needs that approval. A protocol stage run with `stage_run` whose cores and walltime
+fit the session envelope also runs in the session without booking; it leaves a job
+record, and its core-hours are charged to the study mandate or project allowance
+that holds, if one does.
