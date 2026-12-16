@@ -323,7 +323,7 @@ def write_restraints(top: Path, search: list[Path], plan: RestraintPlan, out_dir
 # --- what the compile preprocessed ------------------------------------------------------------
 
 
-def _held(text: str) -> dict[str, list[int]]:
+def restrained_indices(text: str) -> dict[str, list[int]]:
     out: dict[str, list[int]] = {}
     for mol, section, f in itp_rows(text):
         if section == "position_restraints" and mol is not None and f and f[0].isdigit():
@@ -360,7 +360,7 @@ def preprocessed_check(text: str, manifest: Manifest, restrained: set[int] | Non
     record["parameters"] = ("same" if all(
         [a.charge for a in templates[m]] == [a.charge for a in manifest.templates[m]]
         for m in set(want)) else "differ")
-    rows = _held(text)
+    rows = restrained_indices(text)
     counted = Counter(comp.start + n * comp.atoms_per_copy + i - 1
                       for comp in manifest.components for n in range(comp.copies)
                       for i in rows.get(comp.molecule, []))

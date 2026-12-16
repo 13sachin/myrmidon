@@ -378,6 +378,8 @@ class EngineAdapter:
     resolve_layout: Callable[[int, Mapping[str, object]], Layout] | None = None
     #: (ctx, request) -> matched snapshots cut from a run this engine's stage left
     cut_snapshots: Callable[..., object] | None = None
+    #: Read the submitted binary, its compile inputs and the log independently of sidecars.
+    run_records: Callable[[ToolContext, Mapping[str, Path]], Reading[dict]] | None = None
     #: (ctx, compiled input) -> actual numeric atom identity and box, with unread evidence
     compiled_atom_identity: Callable[..., Reading[dict | None]] | None = None
     #: additional source-role inputs required and accepted by the snapshot reader

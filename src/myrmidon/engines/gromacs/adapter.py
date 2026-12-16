@@ -256,6 +256,7 @@ ADAPTER = EngineAdapter(
     partner=PARTNER,
     prepare_findings=partner_seed_findings,
     compiled_atom_identity=run.compiled_atom_identity,
+    run_records=run.run_records,
     stored_time_suffixes=(".trr", ".xtc"),
     run_input_kinds=("tpr", "mdp"),
     compiled_input_kind="tpr",

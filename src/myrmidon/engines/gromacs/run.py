@@ -792,3 +792,45 @@ def _end_ps(ctx: ToolContext, tpr: Path) -> Reading[float]:
     facts = tpr_facts(ctx, tpr)
     return Reading(int(facts.value.get("nsteps", 0)) * float(facts.value.get("dt", 0)),
                    facts.unread)
+
+
+def run_records(ctx: ToolContext, files) -> Reading[dict]:
+    """Read grompp inputs, binary settings and log independently of compile summaries.
+
+    Velocity generation is a preprocessing option, so only the MDP supplies its seed.
+    """
+    from myrmidon.engines.gromacs import mdp, parse, restraints
+
+    facts = {}
+    read = Reading(facts)
+    if path := files.get("mdp"):
+        values = mdp.parse_mdp_file(path)
+        facts.update(velocities=mdp.drawn_velocities(values),
+                     density_guided=mdp.density_guided(values),
+                     density={k: v for k, v in values.items() if k.startswith("density_guided_")})
+    if path := files.get("prepared"):
+        top = path.with_suffix(".pp.top")
+        facts["preprocessed"] = ctx.workspace.relpath(top)
+        if top.is_file():
+            facts["restrained"] = restraints.restrained_indices(top.read_text())
+        else:
+            read.skip("topology", str(top), "missing preprocessed topology")
+    if path := files.get("run_input"):
+        dump = run_gmx(ctx, ["dump", "-s", str(path)], cwd=path.parent)
+        if dump.returncode:
+            read.skip("run_input", dump.stderr, "gmx dump failed")
+        else:
+            params = mdp.parse_mdp(dump.stdout)
+            facts["compiled"] = {k: v for k, v in params.items()
+                                 if k in {"dt", "nsteps", "init_step", "integrator"}
+                                 or k.startswith("density_guided_")}
+            if "density_guided_simulation_active" in params:
+                facts["density_guided"] = mdp.density_guided(params)
+            if "dt" in params and "nsteps" in params:
+                facts["duration_ps"] = float(params["dt"]) * int(params["nsteps"])
+    if path := files.get("log"):
+        text = path.read_text(errors="replace")
+        logged = parse.run_facts(text)
+        facts.update(log=logged.value, warnings=parse.warning_counts(text))
+        read.unread.extend(logged.unread)
+    return read
