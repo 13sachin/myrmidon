@@ -26,7 +26,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, file_stamp
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import Refused
@@ -121,35 +121,38 @@ def _record_stamp(path: Path) -> tuple[int, ...]:
         stat = path.stat()
     except (FileNotFoundError, NotADirectoryError):
         return ()
-    return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
+    return file_stamp(stat)
 
 
 @lru_cache(maxsize=256)
 def _sealed_names(root: Path, manifest: tuple[int, ...], protocol: tuple[int, ...],
-                  ledger: tuple[int, ...]) -> tuple[str, ...]:
+                  ledger: tuple[int, ...]) -> tuple[set[Path], dict[Path, tuple[int, ...]]]:
     ws = Workspace.open(root)
     stated, _ = workflow_study_context(ws, read_protocol(ws))
-    pending = set(ws.meta.get("reserved_files", ()))
-    pending.difference_update(str(ws.resolve(p).resolve()) for p in stated.get("opened_files", ()))
-    return (*pending, *(str(ws.resolve(p)) for p in stated.get("sealed_files", ())))
+    opened = {ws.resolve(p) for p in stated.get("opened_files", ())}
+    pending = set(map(Path, ws.meta.get("reserved_files", ())))
+    pending.difference_update(p.resolve() for p in opened)
+    pending.update(ws.resolve(p) for p in stated.get("sealed_files", ()))
+    return pending, {p: _record_stamp(p) for p in opened}
 
 
 def sealed_files(root: Path) -> set[Path]:
-    """The files this study withholds, reusing its seal list while its records stand."""
+    """Reuse a decision only while the study records and the files it opened stand."""
     manifest = _record_stamp(root / META_FILENAME)
     if not manifest:
         return set()
-    names = _sealed_names(root, manifest, _record_stamp(root / PROTOCOL_FILE),
-                          _record_stamp(root / LEDGER_FILENAME))
-    # A missing input can arrive between calls without changing any study record.
-    if any(not Path(name).is_absolute() for name in names):
-        ws = Workspace.open(root)
-        return {ws.resolve(name).resolve() for name in names}
-    return {Path(name).resolve() for name in names}
+    key = root, manifest, _record_stamp(root / PROTOCOL_FILE), _record_stamp(root / LEDGER_FILENAME)
+    names, opened = _sealed_names(*key)
+    if any(_record_stamp(p) != stamp for p, stamp in opened.items()):
+        _sealed_names.cache_clear()
+        names, _ = _sealed_names(*key)
+    return {path.resolve() for path in names}
 
 
 def require_unsealed(policy: SessionPolicy, target: Path) -> None:
-    """Check a resolved path against its owning study and the session's project studies."""
+    """Check all names of the file against its owning study and the session's studies."""
+    target = target.resolve()
+    identity = _record_stamp(target)[:2]
     parents = tuple(target.parents)
     required = {policy.study, policy.home, *parents}
     roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *parents))
@@ -162,7 +165,8 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
             if root in required or root.resolve() in required:
                 raise
             continue
-        if target in sealed:
+        if target in sealed or (identity and any(
+                _record_stamp(path)[:2] == identity for path in sealed)):
             raise Refused([Precondition(
                 id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
                 suggestion="read it after the workflow opens it")])

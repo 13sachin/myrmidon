@@ -8,7 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from myrmidon.core.access import SessionPolicy, _inside
+from myrmidon.core.access import SessionPolicy, _inside, sealed_files
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.sandbox import Allowlist
@@ -20,9 +20,9 @@ def allowlist(policy: SessionPolicy) -> Allowlist:
     the listed roots; write is ``roots("write_workspace")``. A hidden path under a read
     root is the server's refusal alone: the kernel grants a directory whole."""
     own = [policy.study, *([policy.home] if policy.home and policy.home != policy.study else [])]
-    return Allowlist(read=(*own, *([policy.project] if policy.project else []), *policy.siblings(),
-                           *policy.read),
-                     write=tuple(policy.roots("write_workspace")))
+    read = (*own, *([policy.project] if policy.project else []), *policy.siblings(), *policy.read)
+    return Allowlist(read=read, write=tuple(policy.roots("write_workspace")),
+                     sealed=tuple(p for root in read for p in sealed_files(root)))
 
 
 def protected(*more: Path) -> tuple[Path, ...]:

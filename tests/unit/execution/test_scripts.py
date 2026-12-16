@@ -837,3 +837,30 @@ except PermissionError:
     print("denied")
 """, walltime_min=2)
     assert (obs.ok, obs.stdout_tail) == (True, "denied")
+
+
+@CONFINED
+@pytest.mark.parametrize("directory,listed", [(".", False), ("workspace", False),
+                                              ("../other", True)])
+def test_seals_cover_hard_links_in_session_roots(confined_ctx, directory, listed):
+    from myrmidon.execution.files import FileReadRequest, read_file
+
+    ws = confined_ctx.workspace
+    confined_ctx.config.sandbox.mode = "enforce"
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access(("held",), blinded=False)
+    link = ws.root / directory / "alias"
+    link.parent.mkdir(exist_ok=True)
+    link.hardlink_to(held)
+    confined_ctx.engines = {}
+    confined_ctx.config.sandbox.read = [str(link)] if listed else []
+    read = read_file(confined_ctx, FileReadRequest(path=str(link)))
+    obs = _run(confined_ctx, code=f"""
+try:
+    print(open({str(link)!r}).read())
+except PermissionError:
+    print("denied")
+""", walltime_min=2)
+    assert (read.error.code if read.error else None, obs.ok, obs.stdout_tail) == (
+        "FILE_SEALED", True, "denied")

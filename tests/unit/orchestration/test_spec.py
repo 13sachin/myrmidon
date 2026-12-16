@@ -311,3 +311,21 @@ def test_a_blinded_assessment_builds_from_local_files(ws_ctx, state, monkeypatch
     ws.resolve(spec.maps.reserved).write_bytes(b"reserved")
     built = build_spec(ws_ctx, spec, text)
     assert built.ok, built.problems
+
+
+def test_a_late_project_input_stays_sealed_when_shadowed(ws_ctx):
+    from pathlib import Path
+
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.execution.files import FileReadRequest, FileWriteRequest, read_file, write_file
+    from myrmidon.orchestration.spec import build_spec
+
+    ws, spec = ws_ctx.workspace, _placement_spec()
+    assert not build_spec(ws_ctx, spec, "").ok
+    held = Path(ws.origin) / spec.maps.reserved
+    held.parent.mkdir()
+    held.write_text("reserved")
+    assert write_file(ws_ctx, FileWriteRequest(path=spec.maps.reserved, content="other")).ok
+    read = read_file(ws_ctx, FileReadRequest(path=str(held)))
+    assert not read.ok and read.error.code == "FILE_SEALED"

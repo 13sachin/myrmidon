@@ -41,7 +41,7 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import Operation, SessionPolicy, authorize, require_unsealed, sealed_files
+from myrmidon.core.access import Operation, SessionPolicy, authorize, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
@@ -802,8 +802,7 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
         w.mkdir(parents=True, exist_ok=True)
     session = allowlist(SessionPolicy.of(ctx))
     allow = SYSTEM | session | Allowlist(
-        read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")),
-        sealed=tuple(p for root in session.read for p in sealed_files(root)))
+        read=(*software_reads(ctx.engines), sdk_root()), write=(*write, Path("/dev/shm")))
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)

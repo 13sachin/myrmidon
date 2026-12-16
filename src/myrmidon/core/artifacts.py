@@ -49,9 +49,9 @@ class ArtifactRef(BaseModel):
 
 
 _MAX_PATH_CHARS = 4096
-#: (abs path, mtime_ns, size) -> sha256. A study hashes the same trajectory once per
+#: (path, file stamp) -> sha256. A study hashes the same trajectory once per
 #: process however many nodes consume it.
-_HASH_CACHE: dict[tuple[str, int, int], str] = {}
+_HASH_CACHE: dict[tuple[str, tuple[int, ...]], str] = {}
 #: what a study hashed, kept in its state directory (core/workspace.py::STATE_DIRNAME)
 HASHES_FILE = "hashes.json"
 #: whether a hash read now is kept in its study's ``hashes.json``; a look at a study that
@@ -76,9 +76,14 @@ def _study_of(path: Path) -> Path | None:
     return None
 
 
+def file_stamp(st: os.stat_result) -> tuple[int, ...]:
+    """Identity and revision of a file, including replacements that preserve mtime."""
+    return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
+
+
 def _ledger_hashes(root: Path) -> dict[str, list]:
     """What the study's ledger recorded of each file, where the file on disk is still the one
-    it recorded: its size the same and last written no later than the event."""
+    it recorded: its size the same and last changed no later than the event."""
     from datetime import datetime
 
     from myrmidon.core.provenance import LEDGER_FILENAME
@@ -102,8 +107,9 @@ def _ledger_hashes(root: Path) -> dict[str, list]:
                 st = (root / rel).stat()
             except OSError:
                 continue
-            if st.st_size == ref["size_bytes"] and st.st_mtime_ns <= at and ref.get("sha256"):
-                out[rel] = [st.st_mtime_ns, st.st_size, ref["sha256"]]
+            if (st.st_size == ref["size_bytes"] and max(st.st_mtime_ns, st.st_ctime_ns) <= at
+                    and ref.get("sha256")):
+                out[rel] = [*file_stamp(st), ref["sha256"]]
     return out
 
 
@@ -148,25 +154,26 @@ def _persist(root: Path, rel: str, entry: list) -> None:
 
 
 def sha256_cached(path: Path) -> str:
-    """A file's SHA-256, read once while its modification time and size stay: within a
+    """A file's SHA-256, read once while its file stamp stands: within a
     process, and across processes through its study's ``.myrmidon/hashes.json`` (seeded
     from what the ledger recorded), so an unchanged multi-GB trajectory, restart or grid is
     never read again byte by byte."""
     st = path.stat()
     if time.time_ns() - st.st_mtime_ns < SETTLED_NS:
         return sha256_file(path)
-    key = (str(path), st.st_mtime_ns, st.st_size)
+    stamp = file_stamp(st)
+    key = (str(path), stamp)
     if key in _HASH_CACHE:
         return _HASH_CACHE[key]
     root = _study_of(Path(os.path.abspath(path))) if st.st_size >= PERSISTED_BYTES else None
     rel = str(Path(os.path.abspath(path)).relative_to(root)) if root is not None else ""
     entry = _persisted(root).get(rel) if root is not None else None
-    if entry is not None and entry[:2] == [st.st_mtime_ns, st.st_size]:
-        _HASH_CACHE[key] = entry[2]
-        return entry[2]
+    if entry is not None and entry[:-1] == list(stamp):
+        _HASH_CACHE[key] = entry[-1]
+        return entry[-1]
     _HASH_CACHE[key] = sha256_file(path)
     if root is not None and KEEP_HASHES.get():
-        _persist(root, rel, [st.st_mtime_ns, st.st_size, _HASH_CACHE[key]])
+        _persist(root, rel, [*stamp, _HASH_CACHE[key]])
     return _HASH_CACHE[key]
 
 

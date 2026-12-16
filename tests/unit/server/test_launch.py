@@ -7,6 +7,7 @@ import sys
 from pathlib import Path
 
 import pytest
+from tests.unit.execution.test_sandbox import confined, kernel
 
 from myrmidon.client_registry import get
 from myrmidon.execution.access import exposes
@@ -56,3 +57,23 @@ def test_the_engines_the_server_found_are_read_and_none_that_holds_the_configura
     (runtime / "engines.json").write_text(json.dumps([str(engine), str(tmp_path)]))
     allow = _grants(project, runtime)
     assert (engine in allow.read, tmp_path in allow.read) == (True, False)
+
+
+@kernel
+def test_client_cannot_read_a_projects_sealed_files(cli_env, tmp_path, monkeypatch):
+    import errno
+
+    from myrmidon.core.workspace import Workspace
+
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.chdir(project)
+    ws = Workspace.create(cli_env / "study", "study", origin=project)
+    held = project / "held"
+    held.write_text("hidden")
+    ws.restrict_access((held.name,), blinded=False)
+    work = ws.root / "work"
+    work.write_text("available")
+    allow = _grants(project, tmp_path / "runtime")
+    assert confined(tmp_path, allow, f"print(json.dumps([attempt(lambda: open(p).read()) "
+                    f"for p in ({str(held)!r}, {str(work)!r})]))") == [errno.EACCES, 0]

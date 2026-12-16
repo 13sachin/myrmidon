@@ -2054,8 +2054,12 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     the lead's script saves the three figures; the report states the three findings as
     measurements from the workflow's scores, choosing no candidate, and a referee shown the
     figures and the same record approves."""
+    import os
+    import shutil
+
     from tests.unit.orchestration.test_report import _ran
 
+    from myrmidon.core.access import sealed_files
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import read_protocol
@@ -2112,6 +2116,19 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     assert not {"preferred", "set", "outcome"} & set(orientation)
     assert review_snapshot(ctx, "post_analysis")["workflow_findings"][
         "orientation_discrimination"] == orientation
+    reserved = ws.resolve(request.path)
+    original = reserved.read_bytes()
+    settled = reserved.stat().st_mtime - 10
+    os.utime(reserved, (settled, settled))
+    assert reserved not in sealed_files(ws.root)
+    replacement = reserved.with_suffix(".new")
+    replacement.write_bytes(ws.resolve("maps/half_1.mrc").read_bytes())
+    shutil.copystat(reserved, replacement)
+    replacement.replace(reserved)
+    denied = read_file(ctx, request)
+    assert not denied.ok and denied.error.code == "FILE_SEALED"
+    reserved.write_bytes(original)
+    assert read_file(ctx, request).ok
     _ran(ws, releases[-1])
     assert read_file(ctx, request).error.code == "FILE_SEALED"
     # a later assessment of another work map (a draft's) is not the approved one: no release

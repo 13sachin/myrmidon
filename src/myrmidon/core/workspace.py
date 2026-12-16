@@ -110,10 +110,11 @@ class Workspace:
         held = set(meta.get("reserved_files", []))
         for name in paths:
             path = self.resolve(name)
-            # A missing input may still arrive in the project or the study. Keep its
-            # original name until a build can bind it to a particular file.
-            held.discard(name)
-            held.add(str(path.resolve()) if path.exists() else name)
+            # When neither location exists yet, a later study file must not
+            # remove the reservation on the project's copy (or vice versa).
+            held.add(str(path.resolve()))
+            if not path.exists() and self.origin:
+                held.add(str((Path(self.origin) / name).resolve()))
         meta["reserved_files"] = sorted(held)
         tmp = self.state_dir / f"{META_FILENAME}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(meta, indent=2) + "\n")

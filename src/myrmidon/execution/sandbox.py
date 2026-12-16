@@ -172,7 +172,39 @@ class _SockFprog(ctypes.Structure):
     _fields_ = [("len", ctypes.c_ushort), ("filter", ctypes.c_void_p)]
 
 
-def _path_rule(ruleset: int, path: Path, rights: int, sealed: tuple[Path, ...]) -> None:
+def _sealed_paths(allow: Allowlist) -> set[Path]:
+    """Find hard links under grants before splitting directory rules. Only a file
+    with more than one name needs a search, which ends at its last link."""
+    sealed = {p.resolve() for p in allow.sealed}
+    remaining = {}
+    for path in sealed:
+        if path.is_file() and (st := path.stat()).st_nlink > 1:
+            key = st.st_dev, st.st_ino
+            remaining[key] = remaining.get(key, st.st_nlink) - 1
+    if not any(remaining.values()):
+        return sealed
+    # Check individual file grants and the study trees before wider grants.
+    roots = dict.fromkeys(p.resolve() for p in (*allow.read, *allow.write, *allow.lock))
+    devices = {dev for dev, _ in remaining}
+    same_device = [r for r in roots if r.exists() and r.stat().st_dev in devices]
+    for root in sorted(same_device, key=lambda r: (r.is_dir(), not any(
+            r in p.parents for p in sealed))):
+        candidates = ((Path(d) / name for d, _, files in os.walk(root) for name in files)
+                      if root.is_dir() else (root,))
+        for path in candidates:
+            if path in sealed:
+                continue
+            st = path.lstat()
+            key = st.st_dev, st.st_ino
+            if remaining.get(key):
+                sealed.add(path)
+                remaining[key] -= 1
+                if not any(remaining.values()):
+                    return sealed
+    return sealed
+
+
+def _path_rule(ruleset: int, path: Path, rights: int, sealed: set[Path]) -> None:
     # Landlock grants are additive. Split every grant above a sealed file, keeping
     # directory listings and granting the unaffected subtrees whole. A symlink's
     # target must have its own grant, just as under an unsplit directory.
@@ -263,12 +295,13 @@ def confine(allow: Allowlist) -> None:
     attr = _RulesetAttr(_ALL_FS, _BIND_TCP | _CONNECT_TCP, _SCOPE_ABSTRACT_UNIX | _SCOPE_SIGNAL)
     ruleset = _syscall(_CREATE_RULESET, ctypes.byref(attr), ctypes.sizeof(attr), 0)
     try:
+        sealed = _sealed_paths(allow)
         for path in allow.read:
-            _path_rule(ruleset, path, _READ, allow.sealed)
+            _path_rule(ruleset, path, _READ, sealed)
         for path in allow.write:
-            _path_rule(ruleset, path, _ALL_FS, allow.sealed)
+            _path_rule(ruleset, path, _ALL_FS, sealed)
         for path in allow.lock:
-            _path_rule(ruleset, path, _READ | _MAKE_DIR | _REMOVE_DIR, allow.sealed)
+            _path_rule(ruleset, path, _READ | _MAKE_DIR | _REMOVE_DIR, sealed)
         for port in allow.tcp:
             rule = _NetPort(_CONNECT_TCP, port)
             _syscall(_ADD_RULE, ruleset, _RULE_NET_PORT, ctypes.byref(rule), 0)

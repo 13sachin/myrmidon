@@ -105,3 +105,29 @@ def test_a_view_of_the_study_is_never_a_consumed_input(tmp_path, view):
     (root / view).parent.mkdir(exist_ok=True)
     (root / view).write_text("derived\n")
     assert consumed_inputs({"path": view}, root) == []
+
+
+@pytest.mark.parametrize("size,ledger", [(8, False), (1 << 20, False), (1 << 20, True)])
+def test_replacing_a_file_with_the_same_size_and_mtime_invalidates_its_digest(
+        ws_ctx, size, ledger):
+    import shutil
+
+    from myrmidon.core import artifacts
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    original = ws.root / "input"
+    original.write_bytes(b"a" * size)
+    settled = original.stat().st_mtime - 10
+    os.utime(original, (settled, settled))
+    if ledger:
+        ref = artifacts.ArtifactRef(path=original.name, role="input", size_bytes=size,
+                                    sha256=artifacts.sha256_file(original))
+        ws.ledger.append(ProvenanceEvent(tool="file_write", outputs=[ref]))
+    else:
+        assert artifacts.sha256_cached(original) == artifacts.sha256_file(original)
+    replacement = original.with_suffix(".new")
+    replacement.write_bytes(b"b" * size)
+    shutil.copystat(original, replacement)
+    replacement.replace(original)
+    assert artifacts.sha256_cached(original) == artifacts.sha256_file(original)
