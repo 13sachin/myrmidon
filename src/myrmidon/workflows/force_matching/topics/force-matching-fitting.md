@@ -3,9 +3,11 @@ name: force-matching-fitting
 metadata:
   myrmidon-kind: method
   myrmidon-question: "How do I fit, check and select a force-matching revision?"
-  myrmidon-uses: ""
+  myrmidon-uses: "force-matching force-matching-study"
 ---
 # Force-matching calibration craft
+
+For the dataset, fit, freeze and score, follow Workflow in `skill_lookup(skill="force-matching")`.
 
 Each `force_matching_fit` call writes one immutable revision. Change one knob per revision,
 read what moved, and chain from the revision that earned it (`parent_fit`).
@@ -74,38 +76,16 @@ parameter count.
 
 Draw the revision's `vectors` with `viz_command` to see where the residual points.
 
-## Select, freeze, score once
-
-```text
-revisions compared on `selection` ──► the one kept ──► force_matching_evaluate freeze_only
-  (its topology and every study-local include staged as a bundle and hashed; `final` sealed)
-  ──► review and approval ──► force_matching_evaluate (that bundle scored once beside the
-  parent on the sealed `final` groups)
-```
-
-- The final groups never open before the proposal's review and the approval.
-- Freeze one candidate. `FM_CANDIDATE_ALREADY_FROZEN` refuses freezing or scoring any other
-  on final groups read from the references of the dataset a candidate was frozen on: the
-  bundle the proposal pinned is the one the approval holds and the one scored.
-
-- The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
-  them, or on final groups read from any of their reference files whatever frames they
-  hold: a better revision found later is a calibration of its own, on references no
-  candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
-  are fixed at the source, never worked around.
-- Read the evaluation by its endpoint and by the largest rise of a group's force error
-  (`worst_group`, `worst_regression`: candidate minus parent); a stage listed in
-  `unassessed` is reported as such.
-- Paired replicas: the bundle's topology a system file, fitted arms `parameters_from` it,
-  parent and fitted arms from the same reserved starts alike; each non-regression observable
-  stated over every arm.
-- Figures: `plot_calibration("parameter_shifts")`, `plot_calibration("final_force_residuals")`,
-  and the non-regression deliverable drawn (`plot_deliverable`) for `ensemble_retention`.
+Revisions are compared on the `selection` groups; keep one.
 
 ## Reading the criteria table and deciding
 
 The report's `force_matching` record holds a `criteria` table. Each row is a measurement
 beside the bound it is read against; no row and no field says what follows from it.
+
+| Calibration | Blocks when |
+|---|---|
+| *calibration* recommendation | no decision on the candidate is recorded (`decision`), or the prose recommends otherwise than it; a reason given is not a row of the `criteria` table or a recorded measurement, or misstates the row's value, uncertainty, bound or the bound's source; a row that speaks against the recommendation (a value on the other side of its bound, within its uncertainty of the bound, or `missing`) is not addressed; a number with no declared bound is held to a threshold nobody approved; a force-error reduction is reported without the paired ensemble changes beside it |
 
 | Field | What it states |
 |---|---|
@@ -148,11 +128,4 @@ What to read together before deciding:
 - What is not in the table: `bundle_changed`, `unassessed` stages, `unpaired` starts,
   `prior_access`, and a split of one trajectory's blocks each limit what any row supports.
 
-Then record the recommendation as your decision, before `study_report` is written so the
-report holds it: `decision_record` with category `method`
-and subject `calibrated force field`, the choice in words (which topology later classical
-runs of this system should use, or that the evidence does not settle it), and a basis that
-cites the evaluation and the measurements and names each row the choice rests on and each
-row that speaks against it. The report shows that decision under the table, and shows it
-as pending while none is recorded. The referee reads the same table and checks whether the
-reasons follow from its numbers.
+For recording the decision before the report, see `skill_lookup(topic="force-matching-study")`.

@@ -13,9 +13,10 @@ license: Apache-2.0
 compatibility: myrmidon MCP server
 metadata:
   myrmidon-kind: task
-  myrmidon-uses: "force-matching-dataset force-matching-fitting study-review covalent-qmmm-boundary coordination-and-open-shell membranes-and-polyanions"
+  myrmidon-uses: "force-matching-dataset force-matching-fitting booking-compute force-matching-study covalent-qmmm-boundary coordination-and-open-shell membranes-and-polyanions"
+  myrmidon-study: force-matching-study
   myrmidon-question: "Make the classical model of this molecule reproduce its QM/MM forces, and show it holds on dynamics."
-  myrmidon-tools: "study_open catalog_lookup protocol_write mandate_write stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit force_matching_evaluate observable_measure script_run viz_command decision_record study_report"
+  myrmidon-tools: "study_open catalog_lookup protocol_write skill_lookup stage_prepare stage_run job_status stage_inspect force_matching_dataset force_matching_fit force_matching_evaluate observable_measure script_run viz_command decision_record study_report"
   myrmidon-protocols: "qmmm_solvated_solute qmmm_ligand_in_protein qmmm_covalent_region"
   myrmidon-stages: "cpmd.molecular_dynamics cpmd.single_point_calculation gromacs.single_point_calculation gromacs.molecular_dynamics"
 ---
@@ -28,25 +29,12 @@ metadata:
 - Not for bond breaking or changing coordination: a single topology cannot describe it.
 - The reference runs are `qmmm-simulation`'s; the validation replicas `classical-md`'s.
 
-## Decisions
-
-| Whose | What | Where it goes |
-|---|---|---|
-| researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
-| researcher | the reference: dynamics, single points, scans, and their cost | the protocol and mandate |
-| researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
-| researcher | targets, applicability, endpoint, fitted stages and grouped split | `workflow.kind: force_matching` and `workflow.design` |
-| researcher | required improvement and paired bounds, held-out fraction for ungrouped data and contact radius for repulsion | `force-matching@1` with the researcher's overrides, shown at approval |
-| defaults | weights, regularization and mechanical limits | `catalog_lookup kind=method` (`mimic_force_matching`) |
-| yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
-| yours | a guided calibration's recommendation on the frozen candidate, with its reasons | `decision_record` category `method`, subject `calibrated force field`, citing the evaluation and the measurements |
-
 ## Workflow
 
 1. Check applicability: the region's bonding and coordination must not change over the
    reference; `coordination_number` on a preliminary run says so.
-2. Design the reference to excite what is fitted
-   (`skill_lookup(topic="force-matching-dataset")`); run it under the mandate.
+2. For the reference design, see `skill_lookup(topic="force-matching-dataset")`.
+   For approval to run it, read `skill_lookup(topic="booking-compute")`.
 3. In the calibration study, call `force_matching_dataset` with each source's `study` and
    reference stage. Read every refusal and finding, the
    `training` and `held_out` blocks, the roles, and the parent's `force_rmse`,
@@ -66,30 +54,38 @@ metadata:
    measure the same observables over them and the reference; `study_report` states the
    comparison.
 
-A guided calibration (`workflow.kind: force_matching`) replaces steps 7–8:
+### Grouped split
 
-1. Revisions are compared on the `selection` groups; keep one.
-2. `force_matching_evaluate freeze_only=true` freezes it as a portable bundle, the `final`
-   groups sealed.
-3. After the proposal's review and the researcher's approval, that bundle is scored once
-   beside the parent on the sealed `final` groups
-   (`skill_lookup(topic="force-matching-fitting")`).
-4. The sealed evaluation is collected, the paired replicas run and their native observables
-   are measured without a call of yours. A resumed study reads the recorded evaluation of
-   that frozen bundle. What remains is yours: the scripted measurements still outstanding,
-   the three calibration figures, the recommendation on the candidate recorded as your
-   decision, and the scoped report. The referee reads the same `force_matching` record
-   (its measurements, its `criteria` table and your decision) and checks your reasons
-   against those numbers.
+```text
+revisions compared on `selection` ──► the one kept ──► force_matching_evaluate freeze_only
+  (its topology and every study-local include staged as a bundle and hashed; `final` sealed)
+  ──► review and approval ──► force_matching_evaluate (that bundle scored once beside the
+  parent on the sealed `final` groups)
+```
 
-As a workflow: setup states the design, then, where the references hold forces, assembles,
-fits and freezes in the session, booking nothing and opening no final group; the proposal
-pins the parent and the bundle and prices the evaluation and the paired replicas, all run
-after approval. Where they hold none, the proposal prices the single points the dataset's
-refusal names; the dataset, fits, freeze and evaluation follow approval, and the approval
-holds the bundle so frozen while its revision chain starts from the pinned parent under the
-approved design and its files keep the bytes frozen. Each review is
-`skill_lookup(topic="study-review")`'s.
+For the timing of `freeze_only=true`, review and approval, see
+`skill_lookup(topic="force-matching-study")`.
+
+- The final groups open once. `FM_FINAL_SPLIT_EXPOSED` refuses any other candidate on
+  them, or on final groups read from any of their reference files whatever frames they
+  hold: a better revision found later is a calibration of its own, on references no
+  candidate has seen. `FM_SEALED_SPLIT_ALTERED` and `FM_TOPOLOGY_BUNDLE_BROKEN`
+  are fixed at the source, never worked around.
+- Read the evaluation by its endpoint and by the largest rise of a group's force error
+  (`worst_group`, `worst_regression`: candidate minus parent); a stage listed in
+  `unassessed` is reported as such.
+- Paired replicas: the bundle's topology a system file, fitted arms `parameters_from` it,
+  parent and fitted arms from the same reserved starts alike; each non-regression observable
+  stated over every arm.
+
+## Decisions
+
+| Whose | What | Where it goes |
+|---|---|---|
+| researcher | the molecules fitted; what the classical model must reproduce | the dataset's `target`; the deliverables |
+| researcher | acceptance: which held-out error and which ensemble observables decide | the deliverables, before fitting |
+| defaults | weights, regularization and mechanical limits | `catalog_lookup kind=method` (`mimic_force_matching`) |
+| yours | the next knob each revision tries, and why | `decision_record`, citing the revision |
 
 What each reading means:
 
@@ -112,7 +108,6 @@ What each reading means:
 | the QM region cuts a covalent bond | `skill_lookup(topic="covalent-qmmm-boundary")` |
 | a metal, prosthetic centre or open-shell region | `skill_lookup(topic="coordination-and-open-shell")` |
 | a membrane, polyanion or QM solvent | `skill_lookup(topic="membranes-and-polyanions")` |
-| what the proposal and the report of a guided calibration are reviewed for | `skill_lookup(topic="study-review")` |
 
 ## Reporting
 
@@ -123,10 +118,3 @@ What each reading means:
   `retention_difference` (coordination retention or hydrogen-bond occupancy) for parent and
   fitted arms, the stages pooled stated; a claim of improvement states the held-out error
   and the ensemble comparison it rests on, and where the two disagree.
-- A guided calibration: the selection evidence, the sealed final evaluation and the
-  ensemble validation apart, as `report.json` `force_matching` holds them, with its
-  `criteria` table. The record states measurements beside bounds and concludes nothing:
-  the recommendation is your recorded decision, which the report shows as `decision` (or
-  as pending while none is recorded). How to read the table:
-  `skill_lookup(topic="force-matching-fitting")`. A one-trajectory split's scope is that
-  environment alone.

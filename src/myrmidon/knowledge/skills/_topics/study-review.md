@@ -3,7 +3,7 @@ name: study-review
 metadata:
   myrmidon-kind: study
   myrmidon-question: "How do I review a study before spend and after analysis?"
-  myrmidon-uses: "qm-region-thermalisation"
+  myrmidon-uses: "qm-region-thermalisation force-matching-fitting"
 ---
 # Study review
 
@@ -149,4 +149,4 @@ Does each claim state no more than the evidence of the design supports?
 | *calibration* bundle | `bundle_changed` names a file, or a fitted arm ran on a topology outside the bundle frozen |
 | *calibration* sealed evaluation | more than one candidate was scored on the final groups, or a revision was fitted after they were opened and offered as the candidate |
 | *calibration* transferability | a split of one trajectory's blocks is stated to hold across conformers or environments |
-| *calibration* recommendation | no decision on the candidate is recorded (`decision`), or the prose recommends otherwise than it; a reason given is not a row of the `criteria` table or a recorded measurement, or misstates the row's value, uncertainty, bound or the bound's source; a row that speaks against the recommendation (a value on the other side of its bound, within its uncertainty of the bound, or `missing`) is not addressed; a number with no declared bound is held to a threshold nobody approved; a force-error reduction is reported without the paired ensemble changes beside it |
+| *calibration* recommendation | see Reading the criteria table and deciding in `skill_lookup(topic="force-matching-fitting")` |

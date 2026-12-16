@@ -1217,7 +1217,8 @@ def test_a_workflow_keeps_its_guide_and_evidence_requirements(ws_ctx, designs):
         evaluation = _calibration_study(ws_ctx)
         _calibration_figures(ws, evaluation, ("shifts", "retention"))
     guides = (['skill_lookup(topic="active-site-qmmm")'] if active else []) + (
-        ['skill_lookup(skill="force-matching")'] if calibration else [])
+        ['skill_lookup(skill="force-matching")\nskill_lookup(topic="force-matching-study")']
+        if calibration else [])
     claims = StudyReportRequest(claims=[PRIMARY] if active else [])
 
     def missing():

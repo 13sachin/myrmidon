@@ -45,7 +45,7 @@ SKILL_LINES = 400
 TOPIC_LINES = 300
 
 SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
-WORKFLOW_FIRST = {"classical-md", "trajectory-analysis", "qmmm-simulation"}
+WORKFLOW_FIRST = {"classical-md", "trajectory-analysis", "qmmm-simulation", "force-matching"}
 WORKFLOW_FIRST_SECTIONS = [
     "## Scope", "## Workflow", "## Decisions", "## Topics on demand", "## Reporting",
 ]
@@ -161,6 +161,9 @@ def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
         assert links.get("study", "") == props["study"], name
         assert not props["study"] or props["study"] in studies, name
     assert rows["qmmm-simulation"][2]["study"] == "active-site-qmmm"
+    assert rows["force-matching"][2]["study"] == "force-matching-study"
+    assert "force-matching" in rows["force-matching-fitting"][2]["uses"].split(", ")
+    assert "force-matching-fitting" in rows["study-review"][2]["uses"].split(", ")
 
 
 def test_the_opening_menu_offers_the_study_skills_and_no_topic():
@@ -179,6 +182,7 @@ LOOKUPS = [
     ("trajectory-analysis", "", None, "trajectory-analysis/SKILL.md"),
     ("", "orientation", None, "_topics/how-the-harness-works.md"),
     ("", "booking-compute", None, "_topics/booking-compute.md"),
+    ("", "force-matching-study", None, "topics/force-matching-study.md"),
     ("", "qm-region-thermalisation", None, "topics/qm-region-thermalisation.md"),
     ("", "pocket-and-process-metrics", None, "_topics/pocket-and-process-metrics.md"),
     ("anneal", "", None, "qmmm-simulation/SKILL.md"),

@@ -3,7 +3,7 @@ name: force-matching-dataset
 metadata:
   myrmidon-kind: method
   myrmidon-question: "How do I design and check a reference dataset for force matching?"
-  myrmidon-uses: ""
+  myrmidon-uses: "force-matching-study"
 ---
 # Force-matching reference dataset
 
@@ -62,12 +62,9 @@ between the two blocks, say which.
 
 ## Grouped split of a guided calibration
 
-Give the calibration its own study. The researcher sets the endpoint reduction and
-paired bounds in `force-matching@1` through `criteria.overrides`. The protocol holds
-the resolved set. State the targets, endpoint, fit stages and split in `workflow.design`
-with `workflow.kind: force_matching`. Each source names its group and each group has
-one role. Report any revision made after seeing data and which data informed it.
-A changed design or criteria set requires fresh approval.
+For the design and approval, see `skill_lookup(topic="force-matching-study")`.
+
+Each source names its group and each group has one role.
 
 | Role | Holds | Seen by |
 |---|---|---|
@@ -81,10 +78,6 @@ A changed design or criteria set requires fresh approval.
 | `FM_SPLIT_INCOMPLETE` | a role with no usable frame | add a source to it; never relabel an open `held_out` as `final` |
 | `FM_REFERENCE_FORCES_ABSENT` | positions without reference forces | the priced single points in its details are what the proposal asks for |
 | `independence: single_trajectory_blocks` | one trajectory split into blocks | the applicability reaches that sampled environment alone |
-
-Before the proposal is reviewed, the study shows: one bonding and coordination topology
-over the reference, reference forces for every source (or their price), a conformer per
-role, the design's endpoint and bounds, and a ceiling that pays for the paired replicas.
 
 ## Scoping the target
 

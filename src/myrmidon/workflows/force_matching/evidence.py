@@ -9,7 +9,7 @@ from myrmidon.core.observable import Measurement
 from myrmidon.orchestration.spec import pinned_spec
 from myrmidon.workflows.force_matching.spec import criteria as calibration_criteria
 
-GUIDE = 'skill_lookup(skill="force-matching")'
+GUIDE = 'skill_lookup(skill="force-matching")\nskill_lookup(topic="force-matching-study")'
 PLOTS = ("parameter_shifts", "final_force_residuals")
 FIGURE_ROLES = (*PLOTS, "ensemble_retention")
 

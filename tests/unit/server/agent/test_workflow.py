@@ -683,8 +683,8 @@ def _undesigned(ctx):
 # (the study the lead leaves for the proposal's review; where the workflow points the lead to
 # carry it on, the lead's phases, the checkpoint of each review). The design the protocol
 # states routes the workflow: an active-site design to its topic, a calibration alone to the
-# force-matching skill; a proposal that states neither is the lead's to complete, once, and
-# no critic reads it
+# force-matching skill and study topic. A proposal that states neither is the lead's to
+# complete, once, and no critic reads it
 ROUTES = [
     (_proposed, GUIDE, 1, ["pre_spend"]),
     (_calibration_study, CALIBRATION_GUIDE, 1, ["pre_spend"]),
