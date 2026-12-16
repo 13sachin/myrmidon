@@ -2765,3 +2765,55 @@ def test_a_collected_job_states_what_its_stage_ended_at(ws_ctx, nvt_system):
     again = REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
     assert stated and first.stage_end == again.stage_end == [
         {"label": label, "value": value, "unit": unit} for label, value, unit in stated]
+
+
+#: (how a stage's run in the session ends; its state, and whether its collection succeeded)
+IN_SESSION = [
+    pytest.param(Completed(elapsed_s=360), "COMPLETED", True, id="completed"),
+    pytest.param(Failed(Path(__file__).parents[2] / "fixtures" / "gromacs"
+                        / "mdrun_settle_crash.log"), "FAILED", False, id="failed"),
+    pytest.param(TimedOut(), "TIMEOUT", False, id="timed-out"),
+]
+
+
+@pytest.mark.parametrize("outcome,state,ok", IN_SESSION)
+def test_a_stage_that_fits_the_session_runs_there_and_is_collected_as_a_job(
+        ws_ctx, nvt_system, outcome, state, ok):
+    """A run within the session's envelope runs before the call returns, on a job record
+    that says where it ran and what it was billed; its collection, the stage's run and a
+    second attempt after a failure read it as they read a job's."""
+    from myrmidon.core.provenance import collection_event_id
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.core.tool import REGISTRY
+
+    ws = ws_ctx.workspace
+    ws_ctx.backend.outcomes = lambda spec: outcome
+    _prepared_nvt(ws_ctx, nvt_system["structure"])
+    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "cores": 1, "walltime_min": 2})
+    record = open_jobstore(ws).get(run.job_id)
+    assert (run.ok, run.placement, run.state, record.state.value, record.meta["placement"],
+            record.meta["booking"]["billed_cores"], record.meta["core_h_estimate"]) == (
+        True, "session", state, state, "session", 1, round(2 / 60, 3))
+    assert record.meta["core_h_billed"] == run.core_h_actual == (
+        0.1 if state == "COMPLETED" else 0.0 if state == "FAILED" else round(2 / 60, 3))
+    collected = REGISTRY.call("job_status", ws_ctx, {"job_id": run.job_id})
+    last = StageRun.all(ws, "nvt", include_failed=True)[-1]
+    assert (collected.ok, last.root_submission, last.segments[-1].collection,
+            last.status) == (ok, run.provenance_id, collection_event_id(run.job_id),
+                             "collected" if ok else "failed")
+    if state == "FAILED":
+        again = REGISTRY.call("stage_run", ws_ctx,
+                              {"stage": "nvt", "cores": 1, "walltime_min": 2})
+        assert (again.ok, again.placement, again.job_id != run.job_id) == (True, "session", True)
+
+
+def test_a_stage_beyond_the_session_envelope_is_submitted_as_a_job(ws_ctx, nvt_system):
+    """Above the envelope's minutes the same call is a job: queued, priced by the machine,
+    and its record names no placement."""
+    from myrmidon.core.tool import REGISTRY
+
+    _prepared_nvt(ws_ctx, nvt_system["structure"])
+    run = REGISTRY.call("stage_run", ws_ctx, {"stage": "nvt", "cores": 1, "walltime_min": 6})
+    record = open_jobstore(ws_ctx.workspace).get(run.job_id)
+    assert (run.ok, run.state, "placement" in record.meta, record.state) == (
+        True, "QUEUED", False, JobState.QUEUED)

@@ -19,7 +19,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import SessionPolicy, authorize
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
 from myrmidon.core.artifacts import Splice, apply_splices
 from myrmidon.core.observation import Observation, failed, refused
 from myrmidon.core.sourcing import ParameterSource, parameter_source
@@ -232,6 +232,9 @@ def file_origin(ctx, relpath: str) -> FileOrigin:
     """Every value in this engine file, with its origin and what was changed by hand."""
     workspace = ctx.workspace
     root = Path(workspace.root)
+    sidecar = sidecar_path(root, relpath).resolve()
+    if sidecar.is_file():
+        require_unsealed(SessionPolicy.of(ctx), sidecar)
     source: ParameterSource = parameter_source(workspace, relpath)
     reading = read_sidecar(root, relpath)
     data = reading.value

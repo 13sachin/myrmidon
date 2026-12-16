@@ -15,6 +15,7 @@ import os
 import signal
 import subprocess
 import uuid
+from contextlib import suppress
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -40,8 +41,19 @@ DEP_FAILED_EXIT = 78
 class LocalBackend(ExecutionBackend):
     name = "local"
 
+    #: the processors every process of a job is held to; None, any this machine has
+    _cpus: frozenset[int] | None = None
+
     def __init__(self, mpirun: str = "mpirun"):
         self.mpirun = mpirun
+
+    def _limit(self, spec: JobSpec, run_dir: Path) -> str:
+        """A line that ends the job at a limit of its own, before its run; "" for none."""
+        return ""
+
+    def _stopped(self, run_dir: Path) -> str:
+        """What the exit record says of a job a signal ended (a shell command's output)."""
+        return "echo cancelled"
 
     def _run_dir(self, spec: JobSpec, handle: str) -> Path:
         return Path(spec.cwd) / f".run-{handle}"
@@ -113,13 +125,17 @@ class LocalBackend(ExecutionBackend):
             run = [f"{cmd} > {shquote(spec.stdout)} 2> {shquote(spec.stderr)}", "rc=$?"]
         # The wrapper reports termination from its own signal handler. Any normal
         # exit sentinel already written wins over a late signal.
-        on_term = f'wait; [ -s {exit_file} ] || echo cancelled > {exit_file}; exit 143'
+        on_term = f"wait; [ -s {exit_file} ] || {self._stopped(run_dir)} > {exit_file}; exit 143"
         start_file = shquote(str(run_dir / ".started"))
         parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), f": > {start_file}",
                  *scan_lines(spec, run), *([after] if after else []), f"echo $rc > {exit_file}"]
+        limit = self._limit(spec, run_dir)
+        if limit:
+            parts.insert(1, limit)
         inner = "(" + "\n".join(parts) + "\n)"
         wrapper = f"{inner} & echo $! > {shquote(str(run_dir / '.pid'))}"
         env = {**os.environ, **spec.env}
+        cpus = self._cpus
         proc = subprocess.Popen(  # noqa: S603
             ["sh", "-c", wrapper],
             cwd=cwd,
@@ -127,6 +143,7 @@ class LocalBackend(ExecutionBackend):
             start_new_session=True,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            preexec_fn=(lambda: os.sched_setaffinity(0, cpus)) if cpus else None,  # noqa: PLW1509
         )
         (run_dir / ".pgid").write_text(str(proc.pid))
         proc.wait()  # outer sh exits as soon as the job is backgrounded
@@ -209,11 +226,50 @@ class LocalBackend(ExecutionBackend):
 LOCAL = BackendKind("local", lambda config: LocalBackend(mpirun=config.mpirun_bin))
 
 
+class SessionBackend(LocalBackend):
+    """A stage's run in the session (``execution/backend.py::place``): a local job held to
+    the session's processors and ended at its walltime, which the envelope bounds. Its end
+    by that limit is recorded as a timeout, as a scheduler's is."""
+
+    name = "session"
+
+    def __init__(self, mpirun: str = "mpirun", cpus: frozenset[int] | None = None):
+        super().__init__(mpirun)
+        self._cpus = cpus
+
+    def limit_s(self, spec: JobSpec) -> float:
+        """The seconds the run may take: its walltime."""
+        return spec.resources.walltime_min * 60
+
+    def _limit(self, spec: JobSpec, run_dir: Path) -> str:
+        # the job's own group is signalled; the wrapper's trap writes the exit record once
+        # every program has ended, reading the mark that the limit stopped it
+        exit_file, mark = (shquote(str(run_dir / name)) for name in (".exit", ".timeout"))
+        return (f"( sleep {self.limit_s(spec):g}; [ -s {exit_file} ] || "
+                f"{{ : > {mark}; kill -TERM 0; }} ) &")
+
+    def _stopped(self, run_dir: Path) -> str:
+        mark = shquote(str(run_dir / ".timeout"))
+        return f"if [ -e {mark} ]; then echo timeout; else echo cancelled; fi"
+
+    def kill(self, handle: str, spec: JobSpec) -> None:
+        """End a run that is still going after its stop: every process of its group killed,
+        and the run recorded as timed out."""
+        run_dir = self._run_dir(spec, handle)
+        with suppress(OSError, ValueError):  # a group already gone has nothing to kill
+            os.killpg(int((run_dir / ".pgid").read_text().strip()), signal.SIGKILL)
+        exit_file = run_dir / ".exit"
+        if not exit_file.exists() or not exit_file.read_text().strip():
+            exit_file.write_text("timeout\n")
+
+
 def _exit_status(exit_file: Path) -> JobStatus | None:
     try:
         value = exit_file.read_text().strip()
         if value == "cancelled":
             return JobStatus(state=JobState.CANCELLED, exit_signal=signal.SIGTERM)
+        if value == "timeout":
+            return JobStatus(state=JobState.TIMEOUT, exit_signal=signal.SIGTERM)
         code = int(value)
     except FileNotFoundError:
         return None

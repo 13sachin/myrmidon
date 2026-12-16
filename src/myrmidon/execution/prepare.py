@@ -14,6 +14,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, ValidationError
 
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.artifacts import ArtifactRef, consumed_inputs, fresh_path
 from myrmidon.core.contracts import Contract, Produces, includes_of
 from myrmidon.core.evidence import StagePreparation
@@ -666,7 +667,7 @@ def _render_inputset(ctx: ToolContext, params: InputSetRequest, rules: Sequence,
                 f"{ctx.workspace.relpath(link)} -> {link.resolve()}; writing would change "
                 "the shared target. materialize=true replaces the link with a private copy.",
                 "set materialize=true")
-        materialized = materialize_symlink(link)
+        materialized = materialize_symlink(SessionPolicy.of(ctx), link)
         target = (root / params.output).resolve()
 
     label = f"{inputset.id} v{inputset.version}" + (

@@ -480,3 +480,17 @@ def test_changed_pins_and_stale_review(tmp_path, project, no_backend):
     assert stale.review.status == "stale"
     assert stale.review.evidence_digest != reviewed.review.evidence_digest
     assert stale.handoff["conclusion"].source == "report.md" and stale.state == "reported"
+
+
+def test_the_board_states_the_sandbox_its_sessions_ran_under(tmp_path, project, no_backend):
+    """The board states the mode a session of this configuration is confined in, and every
+    mode the sessions that reached the study ran under, an unconfined one included."""
+    from myrmidon.core.provenance import session_start
+
+    root = tmp_path / "studies"
+    ws = planted_study(root, "confined", origin=project, stages=["production"])
+    for mode in ("enforce", "off", "enforce"):
+        ws.ledger.append(session_start("s", mode, "pi"))
+    board, ctx = _board(ws, root)
+    assert (board.sandbox, board.session_sandboxes) == (ctx.config.sandbox.mode,
+                                                         ["enforce", "off"])

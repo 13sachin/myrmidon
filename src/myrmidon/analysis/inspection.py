@@ -27,6 +27,7 @@ from myrmidon.analysis.observables import OBSERVABLES
 from myrmidon.analysis.segments import engine_reading, joined
 from myrmidon.analysis.series import closing_window, statistic_unit, summarize_series, windowed
 from myrmidon.analysis.snapshots import trajectory_span
+from myrmidon.core.access import SessionPolicy, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability, study_decisions
@@ -279,6 +280,8 @@ def inspect_run(ctx: ToolContext, params: RunInspectRequest) -> Observation:
     if not path.is_file():
         return failed("INSPECT_LOG_NOT_FOUND", f"no log at {ctx.workspace.relpath(path)}",
                       "set log to a file the run wrote")
+    if not log:  # an explicitly named log was checked by its resolver
+        require_unsealed(SessionPolicy.of(ctx), path.resolve())
     engine = adapter_of_file(path)
     if engine is None or engine.diagnose is None:
         return failed("INSPECT_NOT_A_RUN_LOG", f"{ctx.workspace.relpath(path)} is no log an "

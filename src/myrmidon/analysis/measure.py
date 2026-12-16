@@ -476,7 +476,7 @@ def _on_run(ctx: ToolContext, params: MeasurementSpec, reads: str, over: str, wh
         call's record; the refusal set when there is none."""
         found = joined(ctx, run, role, terms)
         if found.error:
-            out._refusal = ToolError(code="MEASURE_RUN_FILE_MISSING",
+            out._refusal = ToolError(code=found.error_code or "MEASURE_RUN_FILE_MISSING",
                                      message=f"{what} is measured over stage {over}: "
                                      f"{found.error}")
             return found

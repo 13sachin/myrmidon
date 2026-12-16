@@ -7,7 +7,7 @@ before the report stands, a critic reads the study in a session of its own: a fr
 the read-only ``critic`` tool profile, one verdict. A critic that asks for a revision gets
 one; what it still does not approve goes to the researcher.
 
-Sessions only. Every rule of the study — what a comparison may change once runs exist, what
+Sessions only. Every rule of the study — what a design may change once runs exist, what
 a claim may state, what may be booked — is the registry's, applied when the lead calls a
 tool; what a review looks for is a skill topic the critic loads. Nothing here reads a
 study's ledger, protocol or results, or decides its chemistry: what a review is a review of
@@ -52,6 +52,7 @@ from myrmidon.orchestration.lab import (
     stage_end_text,
 )
 from myrmidon.orchestration.report import (
+    CLAIM_REFERENCES,
     criteria_lines,
     criterion_value,
     digest_summary,
@@ -210,14 +211,6 @@ whole, its size in characters given under section_chars:
 #: the first instruction of a synthesis whose deliverables are not all measured yet
 _OUTSTANDING = """Complete the outstanding scripted measurements and figures, preserve
 sampling limits and draft the report."""
-#: the first instruction of a synthesis whose report the harness drafted (``draft_report``):
-#: what the draft states, what it leaves empty and the call that fills it
-_DRAFTED = """The harness wrote the report from the ledger ({path}): every stage and its
-length, each measurement and contrast, the annealing and NVE check figures, what the researcher
-accepted of the proposal's critique, where the arms part, and the design's figures drawn from
-the measured series. Its interpretation is empty: it holds no claim (with its status, evidence,
-scope and caveats, the study's limits) and no prose interpreting the measurements. study_report
-writes both into the report."""
 #: the most characters of a report's text a request holds; a longer one is sent as its first
 #: page and the offset of each section (``report_for_request``)
 DRAFT_CHARS = 60_000
@@ -242,6 +235,18 @@ as they stand; the report's own text is given in place of that call's claims and
 """
 _SECTIONS = ("\n\nIts sections{rest}; file_read path={path} offset=N reads on from a "
              "section's heading:\n")
+
+
+def _draft_instruction(path: str) -> str:
+    """Describe the draft using the same installed citations as the report tool."""
+    results = "".join(f" and {r.draft_result}" for r in CLAIM_REFERENCES if r.draft_result)
+    details = "".join(f", {r.draft_detail}" for r in CLAIM_REFERENCES if r.draft_detail)
+    return f"""The harness wrote the report from the ledger ({path}): every stage and its
+length, each measurement{results}, the annealing and NVE check figures, what the researcher
+accepted of the proposal's critique{details}, and the design's figures drawn from
+the measured series. Its interpretation is empty: it holds no claim (with its status, evidence,
+scope and caveats, the study's limits) and no prose interpreting the measurements. study_report
+writes both into the report."""
 
 
 def standing_report(ctx: ToolContext, path: str, *, written: bool = False) -> str:
@@ -1305,7 +1310,7 @@ class WorkflowRunner:
                                    if revision else ""), written=revision)
             return (situation(self.ctx, PURPOSES[purpose])
                     + lead_in + _SYNTHESIZE.format(
-                        first=_DRAFTED.format(path=path) if path else _OUTSTANDING,
+                        first=_draft_instruction(path) if path else _OUTSTANDING,
                         guide=result.guide, brief=_DIGEST_IN_BRIEF,
                         digest=digest(), report=report))
 

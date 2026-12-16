@@ -670,6 +670,7 @@ def test_frontier_defers_only_while_budget_is_reserved(ws_ctx, monkeypatch, bill
     compute.default_partition = "batch"
     compute.partitions["batch"] = PartitionCompute(
         cores_per_node=1, billed_per_node_h=12.0, max_walltime_min=5)
+    ws_ctx.config.session.max_minutes = 1  # its 5 min runs are jobs, not runs in the session
     ceiling = 1.1 if billed_seconds is None else 1.0
     mandate = _frontier_study(ws_ctx, following=False, ceiling=ceiling)
     events, elapsed = _hold_scheduler(ws_ctx, monkeypatch)

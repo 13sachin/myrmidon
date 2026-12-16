@@ -287,6 +287,7 @@ EDITS = {"none": lambda ctx: None, "unapproved": _unapproved,
          "foreign_run_input": _foreign_run_input}
 
 SUPPLIED = {"stage": "supplied", "walltime_min": 1, "cores": 2}
+IN_SESSION = {"walltime_min": 2, "cores": 1}
 GLUE = {"script": "analysis/ok.py", "kind": "glue", "outputs": ["ok.txt"]}
 EVALUATE = {"dataset": "d", "selected_fit": "fit_001.r0"}
 
@@ -364,6 +365,17 @@ GATE = [
      {"locks": [{"said": "energies every 50 steps", "target": "production",
                 "keys": {"nstcalcenergy": 50}}]},
      "none", ("stage", {"stage": "production"}), "MANDATE_DECISION", "block"),
+    # a stage that fits the session needs no approval; under one it is held as a job is
+    *(("complex", [("production", {}, "none")], revised, edit,
+       ("stage", {"stage": "production", **IN_SESSION, **extra}), code, severity)
+      for revised, edit, extra, code, severity in [
+          ({}, "none", {}, "RUNS_IN_SESSION", "info"),
+          ({}, "unapproved", {}, "RUNS_IN_SESSION", "info"),
+          ({}, "foreign_structure", {"inputs": {"structure": "other.gro"}}, "MANDATE_SYSTEM",
+           "block"),
+          ({"locks": [{"said": "energies every 50 steps", "target": "production",
+                       "keys": {"nstcalcenergy": 50}}]}, "none", {}, "MANDATE_DECISION",
+           "block")]),
 ]
 STUDIES = {"bare": "ws_ctx", "supplied": "supplied_study", "complex": "approved_complex"}
 REQUESTS = {"stage": (StageRunRequest, "stage_run"), "script": (ScriptRequest, "script_run"),
@@ -669,3 +681,37 @@ def test_slurm_routing_is_checked_before_booking(
         assert (spec.resources.partition, spec.resources.account) == route
         assert record.spec.resources == spec.resources
         assert record.meta["mandate"] == mandate.digest
+
+
+@pytest.mark.parametrize("approval", ["mandate", "allowance", "none"])
+def test_a_stage_run_in_the_session_is_charged_to_the_approval_that_holds(
+        project, ws_ctx, monkeypatch, approval):
+    """A model's stage that fits the session runs without an approval; the core-hours it ran
+    for are charged to the study's mandate or the project's allowance when one holds, and
+    held against nothing when none does."""
+    from tests.conftest import GROMACS_FIXTURES, approved_study, compiles, planted_complex
+
+    from myrmidon.execution.jobs import Spend, existing_jobstore, spent_under_mandates
+    from myrmidon.execution.simulated import SimulatedBackend
+
+    ctx, ws = ws_ctx, ws_ctx.workspace
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    with monkeypatch.context() as draft:
+        if approval != "mandate":  # an allowance holds only where nothing was approved
+            draft.setattr(mandates, "record_approval", lambda *args, **kwargs: None)
+        approved_study(ctx, files["structure"], files["topology"], [NVT_STAGE])
+    held = {"mandate": lambda: mandates.read_mandate(ws).digest,
+            "allowance": lambda: (_outside_mandate(ctx), _grant(ctx))[1].digest,
+            "none": lambda: ""}[approval]()
+    ctx.person = None
+    ctx.backend = SimulatedBackend(outcomes=lambda spec: Completed(elapsed_s=360))
+    assert REGISTRY.call("stage_prepare", ctx, {"stage": "nvt",
+                                                 "structure": files["structure"]}).ok
+    run = REGISTRY.call("stage_run", ctx, {"stage": "nvt", "cores": 1, "walltime_min": 2})
+    job, = existing_jobstore(ws).list()
+    assert (run.ok, run.placement, job.meta.get("mandate", ""),
+            ws.ledger.get(run.provenance_id).mandate, job.meta["core_h_billed"]) == (
+        True, "session", held, held, 0.1)
+    assert spent_under_mandates(ws, {held}, ctx.backend, ctx.config.compute) == (
+        Spend(used=0.1) if held else Spend())

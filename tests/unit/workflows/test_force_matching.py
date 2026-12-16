@@ -266,6 +266,95 @@ def test_a_calibration_design_is_kept_by_a_partial_write_and_stands_once_data_ar
     assert writes[-1].outputs[0].sha256 == sha256_file(ws.root / "protocol.yaml")
 
 
+#: a calibration design of the four-atom molecule's charges
+DESIGN = {"targets": ["MOL"], "net_charge": 0, "applicability": "four atoms",
+          "endpoint": {"atoms": "all_qm", "metric": "force_rmse"},
+          "stages": ["charges"]}
+
+
+# (what differs from a candidate frozen after approval from the parent it was fitted from,
+# pinned, under the approved design, its bundle as frozen) -> the protocol's files the
+# approval does not hold: its fitted topology is held without a second approval only then.
+# The parent is the one its first revision read, by the ledger: a parent overwritten after
+# the fit and pinned as it is now is not it; a dataset's isolated copy of it is; and each
+# revision is fitted from the topology its parent revision wrote
+@pytest.mark.parametrize("differs,unpinned", [
+    ("", []),
+    ("isolated", []),
+    ("parent", ["bundle/fit.top"]),
+    # a revision fitted from its parent revision's topology edited by hand
+    ("intermediate", ["bundle/fit.top"]),
+    ("design", ["bundle/fit.top"]),
+    ("bundle", ["bundle/fit.top"]),
+])
+def test_a_candidate_frozen_after_approval_is_held_by_its_lineage(ws_ctx, differs, unpinned):
+    from tests.conftest import FOUR_ATOMS_TOP
+
+    from myrmidon.core.artifacts import ArtifactRef, sha256_file
+    from myrmidon.core.fitting import DatasetSummary, digest
+    from myrmidon.core.mandate import Mandate, record_approval
+    from myrmidon.core.mandate import unpinned as unpinned_by
+    from myrmidon.core.simulation import Pin, write_protocol
+
+    ws = ws_ctx.workspace
+    (ws.root / "bundle").mkdir()
+    for name, text in (("parent.top", FOUR_ATOMS_TOP), ("isolated.top", FOUR_ATOMS_TOP + ";"),
+                       ("fit.top", FOUR_ATOMS_TOP + "; fit"),
+                       ("bundle/fit.top", FOUR_ATOMS_TOP + "; fit")):
+        (ws.root / name).write_text(text)
+
+    def ref(name):
+        return ArtifactRef.from_path(ws.root / name, "topology", root=ws.root)
+
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_dataset", inputs=[ref("parent.top")],
+        outputs=[ref("isolated.top")], result=DatasetSummary(
+            name="d", reference="r", trajectory="t", topology="isolated.top", coords="c",
+            selection="s", index="i", parameters="m", frames=1, training_frames=[0],
+            held_out_frames=[])))
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_fit",
+        inputs=[ref("isolated.top" if differs == "isolated" else "parent.top")],
+        outputs=[ref("fit.top")],
+        result=FitSummary(fit="fit_001.r0", dataset="d", stage="charges", topology="fit.top")))
+    selected = "fit_001.r0"
+    if differs == "intermediate":
+        (ws.root / "fit.top").write_text(FOUR_ATOMS_TOP + "; edited")
+        (ws.root / "fit2.top").write_text(FOUR_ATOMS_TOP + "; fit2")
+        ws.ledger.append(ProvenanceEvent(
+            tool="force_matching_fit", inputs=[ref("fit.top")], outputs=[ref("fit2.top")],
+            result=FitSummary(fit="fit_001.r1", dataset="d", stage="charges",
+                              topology="fit2.top", parent_fit=selected)))
+        selected = "fit_001.r1"
+    if differs == "parent":  # overwritten after the fit, before the mandate pins it
+        (ws.root / "parent.top").write_text(FOUR_ATOMS_TOP + "; another")
+    spec = SimulationSpec.model_validate({"system": {"files": [
+        {"path": "parent.top", "kind": "topology"}]},
+        "criteria": criteria(0.1), "workflow": {"kind": "force_matching", "design": DESIGN}})
+    write_protocol(ws, spec)
+    held = Mandate(question="q", status="ready", digest="d",
+                   system_pins=[Pin(path="parent.top",
+                                    sha256=sha256_file(ws.root / "parent.top"))])
+    (ws.root / "mandate.yaml").write_text("question: q\n")
+    record_approval(ws, held, approver="researcher", via="terminal")
+    stated = spec.model_copy(update={"criteria": criteria(0.2)}) if differs == "design" else spec
+    ws.ledger.append(ProvenanceEvent(
+        tool="force_matching_evaluate", outputs=[ref("bundle/fit.top")],
+        result=FrozenEvaluationSummary(
+            dataset="d", final_sha256=["x"], selected_fit=selected,
+            design_digest=digest(stated.guided_design()),
+            parent_topology_sha256=sha256_file(ws.root / "parent.top"),
+            topology="bundle/fit.top", bundle="bundle",
+            bundle_files={"fit.top": sha256_file(ws.root / "bundle/fit.top")},
+            bundle_manifest_sha256="m", final_frames=1)))
+    if differs == "bundle":
+        (ws.root / "bundle/fit.top").write_text(FOUR_ATOMS_TOP + "; edited")
+    fitted = spec.model_copy(update={"system": spec.system.model_copy(update={"files": [
+        *spec.system.files, *SimulationSpec.model_validate({"system": {"files": [
+            {"path": "bundle/fit.top", "kind": "topology"}]}}).system.files]})})
+    assert unpinned_by(ws, fitted, held) == unpinned
+
+
 # (the candidates frozen: (revision, the design it was frozen under: the protocol's or
 # another), whether a bundled file was edited since) -> how the walk ends:
 # one candidate, of this design, its bundle as frozen, is the one approved
@@ -325,6 +414,8 @@ def test_a_sealed_evaluation_waits_on_the_researcher_when_its_candidate_is_not_t
     pytest.param([("d", ["x"], True, True)], True, id="scored"),
 ])
 def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx, records, opened):
+    from dataclasses import replace
+
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.fitting import FinalComparison, ForceErrors
     from myrmidon.core.simulation import write_protocol
@@ -339,8 +430,10 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
     directory.mkdir()
     reference, trajectory, training = [directory / name for name in ("f.h5", "f.trr", "t.h5")]
     sibling = Workspace.create(ws.root.parent / "source", "source", origin=ws.origin)
+    third = Workspace.create(ws.root.parent / "reader", "reader", origin=ws.origin)
     source = sibling.stage("final") / "reference.json"
-    for path in (reference, trajectory, training, source):
+    public = source.with_name("training.json")
+    for path in (reference, trajectory, training, source, public):
         path.write_text(path.name)
     alias = ws.root / "alias"
     alias.symlink_to(source)
@@ -348,6 +441,10 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
     data.sealed_sources = [str(source)]
     data.sealed = {ws.relpath(p): sha256_file(p) for p in (reference, trajectory)}
     ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=data))
+    readers = {reader.root.name: replace(confined_ctx, workspace=reader)
+               for reader in (sibling, third)}
+    source_request = FileReadRequest(path=str(source))
+    before = {name: read_file(session, source_request) for name, session in readers.items()}
     errors = ForceErrors(frames=1, force_rmse=1.0, relative_force_rmse=0.1)
     for name, hashes, scored, ok in records:
         ws.ledger.append(ProvenanceEvent(
@@ -358,7 +455,7 @@ def test_the_final_groups_are_read_by_nothing_before_the_evaluation(confined_ctx
                 final=[FinalComparison(group="all", parent=errors, candidate=errors)] * scored)))
 
     # An overlapping read grant cannot reopen a file the study withholds.
-    confined_ctx.config.sandbox.read = [str(directory)]
+    confined_ctx.config.sandbox.read = [str(directory), str(public)]
     paths = [reference, trajectory, source, alias, training]
     pages = [read_file(confined_ctx, FileReadRequest(path=str(p))) for p in paths]
     declared = run_script(confined_ctx, ScriptRequest(
@@ -378,6 +475,32 @@ json.dump(read, open('read.json', 'w'))
         [None if opened else "FILE_SEALED"] * 5 + [None])
     assert script.results == {str(p): p.read_text() if opened or p == training else None
                               for p in paths}
+    after = {name: read_file(session, source_request) for name, session in readers.items()}
+    assert {name: page.error.code if page.error else None for name, page in before.items()} == (
+        dict.fromkeys(readers, "FILE_SEALED"))
+    assert {name: page.error.code if page.error else None for name, page in after.items()} == (
+        dict.fromkeys(readers, None if opened else "FILE_SEALED"))
+    assert all(read_file(session, FileReadRequest(path=str(public))).ok
+               for session in readers.values())
+
+
+@pytest.mark.parametrize("protocol", [
+    pytest.param("schema: old\n", id="old-schema"),
+    pytest.param("schema: [\n", id="invalid-yaml"),
+])
+def test_an_unreadable_sibling_protocol_allows_a_plain_file_read(ctx, tmp_path, protocol):
+    from myrmidon.core.workspace import PROTOCOL_FILE, Workspace
+    from myrmidon.execution.files import FileReadRequest, read_file
+
+    project = tmp_path / "project"
+    project.mkdir()
+    ctx.workspace = Workspace.create(ctx.config.studies_root / "a", "a", origin=project)
+    sibling = Workspace.create(ctx.config.studies_root / "b", "b", origin=project)
+    (sibling.root / PROTOCOL_FILE).write_text(protocol)
+    (ctx.workspace.root / "plain.txt").write_text("plain text\n")
+
+    page = read_file(ctx, FileReadRequest(path="plain.txt"))
+    assert page.ok, page.summary
 
 
 def _fitting_study(ws):

@@ -238,6 +238,9 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 suggestion="mandate_write with the question and the ceiling; say its cost "
                 "and digest and end the turn: the researcher approves it")], [*checked,
                                                                              "mandate"]
+        if placement.in_session and getattr(type(params), "SESSION_CHARGED", False):
+            return _charged_in_session(ctx, params, tool, placement.reason), [
+                *checked, "session_charge"]
         if placement.in_session:
             return [Finding(
                 id="RUNS_IN_SESSION",
@@ -309,6 +312,38 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 "and the ceiling; say its cost and digest and end the turn: the researcher "
                 "approves it")
             ], checked
+
+
+def _charged_in_session(ctx: ToolContext, params, tool: str, reason: str) -> list[Finding]:
+    """A run in the session that leaves a job record (``SESSION_CHARGED``): it needs no
+    approval, and its measured core-hours are charged to the one that holds. Under the
+    study's approved mandate it is held to the pinned system and the researcher's locks as
+    a job is; under the project's allowance, which pins nothing, to its limits when it is
+    reserved. A run on what a simulated run invented is refused as a job on it is."""
+    if found := _on_synthetic(ctx, params):
+        return found
+    ws = ctx.workspace
+    held = mandates.read_mandate(ws) if CALL_MANDATE.get() else None
+    if held is None and (grant := _allowance(ctx)) is not None:
+        CALL_MANDATE.set(grant.digest)
+    to = (f"mandate revision {held.revision} ({held.digest[:12]})" if held is not None
+          else f"project allowance {CALL_MANDATE.get()[:12]}" if CALL_MANDATE.get()
+          else "no approval")
+    ran = Finding(id="RUNS_IN_SESSION", message=f"runs in the session: {reason}; the "
+                  f"core-hours it runs for are charged to {to}")
+    if held is None or held.digest != CALL_MANDATE.get():
+        return [ran]
+    params_json = params.model_dump(mode="json", exclude_none=True)
+    inputs = consumed_inputs(params_json, ws.root, ws.origin)
+    spec = read_protocol(ws)
+    compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
+        if spec is not None else frozenset()
+    return [ran, *protocol_findings(ws, spec, held),
+            *extension_findings(ctx, spec, held, params, tool, inputs),
+            *submission_findings(
+                ws, spec, held, tool, params_json,
+                params.resources().model_dump(mode="json", exclude_none=True), "session",
+                expect=lock_expectations(ctx, spec, held), compiled_stages=compiled_stages)]
 
 
 def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:

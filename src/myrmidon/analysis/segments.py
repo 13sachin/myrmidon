@@ -21,13 +21,14 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.analysis.energy import write_series_table
+from myrmidon.core.access import SessionPolicy, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_file
 from myrmidon.core.contracts import Contract
 from myrmidon.core.evidence import CoverageSpan, EvidenceAvailability
 from myrmidon.core.lineage import JOINS, STAGE
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.stage_run import StageRun, StageRunError
-from myrmidon.core.tool import ToolContext, recorded
+from myrmidon.core.tool import Refused, ToolContext, recorded
 from myrmidon.core.validation import Finding
 from myrmidon.engines.registry import EngineAdapter, adapter_of_file, adapter_owning
 from myrmidon.text import tail
@@ -48,6 +49,7 @@ class Joined:
     refs: list[str] = field(default_factory=list)
     command: list[str] | None = None
     error: str = ""
+    error_code: str = ""
     log_tail: str = ""
 
     @property
@@ -65,8 +67,13 @@ def joined(ctx: ToolContext, run: StageRun, role: str, terms: tuple[str, ...] = 
         parts = list({a.sha256: a for a in reversed(parts)}.values())[::-1]
     if not parts:
         return Joined(error=f"no collected run of stage {run.stage} wrote a {role}")
+    policy = SessionPolicy.of(ctx)
     try:
+        for part in parts:
+            require_unsealed(policy, ctx.workspace.resolve(part.path).resolve())
         parts = [run.verified(a) for a in parts]
+    except Refused as exc:
+        return Joined(parts=parts, error=str(exc), error_code=exc.findings[0].id)
     except StageRunError as exc:
         return Joined(parts=parts, error=str(exc))
     engine, _ = engine_reading(ctx, run.stage, Path(parts[-1].path), "frame_times")
@@ -323,7 +330,8 @@ def join_trajectory(ctx: ToolContext, params: TrajectoryJoinRequest) -> Observat
         return failed("STAGE_RUN_NOT_COLLECTED", str(exc),
                       "stage: one whose run job_status has collected")
     if found.error:  # the engine that joins them ran and failed, or the segments are unread
-        return failed("TRAJECTORY_JOIN_FAILED" if found.command else "TRAJECTORY_SEGMENTS_UNREAD",
+        code = "TRAJECTORY_JOIN_FAILED" if found.command else "TRAJECTORY_SEGMENTS_UNREAD"
+        return failed(found.error_code or code,
                       found.error, command=found.command, log_tail=found.log_tail or None)
     if not found.joined:  # a run appended to one file holds every segment in it
         return Observation(ok=True, summary=f"{found.path} holds every segment of stage "

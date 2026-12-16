@@ -89,14 +89,14 @@ class Session:
                 session_end(self.event.params["session"], tokens))
 
 
-def deliverable_images(obs, workspace, text_len: int, budget: DeliveryBudget | None
+def deliverable_images(obs, ctx: ToolContext, text_len: int, budget: DeliveryBudget | None
                        ) -> tuple[list[ImageContent], dict | None]:
     """(each PNG snapshot or figure of ``obs`` that goes inline as MCP image content, the
     record of what was sent and what was left out): server/delivery.py ``inline_images``
     chooses, by the file's size, the count and the client's budget beside the text."""
     from myrmidon.server.delivery import inline_images
 
-    sent, record = inline_images(obs, workspace, text_len, budget)
+    sent, record = inline_images(obs, ctx, text_len, budget)
     return [ImageContent(type="image", data=data, mime_type="image/png")
             for data in sent], record
 
@@ -119,7 +119,7 @@ def delivered_call(spec: ToolSpec, ctx: ToolContext, arguments: dict,
         return (len(of.encode("utf-8")) if delivery_budget is not None
                 and delivery_budget.unit == "bytes" else len(of))
 
-    images, record = deliverable_images(obs, ctx.workspace, size(text), delivery_budget)
+    images, record = deliverable_images(obs, ctx, size(text), delivery_budget)
     if record is not None:
         # what was sent as an image and what was left out, said in the text itself
         said = delivered_text({**payload, "images": record})

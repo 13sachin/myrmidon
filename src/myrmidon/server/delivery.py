@@ -11,7 +11,9 @@ import uuid
 from pathlib import Path
 
 from myrmidon.analysis.viz.composite import INLINE_BYTE_CAP
+from myrmidon.core.access import SessionPolicy, require_unsealed
 from myrmidon.core.observation import DeliveryBudget, Observation, delivery_view, model_view
+from myrmidon.core.tool import Refused, ToolContext
 
 #: the largest image file a result carries inline; a larger one is named by its path alone
 INLINE_IMAGE_MAX_BYTES = INLINE_BYTE_CAP
@@ -27,7 +29,7 @@ UNKEPT = ("Shortened to fit the result budget; no study is open, so the whole re
           "for the parts left out.")
 
 
-def inline_images(obs: Observation, workspace, text_len: int,
+def inline_images(obs: Observation, ctx: ToolContext, text_len: int,
                   budget: DeliveryBudget | None) -> tuple[list[str], dict | None]:
     """(the base64 data of each PNG snapshot or figure of ``obs`` sent inline, the record of
     it). An image is sent while it is the file the ledger recorded, within
@@ -36,15 +38,23 @@ def inline_images(obs: Observation, workspace, text_len: int,
     panels a viewer rendered and the images sent, and names each image left out with why
     and, for a viewer's image over the size, the call that draws the scene again as a sheet
     within it; None for a result with no image."""
+    workspace = ctx.workspace
     held = [a for a in obs.artifacts if a.role in IMAGE_ROLES
             and a.path.lower().endswith(".png")] if workspace is not None else []
     if not held:
         return [], None
     redraw = ({"viz_command": {"expected_revision": obs.revision}}
               if getattr(obs, "scene_id", None) else None)
+    policy = SessionPolicy.of(ctx)
     sent, omitted, used = [], [], text_len + _RECORD_ALLOWANCE
     for artifact in held:
-        path = workspace.root / artifact.path
+        path = (workspace.root / artifact.path).resolve()
+        try:
+            require_unsealed(policy, path)
+        except Refused:
+            omitted.append({"path": artifact.path, "size_bytes": artifact.size_bytes,
+                            "why": "file_sealed"})
+            continue
         raw = path.read_bytes() if path.is_file() else b""
         data = base64.b64encode(raw).decode("ascii")  # ASCII: as many bytes as characters
         why = ("changed_since_recorded" if hashlib.sha256(raw).hexdigest() != artifact.sha256

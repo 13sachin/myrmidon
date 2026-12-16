@@ -150,20 +150,33 @@ _SPLIT = ({"group": "a", "end_frame": 2}, {"group": "b", "end_frame": 1},
 @pytest.mark.parametrize("reference,converted", [
     ("inputs/c.h5", []),
     pytest.param("inputs/FMTRAJECTORY.json", ["dataset/source2_0.h5"], id="converted-source"),
+    pytest.param("source/FMTRAJECTORY.json", ["dataset/source2_0.h5"],
+                 id="converted-sibling-source"),
 ])
 def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_groups(
         fm_ctx, reference, converted):
     """The candidates' reference and trajectory hold the training frames, then the
     selection's; the final group's frames are in a sealed pair of their own, whose hashes
     the dataset records."""
+    from dataclasses import replace
+
     import h5py
+    from tests.unit.workflows.test_force_matching import CALIBRATION, criteria
 
     from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.provenance import ProvenanceEvent
+    from myrmidon.core.simulation import SimulationSpec, write_protocol
+    from myrmidon.core.workspace import Workspace
     from myrmidon.engines.mimic.dataset import assemble
+    from myrmidon.execution.files import FileReadRequest, read_file
 
-    root = fm_ctx.workspace.root
+    ws = fm_ctx.workspace
+    root = ws.root
+    sibling = Workspace.create(root.parent / "source", "source", origin=ws.origin)
+    shutil.copy(root / "inputs" / "FMTRAJECTORY.json", sibling.root)
     request = _grouped(root / "inputs", *map(dict, _SPLIT))
     request.sources[-1].references = [reference]
+    source = ws.resolve(reference)
     found = assemble(fm_ctx, request, root / "dataset").result
     with h5py.File(root / found.reference, "r") as f:
         pooled = len(f)
@@ -176,8 +189,14 @@ def test_a_grouped_split_pools_training_then_selection_and_seals_the_final_group
     assert found.sealed == {f"dataset/final_sealed.{x}": sha256_file(root / "dataset" /
                                                                      f"final_sealed.{x}")
                             for x in ("h5", "trr")}
-    assert set(found.sealed_sources) == {
-        str(root / name) for name in (reference, "inputs/reference.trr", *converted)}
+    assert set(found.sealed_sources) == {str(source), *(
+        str(root / name) for name in ("inputs/reference.trr", *converted))}
+
+    write_protocol(ws, SimulationSpec(criteria=criteria(0.1),
+                                      workflow={"kind": "force_matching", "design": CALIBRATION}))
+    ws.ledger.append(ProvenanceEvent(tool="force_matching_dataset", result=found))
+    obs = read_file(replace(fm_ctx, workspace=sibling), FileReadRequest(path=str(source)))
+    assert (obs.ok, obs.error.code if obs.error else None) == (False, "FILE_SEALED")
 
 
 # (the sealed or bundled file altered after it was hashed) -> the evaluation's refusal, None

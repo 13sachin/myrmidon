@@ -993,9 +993,9 @@ def render_sections(sections: dict[str, list[str]], narrative: dict[str, str]) -
 # --- the report written: the product of a study ---------------------------------------
 
 
-# The tool schema includes every installed citation. Only the protocol's workflow
-# supplies the records against which those citations are checked.
-_REFERENCES = [w.claim_reference for w in workflows() if w.claim_reference]
+# The report schema and draft prompt describe every installed citation. Only the
+# protocol's workflow supplies the records against which those citations are checked.
+CLAIM_REFERENCES = tuple(w.claim_reference for w in workflows() if w.claim_reference)
 
 
 class ObservedState(BaseModel):
@@ -1008,7 +1008,7 @@ class ObservedState(BaseModel):
     kind: Literal["within_state"]
     state: str = Field(
         min_length=1, description="the state observed, as the protocol's design"
-        + "".join(f" or {r.state_label}" for r in _REFERENCES if r.state_label) + " labels it")
+        + "".join(f" or {r.state_label}" for r in CLAIM_REFERENCES if r.state_label) + " labels it")
     stage: str = Field(min_length=1, description="the production stage that samples it")
     deliverable: str = Field(min_length=1, description="the protocol deliverable, or the "
                              "recorded measurement, read over that stage")
@@ -1017,7 +1017,7 @@ class ObservedState(BaseModel):
 
 
 _Citation = ObservedState
-for _ref in _REFERENCES:
+for _ref in CLAIM_REFERENCES:
     _Citation = _Citation | _ref.model
 
 
@@ -1035,14 +1035,14 @@ class _Claim(BaseModel):
                                "qualifications on this claim")
     kind: Literal["primary", "exploratory"] = Field(
         default="primary", exclude_if=lambda v: v == "primary",
-        description=" ".join(r.kind_description for r in _REFERENCES if r.kind_description)
+        description=" ".join(r.kind_description for r in CLAIM_REFERENCES if r.kind_description)
         or "primary: the claim the study was designed to test; exploratory: another observation")
 
 
 _NamedClaim = create_model(
     "_NamedClaim", __base__=_Claim,
     **{ref.name: (str, Field(default="", exclude_if=lambda v: not v, description=ref.description))
-       for ref in _REFERENCES})
+       for ref in CLAIM_REFERENCES})
 
 
 class ClaimVerdict(_NamedClaim):
@@ -1053,7 +1053,7 @@ class ClaimVerdict(_NamedClaim):
         Field(default=None, exclude_if=lambda v: v is None, description="the evidence this "
               "claim is of, which the harness states the result of: within_state, one "
               "state's measurement over one production stage, described over the interval "
-              "sampled, " + "".join(f"{r.label}, " for r in _REFERENCES)
+              "sampled, " + "".join(f"{r.label}, " for r in CLAIM_REFERENCES)
               + "or an evidence id stated by the workflow"))
     scope: str = Field(default="", exclude_if=lambda v: not v, description="what the claim holds "
                        "for: the starts, conformers and conditions sampled")
@@ -1068,7 +1068,7 @@ class ClaimVerdict(_NamedClaim):
         """The name of the workflow evidence the claim cites, if any."""
         if isinstance(self.evidence, str):
             return self.evidence
-        for ref in _REFERENCES:
+        for ref in CLAIM_REFERENCES:
             if named := getattr(self, ref.name):
                 return named
             if isinstance(self.evidence, ref.model):
@@ -1875,9 +1875,7 @@ def report_sections(text: str) -> list[dict]:
 def draft_report(ctx: ToolContext) -> Observation:
     """The report the harness writes once the study's deliverables are measured, before
     the lead interprets them: the design's figures drawn from the measured series
-    (``design_figures``), then every fact the ledger states (the stages and their lengths,
-    the measurements and contrasts, the annealing and NVE check figures, what the
-    researcher accepted of the proposal's critique, where the arms part), its
+    (``design_figures``), then the ledger's facts and the workflow's results, with the
     interpretation marked missing."""
     design_figures(ctx)
     return write_study_report(ctx, StudyReportRequest(), drafted=True)

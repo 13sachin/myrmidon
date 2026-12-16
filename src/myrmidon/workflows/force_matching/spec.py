@@ -17,7 +17,7 @@ from myrmidon.core.fitting import (
 from myrmidon.core.observable import Observable
 from myrmidon.core.provenance import ProvenanceEvent
 from myrmidon.core.simulation import CriteriaSet, SimulationSpec
-from myrmidon.core.study_spec import ArmName, Design, StudySpec
+from myrmidon.core.study_spec import BranchName, Design, StudySpec
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
 from myrmidon.engines.fitting import (
@@ -113,7 +113,7 @@ class _Design(_Calibration, Design):
 
 
 class _Sampling(BaseModel, extra="forbid"):
-    starts: list[ArmName] = Field(min_length=1)
+    starts: list[BranchName] = Field(min_length=1)
     reserve_steps: PositiveInt
     arm_steps: PositiveInt
 

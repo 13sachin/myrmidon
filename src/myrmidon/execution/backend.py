@@ -12,6 +12,7 @@ for a GPU, or waits on tracked jobs is submitted and priced like any job. One st
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -265,3 +266,9 @@ def place(resources: Resources, envelope: SessionEnvelope, *, after: bool = Fals
     if cores > envelope.max_cores or resources.walltime_min > envelope.max_minutes:
         return Placement("job", f"{want} exceeds the session envelope of {have}")
     return Placement("session", f"{want} fits the session envelope of {have}")
+
+
+def session_cpus(envelope: SessionEnvelope) -> frozenset[int]:
+    """The processors a run in the session is held to: the first ``max_cores`` of those
+    this process may use."""
+    return frozenset(sorted(os.sched_getaffinity(0))[:envelope.max_cores])

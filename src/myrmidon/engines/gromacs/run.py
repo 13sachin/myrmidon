@@ -232,7 +232,7 @@ def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path],
     values = parse_mdp_file(mdp)
     found, _ = validate_mdp(values, for_engine(ctx.engines, "gromacs"),
                             installed_version(ctx.engines, "gromacs"))
-    found += density_map_findings(values, stage_dir)
+    found += density_map_findings(ctx, values, stage_dir)
     if max_warn > 0:
         found.append(Finding(
             id="GROMPP_MAXWARN",

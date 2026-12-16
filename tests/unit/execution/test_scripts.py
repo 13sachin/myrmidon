@@ -752,3 +752,18 @@ def test_a_script_opens_a_declared_input_by_the_name_it_declared(confined_ctx, c
             [p for p in ws.root.rglob("*") if p.is_symlink()],
             [a.path for a in obs.artifacts if (ws.root / a.path).is_symlink()]) == (
         code, read, [], [])
+
+
+def test_a_script_in_the_session_keeps_to_the_envelopes_cores_and_names_it(ws_ctx):
+    """However many processors the session has, a script run in it gets as many as the
+    envelope's cores, and its event names the envelope it ran under, with its wall time."""
+    import os
+
+    if len(os.sched_getaffinity(0)) < 2:
+        pytest.skip("one processor: nothing to hold the script to")
+    ws_ctx.process = None  # the script itself runs
+    obs = _run(ws_ctx, code="import os\nprint(len(os.sched_getaffinity(0)))", kind="analysis",
+               walltime_min=2)
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert (obs.ok, obs.placement, obs.stdout_tail, ws_ctx.config.session.ref() in
+            event.knowledge_refs, (obs.wall_s or -1) >= 0) == (True, "session", "1", True, True)

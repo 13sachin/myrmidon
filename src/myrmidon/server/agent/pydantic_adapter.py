@@ -23,7 +23,7 @@ from types import SimpleNamespace
 
 from pydantic import BaseModel
 
-from myrmidon.core.access import SessionPolicy, authorize
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
 from myrmidon.core.tool import Refused
 from myrmidon.core.validation import Precondition
 
@@ -68,10 +68,12 @@ def read_attachment(ctx, part: dict) -> bytes:
     if ctx.workspace is None:
         raise refuse("FILE_NOT_FOUND", "no study is open to hold the image",
                      "open the study the figure belongs to")
-    target = authorize(SessionPolicy.of(ctx), ctx.workspace.root / path, "read", named=path)
+    policy = SessionPolicy.of(ctx)
+    target = authorize(policy, ctx.workspace.root / path, "read", named=path)
     if not target.is_file():
         raise refuse("FILE_NOT_FOUND", "the study holds no such file",
                      "attach a figure the study's report lists")
+    require_unsealed(policy, target)
     size = target.stat().st_size
     if size > MAX_ATTACHMENT_BYTES:
         raise refuse("ATTACHMENT_TOO_LARGE",

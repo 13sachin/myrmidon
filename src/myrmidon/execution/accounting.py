@@ -69,6 +69,16 @@ def spec_booking(spec: JobSpec, compute: ComputeDefaults) -> dict:
     }
 
 
+def session_booking(spec: JobSpec) -> dict:
+    """The booking of a run in the session: its cores, at one core-hour per core per hour,
+    on no partition; what it is billed is those cores for the time it ran."""
+    resources = _spec_resources(spec)
+    cores = max(1, resources.ntasks) * max(1, resources.cpus_per_task)
+    return {"partition": None, "account": None,
+            "requested_cpus": spec.resources.ntasks * spec.resources.cpus_per_task,
+            "billed_cores": cores, "core_h_per_hour": float(cores)}
+
+
 def _spec_resources(spec: JobSpec) -> Resources:
     resources = spec.resources
     ranks = (spec.mpi_ranks or 0) + sum(cmd.mpi_ranks or 0 for cmd in spec.coupled or [])
