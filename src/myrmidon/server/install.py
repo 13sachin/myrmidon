@@ -242,6 +242,12 @@ def _where(desc: ClientDescriptor) -> str:
     return " or ".join(parts)
 
 
+def codex_server(entry: dict, name: str = SERVER_NAME) -> str:
+    """The stdio bridge in Codex's MCP table, shared by manual and session configs."""
+    return (f"[mcp_servers.{name}]\ncommand = {json.dumps(entry['command'])}\n"
+            f"args = {json.dumps(entry['args'])}")
+
+
 def show(client: str, name: str = SERVER_NAME) -> str:
     desc = registry.get(client)
     entry = client_entry(desc, name=name)
@@ -259,10 +265,8 @@ def show(client: str, name: str = SERVER_NAME) -> str:
         return f"# {client}: merge into {_where(desc)}\n" + json.dumps(
             {"mcpServers": {name: entry}}, indent=2)
     if desc.config_format == "codex-toml":
-        args = ", ".join(json.dumps(a) for a in entry["args"])
         return (f"# codex: append to {_where(desc).removesuffix(' (user)')}\n"
-                f"[mcp_servers.{name}]\n"
-                f"command = {json.dumps(entry['command'])}\nargs = [{args}]")
+                + codex_server(entry, name))
     raise NotImplementedError(f"no snippet for {desc.config_format!r}")
 
 
@@ -681,6 +685,9 @@ PROJECT_EXTRAS = {"claude": claude_project_extras, "qwen": qwen_project_extras,
 def _not_written(desc: ClientDescriptor) -> tuple[str, str]:
     """The `init-project` row for a client whose server entry lives in the user config."""
     home = _home()
+    if desc.subscription:
+        return (tilde(desc.user_config(home), home),
+                "not written — the confined launcher creates a session config")
     fix = (f"run `myrmidon mcp install --client {desc.key}`" if desc.config_format in WRITERS
            else f"paste `myrmidon mcp show --client {desc.key}`")
     return (tilde(desc.user_config(home), home),

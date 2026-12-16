@@ -9,12 +9,9 @@ client in it. The client's server entry names the bridge (`server/bridge.py`), w
 the client to that socket; a client started by hand gets the server as its own child, on
 stdio.
 
-Nothing is passed on the command line that a file could carry. `.mcp.json` names the
-server, the guidance block in CLAUDE.md is the system prompt, `.claude/settings.json`
-holds the status line and the session-start hook, and `.claude/skills/` holds the
-skills. Two things follow: plain `claude` in that directory behaves exactly as
-`myrmidon` does, so nobody is trapped in our wrapper; and the guidance is in the model's
-context once rather than twice.
+Under enforcement the subscription clients get fresh state and a session token.
+Only the relay reads their login. The project still supplies guidance and Claude's
+MCP entry. Codex reads its bridge and provider from the session's config.toml.
 """
 
 from __future__ import annotations
@@ -59,17 +56,16 @@ def claude_binary() -> str:
 
 def launch_argv(binary: str, *, model: str = "", continue_: bool = False,
                 resume: str = "", prompt: str = "",
-                client: ClientDescriptor | str = "claude") -> list[str]:
+                client: ClientDescriptor | str = "claude", headless: bool = False) -> list[str]:
     """The client's own command line, and nothing of ours.
 
-    No ``--mcp-config``, ``--append-system-prompt`` or ``--settings``: those would make
-    a session started by `myrmidon` different from one started by `claude`, in a
-    directory whose files already say all three. Each option is spelled the way the
-    client spells it (``flag_map``); one the client has no spelling for is an error
-    naming the client's own way, not a flag it will reject on its own terms.
+    The descriptor names the interactive and headless commands and spells each
+    option in the client's own flags. Report unsupported options before launch.
     """
     desc = registry.get(client) if isinstance(client, str) else client
-    argv = [binary, *desc.launch_subcommand]
+    if headless and not desc.headless_args:
+        raise LaunchError(f"{desc.display} has no headless launch command.")
+    argv = [binary, *(desc.headless_args if headless else desc.launch_subcommand)]
     wanted = (("model", model), ("continue", continue_), ("resume", resume),
               ("prompt", prompt))
     for option, value in wanted:
@@ -88,7 +84,7 @@ def launch_argv(binary: str, *, model: str = "", continue_: bool = False,
 
 
 #: the clients `myrmidon` starts when nothing names one, first found on the machine first
-PREFERRED = ("pi", "hermes", "claude", "qwen", "goose")
+PREFERRED = ("pi", "hermes", "claude", "codex", "qwen", "goose")
 
 
 def resolve_client(flag: str = "") -> tuple[str, str]:
@@ -148,10 +144,10 @@ def _user_scope_wired(desc: ClientDescriptor) -> bool:
 
 
 def launch(directory: Path | None = None, *, model: str = "", continue_: bool = False,
-           resume: str = "", prompt: str = "", client: str = "",
+           resume: str = "", prompt: str = "", client: str = "", headless: bool = False,
            exec_fn=None, server_fn=None, relay_fn=None, confine_fn=None) -> list[str]:
     """Ensure the project, start the session's tool server outside the client
-    (``start_server``; its socket named to the client's bridge in ``MYRMIDON_SOCKET``) and
+    (``start_server``, its port named to the bridge in ``MYRMIDON_SERVER_PORT``) and
     the model relay (``start_relay``; its address and token named to the client in
     ``MYRMIDON_RELAY``), confine this process under ``[sandbox] mode = "enforce"``
     (``confine_session``), then become the client. Returns the argv when ``exec_fn`` does
@@ -177,12 +173,7 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         raise LaunchError(f"{exc}{where}{alt}") from None
     cwd = Path(directory or Path.cwd()).resolve()
     argv = launch_argv(binary, model=model, continue_=continue_, resume=resume,
-                       prompt=prompt, client=desc)
-    if desc.project_config is None and not _user_scope_wired(desc):
-        # nothing in the project can name the server for this client: a session started
-        # now would simply have no myrmidon tools, and nothing would say so
-        raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
-                          f"run `myrmidon mcp install --client {key}` first.")
+                       prompt=prompt, client=desc, headless=headless)
     import secrets
     import uuid
 
@@ -195,24 +186,38 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
         validate_backend(config.backend, require_extra=True)
     except ConfigError as exc:
         raise LaunchError(str(exc)) from None
-    changed = ensure_project(cwd, key)
     mode = config.sandbox.mode
-    session, secret = uuid.uuid4().hex[:12], secrets.token_urlsafe(32)
+    subscription = key if mode == "enforce" and desc.subscription else ""
+    if not subscription and desc.project_config is None and not _user_scope_wired(desc):
+        # nothing in the project can name the server for this client: a session started
+        # now would simply have no myrmidon tools, and nothing would say so
+        raise LaunchError(f"{desc.display} has no myrmidon extension in its user config — "
+                          f"run `myrmidon mcp install --client {key}` first.")
+    changed = ensure_project(cwd, key)
+    session = uuid.uuid4().hex[:12]
+    # No approval channel or inheritable approval pipe for a subscription client.
+    secret = "" if desc.subscription else secrets.token_urlsafe(32)
     keys = endpoint_keys()  # out of this environment before any child inherits it
+    if mode == "enforce":
+        for name in ("CLAUDE_CODE_OAUTH_TOKEN", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_API_KEY",
+                     "OPENAI_API_KEY", "CODEX_API_KEY", "CODEX_ACCESS_TOKEN"):
+            os.environ.pop(name, None)
     token = secrets.token_urlsafe(32)
     socket = (server_fn or start_server)(cwd, desc, session, mode, secret, token)
     os.environ.update({PORT_ENV: socket.read_text().strip(), TOKEN_ENV: token})
     relay = (relay_fn or start_relay)(Path(socket).parent, config.session, secret,
-                                      keys, Path(config.studies_root).expanduser().resolve())
+                                      keys, Path(config.studies_root).expanduser().resolve(),
+                                      subscription=subscription)
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
-    person = hand_over(secret, Path(socket).parent)
-    os.environ.update(person)
+    ports = (relay["port"], int(os.environ[PORT_ENV]))
+    if secret:
+        person = hand_over(secret, Path(socket).parent)
+        os.environ.update(person)
+        ports += (int(person[PERSON_PORT_ENV]),)
     lines = startup_lines(cwd, changed, f"127.0.0.1:{os.environ[PORT_ENV]}", mode)  # read
     # before the confinement
     if mode == "enforce":
-        (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent,
-                                        (relay["port"], int(person[PERSON_PORT_ENV]),
-                                         int(os.environ[PORT_ENV])))
+        (confine_fn or confine_session)(cwd, desc, binary, Path(socket).parent, ports)
     if exec_fn is None:
         exec_fn = _exec
     exec_fn(binary, argv, cwd, lines)
@@ -294,7 +299,7 @@ def start_server(cwd: Path, desc: ClientDescriptor, session: str, sandbox: str =
 
     from myrmidon.server.install import server_command
 
-    path = session_socket(session).with_name("server.port")
+    path = runtime_dir(session) / "server.port"
     command, args = server_command()
     named = entry_server_args(cwd, desc)
     log = (path.parent / "server.log").open("ab")
@@ -325,7 +330,8 @@ RELAY_ENV = "MYRMIDON_RELAY"
 
 
 def start_relay(runtime: Path, session: SessionEnvelope, person: str = "",
-                keys: dict[str, str] | None = None, studies_root: Path | None = None) -> dict:
+                keys: dict[str, str] | None = None, studies_root: Path | None = None,
+                subscription: str = "") -> dict:
     """Start the session's model relay outside the client (server/relay.py), handing it the
     session token, the person's secret, the session's token ceilings and circuit limits, and
     the studies root the confined client's observations are written under, on a pipe; return
@@ -346,6 +352,7 @@ def start_relay(runtime: Path, session: SessionEnvelope, person: str = "",
                                  "max_stall_turns": session.max_stall_turns,
                                  "max_repeated_refusals": session.max_repeated_refusals,
                                  "keys": keys or {}, "parent": os.getpid(),
+                                 "subscription": subscription,
                                  "usage": str(runtime / "relay-usage.json"),
                                  "studies_root": str(studies_root or "")}) + "\n")
     proc.stdin.close()
@@ -353,6 +360,8 @@ def start_relay(runtime: Path, session: SessionEnvelope, person: str = "",
     if not line:
         raise LaunchError(f"the model relay did not start (its log: {runtime / 'relay.log'})")
     said = json.loads(line)
+    if "error" in said:
+        raise LaunchError(said["error"])
     return {"base": f"http://127.0.0.1:{said['port']}", "port": said["port"], "token": token,
             "endpoints": said["endpoints"]}
 
@@ -375,8 +384,32 @@ def hand_over(secret: str, runtime: Path) -> dict[str, str]:
 
 
 def _client_state(desc: ClientDescriptor, runtime: Path) -> dict[str, str]:
-    """A session copy of the client's own state directory, its withheld files left out, and
-    the variable that points the client at it."""
+    """Give subscription clients empty state and Pi a filtered copy of its settings."""
+    if desc.subscription:
+        from myrmidon.server.install import client_entry, codex_server
+
+        # Codex refuses to create its helper binaries beneath TMPDIR.
+        state = runtime / "client"
+        state.mkdir(mode=0o700, exist_ok=True)
+        relay = json.loads(os.environ[RELAY_ENV])
+        base = f"{relay['base']}/{desc.key}"
+        if desc.key == "claude":
+            return {desc.state_env: str(state), "ANTHROPIC_BASE_URL": base,
+                    "CLAUDE_CODE_OAUTH_TOKEN": relay["token"]}
+        (state / "config.toml").write_text(
+            f"""model_provider = "myrmidon"
+[model_providers.myrmidon]
+name = "Myrmidon"
+base_url = {json.dumps(base)}
+env_key = "MYRMIDON_RELAY_TOKEN"
+wire_api = "responses"
+requires_openai_auth = false
+supports_websockets = false
+
+{codex_server(client_entry(desc))}
+env_vars = ["{PORT_ENV}", "{TOKEN_ENV}"]
+""")
+        return {desc.state_env: str(state), "MYRMIDON_RELAY_TOKEN": relay["token"]}
     if not (desc.state_env and desc.state_dir):
         return {}
     source = desc.state_dir(Path(os.environ.get("HOME") or Path.home()))
@@ -406,10 +439,9 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     """What the confined client may reach: the system, its own install, the bridge's
     interpreter and file, the project directory, the project's studies (read, and each
     study's ``workspace/`` written), the engines the server found, the session's temporary
-    and client directories, the
-    person's ``[sandbox]`` roots, and on the network the relay's and the person's channel's
-    ports alone. A root that would hold the secrets, the configuration or the harness's
-    package is refused by name."""
+    and client directories, the person's ``[sandbox]`` roots, and the ports of the tool
+    server, relay and any approval channel. Refuse roots containing credentials, the
+    configuration or the harness package."""
     import sys
 
     import myrmidon
@@ -431,12 +463,17 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     root.mkdir(parents=True, exist_ok=True)
     temp, state = runtime / "tmp", runtime / "client"
     temp.mkdir(mode=0o700, exist_ok=True)
-    (state / "sessions").mkdir(parents=True, exist_ok=True)
+    writable = state if desc.subscription else state / "sessions"
+    writable.mkdir(mode=0o700, parents=True, exist_ok=True)
     listed = (tuple(Path(p).expanduser().resolve() for p in config.sandbox.read),
               tuple(Path(p).expanduser().resolve() for p in config.sandbox.write))
     from myrmidon.server.endpoints import secrets_path
 
-    kept = protected(secrets_path())
+    home = Path.home()
+    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
+    logins = (secrets_path(), codex / "auth.json", claude / ".credentials.json")
+    kept = protected(*logins)
     for granted in (cwd, root, *listed[0], *listed[1]):
         if (held := exposes(granted, kept)) is not None:
             raise LaunchError(f"the session would be granted {granted}, which holds {held}: "
@@ -448,15 +485,16 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     def narrowest(wide: Path, narrow: Path) -> Path:
         return narrow if exposes(wide, kept) is not None else wide
 
-    installed = shutil.which(desc.binary or "")
+    binary_path = Path(binary).resolve()
+    install = narrowest(binary_path.parent, binary_path)
+    if not desc.subscription and (installed := shutil.which(desc.binary or "")):
+        install = narrowest(Path(installed).parent.parent, Path(installed).parent)
     # the startup file every shell the client starts sources (a site's module system), with
     # the tree it belongs to
     startup = Path(os.environ["BASH_ENV"]).resolve() if os.environ.get("BASH_ENV") else None
     tty = Path(os.ttyname(0)) if os.isatty(0) else None
     allow = SYSTEM | Allowlist(
-        # the client's install (the prefix its binary on PATH is in), and the binary itself
-        read=(*([narrowest(Path(installed).parent.parent, Path(installed).parent)]
-                if installed else []), Path(binary),
+        read=(install, binary_path,
               *python_reads(Path(sys.executable)), *software_reads(), bridge_path(), cwd,
               *listed[0],
               *(Path(myrmidon.__file__).parent / f for f in desc.loads),
@@ -466,12 +504,11 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
               # the root itself when it is this project's alone, so a study made in the session
               # is read too
               *([root] if len(own) == len(found) else [])),
-        # the client's state copy: a lock made in it, its sessions written, its settings and
-        # extensions not (code a client loads is not the model's to write)
-        write=(temp, state / "sessions", *(state / f for f in desc.state_writes), *listed[1],
+        # Fresh state is disposable. In Pi's copy keep settings and extensions read-only.
+        write=(temp, writable, *(state / f for f in desc.state_writes), *listed[1],
                *([tty] if tty else [])),
         lock=(*(cwd / d for d in desc.lock_dirs), state),
-        tcp=ports)
+        tcp=ports, sealed=logins)
     for study in own:
         Workspace.open(study).workspace_dir  # noqa: B018 — made before the kernel grants it
         allow |= allowlist(SessionPolicy(study=study.resolve(), project=cwd, studies=root,
@@ -495,11 +532,11 @@ def confine_session(cwd: Path, desc: ClientDescriptor, binary: str, runtime: Pat
 
     from myrmidon.execution.sandbox import SandboxUnavailable, confine
 
-    os.environ.update(client_environment(desc, runtime))
     deadline = time.monotonic() + SERVER_START_S  # the engines the server found, once found
     while not (runtime / "engines.json").exists() and time.monotonic() < deadline:
         time.sleep(0.1)
     allow = session_allowlist(cwd, desc, binary, runtime, ports)
+    os.environ.update(client_environment(desc, runtime))
     try:
         confine(allow)
     except SandboxUnavailable as exc:

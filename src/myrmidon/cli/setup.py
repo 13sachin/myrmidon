@@ -398,7 +398,7 @@ def run_setup(*, yes: bool = False, client: str = "", backend: str = "", studies
     if len(found) > 1 and not client:
         chosen = ask("which drives your sessions", chosen)
     if not chosen:
-        _say("  agent      none found here (pi, hermes, claude, qwen, goose). Install Pi "
+        _say("  agent      none found here (pi, hermes, claude, codex, qwen, goose). Install Pi "
              "(`npm install -g @earendil-works/pi-coding-agent`) and run `myrmidon setup` "
              "again; the tools and `myrmidon approve` work meanwhile.")
         chosen = "pi"

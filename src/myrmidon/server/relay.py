@@ -36,9 +36,9 @@ which ran it repeats, are one refusal. Only the person raises a ceiling or close
 ``POST /_ceiling`` carrying the person's secret, never the session token. A ``POST
 /_myrmidon/observation`` with the session token writes what the confined client captured of a
 model delivery into ``<study>/observations/``, for a study under the studies root, which the
-sandbox mounts read-only. A request's output is capped to what the ceiling leaves before it is
-forwarded, and requests in flight hold their reservations, so concurrent requests cannot pass
-the ceiling together. A request's reservation is settled however it ends: an endpoint that
+sandbox mounts read-only. Requests in flight hold their reservations. Messages and Chat
+Completions take an output cap. Codex Responses reserve the default output allowance
+and settle actual usage at the end of the stream. An endpoint that
 stalls is cut off at the upstream timeout, and a client that hangs up mid-answer closes the
 upstream stream at the next chunk.
 
@@ -56,6 +56,7 @@ import hashlib
 import hmac
 import json
 import os
+import shutil
 import sqlite3
 import sys
 import tempfile
@@ -650,7 +651,7 @@ class _Handler(BaseHTTPRequestHandler):
         name, _, rest = self.path.lstrip("/").partition("/")
         if self.path.startswith("http") or name not in relay.bases:
             self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
-                         f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
+                         f"endpoint of this session ({', '.join(sorted(relay.bases))})")
             return
         path = rest.partition("?")[0]
         if relay.subscription and (self.command != "POST" or
@@ -846,7 +847,12 @@ def main() -> int:
     sys.stdout.flush()
     threading.Thread(target=_until_orphaned, args=(parent, server), daemon=True).start()
     relay.record()
-    server.serve_forever()
+    try:
+        server.serve_forever()
+    finally:
+        if subscription:
+            # The relay outlives the confined client and owns its temporary state.
+            shutil.rmtree(Path(settings["usage"]).parent / "client", ignore_errors=True)
     return 0
 
 

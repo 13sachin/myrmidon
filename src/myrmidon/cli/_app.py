@@ -22,7 +22,7 @@ LAUNCHABLE = tuple(k for k, d in REGISTRY.items() if d.launchable)
 
 CLIENT_HELP = (f"the agent client to start: {' | '.join(LAUNCHABLE)} (default: the "
                 "project's or the machine config's `client`, else the first of pi, hermes, "
-                "claude, qwen, goose installed here)")
+                "claude, codex, qwen, goose installed here)")
 
 
 MODEL_HELP = "the model to use (default: the one used last on this endpoint)"

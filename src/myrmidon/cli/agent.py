@@ -27,7 +27,7 @@ from myrmidon.server.endpoints import DIRECT_PROVIDER
 
 
 def launch_client(prompt: str = "", model: str = "", continue_: bool = False,
-                  resume: str = "", client: str = "") -> None:
+                  resume: str = "", client: str = "", headless: bool = False) -> None:
     """Bare `myrmidon`, `myrmidon "QUESTION"` and `myrmidon client`: the configured agent
     client, in this directory, wired to this harness."""
     from myrmidon.server.launch import LaunchError, launch
@@ -37,7 +37,8 @@ def launch_client(prompt: str = "", model: str = "", continue_: bool = False,
                    f"(started by myrmidon: {', '.join(LAUNCHABLE)}).")
         raise typer.Exit(2)
     try:
-        launch(model=model, continue_=continue_, resume=resume, prompt=prompt, client=client)
+        launch(model=model, continue_=continue_, resume=resume, prompt=prompt, client=client,
+               headless=headless)
     except LaunchError as exc:
         typer.echo(f"error: {exc}")
         raise typer.Exit(2) from None
@@ -65,15 +66,16 @@ def client_command(
                                    help="continue this directory's last conversation"),
     resume: str = typer.Option("", "--resume", help="resume a conversation by id"),
     client: str = typer.Option("", "--client", help=CLIENT_HELP),
+    headless: bool = typer.Option(False, "--headless", help="Run once and exit (Claude, Codex)"),
 ) -> None:
-    """Start an agent client (Claude Code, Qwen Code, Goose) wired to this harness.
+    """Start an agent client wired to this harness.
 
     The directory is made a myrmidon project first if it is not one already (the same
     thing `myrmidon init-project` does), so the client finds the server, the guidance,
     the status line, the session-start hook and the skills where it looks for them.
     """
     launch_client(prompt=prompt, model=model, continue_=continue_, resume=resume,
-                  client=client)
+                  client=client, headless=headless)
 
 
 @app.command("version", hidden=True)

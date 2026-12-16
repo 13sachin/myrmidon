@@ -45,6 +45,8 @@ class ClientDescriptor:
     bin_env: str | None = None    # env var naming the binary, ahead of PATH
     install_hint: str = ""        # the LaunchError sentence when the binary is missing
     launch_subcommand: tuple[str, ...] = ()
+    headless_args: tuple[str, ...] = ()
+    subscription: bool = False  # relay login and fresh state under enforce
     #: launch option -> the client's spelling; ``POSITIONAL`` for a bare argument; an
     #: absent option is unsupported and the launcher says so (``unsupported`` names the
     #: client's own way of doing it, when it has one).
@@ -101,10 +103,11 @@ register(ClientDescriptor(
     binary="claude", bin_env="MYRMIDON_CLAUDE_BIN", install_hint=CLAUDE_INSTALL_HINT,
     flag_map={"model": ("--model",), "continue": ("--continue",), "resume": ("--resume",),
               "prompt": POSITIONAL},
-    nested_env="CLAUDECODE",
-    next_hint=("Next: `myrmidon --client claude` here. Start it interactively the first time "
-               "and accept the client's trust prompt once — until you do, it ignores this "
-               "project's permissions, and `claude -p` cannot accept it for you."),
+    nested_env="CLAUDECODE", subscription=True, state_env="CLAUDE_CONFIG_DIR",
+    headless_args=("--strict-mcp-config", "--mcp-config", ".mcp.json",
+                   "--allowedTools", "mcp__myrmidon", "--print"),
+    next_hint="Next: set up the subscription with `claude setup-token`, then "
+              "run `myrmidon client --client claude` here.",
 ))
 
 register(ClientDescriptor(
@@ -122,8 +125,13 @@ register(ClientDescriptor(
     key="codex", display="Codex", config_format="codex-toml",
     guidance_file="AGENTS.md",
     user_config=lambda home: home / ".codex" / "config.toml",
-    next_hint=("Next: paste `myrmidon mcp show --client codex` into ~/.codex/config.toml "
-               "(codex has no project-scoped server config), then `codex` here."),
+    binary="codex", bin_env="MYRMIDON_CODEX_BIN",
+    install_hint="Install Codex CLI or point MYRMIDON_CODEX_BIN at the binary.",
+    flag_map={"model": ("--model",), "prompt": POSITIONAL},
+    launch_subcommand=("--no-daemon",), headless_args=("exec", "--skip-git-repo-check"),
+    nested_env="CODEX_THREAD_ID", subscription=True, state_env="CODEX_HOME",
+    next_hint="Next: sign in with `codex login -c cli_auth_credentials_store=file`, "
+              "then run `myrmidon client --client codex` here.",
 ))
 
 register(ClientDescriptor(

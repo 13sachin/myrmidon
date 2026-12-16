@@ -39,6 +39,9 @@ Claude Code, Qwen Code, Goose, Cursor and Codex work too; see [Other clients](#o
 
 ## 3. Configure the machine and your model
 
+For a Claude Code or ChatGPT subscription, follow [Subscription clients](#subscription-clients)
+instead of configuring a model endpoint. For Pi, start with the following command.
+
 ```bash
 myrmidon setup --client pi --endpoint openrouter \
     --api-base https://openrouter.ai/api/v1 --key-env OPENROUTER_API_KEY
@@ -133,11 +136,11 @@ A study is a directory plus its ledger, `myrmidon.ledger.jsonl`. Copy it anywher
 
 `myrmidon` runs the agent's client inside a kernel sandbox (Landlock and seccomp, Linux):
 the client, its file tools and its shell read the system, the project directory and its
-studies, write only each study's `workspace/` and a temporary directory, and open no
-connection but TCP to two ports: the local relay that holds your model keys and counts the
-session's tokens, and the session's own channel for your approvals (the kernel's rule names a
-port, not a host; no Unix-domain socket, no datagram). Everything that books compute or changes a study's records goes through the
-harness's tools, which run outside the sandbox, so the agent cannot submit a job, edit the
+studies, and write each study's `workspace/` and temporary session state. The launcher
+allows TCP connections to the relay and tool server ports, plus the approval channel
+when the client uses it. The kernel filters by port number, regardless of host, and
+blocks Unix-domain and datagram sockets. Everything that books compute or changes a
+study's records goes through the harness's tools, which run outside the sandbox, so the agent cannot submit a job, edit the
 ledger or read your secrets from its shell. You widen it, never the agent, in
 `~/.config/myrmidon/config.toml`:
 
@@ -176,19 +179,19 @@ A kernel that cannot enforce the sandbox is a refusal to start that names what i
 
 ## Other clients
 
-`myrmidon` starts the first installed of Pi, Hermes, Claude Code, Qwen Code and Goose;
+`myrmidon` starts the first installed of Pi, Hermes, Claude Code, Codex, Qwen Code and Goose.
 `myrmidon setup` asks when more than one is installed, and `--client NAME` picks another
 once. In clients other than Pi, approve the mandate with `myrmidon approve` at a terminal.
 
 ```bash
-myrmidon --client claude                  # Claude Code, this once
 myrmidon init-project . --client qwen     # Qwen Code; the project remembers it
 myrmidon mcp install --client goose       # Goose reads only its user config; once per machine
 myrmidon mcp install --client hermes      # Hermes likewise
 ```
 
-Cursor and Codex are wired by `myrmidon init-project . --client cursor|codex` and opened
-by hand. **Hermes support is in testing**: its plugin approves in the chat (`/approve`,
+Run `myrmidon init-project . --client cursor` before opening Cursor by hand.
+
+**Hermes support is in testing**: its plugin approves in the chat (`/approve`,
 then `/approve yes`), but launching it on an open model through `myrmidon --model` is not
 yet verified, so use Pi for open models.
 
@@ -219,6 +222,56 @@ observational: retention in its compacted prompt remains unverified. Its result 
 depends on its active context budget, which the plugin cannot currently supply to the
 server. Configure a measured limit with `serve --delivery-limit N --delivery-unit characters`
 when available; no context-dependent limit is guessed automatically.
+
+### Subscription clients
+
+Install the CLI you want on your PATH. On an unconfigured machine, run
+`myrmidon setup --client claude` or `myrmidon setup --client codex` and leave the
+endpoint name blank. Keep `[sandbox] mode = "enforce"`. Run the login commands
+from your own terminal, outside a client session.
+
+**Claude Code** uses a long-lived subscription token. Run these commands once.
+
+```bash
+claude setup-token
+chmod 600 ~/.config/myrmidon/secrets.env
+vi ~/.config/myrmidon/secrets.env
+```
+
+Add `CLAUDE_CODE_OAUTH_TOKEN=YOUR_TOKEN` in the editor, replacing `YOUR_TOKEN` with
+the printed token. The relay reads this file directly. Do not source it. Repeat when
+the token expires. In a trusted project, choose an interactive or a single-turn launch.
+
+```bash
+myrmidon client --client claude
+myrmidon client --client claude --headless "Use study_open to describe this project."
+```
+
+**Codex CLI** uses a file-backed ChatGPT login. Select ChatGPT when prompted.
+
+```bash
+codex login -c 'cli_auth_credentials_store="file"'
+```
+
+For a machine without a browser, add `--device-auth`. The relay reads the access token
+and account ID from `$CODEX_HOME/auth.json` (default `~/.codex/auth.json`). It does
+not refresh the token. If authentication expires, repeat the login and start a new
+session. No manual MCP installation is needed.
+
+```bash
+myrmidon client --client codex
+myrmidon client --client codex --headless "Use study_open to describe this project."
+```
+
+Both clients get a fresh configuration directory. The model can read the session
+tokens for the local bridge and relay, and use the subscription through that relay
+while the session runs. The login files and the approval channel stay outside.
+Approve a mandate in a separate terminal. Client history and trust prompts do not
+carry over to the next launch. The study ledger persists.
+
+The relay counts streamed Codex usage. It reserves an estimated output allowance
+before calling the ChatGPT backend. A long response can exceed that estimate and
+take the session over its token ceiling before the next request is stopped.
 
 ## Cluster notes
 

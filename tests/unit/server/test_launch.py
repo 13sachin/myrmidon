@@ -77,3 +77,18 @@ def test_client_cannot_read_a_projects_sealed_files(cli_env, tmp_path, monkeypat
     allow = _grants(project, tmp_path / "runtime")
     assert confined(tmp_path, allow, f"print(json.dumps([attempt(lambda: open(p).read()) "
                     f"for p in ({str(held)!r}, {str(work)!r})]))") == [errno.EACCES, 0]
+
+
+@pytest.mark.parametrize(("client", "variable", "filename"), [
+    ("codex", "CODEX_HOME", "auth.json"),
+    ("claude", "CLAUDE_CONFIG_DIR", ".credentials.json"),
+])
+def test_a_project_containing_a_login_is_refused(
+        cli_env, tmp_path, monkeypatch, client, variable, filename):
+    project = tmp_path / "project"
+    project.mkdir()
+    monkeypatch.setenv(variable, str(project))
+    (project / filename).write_text("private")
+    (tmp_path / "runtime").mkdir()
+    with pytest.raises(LaunchError):
+        session_allowlist(project, get(client), sys.executable, tmp_path / "runtime", (1,))
