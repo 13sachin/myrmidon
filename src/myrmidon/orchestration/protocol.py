@@ -127,7 +127,21 @@ def _stages(ctx, trial, protocol, system, overrides) -> list[PreviewStage]:
                                  if overrides.get(physical.name) else ""))
             continue
         made = _prepared(trial, physical.name, common, overrides.get(physical.name, {}), stage)
-        if stage.core_h:
+        if physical.gpus and stage.built and stage.core_h is not None:
+            # Size the actual deck. Both scheduler rounding and the minimum booking
+            # apply after an override changes the length or per-step work.
+            from myrmidon.execution.accounting import describe_booking, estimate_core_h
+            from myrmidon.execution.jobs import StageRunRequest
+
+            sized = StageRunRequest(stage=physical.name).sized(trial)
+            if sized.walltime_min is None:
+                stage.core_h, stage.basis = None, "unpriced: no GPU booking for this stage"
+            else:
+                resources = sized.resources()
+                stage.core_h = estimate_core_h(resources, ctx.config.compute)
+                stage.basis = (f"{sized.layout['walltime_why']}, "
+                               f"{describe_booking(resources, ctx.config.compute)}")
+        elif stage.core_h:
             _scaled(stage, made)
     unknown = sorted(set(overrides) - {s.name for s in protocol.stages})
     if unknown and out:

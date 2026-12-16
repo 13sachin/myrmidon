@@ -42,3 +42,63 @@ def test_a_run_is_sized_from_the_rate_without_the_work_its_measure_carried(slowd
     sized, _, measured = walltime(ns=1.0, atoms=1000, cores=8, paces=paces,
                                   compute=ComputeDefaults())
     assert (sized, measured) == pytest.approx((minutes, True))
+
+
+def test_gpu_preview_and_booking_use_only_a_matching_measurement(ws_ctx, complex_system):
+    from tests.conftest import _approved, _prepared
+
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.engines.gromacs.pace import gromacs_pace
+    from myrmidon.execution.accounting import estimate_core_h
+    from myrmidon.execution.jobs import StageRunRequest
+    from myrmidon.execution.pace import read_paces, record_pace
+
+    ctx = ws_ctx
+    compute = ctx.config.compute = ComputeDefaults(
+        gpu_partition="accelerated", unmeasured_walltime_min=17, partitions={
+            "accelerated": {"cores_per_node": 16, "gpus_per_node": 2, "node_exclusive": False,
+                            "billed_per_node_h": 32, "cpu_weight": 1, "gpu_weight": 8,
+                            "billing_rule": "sum", "gpu": {
+                                "ranks_per_gpu": 1, "threads_per_rank": 2}}})
+    _approved(ctx, complex_system, stages=[{**NVT_100PS, "gpus": 2}], locks=[])
+    _prepared(ctx, complex_system, "none", stage="nvt")
+    spec = read_protocol(ctx.workspace)
+    cache = ctx.config.pace_file
+
+    def priced():
+        sized = StageRunRequest(stage="nvt").sized(ctx)
+        price = price_stage(spec, spec.stages[0], templates=TemplateStore.builtin(),
+                            methods=methods_for(spec, MethodStore.builtin()), atoms=4,
+                            paces=read_paces(cache), compute=compute)
+        assert price.core_h == estimate_core_h(sized.resources(), compute)
+        assert price.resources == sized.resources()
+        return price.measured, price.walltime_min
+
+    record_pace(cache, Pace(engine="gromacs", atoms=4, cores=4, partition="accelerated",
+                            ns_per_day=10.0, where="cpu"))
+    assert priced() == (False, 17)
+    resources = StageRunRequest(stage="nvt").sized(ctx).resources()
+    log = ctx.workspace.root / "sample.log"
+    log.write_text("There are: 4 Atoms\nPerformance: 10.000 6.000\n")
+    measured, _ = gromacs_pace(log, resources, "sample")
+    other = resources.gpu.model_copy(update={"ranks_per_gpu": 2, "threads_per_rank": 1})
+    for key, value in (("partition", "other"), ("gpus", 1), ("slowdown", 25.0), ("gpu", other)):
+        record_pace(cache, measured.model_copy(update={key: value}))
+        assert priced() == (False, 17)
+    record_pace(cache, measured)
+    assert priced() == (True, 25)
+
+
+def test_a_shorter_gpu_preview_keeps_the_unmeasured_booking_bound(ws_ctx, solvated):
+    from myrmidon.orchestration.protocol import preview_stages
+
+    ws_ctx.config.compute = ComputeDefaults(
+        gpu_partition="accelerated", unmeasured_walltime_min=15, partitions={
+            "accelerated": {"cores_per_node": 16, "gpus_per_node": 2, "billed_per_node_h": 32,
+                            "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2}}})
+    spec = SimulationSpec.model_validate({"hamiltonian": {"mm": "amber"},
+                                          "stages": [{**NVT_100PS, "gpus": 1}]})
+    protocol = ws_ctx.protocols.get("mimic_qmmm_solvated_solute").model_copy(update={
+        "stages": spec.stages, "hamiltonian": spec.hamiltonian})
+    preview, = preview_stages(ws_ctx, protocol, solvated, {"nvt": {"nsteps": 25000}})
+    assert (preview.built, preview.core_h) == (True, 8), preview.said

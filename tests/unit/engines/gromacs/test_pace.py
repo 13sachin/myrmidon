@@ -144,6 +144,6 @@ def test_a_density_guided_stage_is_booked_longer_by_its_slowdown(
     monkeypatch.setattr(run, "size_walltime", lambda *args: (plain, "sized"))
     engine.answer("gromacs", "dump", stdout=_guided(DUMPED, "true", 10))
     (tmp_path / "md.mdp").write_text(mdp)
-    minutes, _ = size_walltime(ctx, SimpleNamespace(name="md"),
+    minutes, _ = size_walltime(ctx, SimpleNamespace(name="md", gpus=0),
                                {kind: tmp_path / f"md.{kind}" for kind in given}, None, 8)
     assert minutes == booked

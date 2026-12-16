@@ -20,10 +20,14 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field, field_validator
 
-from myrmidon.config import PACE_FILE
+from myrmidon.config import PACE_FILE, GPUProfile
 from myrmidon.core.simulation import Hamiltonian, SimulationSpec, Stage
 from myrmidon.core.validation import Finding
+from myrmidon.engines import registry
 from myrmidon.engines.qm import QMStepPricer
+from myrmidon.errors import ConfigError
+from myrmidon.execution.accounting import describe_booking, estimate_core_h
+from myrmidon.execution.backend import Resources
 from myrmidon.knowledge.catalog import load
 from myrmidon.knowledge.methods import (
     Methods,
@@ -33,6 +37,7 @@ from myrmidon.knowledge.methods import (
     derived,
     effective_step_ps,
     methods_for,
+    settled_keys,
     templates_for,
 )
 
@@ -45,6 +50,8 @@ class Pace(BaseModel):
     atoms: int = Field(gt=0)
     cores: int = Field(default=0, ge=0)
     partition: str = ""
+    gpus: int = Field(default=0, ge=0, exclude_if=lambda n: not n)
+    gpu: GPUProfile | None = Field(default=None, exclude_if=lambda profile: profile is None)
     ns_per_day: float | None = None
     s_per_step: float | None = None
     s_per_frame: float | None = Field(default=None, gt=0, allow_inf_nan=False)
@@ -103,8 +110,10 @@ def record_pace(cache, pace: Pace) -> None:
     # a run collected again is measured once
     rows = [r for r in rows if not (pace.where and r.get("where") == pace.where)]
     rows.append(pace.model_dump(exclude_none=True))
-    same = [r for r in rows if (r.get("engine"), r.get("cores"), r.get("partition"))
-            == (pace.engine, pace.cores, pace.partition)]
+    fields = ("engine", "cores", "partition", "gpus", "gpu")
+    if pace.gpus:
+        fields += ("slowdown",)
+    same = [r for r in rows if all(r.get(k) == rows[-1].get(k) for k in fields)]
     drop = same[:-KEEP] if len(same) > KEEP else []
     rows = [r for r in rows if r not in drop]
     try:
@@ -151,6 +160,7 @@ class Price(BaseModel):
     walltime_min: int | None = None
     basis: str = ""
     measured: bool = False
+    resources: Resources | None = Field(default=None, exclude_if=lambda r: r is None)
 
 
 def pace_for(paces: list[Pace], rate: str, cores: int, *, booking: bool = False
@@ -171,18 +181,26 @@ def pace_for(paces: list[Pace], rate: str, cores: int, *, booking: bool = False
 
 
 def walltime(*, ns: float, atoms: int | None, cores: int, paces: list[Pace], compute,
-             margin: float = MARGIN, booking: bool = False) -> tuple[float, str, bool]:
+             margin: float = MARGIN, booking: bool = False, gpus: int = 0,
+             slowdown: float = 1.0) -> tuple[float, str, bool]:
     """(minutes, why, measured) a dynamics run of ``ns`` on ``cores`` needs here, before
     the scheduler's rounding: at the pace measured on this machine, scaled to its atoms
     and cores, with a margin; else at ``compute.plausible_ns_per_day``, the fastest a run
     plausibly goes, so a floor."""
+    if gpus:
+        partition, node = compute.billing(gpus=gpus)
+        # Only use a GPU measurement of the same layout and per-step work.
+        paces = [p for p in paces if (p.partition, p.gpus, p.gpu, p.cores, p.slowdown)
+                 == (partition, gpus, node.gpu, cores, slowdown)]
+    else:
+        paces = [p for p in paces if not p.gpus]
     pace, factor = pace_for(paces, "ns_per_day", cores, booking=booking)
     if pace is not None and atoms:
-        rate = pace.ns_per_day * pace.slowdown * pace.atoms / atoms * factor
+        rate = pace.ns_per_day * (1 if gpus else pace.slowdown) * pace.atoms / atoms * factor
         why = (f"{ns:g} ns at {rate:.3g} ns/day: measured {pace.ns_per_day:g} ns/day on "
                f"{pace.atoms} atoms and {pace.cores} core(s) ({pace.where})"
                + (f", × {pace.slowdown:.3g} without the per-step work that run carried"
-                  if pace.slowdown != 1 else "") + ", scaled to "
+                  if not gpus and pace.slowdown != 1 else "") + ", scaled to "
                f"{atoms} atoms" + (f" and {cores} cores" if factor != 1 else ""))
         measured = True
     else:
@@ -218,8 +236,26 @@ def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
     pricing = priced_by.pricing if priced_by is not None else {}
     engine = priced_by.engine if priced_by is not None else ""
     paces = [p for p in paces if p.engine == engine]
-    _, billing = compute.billing()
     price = Price(stage=stage.name)
+    try:
+        partition, billing = compute.billing(gpus=stage.gpus)
+    except ConfigError as exc:
+        price.basis = f"unpriced: {exc}"
+        return price
+    cores, slowdown = billing.cores_per_node, 1.0
+    if stage.gpus:
+        owner = registry.adapter(engine) if engine else None
+        if not billing.gpu or not owner or not owner.gpu_layout:
+            price.basis = "unpriced: no GPU layout for this stage and partition"
+            return price
+        values = {k: v for _, k, v in settled_keys(list(rules), stage.name, priced_by)
+                  if not isinstance(v, (list, dict))}
+        layout = owner.gpu_layout(stage, billing, values)
+        if layout.findings:
+            price.basis = f"unpriced: {layout.findings[0].message}"
+            return price
+        cores = layout.cores
+        slowdown = owner.pace_slowdown(values) if owner.pace_slowdown else 1.0
     step_ps = (effective_step_ps(list(rules), stage, priced_by, methods, templates)[0]
                if priced_by is not None else methods.step_ps(stage.regime))
     steps = derived(view, spec, step_ps)["steps"]
@@ -236,15 +272,13 @@ def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
             price.basis = "unpriced: no length"
             return price
         minutes, price.basis, price.measured = walltime(
-            ns=steps * step_ps / 1000.0, atoms=atoms, cores=billing.cores_per_node,
-            paces=paces, compute=compute, margin=margin)
+            ns=steps * step_ps / 1000.0, atoms=atoms, cores=cores,
+            paces=paces, compute=compute, margin=margin, gpus=stage.gpus, slowdown=slowdown)
     elif pricing.get("throughput") == "s_per_step":
         if not steps:
             price.basis = "unpriced: no length"
             return price
-        from myrmidon.engines.registry import adapter
-
-        owner = adapter(engine) if engine else None
+        owner = registry.adapter(engine) if engine else None
         pricer = qm or (owner.qm_method.pricer(None, spec, None)
                         if owner is not None and owner.qm_method is not None else None)
         if pricer is None:
@@ -261,11 +295,20 @@ def price_stage(spec: SimulationSpec, stage: Stage, *, templates: TemplateStore,
         minutes *= len(stage.scan.values)
         price.basis += f", × {len(stage.scan.values)} scan points"
     price.walltime_min = booked_minutes(minutes, start)
+    if stage.gpus and not price.measured:
+        price.walltime_min = max(price.walltime_min, compute.unmeasured_walltime_min)
     if billing.max_walltime_min and price.walltime_min > billing.max_walltime_min:
         price.basis += (f", capped at the {billing.max_walltime_min} min the partition grants: "
                         "the stage runs in segments")
         price.walltime_min = billing.max_walltime_min
-    price.core_h = round(price.walltime_min / 60 * billing.billed_per_node_h, 3)
+    if stage.gpus:
+        price.resources = Resources(ntasks=layout.ntasks, cpus_per_task=layout.cpus_per_task,
+                                    gpus=stage.gpus, gpu=billing.gpu, partition=partition,
+                                    walltime_min=price.walltime_min)
+        price.core_h = estimate_core_h(price.resources, compute)
+        price.basis += f", {describe_booking(price.resources, compute)}"
+    else:
+        price.core_h = round(price.walltime_min / 60 * billing.billed_per_node_h, 3)
     return price
 
 

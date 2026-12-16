@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Protocol
 
+from myrmidon.config import GPUProfile
 from myrmidon.core.manifest import Context
 from myrmidon.core.observation import JobState, Observation
 from myrmidon.core.tool import ToolContext
@@ -35,6 +36,8 @@ class PartnerResources:
     cpus_per_task: int
     walltime_min: int
     partition: str | None
+    gpus: int = 0
+    gpu: GPUProfile | None = None
 
 
 @dataclass(frozen=True)

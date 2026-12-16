@@ -43,27 +43,38 @@ def _logged_slowdown(text: str) -> float:
 def size_walltime(ctx, stage, inputs: dict[str, Path], layout, cores: int,
                   extend_ps: float | None = None, continuing: bool = False,
                   frames: list | None = None) -> tuple[int | None, str]:
-    """(minutes, why) the stage's run needs here (``run.size_walltime``), longer by the
-    slowdown of the density-guided forces its mdp turns on, or with no mdp the run input
-    itself: the paces a run is sized from are rates without them."""
-    from myrmidon.engines.gromacs import mdp, run
-    from myrmidon.engines.gromacs.common import run_gmx
+    """Size GPU jobs from matching log rates and CPU jobs from the plain rate
+    adjusted for the density-guided forces in the deck or compiled input."""
+    from myrmidon.engines.gromacs import run
 
+    if stage.gpus:
+        tpr = inputs.get("tpr")
+        if tpr is None:
+            return None, "no run input"
+        ns = extend_ps / 1000.0 if extend_ps and "checkpoint" in inputs else None
+        return run.mdrun_walltime(ctx, tpr, cores, ns, gpus=stage.gpus,
+                                  slowdown=_input_slowdown(ctx, inputs))
     minutes, why = run.size_walltime(ctx, stage, inputs, layout, cores, extend_ps, continuing,
                                      frames)
-    if not minutes:  # no run input compiled: nothing to size
+    if not minutes:
         return minutes, why
-    deck, tpr = inputs.get("mdp"), inputs.get("tpr")
-    if deck is not None and deck.is_file():
-        slowdown = density_guided_slowdown(mdp.parse_mdp_file(deck))
-    elif tpr is not None:  # a run input given compiled: its own parameters, as gmx dumps them
-        slowdown = _logged_slowdown(run_gmx(ctx, ["dump", "-s", str(tpr)], tpr.parent).stdout)
-    else:
-        slowdown = 1.0
+    slowdown = _input_slowdown(ctx, inputs)
     if slowdown == 1.0:
         return minutes, why
     return (booked_minutes(minutes * slowdown, 0),
             f"{why}; × {slowdown:.3g} for its density-guided forces")
+
+
+def _input_slowdown(ctx, inputs: dict[str, Path]) -> float:
+    from myrmidon.engines.gromacs import mdp
+    from myrmidon.engines.gromacs.common import run_gmx
+
+    deck, tpr = inputs.get("mdp"), inputs.get("tpr")
+    if deck is not None and deck.is_file():
+        return density_guided_slowdown(mdp.parse_mdp_file(deck))
+    if tpr is not None:
+        return _logged_slowdown(run_gmx(ctx, ["dump", "-s", str(tpr)], tpr.parent).stdout)
+    return 1.0
 
 
 def gromacs_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Finding]]:
@@ -83,6 +94,7 @@ def gromacs_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Fi
         return None, findings
     return Pace(engine="gromacs", atoms=facts["atoms"],
                 cores=resources.ntasks * resources.cpus_per_task,
+                gpus=resources.gpus, gpu=resources.gpu,
                 partition=resources.partition or "", ns_per_day=facts["performance_ns_per_day"],
                 slowdown=_logged_slowdown(text), where=where, findings=findings), findings
 
@@ -118,6 +130,7 @@ def stopped_pace(log: Path, resources, where: str) -> tuple[Pace | None, list[Fi
         return None, findings
     return Pace(engine="gromacs", atoms=facts["atoms"],
                 cores=resources.ntasks * resources.cpus_per_task,
+                gpus=resources.gpus, gpu=resources.gpu,
                 partition=resources.partition or "",
                 ns_per_day=covered / 1000 / (resources.walltime_min / 1440),
                 slowdown=_logged_slowdown(text), where=where, findings=findings), findings

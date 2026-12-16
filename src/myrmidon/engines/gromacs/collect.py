@@ -115,7 +115,8 @@ def collection_request(record: JobRecord, state: JobState,
         prefix=str(prefix) if prefix else None, started_at=attempt_started(record),
         input_hashes=record.meta.get("input_hashes", {}),
         resources=PartnerResources(resources.ntasks, resources.cpus_per_task,
-                                   resources.walltime_min, resources.partition))
+                                   resources.walltime_min, resources.partition,
+                                   resources.gpus, resources.gpu))
 
 
 def diagnose_log(ctx: ToolContext, path: Path) -> Observation:

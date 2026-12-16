@@ -447,7 +447,8 @@ def _run_atoms(fields: dict) -> Reading[int | None]:
     return reading
 
 
-def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
+def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None, *,
+                   gpus: int = 0, slowdown: float = 1.0
                    ) -> tuple[int | None, str]:
     """(minutes, why) the run a .tpr carries needs here: a minimisation's fixed walltime
     from the stage templates, a dynamics run's length at the pace this study's runs, then
@@ -476,7 +477,7 @@ def mdrun_walltime(ctx: ToolContext, tpr, cores: int, ns: float | None = None
     minutes, why, measured = walltime(
         ns=ns, atoms=atoms, cores=cores,
         paces=[*paces, *read_paces(ctx.config.pace_file)],
-        compute=ctx.config.compute, booking=True)
+        compute=ctx.config.compute, booking=True, gpus=gpus, slowdown=slowdown)
     if pace_findings:
         why += "; " + "; ".join(f.message for f in pace_findings)
     if unread:
