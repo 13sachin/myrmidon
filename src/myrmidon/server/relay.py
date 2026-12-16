@@ -177,6 +177,7 @@ class Relay:
 
     def use_subscription(self, client: str) -> None:
         """Serve only this client's inference API. No login material crosses the socket."""
+        from myrmidon.config import codex_login
         from myrmidon.server.endpoints import load_secrets, secrets_path
 
         if client == "claude":
@@ -187,9 +188,8 @@ class Relay:
                                  f"in {secrets_path()}.")
         elif client == "codex":
             base, api = "https://chatgpt.com/backend-api/codex", "openai-responses"
-            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
             try:
-                tokens = json.loads((home / "auth.json").read_text())["tokens"]
+                tokens = json.loads(codex_login().read_text())["tokens"]
                 key = tokens["access_token"]
                 self.account_id = tokens.get("account_id") or ""
                 if not isinstance(key, str) or not key:

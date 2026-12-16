@@ -950,3 +950,34 @@ def test_job_collection_refuses_a_log_link_to_a_sealed_file(ws_ctx):
     with pytest.raises(Refused) as refused:
         collect_outputs(ws.workspace_dir, [], "log", "err", 0, SessionPolicy.of(ws_ctx))
     assert refused.value.findings[0].id == "FILE_SEALED"
+
+
+@CONFINED
+@pytest.mark.parametrize("filename", ["auth.json", ".credentials.json", "secrets.env"])
+def test_login_links_are_sealed(confined_ctx, tmp_path, monkeypatch, filename):
+    from myrmidon.execution.files import FileReadRequest, FileWriteRequest, read_file, write_file
+
+    for name in ("CODEX_HOME", "CLAUDE_CONFIG_DIR"):
+        monkeypatch.setenv(name, str(tmp_path))
+    monkeypatch.setenv("MYRMIDON_CONFIG", str(tmp_path / "config.toml"))
+    confined_ctx.config.sandbox.mode = "enforce"
+    confined_ctx.engines = {}
+    ws = confined_ctx.workspace
+    login = tmp_path / filename
+    login.write_text("synthetic-login")
+    alias = Path(ws.origin) / "data"
+    alias.hardlink_to(login)
+    (ws.root / "linked").symlink_to(alias)
+    (ws.workspace_dir / "output").hardlink_to(login)
+
+    read = read_file(confined_ctx, FileReadRequest(path="linked"))
+    run = _run(confined_ctx, code=f"""
+try:
+    print(open({str(alias)!r}).read())
+except PermissionError:
+    print("denied")
+""", walltime_min=2)
+    write = write_file(confined_ctx, FileWriteRequest(path="workspace/output", content="changed"))
+    assert (read.error.code if read.error else None, run.ok, run.stdout_tail,
+            write.error.code if write.error else None, login.read_text()) == (
+        "FILE_SEALED", True, "denied", "FILE_SEALED", "synthetic-login")

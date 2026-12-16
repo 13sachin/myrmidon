@@ -17,11 +17,10 @@ import stat
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from myrmidon.config import backend_family, executable_defaults, validate_backend
+from myrmidon.config import SECRETS_NAME, backend_family, executable_defaults, validate_backend
 
 CONFIG_DIR = Path("~/.config/myrmidon")
 CONFIG_NAME = "config.toml"
-SECRETS_NAME = "secrets.env"
 
 SECRETS_TEMPLATE = """# myrmidon secrets — chmod 600. Source per run
 # (`source ~/.config/myrmidon/secrets.env`); never export from .bashrc: sbatch --export=ALL

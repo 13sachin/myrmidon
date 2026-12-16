@@ -22,7 +22,7 @@ def allowlist(policy: SessionPolicy) -> Allowlist:
     own = [policy.study, *([policy.home] if policy.home and policy.home != policy.study else [])]
     read = (*own, *([policy.project] if policy.project else []), *policy.siblings(), *policy.read)
     return Allowlist(read=read, write=tuple(policy.roots("write_workspace")),
-                     sealed=tuple(p for root in read for p in sealed_files(root)))
+                     sealed=(*policy.logins, *(p for root in read for p in sealed_files(root))))
 
 
 def protected(*more: Path) -> tuple[Path, ...]:

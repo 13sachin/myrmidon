@@ -166,7 +166,8 @@ def served_model_id(model: str) -> str:
 
 def secrets_path() -> Path:
     """The secrets file beside the machine config: `export NAME=value` per line, chmod 600."""
-    from myrmidon.server.bootstrap import SECRETS_NAME, config_path
+    from myrmidon.config import SECRETS_NAME
+    from myrmidon.server.bootstrap import config_path
 
     return config_path().parent / SECRETS_NAME
 

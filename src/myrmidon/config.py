@@ -45,6 +45,21 @@ BUILT_IN_BACKENDS = {
 }
 
 
+SECRETS_NAME = "secrets.env"
+
+
+def codex_login() -> Path:
+    """The file used by a file-backed Codex login."""
+    return Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser() / "auth.json"
+
+
+def login_files() -> tuple[Path, ...]:
+    """Login files withheld from the session, before any client state is redirected."""
+    config = MyrmidonConfig.candidates()[-1].expanduser()
+    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home() / ".claude").expanduser()
+    return config.parent / SECRETS_NAME, codex_login(), claude / ".credentials.json"
+
+
 def backend_choices() -> tuple[str, ...]:
     """The names a configuration may state as its backend: those that ship with the harness
     in the table's order, then each an installed distribution registers, in name order."""

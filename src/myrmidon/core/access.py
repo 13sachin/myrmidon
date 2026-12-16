@@ -21,11 +21,12 @@ A refusal never carries a byte of the file it refused.
 
 from __future__ import annotations
 
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from myrmidon.config import login_files
 from myrmidon.core.artifacts import ArtifactRef, file_stamp
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.study_spec import workflow
@@ -63,6 +64,7 @@ class SessionPolicy:
     home: Path | None = None
     write: tuple[Path, ...] = ()
     temp: Path | None = None
+    logins: tuple[Path, ...] = field(default_factory=login_files)
 
     @classmethod
     def of(cls, ctx) -> SessionPolicy:
@@ -153,6 +155,11 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
     """Check all names of the file against its owning study and the session's studies."""
     target = target.resolve()
     identity = _record_stamp(target)[:2]
+    if any(target == path.resolve() or (identity and _record_stamp(path)[:2] == identity)
+           for path in policy.logins):
+        raise Refused([Precondition(
+            id="FILE_SEALED", message=f"{target.name} is a login file",
+            suggestion="name a study input")])
     parents = tuple(target.parents)
     required = {policy.study, policy.home, *parents}
     roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *parents))

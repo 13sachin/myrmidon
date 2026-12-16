@@ -445,7 +445,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     import sys
 
     import myrmidon
-    from myrmidon.config import MyrmidonConfig
+    from myrmidon.config import MyrmidonConfig, login_files
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.workspace import META_FILENAME, Workspace, of_project
     from myrmidon.execution.access import (
@@ -467,12 +467,7 @@ def session_allowlist(cwd: Path, desc: ClientDescriptor, binary: str, runtime: P
     writable.mkdir(mode=0o700, parents=True, exist_ok=True)
     listed = (tuple(Path(p).expanduser().resolve() for p in config.sandbox.read),
               tuple(Path(p).expanduser().resolve() for p in config.sandbox.write))
-    from myrmidon.server.endpoints import secrets_path
-
-    home = Path.home()
-    codex = Path(os.environ.get("CODEX_HOME") or home / ".codex").expanduser()
-    claude = Path(os.environ.get("CLAUDE_CONFIG_DIR") or home / ".claude").expanduser()
-    logins = (secrets_path(), codex / "auth.json", claude / ".credentials.json")
+    logins = login_files()
     kept = protected(*logins)
     for granted in (cwd, root, *listed[0], *listed[1]):
         if (held := exposes(granted, kept)) is not None:
