@@ -114,7 +114,7 @@ PACE_FILE = ".pace.json"
 
 
 class GPUProfile(BaseModel, extra="forbid"):
-    """The rank and thread policy of a GPU partition."""
+    """The allocation, MPI launch and offload policy of a GPU partition."""
 
     ranks_per_gpu: int = Field(ge=1)
     threads_per_rank: int = Field(ge=1)
@@ -129,15 +129,13 @@ class GPUProfile(BaseModel, extra="forbid"):
 class PartitionCompute(BaseModel):
     """How one scheduler partition charges, as the scheduler states it.
 
-    Written by ``myrmidon init`` from ``sinfo`` and ``scontrol`` (``execution/billing.py``),
-    never typed: a node size carried from one machine to another prices every job there
-    wrong without a word. ``cores_per_node`` is physical cores, which is what a booking is
-    rounded up to; ``billed_per_node_h`` is what one node-hour is charged, which on a site
-    that bills hardware threads at a weight is not the same number.
+    Discovery records physical cores and the node rate. A shared GPU partition
+    charges by requested physical cores and devices under its configured rule.
+    Exclusive partitions charge the inclusive rate for each occupied node.
     """
 
     cores_per_node: int = Field(ge=1)
-    billed_per_node_h: float = Field(gt=0, allow_inf_nan=False)
+    billed_per_node_h: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     cpu_weight: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     gpu_weight: float | None = Field(default=None, gt=0, allow_inf_nan=False)
     billing_rule: Literal["sum", "max"] | None = None
@@ -147,6 +145,14 @@ class PartitionCompute(BaseModel):
     note: str = ""  # what the scheduler bills that this price leaves out
     # the longest a job may run here, by the partition's own limit and its QoS; None: no limit
     max_walltime_min: int | None = None
+
+    @model_validator(mode="after")
+    def _node_rate(self) -> PartitionCompute:
+        if self.billed_per_node_h is None:
+            if self.node_exclusive or not self.cpu_weight:
+                raise ValueError("state billed_per_node_h or a shared partition's CPU weight")
+            self.billed_per_node_h = self.cores_per_node * self.cpu_weight
+        return self
 
 
 class PlausibleStep(BaseModel):
@@ -206,8 +212,7 @@ class ComputeDefaults(BaseModel):
 
     def billing(self, partition: str | None = None, *, gpus: int = 0
                 ) -> tuple[str, PartitionCompute]:
-        """(the partition a booking is priced on, how it charges). "" and the machine-wide
-        numbers when it names no partition the scheduler described."""
+        """Resolve the tariff. Only a CPU booking can use the machine-wide fallback."""
         if gpus:
             name = partition or self.gpu_partition
             node = self.partitions.get(name)

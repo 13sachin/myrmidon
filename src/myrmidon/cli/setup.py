@@ -180,9 +180,12 @@ def _compute_drift(ctx) -> list[str]:
     if not live:
         return []
     known = ctx.config.compute.partitions
-    out = [f"partition {name}: config has {known[name].model_dump()}, the scheduler "
-           f"says {node.model_dump()}"
-           for name, node in sorted(live.items()) if name in known and known[name] != node]
+    # The launch profile and combination rule are supplied locally, outside discovery.
+    local = {"gpu", "billing_rule"}
+    out = [f"partition {name}: config has {known[name].model_dump(exclude=local)}, the scheduler "
+           f"says {node.model_dump(exclude=local)}"
+           for name, node in sorted(live.items()) if name in known
+           and known[name].model_dump(exclude=local) != node.model_dump(exclude=local)]
     unpriced = sorted(set(live) - set(known))
     if unpriced:
         out.append("partition(s) the config does not price (machine-wide numbers are "

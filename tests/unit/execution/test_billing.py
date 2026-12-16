@@ -74,3 +74,64 @@ def test_a_billing_rule_is_read_as_slurm_applies_it(sinfo, scontrol, expected):
     (node,) = parse_partitions(sinfo, scontrol)[0].values()
     assert (node.cores_per_node, node.billed_per_node_h, node.node_exclusive, node.note,
             node.gpus_per_node, node.cpu_weight, node.gpu_weight) == expected
+
+
+@pytest.mark.parametrize("partition", [
+    {},
+    {"accelerated": {"cores_per_node": 16, "billed_per_node_h": 16}},
+    {"accelerated": {"cores_per_node": 16, "gpus_per_node": 4, "node_exclusive": False,
+                     "billed_per_node_h": 16, "cpu_weight": 1, "billing_rule": "sum"}},
+    {"accelerated": {"cores_per_node": 16, "gpus_per_node": 4, "node_exclusive": False,
+                     "billed_per_node_h": 16, "cpu_weight": 1, "gpu_weight": 8}},
+])
+def test_an_unpriced_gpu_cannot_use_the_machine_cpu_fallback(partition):
+    from myrmidon.config import ComputeDefaults
+    from myrmidon.errors import ConfigError
+    from myrmidon.execution.accounting import estimate_core_h
+    from myrmidon.execution.backend import Resources
+
+    compute = ComputeDefaults(cores_per_node=16, partitions=partition)
+    with pytest.raises(ConfigError):
+        estimate_core_h(Resources(gpus=1, partition="accelerated"), compute)
+
+
+@pytest.mark.parametrize("tariff,launch,rate", [
+    ({"node_exclusive": False, "cpu_weight": 1, "gpu_weight": 8, "billing_rule": "sum"},
+     {"allocation": "gpus", "offload": {"nb": "gpu", "pme": "cpu"}}, 10),
+    ({"node_exclusive": True, "billed_per_node_h": 48},
+     {"allocation": "gres", "gpu_type": "fast", "srun_args": ["--gpu-bind=closest"]}, 48),
+])
+def test_machine_profiles_round_trip_with_their_hourly_charges(tmp_path, tariff, launch, rate):
+    from myrmidon.config import MyrmidonConfig
+    from myrmidon.execution.accounting import estimate_core_h
+    from myrmidon.execution.backend import Resources
+
+    config = MyrmidonConfig(backend="slurm", studies_root=tmp_path, compute={
+        "gpu_partition": "accelerated", "partitions": {"accelerated": {
+            "cores_per_node": 16, "gpus_per_node": 4, **tariff,
+            "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2, **launch}}}})
+    path = tmp_path / "config.toml"
+    path.write_text(config.to_toml())
+    restored = MyrmidonConfig.from_file(path)
+    assert restored == config
+    assert estimate_core_h(Resources(gpus=1, cpus_per_task=2), restored.compute) == rate
+
+
+def test_local_launch_settings_do_not_look_like_a_scheduler_price_change(monkeypatch):
+    from types import SimpleNamespace
+
+    from myrmidon.cli.setup import _compute_drift
+    from myrmidon.config import GPUProfile, MyrmidonConfig
+    from myrmidon.execution import billing
+
+    live, _ = billing.parse_partitions(
+        "compute|1|16|1|16|gpu:4",
+        "PartitionName=compute OverSubscribe=NO TRESBillingWeights=CPU=1,GRES/gpu=8")
+    monkeypatch.setattr(billing, "read_partitions", lambda: (live, None))
+    saved = live["compute"].model_copy(update={
+        "gpu": GPUProfile(ranks_per_gpu=1, threads_per_rank=2), "billing_rule": "sum"})
+    ctx = SimpleNamespace(config=MyrmidonConfig(
+        backend="slurm", compute={"gpu_partition": "compute", "partitions": {"compute": saved}}))
+    assert _compute_drift(ctx) == []
+    live["compute"].gpu_weight = 9
+    assert len(_compute_drift(ctx)) == 1

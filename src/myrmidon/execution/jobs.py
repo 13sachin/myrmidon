@@ -72,7 +72,7 @@ from myrmidon.engines.registry import (
     seed_problem,
 )
 from myrmidon.engines.structure.prepare import COMPONENT_FILE_KINDS, ComponentFiles
-from myrmidon.errors import JobNotFoundError, MyrmidonError
+from myrmidon.errors import ConfigError, JobNotFoundError, MyrmidonError
 from myrmidon.execution import gate, receipt
 from myrmidon.execution.accounting import session_booking, spec_booking, spec_core_h
 from myrmidon.execution.backend import (
@@ -974,22 +974,20 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     compute = ctx.config.compute
     layout_reading = engine.layout_facts(files, stage)
     if stage.gpus or params.gpus:
-        partition = compute.gpu_partition
-        node = compute.partitions.get(partition)
-        if (not engine.gpu_layout or params.gpus not in (None, stage.gpus)
-                or params.partition not in (None, partition) or not node
-                or not node.gpu
-                or (ctx.backend.name != "simulated"
-                    and backend_family(ctx.backend.name) != "slurm")):
-            problem = Precondition(id="STAGE_GPU_REQUEST", message=(
-                f"cannot book {stage.gpus} GPU(s) for {stage.name} on {partition}"),
-                suggestion="check the stage, its resource overrides and the GPU partition")
-            return params.model_copy(update={"layout": {"findings": [problem]}})
-        found = engine.gpu_layout(stage, node, layout_reading.value)
-        if params.cores not in (None, found.cores):
-            problem = Precondition(id="STAGE_GPU_REQUEST", message=(
-                f"the GPU layout uses {found.cores} cores, requested {params.cores}"),
-                suggestion="omit cores to use the configured GPU layout")
+        try:
+            partition, node = compute.billing(gpus=stage.gpus)
+            if params.gpus not in (None, stage.gpus) or params.partition not in (None, partition):
+                raise ConfigError(f"{stage.name} requests {stage.gpus} GPU(s) on {partition}")
+            if not engine.gpu_layout or not node.gpu:
+                raise ConfigError(f"no GPU layout for {stage.name} on {partition}")
+            if ctx.backend.name != "simulated" and backend_family(ctx.backend.name) != "slurm":
+                raise ConfigError(f"{ctx.backend.name} cannot allocate GPUs")
+            found = engine.gpu_layout(stage, node, layout_reading.value)
+            if params.cores not in (None, found.cores):
+                raise ConfigError(f"GPU layout uses {found.cores} cores, requested {params.cores}")
+        except ConfigError as exc:
+            problem = Precondition(id="STAGE_GPU_REQUEST", message=str(exc),
+                suggestion="check the GPU profile and omit conflicting resource overrides")
             return params.model_copy(update={"layout": {"findings": [problem]}})
         cores = found.cores
         params = params.model_copy(update={"partition": partition, "gpus": stage.gpus})

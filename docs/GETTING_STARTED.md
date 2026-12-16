@@ -228,3 +228,92 @@ when available; no context-dependent limit is guessed automatically.
   `config.toml`.
 - MiMiC needs equal CPMD ranks per node: `coupled_launch = "multi-prog"` with
   `srun_args = ["--distribution=cyclic:cyclic"]` places them so under SLURM.
+
+### GPU stages on Slurm
+
+Set `gpus` to a positive integer on a GROMACS dynamics stage. A ligand placement
+spec can set `refinement.gpus` and `releases.gpus` independently for both
+candidates. Omit the count or use zero for the usual CPU run.
+
+Put `studies_root` and scratch storage on filesystems visible from the compute
+nodes. Use `env_script` to load modules and set the executable search path.
+Point `gromacs_bin` at a GPU-enabled MPI build. For ligand placement, provide
+ACPYPE (`acpype_bin`), AmberTools, Open Babel and ChimeraX (`chimerax_bin`).
+Install the analysis extras and configure the model endpoint separately.
+
+Check the partition and account, physical cores and devices per node, time limit
+and tariff with the operator. Supply a launch profile and confirm the billing rule
+after discovery. A GPU request needs an explicit partition with a known price.
+The first booking uses `unmeasured_walltime_min` as a floor within the partition
+limit. Subsequent runs can use a measured pace for the same layout and density
+settings.
+
+Here a shared partition charges one core-hour per physical core and eight per GPU
+for each hour. Use `max` instead of `sum` if only the larger charge applies.
+The allocation requests the total GPU count with `--gpus`.
+
+```toml
+backend = "slurm"
+gromacs_bin = "gmx_mpi"
+
+[slurm]
+account = "project"
+
+[compute]
+gpu_partition = "accelerated"
+unmeasured_walltime_min = 15
+
+[compute.partitions.accelerated]
+cores_per_node = 16
+gpus_per_node = 4
+max_walltime_min = 60
+node_exclusive = false
+cpu_weight = 1
+gpu_weight = 8
+billing_rule = "sum"
+
+[compute.partitions.accelerated.gpu]
+allocation = "gpus"
+launcher = "srun"
+ranks_per_gpu = 1
+threads_per_rank = 2
+offload = { nb = "gpu", pme = "cpu" }
+```
+
+This exclusive partition charges 48 core-hours for a node for an hour, including
+all its GPUs. It requests typed devices per node with `--gres` and binds them in
+the launch step. Both examples run on one node. Replace the illustrative type,
+binding and offload choices with ones supported by the machine and engine.
+
+```toml
+backend = "slurm"
+gromacs_bin = "gmx_mpi"
+
+[slurm]
+account = "project"
+
+[compute]
+gpu_partition = "dedicated"
+unmeasured_walltime_min = 20
+
+[compute.partitions.dedicated]
+cores_per_node = 32
+gpus_per_node = 4
+max_walltime_min = 120
+node_exclusive = true
+billed_per_node_h = 48
+
+[compute.partitions.dedicated.gpu]
+allocation = "gres"
+gpu_type = "fast"
+launcher = "srun"
+srun_args = ["--gpu-bind=closest"]
+ranks_per_gpu = 2
+threads_per_rank = 4
+offload = { nb = "gpu", pme = "cpu", bonded = "gpu", update = "auto" }
+```
+
+Use a launcher that accepts the same task and thread options as `srun`. PSI/J
+supports the generic count with its standard launch. Use native Slurm for typed
+GRES or custom step binding. Verify device visibility and actual offload in the
+GROMACS log of a short approved run before relying on the profile.

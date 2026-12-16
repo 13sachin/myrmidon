@@ -78,12 +78,19 @@ class SlurmBackend(ExecutionBackend):
 
     def validate_submission(self, spec: JobSpec, *, after: bool = False) -> None:
         """A stage's allocation must be the one priced at the gate."""
-        if spec.resources.gpus and any(
-            re.search(r"^\s*#SBATCH\s+.*(?<!\S)(?:--gres|--gpus|-G)", line, re.MULTILINE)
-            for line in self.defaults.extra_sbatch_lines
-        ):
-            raise SubmissionRejected("Remove GPU directives from extra_sbatch_lines "
-                                     "and use the partition's GPU profile.")
+        if not spec.resources.gpus:
+            return
+        allocation = re.compile(
+            r"(?<!\S)(?:--(?:gres|gpus(?:-per-\w+)?|nodes|ntasks|cpus-per-task|time|"
+            r"partition|account)(?==|\s|$)|-[GNnctpA])")
+        for extra in self.defaults.extra_sbatch_lines:
+            for line in extra.splitlines():
+                if line.lstrip().startswith("#SBATCH") and allocation.search(line):
+                    raise SubmissionRejected("Remove allocation directives from extra_sbatch_lines "
+                                             "and use the partition's GPU profile.")
+        profile = spec.resources.gpu
+        if profile and any(allocation.match(arg) for arg in profile.srun_args):
+            raise SubmissionRejected("GPU step binding cannot override the priced allocation.")
 
     # -- script rendering -------------------------------------------------
     def render_script(self, spec: JobSpec, job_name: str) -> str:

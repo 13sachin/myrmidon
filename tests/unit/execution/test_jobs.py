@@ -2867,3 +2867,18 @@ def test_a_walk_books_the_gpu_stage_even_within_the_session_envelope(ws_ctx):
         conflict = submit_stage(ctx, StageRunRequest(stage="sample", **override))
         assert conflict.error.code == "STAGE_GPU_REQUEST"
     assert len(open_jobstore(ctx.workspace).list()) == 2
+
+
+def test_a_coupled_engine_cannot_book_a_gpu_stage(ws_ctx):
+    from tests.conftest import REGION, coupled_study
+
+    from myrmidon.execution.jobs import StageRunRequest, submit_stage
+
+    ws_ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 8, "gpus_per_node": 1, "billed_per_node_h": 8,
+                        "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 1}}})
+    coupled_study(ws_ctx, [{"name": "md", "kind": "molecular_dynamics", "regime": "qmmm",
+                            "ensemble": "NVE", "steps": 5, "qm_region": REGION, "gpus": 1}])
+    result = submit_stage(ws_ctx, StageRunRequest(stage="md"))
+    assert result.error.code == "STAGE_GPU_REQUEST"
+    assert not open_jobstore(ws_ctx.workspace).list()

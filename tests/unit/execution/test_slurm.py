@@ -503,11 +503,24 @@ def test_one_gpu_allocation_and_its_step(tmp_path, profile, allocation, step):
     assert "#SBATCH --nodes=1" in lines
 
 
-@pytest.mark.parametrize("extra", ["--gres=gpu:4", "--gpus=4", "-G4"])
-def test_a_second_gpu_request_cannot_override_the_priced_count(tmp_path, extra):
+@pytest.mark.parametrize("extra", [
+    "--gres=gpu:4", "--gpus=4", "-G4", "--time=90", "--partition=other", "--nodes=2",
+    "--ntasks=4", "--cpus-per-task=6", "--account=other",
+])
+def test_extra_directives_cannot_override_the_priced_allocation(tmp_path, extra):
     from myrmidon.execution.backend import SubmissionRejected
 
     backend = SlurmBackend(SlurmDefaults(extra_sbatch_lines=[f"#SBATCH {extra}"]))
     spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1))
     with pytest.raises(SubmissionRejected):
         backend.validate_submission(spec)
+
+
+def test_step_binding_cannot_override_the_configured_ranks(tmp_path):
+    from myrmidon.config import GPUProfile
+    from myrmidon.execution.backend import SubmissionRejected
+
+    profile = GPUProfile(ranks_per_gpu=1, threads_per_rank=1, srun_args=["--ntasks=4"])
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=Resources(gpus=1, gpu=profile))
+    with pytest.raises(SubmissionRejected):
+        SlurmBackend().validate_submission(spec)
