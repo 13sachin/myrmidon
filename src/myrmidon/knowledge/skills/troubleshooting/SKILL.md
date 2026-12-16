@@ -24,14 +24,6 @@ metadata:
 - A run that ended badly in, a named cause and the change it calls for out. The tools return
   the evidence and its findings; the reading is yours.
 
-## Decisions
-
-| Whose | What |
-|---|---|
-| researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
-| researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
-| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `decision_record` |
-
 ## Workflow
 
 Audit:
@@ -102,6 +94,14 @@ Stop when:
 - the lines do not settle the cause: quote them and name what would (a longer tail with
   `file_read`, the scheduler's accounting, an identical rerun); do not guess;
 - no log at all: the run never computed; `job_status` shows the scheduler's side.
+
+## Decisions
+
+| Whose | What |
+|---|---|
+| researcher | which alternative to use; any change to a file; whether a template's or input set's applicability fits their system |
+| researcher | whether to resubmit, and the budget; a change to the chemistry or method the cause points at; whether a run cut short counts |
+| yours | the template or set compared against; the passages cited; the cause with the line that shows it; a resource change sized from the log and the scheduler; a method change with its citation; the diagnosis, or a cause ruled out, in `decision_record` |
 
 ## Topics on demand
 

@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import ast
 import re
+from collections import defaultdict
 from inspect import getsource
 from pathlib import Path
 from textwrap import dedent
@@ -44,13 +45,43 @@ from myrmidon.knowledge.docs import (
 SKILL_LINES = 400
 TOPIC_LINES = 300
 
-SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
-WORKFLOW_FIRST = {"classical-md", "trajectory-analysis", "qmmm-simulation", "force-matching"}
-WORKFLOW_FIRST_SECTIONS = [
+SECTIONS = [
     "## Scope", "## Workflow", "## Decisions", "## Topics on demand", "## Reporting",
 ]
 TOPIC_LINK = re.compile(r'skill_lookup\(topic="([^"]+)"\)')
 PAGE_LINK = re.compile(r'skill_lookup\((?:skill|topic)="([^"]+)"\)')
+POINTER_LINE = re.compile(
+    r"^[ \t]*(?:(?:[-*+] |\d+\. )?(?:For [^.!?\n]+,\s+)?"
+    r"(?:read|see|follow)\s+[^.!?\n]*?"
+    rf"`{PAGE_LINK.pattern}`\.?|\|[^|\n]*\|[ \t]*`{PAGE_LINK.pattern}`[ \t]*\|)[ \t]*$",
+    re.IGNORECASE | re.MULTILINE,
+)
+
+STUDY_TERMS = [
+    ("mandate", r"mandates?"),
+    ("referee", r"referees?"),
+    ("critic", r"critics?"),
+    ("phase", r"phases?"),
+    ("end your turn", r"end your turn"),
+]
+# (page, exempt phrase, reason)
+STUDY_TERM_EXCEPTIONS = [
+    ("troubleshooting", "under a mandate",
+     "The diagnosis includes remaining spend when the run has an approval."),
+    ("covalent-qmmm-boundary", "stated in the mandate if one applies",
+     "The charge remainder is a researcher decision and may be recorded in the approval."),
+    ("pseudopotentials-and-cutoff", "a mandate lock targeting the code the refusal names",
+     "The deliberate XC mismatch needs an approval tied to the refusal."),
+]
+
+# (repeated text, pages, reason)
+PARAGRAPH_EXCEPTIONS = [
+    ("Stop when:", {"classical-md", "qmmm-simulation", "trajectory-analysis", "troubleshooting"},
+     "A label introducing each skill's own stop conditions."),
+]
+PARAGRAPH_BREAK = re.compile(
+    r"\n[ \t]*\n|^#{1,6}[ \t]+[^\n]*$|^[ \t]*(?:[-*+] |\d+\. )", re.MULTILINE,
+)
 
 # A value that leaked into prose: a number with a physical unit, or a number assigned. A
 # pseudopotential's valence (ZV=10) and an orbital label (2s2p, 3d) are a file's identity,
@@ -105,8 +136,7 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
     offenders = []
     for name, props, body in skills:
         headings = [line for line in body.splitlines() if line.startswith("## ")]
-        expected = WORKFLOW_FIRST_SECTIONS if name in WORKFLOW_FIRST else SECTIONS
-        if headings != expected:
+        if headings != SECTIONS:
             offenders.append(f"{name}: sections {headings}")
         if props["name"] != name:
             offenders.append(f"{name}: frontmatter names {props['name']}")
@@ -117,6 +147,49 @@ def test_a_skill_has_the_five_sections_its_line_bound_and_names_registered_tools
         offenders += [f"{name}: no stage template {t}" for t in props["stages"].split()
                       if t not in templates]
     assert not offenders, "\n  ".join(offenders)
+
+
+def test_a_task_skill_starts_its_workflow_in_the_first_part(ctx, skills):
+    offenders = []
+    for name, _, _ in skills:
+        obs = lookup_skill(ctx, SkillLookupRequest(skill=name))
+        if not obs.ok or "## Workflow" not in obs.content.splitlines():
+            offenders.append(name)
+    assert not offenders, "Workflow missing from the first part: " + ", ".join(offenders)
+
+
+@pytest.mark.parametrize("term,pattern", STUDY_TERMS, ids=[term for term, _ in STUDY_TERMS])
+def test_task_and_method_pages_keep_study_terms_in_pointers(skills, term, pattern):
+    pages = skills + [(n, read_skill_properties(p), _body(p)) for n, p in topics().items()]
+    word = re.compile(rf"\b(?:{pattern})\b", re.IGNORECASE)
+    offenders = []
+    for name, props, body in pages:
+        if props["kind"] not in {"task", "method"}:
+            continue
+        prose = " ".join(POINTER_LINE.sub("", body).split())
+        for page, phrase, _reason in STUDY_TERM_EXCEPTIONS:
+            if name == page:
+                prose = prose.replace(phrase, " ", 1)
+        if word.search(prose):
+            offenders.append(name)
+    assert not offenders, f"{term} outside a pointer: " + ", ".join(offenders)
+
+
+def test_no_paragraph_occurs_in_two_pages(skills):
+    pages = [(n, body) for n, _, body in skills] + [(n, _body(p)) for n, p in topics().items()]
+    exceptions = {paragraph: names for paragraph, names, _reason in PARAGRAPH_EXCEPTIONS}
+    occurrences = defaultdict(set)
+    for name, body in pages:
+        for block in PARAGRAPH_BREAK.split(body):
+            paragraph = " ".join(block.split())
+            if paragraph:
+                occurrences[paragraph].add(name)
+    offenders = [
+        f"{', '.join(sorted(names))}: {paragraph}"
+        for paragraph, names in occurrences.items()
+        if len(names) > 1 and not names <= exceptions.get(paragraph, set())
+    ]
+    assert not offenders, "paragraphs repeated across pages:\n  " + "\n  ".join(offenders)
 
 
 def test_topic_pointers_resolve_and_every_topic_has_a_pointer(skills):
