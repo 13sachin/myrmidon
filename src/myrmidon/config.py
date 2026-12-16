@@ -138,6 +138,9 @@ class PartitionCompute(BaseModel):
 
     cores_per_node: int = Field(ge=1)
     billed_per_node_h: float = Field(gt=0, allow_inf_nan=False)
+    cpu_weight: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    gpu_weight: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    billing_rule: Literal["sum", "max"] | None = None
     gpu: GPUProfile | None = None
     gpus_per_node: int = Field(default=0, ge=0, exclude_if=lambda n: not n)
     node_exclusive: bool = True
@@ -201,9 +204,19 @@ class ComputeDefaults(BaseModel):
     # where a submission that names no partition goes: [slurm] partition, else the default
     _submit_partition: str | None = PrivateAttr(default=None)
 
-    def billing(self, partition: str | None = None) -> tuple[str, PartitionCompute]:
+    def billing(self, partition: str | None = None, *, gpus: int = 0
+                ) -> tuple[str, PartitionCompute]:
         """(the partition a booking is priced on, how it charges). "" and the machine-wide
         numbers when it names no partition the scheduler described."""
+        if gpus:
+            name = partition or self.gpu_partition
+            node = self.partitions.get(name)
+            if not node or not node.gpus_per_node or node.note:
+                raise ConfigError(f"GPU capacity or price is unknown on partition {name!r}")
+            if not node.node_exclusive and None in (
+                    node.cpu_weight, node.gpu_weight, node.billing_rule):
+                raise ConfigError(f"{name!r} needs CPU and GPU weights and a billing rule")
+            return name, node
         name = partition or self._submit_partition or self.default_partition or ""
         if name in self.partitions:
             return name, self.partitions[name]

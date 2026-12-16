@@ -282,8 +282,7 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     store = open_jobstore(ctx.workspace)
     dependencies = [store.get(job_id) for job_id in after or []]
     booking = session_booking(spec) if session else spec_booking(spec, ctx.config.compute)
-    est = (round(booking["core_h_per_hour"] * spec.resources.walltime_min / 60, 3) if session
-           else spec_core_h(spec, ctx.config.compute))
+    est = round(booking["core_h_per_hour"] * spec.resources.walltime_min / 60, 3)
     reservation = {**({"recovery": RECOVERY_ACTION.get()} if RECOVERY_ACTION.get() else {}),
                    **(meta or {}), **({"after": after} if after else {}),
                    "kind": kind, "core_h_estimate": est,
@@ -979,7 +978,7 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
         node = compute.partitions.get(partition)
         if (not engine.gpu_layout or params.gpus not in (None, stage.gpus)
                 or params.partition not in (None, partition) or not node
-                or not node.gpu or not node.node_exclusive
+                or not node.gpu
                 or (ctx.backend.name != "simulated"
                     and backend_family(ctx.backend.name) != "slurm")):
             problem = Precondition(id="STAGE_GPU_REQUEST", message=(

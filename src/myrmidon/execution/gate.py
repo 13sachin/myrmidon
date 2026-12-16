@@ -35,6 +35,7 @@ from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import compiled_seed
+from myrmidon.errors import ConfigError
 from myrmidon.execution.accounting import budget_warnings
 from myrmidon.execution.backend import JobState, Resources, SubmissionRejected, place
 from myrmidon.execution.jobstore import JobRecord
@@ -264,7 +265,11 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 f"then retry {tool}."
             ),
         )], checked
-    est, findings = budget_warnings(resources, ctx.config.compute, backend)
+    try:
+        est, findings = budget_warnings(resources, ctx.config.compute, backend)
+    except ConfigError as exc:
+        return [Precondition(id="STAGE_GPU_REQUEST", message=str(exc),
+                             suggestion="configure the GPU partition and its tariff")], checked
     if basis := getattr(params, "walltime_basis", ""):
         findings[0].message += f" ({basis})"
         findings[0].details = {"basis": basis}
@@ -291,7 +296,8 @@ def submission_gate(ctx: ToolContext, params, tool: str
         spec = read_protocol(ws)
         compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
             if spec is not None else frozenset()
-        return [*_within(ctx, held, est, findings), *protocol_findings(ws, spec, held),
+        return [*_within(ctx, held, est, findings, gpus=resources.gpus),
+                *protocol_findings(ws, spec, held),
                 *extension_findings(ctx, spec, held, params, tool, inputs),
                 *_unknown_slurm_route(resources, backend, held),
                 *submission_findings(
@@ -552,7 +558,7 @@ def _reserved(ws):
 
 
 def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
-            findings: list[Finding]):
+            findings: list[Finding], *, gpus: int = 0):
     """The price against what the mandate has left: the ceiling less what ended jobs were
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
@@ -576,7 +582,7 @@ def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: 
     if est > left and _reserved(ws):
         return
     if est > left:
-        yield Theirs(
+        yield (Precondition if gpus else Theirs)(
             id="MANDATE_CEILING",
             message=f"not submitted: the job needs {est:g} core-h and the mandate has "
             f"{left:g} of its {ceiling:g} core-h left ({spent.used:g} used, "

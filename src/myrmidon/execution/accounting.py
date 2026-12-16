@@ -18,29 +18,43 @@ from myrmidon.execution.backend import JobSpec, Resources
 def cores_booked(resources: Resources, compute: ComputeDefaults) -> int:
     """Cores the scheduler will charge for: the request, rounded up to whole nodes of the
     partition it goes to where that partition allocates nodes whole."""
-    _, node = compute.billing(resources.partition)
+    _, node = compute.billing(resources.partition, gpus=resources.gpus)
     requested = max(1, resources.ntasks) * max(1, resources.cpus_per_task)
     if node.node_exclusive and node.cores_per_node > 0:
         nodes = math.ceil(requested / node.cores_per_node)
+        if resources.gpus:
+            nodes = max(nodes, math.ceil(resources.gpus / node.gpus_per_node))
         return nodes * node.cores_per_node
     return requested
 
 
+def hourly_rate(resources: Resources, compute: ComputeDefaults) -> float:
+    """The core-hours charged for one hour of the requested allocation."""
+    _, node = compute.billing(resources.partition, gpus=resources.gpus)
+    cores = cores_booked(resources, compute)
+    if not resources.gpus:
+        return cores * (node.billed_per_node_h / node.cores_per_node)
+    if node.node_exclusive:
+        return (cores // node.cores_per_node) * node.billed_per_node_h
+    cpu, gpu = cores * node.cpu_weight, resources.gpus * node.gpu_weight
+    return max(cpu, gpu) if node.billing_rule == "max" else cpu + gpu
+
+
 def estimate_core_h(resources: Resources, compute: ComputeDefaults,
                     minutes: float | None = None) -> float:
-    """What the booking is billed: cores booked × walltime (or the ``minutes`` it ran), at
-    the partition's rate per core-hour (``config.PartitionCompute``, read from the scheduler
-    by ``init``)."""
-    _, node = compute.billing(resources.partition)
-    rate = node.billed_per_node_h / node.cores_per_node
+    """The allocation's hourly charge scaled to requested or elapsed time."""
     minutes = resources.walltime_min if minutes is None else minutes
-    return round(cores_booked(resources, compute) * rate * minutes / 60.0, 3)
+    return round(hourly_rate(resources, compute) * minutes / 60.0, 3)
 
 
 def describe_booking(resources: Resources, compute: ComputeDefaults) -> str:
     """How a booking's price was arrived at, said the same way by the submission gate and
     the report: "96 core(s) × 120 min on partition batch (whole nodes)"."""
-    name, node = compute.billing(resources.partition)
+    name, node = compute.billing(resources.partition, gpus=resources.gpus)
+    if resources.gpus:
+        return (f"{resources.ntasks * resources.cpus_per_task} core(s), {resources.gpus} GPU(s)"
+                f" × {resources.walltime_min} min on partition {name}"
+                f" at {hourly_rate(resources, compute):g} core-h per hour")
     rate = node.billed_per_node_h / node.cores_per_node
     return (f"{cores_booked(resources, compute)} core(s) × {resources.walltime_min} min"
             + (f" on partition {name}" if name else "")
@@ -58,14 +72,15 @@ def spec_core_h(spec: JobSpec, compute: ComputeDefaults, minutes: float | None =
 def spec_booking(spec: JobSpec, compute: ComputeDefaults) -> dict:
     """Snapshot the allocation request and hourly rate for this reservation."""
     resources = _spec_resources(spec)
-    partition, node = compute.billing(resources.partition)
+    partition, _ = compute.billing(resources.partition, gpus=resources.gpus)
     billed_cores = cores_booked(resources, compute)
     return {
         "partition": resources.partition or partition or None,
         "account": resources.account,
         "requested_cpus": spec.resources.ntasks * spec.resources.cpus_per_task,
         "billed_cores": billed_cores,
-        "core_h_per_hour": billed_cores * (node.billed_per_node_h / node.cores_per_node),
+        **({"requested_gpus": resources.gpus} if resources.gpus else {}),
+        "core_h_per_hour": hourly_rate(resources, compute),
     }
 
 

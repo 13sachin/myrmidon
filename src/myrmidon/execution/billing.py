@@ -117,11 +117,16 @@ def parse_partitions(sinfo: str, scontrol: str, qos: str = "", assoc: str = ""
         weights = _weights(fields.get("TRESBillingWeights", ""))
         cpu_weight = weights.pop("cpu", 1.0 if not weights else 0.0)
         gpu_weight = weights.pop("gres/gpu", 0.0)
+        devices = min(gpus for _, _, gpus in shapes[name])
+        cpu_rate = max(cpus * cpu_weight / cores for cores, cpus, _ in shapes[name])
         walls = [*limits.get(name, []), qos_wall.get(fields.get("QoS", "")),
                  qos_wall.get(job_qos.get(name, ""))]
         walls = [w for w in walls if w is not None]
         out[name] = PartitionCompute(
             max_walltime_min=min(walls) if walls else None,
+            gpus_per_node=devices,
+            cpu_weight=cpu_rate if devices else None,
+            gpu_weight=gpu_weight or None,
             cores_per_node=min(cores for cores, _, _ in shapes[name]),
             billed_per_node_h=max(cpus * cpu_weight + gpus * gpu_weight
                                   for _, cpus, gpus in shapes[name]),

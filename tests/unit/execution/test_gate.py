@@ -801,3 +801,40 @@ def test_a_stage_run_in_the_session_is_charged_to_the_approval_that_holds(
         True, "session", held, held, 0.1)
     assert spent_under_mandates(ws, {held}, ctx.backend, ctx.config.compute) == (
         Spend(used=0.1) if held else Spend())
+
+
+@pytest.mark.parametrize("ceiling,accepted", [(9, False), (10, True)])
+def test_gpu_spend_is_reserved_before_submission_and_settled_at_the_saved_rate(
+        ws_ctx, ceiling, accepted):
+    from tests.conftest import GROMACS_FIXTURES, approved_study, compiles, planted_complex, wait_for
+
+    from myrmidon.config import ComputeDefaults
+    from myrmidon.execution.jobs import submit_stage
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    ctx = ws_ctx
+    ctx.config.compute = ComputeDefaults(gpu_partition="accelerated", partitions={
+        "accelerated": {"cores_per_node": 16, "gpus_per_node": 2, "node_exclusive": False,
+                        "billed_per_node_h": 32, "cpu_weight": 1, "gpu_weight": 8,
+                        "billing_rule": "sum", "gpu": {"ranks_per_gpu": 1, "threads_per_rank": 2}}})
+    files = planted_complex(ctx)
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
+    approved_study(ctx, files["structure"], files["topology"], [{**NVT_STAGE, "gpus": 2}],
+                   ceiling_core_h=ceiling)
+    assert prepare_stage(ctx, StagePrepareRequest(stage="nvt")).ok
+    ctx.backend.outcomes = lambda spec: Completed(elapsed_s=900)
+    store = open_jobstore(ctx.workspace)
+    request = StageRunRequest(stage="nvt", walltime_min=30)
+    preview = submit_stage(ctx, request.model_copy(update={"preview": True}))
+    assert (preview.ok, store.list()) == (accepted, []), preview.summary
+    run = submit_stage(ctx, request)
+    assert run.ok is accepted, run.summary
+    if not accepted:
+        assert (run.error.code, store.list()) == ("MANDATE_CEILING", [])
+        return
+    record = store.get(run.job_id)
+    assert (record.meta["core_h_estimate"], record.meta["booking"]["requested_gpus"]) == (10, 2)
+    ctx.config.compute.partitions["accelerated"].gpu_weight = 80
+    assert wait_for(ctx, run.job_id).ok
+    assert store.get(run.job_id).meta["core_h_billed"] == 5

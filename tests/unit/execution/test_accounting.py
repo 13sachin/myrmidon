@@ -151,3 +151,21 @@ def test_whole_node_charges_use_the_booked_shape_and_exact_elapsed(
     assert (status.requested_cpus, status.allocated_cpus) == (3, 256)
     assert spec_core_h(spec, compute) == 2.133
     assert spec_core_h(spec, compute, minutes=status.execution_s / 60) == expected
+
+
+@pytest.mark.parametrize("exclusive,rule,gpus,rate", [
+    (False, "sum", 1, 12), (False, "sum", 2, 20), (False, "max", 2, 16),
+    (True, None, 1, 48), (True, None, 3, 96),
+])
+def test_gpu_booking_uses_the_partition_tariff(tmp_path, exclusive, rule, gpus, rate):
+    from myrmidon.execution.accounting import spec_booking
+
+    compute = ComputeDefaults(partitions={"accelerated": PartitionCompute(
+        cores_per_node=32, gpus_per_node=2, node_exclusive=exclusive, billed_per_node_h=48,
+        cpu_weight=1, gpu_weight=8, billing_rule=rule)})
+    res = Resources(partition="accelerated", ntasks=2, cpus_per_task=2, gpus=gpus, walltime_min=30)
+    spec = JobSpec(argv=["engine"], cwd=tmp_path, resources=res)
+    booking = spec_booking(spec, compute)
+    assert (booking["core_h_per_hour"], estimate_core_h(res, compute),
+            spec_core_h(spec, compute, minutes=15)) == (rate, rate / 2, rate / 4)
+    assert booking["requested_gpus"] == gpus

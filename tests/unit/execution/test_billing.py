@@ -36,11 +36,11 @@ def test_a_partition_is_priced_as_its_scheduler_bills_it(name, cores, billed, ex
 BILLED = [
     # no weights: SLURM bills one per CPU
     ("cpu|2|32|1|64|(null)", "PartitionName=cpu OverSubscribe=NO",
-     (64, 64.0, False, "")),
+     (64, 64.0, False, "", 0, None, None)),
     # GPUs carry their own weight; memory is billed but not priced, and says so
     ("acc|2|16|2|64|gpu:a100:4(S:0-1)",
      "PartitionName=acc OverSubscribe=EXCLUSIVE TRESBillingWeights=CPU=0.5,Mem=0.1G,GRES/gpu=8",
-     (32, 64.0, True, "billing weights not priced: mem")),
+     (32, 64.0, True, "billing weights not priced: mem", 4, 1, 8)),
 ]
 
 
@@ -72,5 +72,5 @@ def test_a_billing_rule_is_read_as_slurm_applies_it(sinfo, scontrol, expected):
     from myrmidon.execution.billing import parse_partitions
 
     (node,) = parse_partitions(sinfo, scontrol)[0].values()
-    assert (node.cores_per_node, node.billed_per_node_h, node.node_exclusive, node.note) == \
-        expected
+    assert (node.cores_per_node, node.billed_per_node_h, node.node_exclusive, node.note,
+            node.gpus_per_node, node.cpu_weight, node.gpu_weight) == expected

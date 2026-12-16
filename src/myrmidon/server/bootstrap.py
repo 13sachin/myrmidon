@@ -201,6 +201,9 @@ def render_config(plan: InitPlan) -> str:
             *(f"{name} = {{ cores_per_node = {pc.cores_per_node}, billed_per_node_h = "
               f"{pc.billed_per_node_h!r}, node_exclusive = "
               f"{'true' if pc.node_exclusive else 'false'}"
+              + (f", gpus_per_node = {pc.gpus_per_node}" if pc.gpus_per_node else "")
+              + (f", cpu_weight = {pc.cpu_weight!r}" if pc.cpu_weight is not None else "")
+              + (f", gpu_weight = {pc.gpu_weight!r}" if pc.gpu_weight is not None else "")
               + (f", max_walltime_min = {pc.max_walltime_min}" if pc.max_walltime_min else "")
               + (f", note = {_q(pc.note)}" if pc.note else "") + " }"
               for name, pc in sorted(plan.partitions.items())),
