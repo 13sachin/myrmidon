@@ -26,7 +26,7 @@ cut is acceptable, and its treatment, are the researcher's.
 - Charge and multiplicity are stated explicitly.
 - Preparation reports the MM charge remaining in each affected residue. It neither
   redistributes that charge nor rounds it into the QM charge: what to do with the remainder is
-  the researcher's, stated in the mandate.
+  the researcher's, stated in the mandate if one applies.
 
 ## Expert regions
 

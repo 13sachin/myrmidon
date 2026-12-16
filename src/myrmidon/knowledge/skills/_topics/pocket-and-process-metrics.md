@@ -22,7 +22,7 @@ coordinate that follows the process. Read the motifs the pocket has; most have s
 | redox or electrophilic cofactor | the whole conjugated ring system; tails beyond a saturated carbon stay MM | donor–acceptor distance; ring fold; alignment of the bond that breaks |
 | saccharide ring | the ring with the substituents of its reactive centre, and the catalytic acid and base | ring puckering coordinates |
 
-- A pocket is the union of its motifs, in one region and one study: a divalent metal, a
+- A pocket is the union of its motifs, in one region for a run: a divalent metal, a
   nicotinamide cofactor, a substrate and an acid–base dyad together are the first five
   rows at once. Measure each motif's coordinate on the same frames, and read them
   together: a proton that moves when the attack geometry forms is one event, not two.

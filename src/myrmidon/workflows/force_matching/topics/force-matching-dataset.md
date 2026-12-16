@@ -94,4 +94,4 @@ parent's forces, so spectator copies keep their parameters.
 |---|---|
 | one basin of a single dynamics run | fit bonds and angles; keep unvisited torsions at the parent's (`exclude_dihedrals`) |
 | several basins needed | pool seeds or scans that visit each, as sources of one dataset, weighted where a window is displaced |
-| classical runs reach a basin the reference never saw | harvest frames there, compute new references, and refit before trusting the arm |
+| classical runs reach a basin the reference never saw | harvest frames there, compute new references, and refit before trusting runs with that model |

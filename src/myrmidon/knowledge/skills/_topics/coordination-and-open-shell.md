@@ -64,5 +64,5 @@ field and of a closed-shell QM region. Read this whenever such a centre is in th
   or `c6`) removes the weak combination from the fit; displaced windows add data along it.
 - A residual that remains with a large `pair_force_balance` is polarisation or many-body
   physics, not a pairwise error: report it as the model's floor.
-- Compare fitted and parent arms by coordination retention: the `retention_difference`
+- Compare fitted and parent runs by coordination retention: the `retention_difference`
   from the reference ensemble.

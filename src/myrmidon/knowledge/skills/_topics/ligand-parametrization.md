@@ -20,7 +20,7 @@ from outside.
 ```text
 lookup (CCD, PubChem)          ──► the compound's graph, formula and reference charge
 protonation and tautomer at    ──► from the literature or the researcher; ambiguous (a pKa
-  the study's pH                   near the pH, a tautomer the pocket may pick) → ask them
+  the specified pH                near the pH, a tautomer the pocket may pick) → ask them
 ligand_parametrize             ──► smiles (with a .pdb) or a bonded .sdf/.mol2, net_charge,
                                    by/said where the researcher named it, basis
 ```
@@ -43,7 +43,7 @@ custom sqm keywords (`charge_keywords`) ──► they replace the default strin
 
 ## Before the build
 
-- Each species' net charge and hydrogens go into the report with whose decision it was.
+- Report each species' net charge and hydrogens with whose decision it was.
 - The .itp, structure and restraints of each species are `system_build`'s `ligands` entries.
 - A ligand that will be quantum in QM/MM keeps the same state there: its topology charges sum
   to the QM charge `protocol_write` reads for its region.

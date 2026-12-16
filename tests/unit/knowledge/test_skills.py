@@ -164,6 +164,7 @@ def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
     assert rows["force-matching"][2]["study"] == "force-matching-study"
     assert "force-matching" in rows["force-matching-fitting"][2]["uses"].split(", ")
     assert "force-matching-fitting" in rows["study-review"][2]["uses"].split(", ")
+    assert "troubleshooting" in rows["qmmm-region-preparation"][2]["uses"].split(", ")
 
 
 def test_the_opening_menu_offers_the_study_skills_and_no_topic():

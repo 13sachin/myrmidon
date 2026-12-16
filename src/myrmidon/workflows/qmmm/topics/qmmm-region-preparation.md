@@ -3,7 +3,7 @@ name: qmmm-region-preparation
 metadata:
   myrmidon-kind: method
   myrmidon-question: "How do I check the prepared QM/MM geometry and investigate a running attempt?"
-  myrmidon-uses: ""
+  myrmidon-uses: "troubleshooting"
 ---
 # QM/MM preparation and live evidence
 
@@ -59,11 +59,5 @@ is available.
 
 ## Wait, confirm or hand off
 
-If more evidence is needed, record the wait reason and the observation ID
-before resuming the wait. If a stop is authorized, use `job_cancel(job_id=J)`
-and inspect its result. Poll or wait with `job_status` for scheduler
-confirmation and terminal collection. Keep refusals, pending requests and
-confirmed stops distinct. Use the incident evidence reference in the lead
-summary or report to retrieve the record. Give the operator the exact attempt and confirmed outcome, terminal evidence,
-preparation reference, unresolved facts and remaining approved spend. Any re-preparation follows collection and requires an authorized
-assignment.
+For waiting, confirming a stop or handing off an attempt, see Running watches and stopped attempts in
+`skill_lookup(skill="troubleshooting")`.

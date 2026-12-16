@@ -82,7 +82,7 @@ The drift is normalised by all atoms, because the published scales are stated th
 From these, as judgement and not a source's criterion: at most 1×10⁻⁶ Ha/atom/ps is
 acceptable (about 0.2 K/ps of equivalent heating); 1×10⁻⁶ to 1×10⁻⁵ is marginal, so heating
 under a thermostat may proceed but the settings are tightened before a long or NVE-sensitive
-production; above 1×10⁻⁵, fix the setup before heating. Criteria the researcher approved for the study
+production; above 1×10⁻⁵, fix the setup before heating. Any applicable criteria the researcher approved
 take precedence over these bands. Two cross-checks: the equivalent
 heating rate, (2/3k_B) × the drift per atom, is a small fraction of a kelvin per ps; and the
 change in `ECLASSIC` is at most a few per cent of the kinetic energy gained over the check. A

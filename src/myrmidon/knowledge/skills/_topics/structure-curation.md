@@ -9,8 +9,7 @@ metadata:
 
 A deposit becomes the macromolecule, one file per ligand copy, and what is discarded, through
 `structure_select` (its fields are in its schema). Every state below is the researcher's; the
-harness reads it and never infers chemistry from geometry. Name in the report what was built,
-kept or changed.
+harness reads it and never infers chemistry from geometry. Name what was built, kept or changed.
 
 ## Read what it returns
 
@@ -32,7 +31,7 @@ kept or changed.
 ```text
 a histidine near a metal or in the active site  ──► its tautomer is the researcher's, a
                                                     rename in `mutations`
-an aspartate or glutamate whose state matters   ──► the researcher's, at the study's pH
+an aspartate or glutamate whose state matters   ──► the researcher's, at the specified pH
 a gap in a chain the question involves          ──► `split_at_gaps`, or a model built outside:
                                                     the researcher's; nothing is modelled in
 a structural metal                              ──► `keep`; a parametrised centre is not

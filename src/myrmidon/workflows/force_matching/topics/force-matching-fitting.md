@@ -95,12 +95,12 @@ beside the bound it is read against; no row and no field says what follows from 
 | `bound_source` | who set the bound: the criteria set or the researcher's override, a limit of the fitting method with its source, or `not declared` |
 | `inequality`, `holds` | the comparison applied to the measured value and its arithmetic result, absent where no comparison can be made |
 | `value_minus_bound` | the value minus the bound, nothing more; whether a positive number lies inside or outside the bound depends on `bound_kind` (inside for `at least`, outside for `at most`) |
-| `missing` | why a value cannot be given (no frozen candidate scored, no paired run measured, no start holding both arms) |
+| `missing` | why a value cannot be given (no frozen candidate scored, no paired run measured, no start with fitted and parent runs) |
 
 Rows: the endpoint's reduction on the selection groups and on the sealed final groups together and individually, with frame counts; each
 bonded revision's force closure; each Lennard-Jones revision's condition number; each
 non-regression quantity's mean paired change in its bound's direction; and, where the
-reference holds a coordination shell fixed, the share of its coordinators the fitted arm
+reference holds a coordination shell fixed, the share of its coordinators the fitted run
 keeps minus the parent's.
 
 A paired change is taken in the direction its bound names, as its `formula` says: under a

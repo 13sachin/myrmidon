@@ -14,7 +14,7 @@ atoms, so a thermostat acting on the whole system can hold the overall temperatu
 target while the QM atoms stay colder or hotter than it. The constant-temperature coupled stage
 after heating (`equilibrate_qmmm` in the shipped protocols) runs the QM atoms on a thermostat
 of their own (CPMD's `NOSE IONS LOCAL`) to bring them to the target before production. Whether
-they got there is the lead's judgement, made from the measurements below; no code decides it.
+they got there is your judgement, made from the measurements below; no code decides it.
 
 ## What to read
 

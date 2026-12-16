@@ -51,22 +51,31 @@ Running watches and stopped attempts
   Use the available properties from `job_status` with `observable_measure(job_id=...,
   property=...)` for a numerical series or geometry. For a distance, name the atom pair.
   See [QM region preparation](../_topics/qmmm-region-preparation.md) for what to compare.
+- If more evidence is needed, record the wait reason and the observation ID before resuming
+  the wait.
 - After a watch wakes you, `job_cancel` requests a stop. Any other reply is recorded as the
   reason the job keeps running, with the provisional observations you read for it.
+- If a stop is authorized, use `job_cancel(job_id=J)` and inspect its result.
 - A stop request remains pending until `job_status` confirms the cancellation. A refusal
-  includes the current state and a way to reconcile it.
+  includes the current state and a way to reconcile it. Poll or wait with `job_status` for
+  scheduler confirmation and terminal collection. Keep refusals, pending requests and
+  confirmed stops distinct.
 - Read `watch_events` in the study's `report.json` for the saved trigger, decision,
   cancellation and charge. Look up the event ID from the watch. The estimate can remain
   pending after collection.
+- Use the incident evidence reference in the lead summary or report to retrieve the record.
 - For a stopped attempt assigned to an operator, use the submission and collection IDs in
   the incident. Open `terminal.log.path` with `file_read` for the full evidence and use
   `stage_inspect(log=...)` to read that exact log. Follow the preparation output paths to
   the recorded input sidecars. Use the earlier-stage and same-stage attempt paths for
   comparison. If a path is missing or changed, cite its recorded identity and state which
   observation is unavailable.
+- Give the operator the exact attempt and confirmed outcome, terminal evidence, preparation
+  reference, unresolved facts and remaining approved spend.
 - Diagnose the stopped attempt from its trigger, terminal evidence and preparation. If the
   attempt needs new preparation, report the change and the authorization it requires.
-  Preserve the submitted inputs and wait for an authorized assignment.
+  Preserve the submitted inputs and wait for an authorized assignment. Any re-preparation
+  follows collection and requires an authorized assignment.
 
 Failed run:
 
