@@ -423,7 +423,7 @@ class LookupRequest(BaseModel):
                                    description="literature only: which index")
 
 
-@recorded("lookup", navigation=True, needs_workspace=False)
+@recorded("lookup", navigation=True, needs_workspace=False, external=True)
 def lookup_external(ctx: ToolContext, params: LookupRequest) -> Observation:
     """A fact looked up outside the study, citably: a PDB entry by full-text search, a
     deposited residue code's chemical component, a PubChem compound, or literature."""

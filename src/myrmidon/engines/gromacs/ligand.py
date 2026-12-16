@@ -279,7 +279,7 @@ def _identity_against(index: dict[str, int], element: dict[int, str],
 _PLACEHOLDER_RESNAMES = frozenset({"LIG", "UNL", "MOL", "DRG", "UNK"})
 
 
-def _residue_ccd(workspace_root: Path, source: Path) -> dict:
+def _residue_ccd(ctx: ToolContext, source: Path) -> dict:
     """The dictionary entry of the residue code of a .pdb that carries no selection sidecar
     of its own (a pose copied or docked into the study): a sidecar a selection in this study
     wrote for the same code, else the RCSB Chemical Component Dictionary's; empty for a
@@ -287,7 +287,7 @@ def _residue_ccd(workspace_root: Path, source: Path) -> dict:
     code = (residue_name(source) or "").strip().upper() if source.suffix.lower() == ".pdb" else ""
     if not code or code in _PLACEHOLDER_RESNAMES:
         return {}
-    for meta in sorted(workspace_root.glob("*/*.pdb.myrmidon.json")):
+    for meta in sorted(ctx.workspace.root.glob("*/*.pdb.myrmidon.json")):
         try:
             data = json.loads(meta.read_text())
         except (OSError, ValueError):  # No data lost: another sidecar, or the dictionary's
@@ -297,7 +297,7 @@ def _residue_ccd(workspace_root: Path, source: Path) -> dict:
             return data["ccd"]
     from myrmidon.knowledge.databases import ccd_table_of
 
-    return ccd_table_of(code, timeout=10)
+    return {} if ctx.blinded else ccd_table_of(code, timeout=10)
 
 
 def formula_finding(source: Path, mol, net_charge: int,
@@ -461,7 +461,7 @@ def parametrize_ligand(ctx: ToolContext, params):
 
     entry_reading = dictionary_entry(source)
     entry = entry_reading.value or (
-        _residue_ccd(ctx.workspace.root, source) if not entry_reading.unread else {})
+        _residue_ccd(ctx, source) if not entry_reading.unread else {})
     try:
         mol = state_of(params, given, entry)
     except Refused as exc:

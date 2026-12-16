@@ -41,6 +41,7 @@ class PlacementDesign(_Section):
     approves (``R1``-``R4``; ``R3`` and ``R4`` stop at assessment)."""
 
     kind: Literal["ligand_placement"]
+    blinded: bool = Field(default=False, exclude_if=lambda value: not value)
     candidates: dict[CandidateName, FilePath] = Field(min_length=2)
     regime: Literal["R1", "R2", "R3", "R4"] | None
 
@@ -54,7 +55,7 @@ class PlacementDesign(_Section):
 
 class Maps(_Section):
     """The half-maps: the work map every candidate is placed and refined on, and the reserved
-    one, registered and opened once after every candidate's stages end; with no reserved map
+    one, withheld until evaluation records the scores. With no reserved map
     every score is labelled in-sample. Its resolution, where the researcher states it."""
 
     work: FilePath
@@ -280,8 +281,8 @@ class CryoEMPoseDesign(_Section):
     """The candidate placements of one ligand against a cryo-EM map, stated before any
     candidate is refined: the ligand and the pocket atoms (selections, where a protocol
     names them), each candidate's stages, and the maps: two independent half-maps, every
-    candidate refined against the work map and the reserved one opened only once every
-    candidate has a terminal status, or the full map alone, whose scores are in-sample. How
+    candidate refined against the work map and the reserved one opened after evaluation,
+    or the full map alone, whose scores are in-sample. How
     the candidates are judged is the evaluation block its workflow freezes at approval."""
 
     ligand: str = Field(default="", exclude_if=_unset)
@@ -360,7 +361,7 @@ def design_lines(protocol: SimulationSpec, pad: str) -> tuple[list[str], list[di
     return [
         f"{pad}candidate placements: {len(design.candidates)}, "
         + (f"refined on {design.work_map}, the reserved half-map {design.reserved_map} "
-           "opened once every candidate has a terminal status"
+           "withheld until the release scores are recorded"
            if design.maps == "half_maps" else
            f"refined and scored on the full map {design.work_map} (an in-sample fit)"),
         *(f"{pad}  {name}: " + ", ".join([*c.prepare, c.refine]) + ", then density off in "

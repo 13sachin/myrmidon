@@ -92,4 +92,5 @@ class CatalogLookupParams(CatalogLookupRequest):
     tags={"knowledge", "inputsets"},
 )
 def catalog_lookup(ctx: ToolContext, params: CatalogLookupParams) -> Observation:
-    return lookup_catalog(ctx, params, shown_tools=shown_by(ctx.config.tool_profile))
+    names = shown_by(ctx.config.tool_profile, blinded=ctx.blinded)
+    return lookup_catalog(ctx, params, shown_tools=names)

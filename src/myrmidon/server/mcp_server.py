@@ -187,7 +187,7 @@ def exposed_tools(ctx: ToolContext) -> list[ToolSpec]:
     """What this server shows the model: the config's `tool_profile`, narrowed to the tools
     whose engines are present on this machine. A tool outside it is not reachable by the
     model."""
-    return exposed(REGISTRY, ctx.engines, ctx.config.tool_profile)
+    return exposed(REGISTRY, ctx.engines, ctx.config.tool_profile, blinded=ctx.blinded)
 
 
 def approx_tokens(spec: ToolSpec) -> int:

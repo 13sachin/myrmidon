@@ -10,10 +10,17 @@ metadata:
 A comparison of two or more supplied placements of one ligand in a receptor against a
 cryo-EM map, stated as a study spec of kind `ligand_placement` (`myrmidon spec new
 ligand_placement`). Each candidate gets the same preparation, the same fixed-length
-refinement on the work half-map and the same density-off releases; the reserved half-map is
-opened once, after every candidate has a terminal status. A fit is a hypothesis: map
+refinement on the work half-map and the same density-off releases. The workflow scores
+the reserved half-map once every candidate has a terminal status. Files and scripts can
+read it only after the release scores are recorded. A fit is a hypothesis. Map
 agreement after refinement against the same map is no evidence for a placement.
 Alignment and the density-guided keys: `skill_lookup(topic="cryo-em-density-guided-md")`.
+
+For a blinded study, set `design.blinded` to `true` before setup. Supply the receptor,
+candidate coordinates and maps locally, with the ligand’s SMILES or its ITP file. External
+lookup stays disabled when the study resumes. Use a confined session without independent
+web or shell access and keep the reference structure and identification key outside its
+readable directories.
 
 ## Propose the regime at assessment
 

@@ -230,8 +230,11 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
-    ctx.workspace.reserve(spec.reserved_files())
+    ctx.workspace.restrict_access(spec.reserved_files(),
+                                  blinded=getattr(spec.design, "blinded", False))
     problems = spec_problems(spec, ctx)
+    if spec.system.source.pdb and ctx.blinded:
+        problems.append("system.source.structure: supply a local receptor file for a blinded study")
     if problems:
         return SpecBuild(ok=False, step="check", problems=problems)
     ws = ctx.workspace

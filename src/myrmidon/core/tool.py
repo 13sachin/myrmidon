@@ -183,6 +183,10 @@ class ToolContext:
     # a client that states no such page
     page_chars: int | None = None
 
+    @property
+    def blinded(self) -> bool:
+        return self.workspace is not None and self.workspace.blinded
+
     def engine_versions(self) -> dict[str, str]:
         return {name: info.version for name, info in self.engines.items() if info.available}
 
@@ -198,6 +202,7 @@ class Step:
     contract: Contract | None = None
     reads: tuple[FileReader, ...] = ()
     needs_workspace: bool = True
+    external: bool = False
     expensive: bool = False  # it runs an engine or books: the submission gate applies
     # engine names that must be available; a function of none, for names only the loaded
     # engines know, read when a tool names the step
@@ -314,6 +319,7 @@ def recorded(
     contract: Contract | None = None,
     reads: tuple[FileReader, ...] = (),
     needs_workspace: bool = True,
+    external: bool = False,
     expensive: bool = False,
     gate: Callable[..., tuple[list[Finding], list[str]]] | None = None,
     requires: frozenset[str] | set[str] | Callable[[], frozenset[str]] = frozenset(),
@@ -332,7 +338,8 @@ def recorded(
         step = Step(name=name, fn=fn, request_model=model, contract=contract,
                     reads=tuple(reads), needs_workspace=needs_workspace, expensive=expensive,
                     requires=requires if callable(requires) else frozenset(requires),
-                    navigation=navigation, counts_as_work=counts_as_work, gate=gate)
+                    navigation=navigation, counts_as_work=counts_as_work, gate=gate,
+                    external=external)
         held = STEPS.get(name)
         if held is not None and (held.fn.__module__, held.fn.__qualname__) != (
                 fn.__module__, fn.__qualname__):
@@ -382,6 +389,15 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
                             hint="study_open with no path opens the active one or names "
                             "this project's studies; study_create makes a new one"),
             failure="no_workspace")
+
+    if step.external and workspace is not None and workspace.blinded:
+        obs = _refusal(name, [Precondition(
+            id="EXTERNAL_LOOKUP_DISABLED",
+            message="External lookup is disabled for this blinded study.",
+            suggestion="Use the local files supplied by the researcher.")], [])
+        _record(ctx, step, params.model_dump(mode="json", exclude_none=True), obs, [], [],
+                duration_s=0.0, kind="gate_refused")
+        return obs
 
     unsized: list[Finding] = []
     sized = getattr(params, "sized", None)

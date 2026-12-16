@@ -8,7 +8,7 @@ from pathlib import Path
 import yaml
 
 from myrmidon.core.study_spec import Workflow, workflow, workflows
-from myrmidon.core.tool import ToolRegistry, ToolSpec
+from myrmidon.core.tool import REGISTRY, STEPS, ToolRegistry, ToolSpec
 from myrmidon.errors import MyrmidonError
 
 PROFILES_FILE = Path(__file__).parent / "profiles.yaml"
@@ -63,20 +63,26 @@ def by_name(profile: str) -> frozenset[str]:
     return frozenset(brief) | frozenset(profiles()[profile]).difference(data[profile])
 
 
-def shown(profile: str, workflow: Workflow | None = None) -> set[str] | None:
+def shown(profile: str, workflow: Workflow | None = None, *,
+          blinded: bool = False) -> set[str] | None:
     """The tool names a profile shows, or None for every tool. A workflow can replace
     the names of any lead phase it declares."""
     if profile == ALL:
-        return None
-    known = profiles()
-    if profile not in known:
-        raise MyrmidonError(f"tool_profile {profile!r}: no such profile; the profiles are "
-                            f"{ALL}, " + ", ".join(sorted(known)))
-    if profile.startswith(LEAD_PHASE) and workflow and workflow.phase_tools is not None:
-        phase = profile.removeprefix(LEAD_PHASE)
-        if phase in workflow.phase_tools:
-            return set(workflow.phase_tools[phase])
-    return set(known[profile])
+        if not blinded:
+            return None
+        names = {s.name for s in REGISTRY.specs()}
+    else:
+        known = profiles()
+        if profile not in known:
+            raise MyrmidonError(f"tool_profile {profile!r}: no such profile; the profiles are "
+                                f"{ALL}, " + ", ".join(sorted(known)))
+        names = set(known[profile])
+        if profile.startswith(LEAD_PHASE) and workflow and workflow.phase_tools is not None:
+            phase = profile.removeprefix(LEAD_PHASE)
+            names = set(workflow.phase_tools.get(phase, names))
+    if blinded:
+        names.difference_update(name for name, step in STEPS.items() if step.external)
+    return names
 
 
 #: the profile a workflow's lead is shown in one phase of its work is this, then the phase
@@ -96,9 +102,9 @@ def phases_showing(name: str, workflow: Workflow | None = None) -> list[str]:
 
 
 def exposed(registry: ToolRegistry, engines: dict, profile: str, *,
-            operator_dispatch: bool = False) -> list[ToolSpec]:
+            operator_dispatch: bool = False, blinded: bool = False) -> list[ToolSpec]:
     """The tools the model is shown: those the profile shows whose engines are present."""
-    names = shown(profile)
+    names = shown(profile, blinded=blinded)
     if profile == "operator" and not operator_dispatch:
         names -= OPERATOR_STAGE_FIELDS.keys()
     available = registry.available(engines)

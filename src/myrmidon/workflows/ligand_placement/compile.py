@@ -64,6 +64,14 @@ def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[
     from myrmidon.orchestration.spec import bare_key, length_keys
 
     out = measure_problems(spec)
+    if ctx is not None and ctx.blinded:
+        files = {"system.source.structure": spec.system.source.structure,
+                 "maps.work": spec.maps.work, "maps.reserved": spec.maps.reserved,
+                 f"system.states.{spec.ligand}.itp": spec.system.states[spec.ligand].itp,
+                 **{f"design.candidates.{name}": path
+                    for name, path in spec.design.candidates.items()}}
+        out += [f"{field}: supply the local file {path}" for field, path in files.items()
+                if path and not ctx.workspace.resolve(path).is_file()]
     if spec.budget is not None and "reruns" in spec.budget.model_fields_set:
         out.append("budget.reruns: a ligand placement's retries are "
                    "evaluation.retry_allowance")

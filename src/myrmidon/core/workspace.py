@@ -94,12 +94,19 @@ class Workspace:
     def meta(self) -> dict:
         return json.loads((self.root / META_FILENAME).read_text())
 
-    def reserve(self, paths: tuple[str, ...]) -> None:
+    @property
+    def blinded(self) -> bool:
+        """Whether the researcher has disabled outside lookup for this study."""
+        return self.meta.get("blinded", False)
+
+    def restrict_access(self, paths: tuple[str, ...], *, blinded: bool) -> None:
         """Register a spec's inputs in the protected manifest before any build step.
         Keep earlier reservations across a revision or a protocol replacement."""
-        if not paths:
+        if not paths and not blinded:
             return
         meta = self.meta
+        if blinded:
+            meta["blinded"] = True
         held = set(meta.get("reserved_files", []))
         held.update(str(self.resolve(p).resolve()) for p in paths)
         meta["reserved_files"] = sorted(held)

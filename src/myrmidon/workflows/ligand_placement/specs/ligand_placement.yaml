@@ -16,6 +16,7 @@ system:
   conditions: {temperature_k: 300, pressure_bar: 1}
 design:
   kind: ligand_placement
+  blinded: false                    # true uses local inputs and disables external lookup
   candidates:                       # two or more supplied placements, each the ligand's atoms in the maps' frame
     placement_a: inputs/placement_a.pdb
     placement_b: inputs/placement_b.pdb

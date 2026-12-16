@@ -770,13 +770,16 @@ def test_a_script_in_the_session_keeps_to_the_envelopes_cores_and_names_it(ws_ct
 
 
 @CONFINED
-def test_confined_scripts_cannot_open_the_reserved_map(confined_ctx):
+@pytest.mark.parametrize("mode,blinded", [("enforce", False), ("off", True)])
+def test_confined_scripts_cannot_open_the_reserved_map(confined_ctx, mode, blinded):
     from tests.unit.orchestration.test_report import _pose_spec, _screen
 
     from myrmidon.core.simulation import write_protocol
     from myrmidon.execution.scripts import run_script
 
     ws, design = confined_ctx.workspace, _screen(releases=1)
+    ws.restrict_access((), blinded=blinded)
+    confined_ctx.config.sandbox.mode = mode
     write_protocol(ws, _pose_spec(design))
     work, reserved = ws.resolve(design.work_map), ws.resolve(design.reserved_map)
     work.parent.mkdir()

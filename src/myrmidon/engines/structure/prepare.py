@@ -1382,7 +1382,8 @@ class FetchPdbRequest(BaseModel):
         return self
 
 
-@recorded("fetch_pdb", contract=Contract(produces=(Produces("structure", layout_of=new_atoms),)))
+@recorded("fetch_pdb", external=True,
+          contract=Contract(produces=(Produces("structure", layout_of=new_atoms),)))
 def fetch_pdb(ctx: ToolContext, params: FetchPdbRequest) -> Observation:
     """A PDB entry as mmCIF with its chains and experimental conditions, or a component's
     ideal coordinates with bonds and a ligand sidecar, written into the study."""
@@ -1683,7 +1684,8 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
     artifacts = [ArtifactRef.from_path(protein_path, "structure", root=ctx.workspace.root)]
     # one file per copy, each with its dictionary facts beside it: advisory, so an offline
     # selection still succeeds, and checked against the copy's own heavy atoms
-    facts = {name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
+    facts = {} if ctx.blinded else {
+        name: ccd_facts(name) for name in dict.fromkeys(i[0].resname for i in instances)}
     ligands = write_instances(stage, instances, deposit.conect, facts, source.name, chain_ids,
                               deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",

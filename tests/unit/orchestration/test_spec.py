@@ -229,3 +229,78 @@ def test_a_reserved_input_stays_sealed_through_setup_and_assessment(ws_ctx, monk
     reads = [missing, paused, stopped, replaced]
     assert [r.error.code if r.error else None for r in reads] == ["FILE_SEALED"] * len(reads)
     assert not list(ws.root.rglob(reserved.name))
+
+
+def test_a_blinded_build_uses_local_structures_and_supplied_chemistry(ws_ctx, engine, monkeypatch):
+    import httpx
+    from tests.unit.engines.gromacs.test_ligand import ACPYPE_WROTE, LIGAND, _params
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.engines.structure.prepare import StructureSelectRequest, select_structure
+    from myrmidon.execution.jobs import parametrize_ligand
+    from myrmidon.orchestration.spec import build_spec
+
+    requests = []
+
+    def offline(url, *args, **kwargs):
+        requests.append(url)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    monkeypatch.setattr(httpx, "post", offline)
+    spec = _placement_spec(**{"system.source": {"pdb": "1abc"}, "design.blinded": True})
+    built = build_spec(ws_ctx, spec, "")
+    ws = ws_ctx.workspace
+    receptor = ws.root / "receptor.pdb"
+    receptor.write_bytes((LIGAND / "3htb_excerpt.pdb").read_bytes())
+    selected = select_structure(ws_ctx, StructureSelectRequest(
+        structure=receptor.name, chains=["A"], ligand="JZ4"))
+    assert selected.ok, selected.summary
+    ligand = ws.root / "placement.pdb"
+    ligand.write_bytes((LIGAND / "jz4_deposit.pdb").read_bytes())
+    engine.answer("obabel", writes={"-O": LIGAND / "jz4_dictionary_obabel.mol2"})
+    engine.answer("acpype", stdout=(LIGAND / "jz4_dictionary_acpype.out").read_text(),
+                  writes=ACPYPE_WROTE)
+    made = parametrize_ligand(ws_ctx, _params(ws_ctx, ligand))
+    assert made.ok, made.summary
+    assert (built.ok, built.step, requests) == (False, "check", [])
+
+
+@pytest.mark.parametrize("state", [
+    {"smiles": "CCCc1ccccc1O", "net_charge": 0, "atom_types": "gaff2", "charge_method": "bcc"},
+    {"itp": "inputs/ligand.itp"},
+])
+def test_a_blinded_assessment_builds_from_local_files(ws_ctx, state, monkeypatch):
+    import httpx
+    import yaml
+    from tests.unit.analysis.test_poses import write_map
+    from tests.unit.engines.gromacs.test_ligand import LIGAND
+    from tests.unit.workflows.test_ligand_placement import _fitted_as_given, _placement_spec
+
+    from myrmidon.orchestration.spec import build_spec
+    from myrmidon.workflows.ligand_placement.assessment import ligand_atoms
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("unexpected network request")
+
+    monkeypatch.setattr(httpx, "get", unexpected)
+    monkeypatch.setattr(httpx.Client, "send", unexpected)
+    ws = ws_ctx.workspace
+    ws_ctx.process = _fitted_as_given([])
+    spec = _placement_spec(**{"design.blinded": True, "design.regime": "R3",
+                              "system.states.LIG": state})
+    text = yaml.safe_dump(spec.model_dump(mode="json", by_alias=True, exclude_unset=True))
+    inputs = ws.root / "inputs"
+    inputs.mkdir()
+    (inputs / "receptor.pdb").write_bytes((LIGAND / "3htb_excerpt.pdb").read_bytes())
+    missing = build_spec(ws_ctx, spec, text)
+    assert not missing.ok and missing.step == "check"
+    ligand = LIGAND / "jz4_deposit.pdb"
+    for path in spec.design.candidates.values():
+        ws.resolve(path).write_bytes(ligand.read_bytes())
+    (inputs / "ligand.itp").write_bytes((LIGAND / "jz4_dictionary_GMX.itp").read_bytes())
+    atoms = ligand_atoms(ligand)[2]
+    write_map(ws.resolve(spec.maps.work), atoms, origin=(12, -36, -12))
+    ws.resolve(spec.maps.reserved).write_bytes(b"reserved")
+    built = build_spec(ws_ctx, spec, text)
+    assert built.ok, built.problems

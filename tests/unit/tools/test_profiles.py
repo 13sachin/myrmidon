@@ -198,3 +198,40 @@ def test_a_workflows_phase_set_replaces_the_default_for_its_studies(ws_ctx, kind
     lead = AgentLoop("fake", ws_ctx)
     lead.phase = phase
     assert {s["function"]["name"] for s in lead._all_tools()} == shown("lead_" + phase) - omitted
+
+
+@pytest.mark.parametrize("blinded", [False, True])
+def test_external_lookup_follows_the_study_through_reopen(ws_ctx, registry, monkeypatch, blinded):
+    import httpx
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.orchestration.spec import build_spec
+    from myrmidon.server.agent.loop import AgentLoop
+    from myrmidon.server.mcp_server import exposed_tools
+
+    requests = []
+
+    def offline(url, **kwargs):
+        requests.append(url)
+        raise httpx.ConnectError("offline")
+
+    monkeypatch.setattr(httpx, "get", offline)
+    spec = _placement_spec(**{"design.blinded": blinded})
+    ws = ws_ctx.workspace
+    assert not build_spec(ws_ctx, spec, "").ok  # awaiting a local receptor
+    ws_ctx.workspace = Workspace.open(ws.root)
+    offered = {s.name for s in exposed_tools(ws_ctx)}
+    lead = AgentLoop("fake", ws_ctx)
+    lead.phase = "setup"
+    setup = {s["function"]["name"] for s in lead._all_tools()}
+    calls = {"lookup": {"source": "ligand", "query": "LIG"}, "fetch_pdb": {"pdb_id": "1abc"}}
+    results = [registry.call(name, ws_ctx, params) for name, params in calls.items()]
+    events = [e for e in ws.ledger.events() if e.tool in calls]
+    wanted = set() if blinded else set(calls)
+    code = "EXTERNAL_LOOKUP_DISABLED" if blinded else "RCSB_REQUEST_FAILED"
+    assert (offered & calls.keys(), setup & calls.keys(), len(requests)) == (
+        wanted, wanted, len(wanted))
+    assert [(r.provenance_id, r.error.code) for r in results] == [
+        (e.event_id, code) for e in events]
+    assert [e.error.code for e in events] == [code, code]

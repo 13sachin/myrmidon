@@ -392,7 +392,7 @@
    "              B_off: molecular_dynamics NVT, 300 K, 10 ps, unrestrained",
    "              deliverables:",
    "                energy: potential_energy, over A_off",
-   "              candidate placements: 2, refined on maps/half1.mrc, the reserved half-map maps/half2.mrc opened once every candidate has a terminal status",
+   "              candidate placements: 2, refined on maps/half1.mrc, the reserved half-map maps/half2.mrc withheld until the release scores are recorded",
    "                A: A_ready, A_on, then density off in A_off",
    "                B: B_on, then density off in B_off"
   ],

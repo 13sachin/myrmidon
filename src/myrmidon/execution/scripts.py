@@ -776,7 +776,7 @@ def _placement(ctx: ToolContext, params) -> Placement:
 
 
 def _enforced(ctx: ToolContext) -> bool:
-    return ctx.config.sandbox.mode == "enforce"
+    return ctx.config.sandbox.mode == "enforce" or ctx.blinded
 
 
 def _script_writes(ctx: ToolContext, params, cwd: Path, stage: Path,

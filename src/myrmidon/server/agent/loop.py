@@ -246,10 +246,11 @@ class Episode(BaseModel):
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
 
 
-def tool_schemas(registry: ToolRegistry, engines: dict, profile: str) -> list[dict]:
+def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
+                 blinded: bool = False) -> list[dict]:
     """OpenAI-style tool definitions from the same specs the MCP server shows: the
     profile's tools whose engines are present on this machine."""
-    specs = exposed(registry, engines, profile, operator_dispatch=True)
+    specs = exposed(registry, engines, profile, operator_dispatch=True, blinded=blinded)
     schemas = [
         {
             "type": "function",
@@ -626,7 +627,8 @@ class AgentLoop:
         which runs nothing; the set then changes once, to
         that tool's whole definition in the same place (``_send_whole``)."""
         if self._offered is None:
-            offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile)
+            offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile,
+                                   blinded=self.ctx.blinded)
             self._whole, self._asked = {}, set()
             if self.phase is not None:
                 pinned = pinned_spec(self.ctx.workspace)
