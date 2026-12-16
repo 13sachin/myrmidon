@@ -108,7 +108,12 @@ class Workspace:
         if blinded:
             meta["blinded"] = True
         held = set(meta.get("reserved_files", []))
-        held.update(str(self.resolve(p).resolve()) for p in paths)
+        for name in paths:
+            path = self.resolve(name)
+            # A missing input may still arrive in the project or the study. Keep its
+            # original name until a build can bind it to a particular file.
+            held.discard(name)
+            held.add(str(path.resolve()) if path.exists() else name)
         meta["reserved_files"] = sorted(held)
         tmp = self.state_dir / f"{META_FILENAME}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(meta, indent=2) + "\n")

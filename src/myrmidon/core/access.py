@@ -141,7 +141,11 @@ def sealed_files(root: Path) -> set[Path]:
         return set()
     names = _sealed_names(root, manifest, _record_stamp(root / PROTOCOL_FILE),
                           _record_stamp(root / LEDGER_FILENAME))
-    return {(root / name).resolve() for name in names}
+    # A missing input can arrive between calls without changing any study record.
+    if any(not Path(name).is_absolute() for name in names):
+        ws = Workspace.open(root)
+        return {ws.resolve(name).resolve() for name in names}
+    return {Path(name).resolve() for name in names}
 
 
 def require_unsealed(policy: SessionPolicy, target: Path) -> None:

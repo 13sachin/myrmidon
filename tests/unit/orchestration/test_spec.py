@@ -193,7 +193,6 @@ def test_a_reserved_input_stays_sealed_through_setup_and_assessment(ws_ctx, monk
     source = Path(ws.origin) / "inputs"
     source.mkdir()
     reserved = Path(ws.origin) / spec.maps.reserved
-    reserved.write_bytes(b"reserved")
 
     def build():
         return build_spec(ws_ctx, spec, yaml.safe_dump(
@@ -203,6 +202,8 @@ def test_a_reserved_input_stays_sealed_through_setup_and_assessment(ws_ctx, monk
     # A missing receptor interrupts the build before a protocol exists.
     failed = build()
     assert not failed.ok and read_protocol(ws) is None
+    assert sealed_files(ws.root)
+    reserved.write_bytes(b"reserved")
     request = FileReadRequest(path=spec.maps.reserved)
     missing = read_file(ws_ctx, request)
     ws_ctx.workspace = Workspace.open(ws.root)
