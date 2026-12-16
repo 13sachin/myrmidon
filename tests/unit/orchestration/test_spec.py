@@ -164,3 +164,68 @@ def test_each_workflow_states_every_required_hook(kind, answered_by, specs, tmp_
             [callable(hook) for hook in required], [path.name for path in shipped],
             set(shipped) <= set(workflow_data("specs", "*.yaml"))) == (
         True, True, [held is not None] * 4, specs, True)
+
+
+def test_a_reserved_input_stays_sealed_through_setup_and_assessment(ws_ctx, monkeypatch):
+    from pathlib import Path
+
+    import yaml
+    from tests.conftest import FIXTURES
+    from tests.unit.analysis.test_poses import write_map
+    from tests.unit.orchestration.test_report import _pose_spec, _screen
+    from tests.unit.workflows.test_ligand_placement import (
+        LIGAND,
+        _fitted_as_given,
+        _ligand_pdb,
+        _placement_spec,
+    )
+
+    from myrmidon.core.access import sealed_files
+    from myrmidon.core.observation import Observation
+    from myrmidon.core.simulation import read_protocol, write_protocol
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution import jobs
+    from myrmidon.execution.files import FileReadRequest, read_file
+    from myrmidon.orchestration.spec import build_spec
+
+    ws = ws_ctx.workspace
+    spec = _placement_spec()
+    source = Path(ws.origin) / "inputs"
+    source.mkdir()
+    reserved = Path(ws.origin) / spec.maps.reserved
+    reserved.write_bytes(b"reserved")
+
+    def build():
+        return build_spec(ws_ctx, spec, yaml.safe_dump(
+            spec.model_dump(mode="json", by_alias=True, exclude_unset=True)))
+
+    assert not sealed_files(ws.root)
+    # A missing receptor interrupts the build before a protocol exists.
+    failed = build()
+    assert not failed.ok and read_protocol(ws) is None
+    request = FileReadRequest(path=spec.maps.reserved)
+    missing = read_file(ws_ctx, request)
+    ws_ctx.workspace = Workspace.open(ws.root)
+    ws_ctx.process = _fitted_as_given([])
+    (source / "receptor.pdb").write_bytes((FIXTURES / "1l2y_model1.pdb").read_bytes())
+    for name in spec.design.candidates.values():
+        (Path(ws.origin) / name).write_text(_ligand_pdb())
+    write_map(source / "half_map_1.mrc", [xyz for _, xyz in LIGAND])
+
+    def pending(ctx, request):
+        return Observation(ok=True, job_id="pending", summary="computing charges")
+
+    pending.step = jobs.parametrize_ligand.step
+    monkeypatch.setattr(jobs, "parametrize_ligand", pending)
+    assert build().step == "ligand_parametrize" and read_protocol(ws) is None
+    paused = read_file(ws_ctx, request)
+    spec.design.regime = "R3"
+    built = build()
+    assert built.ok, built.problems
+    assert not read_protocol(ws).stages
+    stopped = read_file(ws_ctx, request)
+    write_protocol(ws, _pose_spec(_screen("full_map", releases=1)))
+    replaced = read_file(ws_ctx, request)
+    reads = [missing, paused, stopped, replaced]
+    assert [r.error.code if r.error else None for r in reads] == ["FILE_SEALED"] * len(reads)
+    assert not list(ws.root.rglob(reserved.name))

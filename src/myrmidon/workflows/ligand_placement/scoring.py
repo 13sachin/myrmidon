@@ -160,7 +160,8 @@ def study_context(ws, protocol) -> tuple[dict, list]:
     if sealed:
         stated["reserved_map"] = ""
     maps = [ws.resolve(path) for path in (design.work_map, stated["reserved_map"]) if path]
-    return ({"sealed_files": [str(ws.resolve(design.reserved_map))] if sealed else [],
+    return ({"sealed_files": [design.reserved_map] if sealed else [],
+             "opened_files": [stated["reserved_map"]] if stated["reserved_map"] else [],
              "cryoem_pose": {**stated, "reserved_sealed": sealed}},
             [ArtifactRef.from_path(path, "density_map", ws.root) for path in maps
              if path.is_file()])

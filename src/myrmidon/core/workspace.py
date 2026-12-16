@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 from datetime import UTC, datetime
 from pathlib import Path
@@ -92,6 +93,19 @@ class Workspace:
     @property
     def meta(self) -> dict:
         return json.loads((self.root / META_FILENAME).read_text())
+
+    def reserve(self, paths: tuple[str, ...]) -> None:
+        """Register a spec's inputs in the protected manifest before any build step.
+        Keep earlier reservations across a revision or a protocol replacement."""
+        if not paths:
+            return
+        meta = self.meta
+        held = set(meta.get("reserved_files", []))
+        held.update(str(self.resolve(p).resolve()) for p in paths)
+        meta["reserved_files"] = sorted(held)
+        tmp = self.state_dir / f"{META_FILENAME}.{os.getpid()}.tmp"
+        tmp.write_text(json.dumps(meta, indent=2) + "\n")
+        tmp.replace(self.root / META_FILENAME)
 
     @property
     def origin(self) -> str:

@@ -346,6 +346,10 @@ class StudySpec(_Spec):
         body["locks"] = sorted(lock["field"] for lock in body["locks"])
         return body
 
+    def reserved_files(self) -> tuple[str, ...]:
+        """Inputs the study withholds from setup until its workflow releases them."""
+        return ()
+
     def readings(self) -> dict[str, tuple[Any, str, bool]]:
         """How the approval reads a field whose value alone does not say what it means, by
         its dotted path: the value in effect, what it means, and whether it is inferred

@@ -172,6 +172,9 @@ class LigandPlacementSpec(StudySpec):
                              "residue name (smiles or itp)")
         return self
 
+    def reserved_files(self) -> tuple[str, ...]:
+        return (self.maps.reserved,) if self.maps.reserved else ()
+
     def readings(self) -> dict:
         """The three resolutions a placement reports, each labelled for what it is: the
         model-density blur every calculated map is computed at (``evaluation.resolution_a``)

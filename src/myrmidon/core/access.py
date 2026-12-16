@@ -119,27 +119,28 @@ def workflow_study_context(ws: Workspace, spec) -> tuple[dict, list[ArtifactRef]
 def _record_stamp(path: Path) -> tuple[int, ...]:
     try:
         stat = path.stat()
-    except FileNotFoundError:
+    except (FileNotFoundError, NotADirectoryError):
         return ()
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
 @lru_cache(maxsize=256)
-def _sealed_names(root: Path, protocol: tuple[int, ...],
+def _sealed_names(root: Path, manifest: tuple[int, ...], protocol: tuple[int, ...],
                   ledger: tuple[int, ...]) -> tuple[str, ...]:
     ws = Workspace.open(root)
     stated, _ = workflow_study_context(ws, read_protocol(ws))
-    return tuple(stated.get("sealed_files", ()))
+    pending = set(ws.meta.get("reserved_files", ()))
+    pending.difference_update(str(ws.resolve(p).resolve()) for p in stated.get("opened_files", ()))
+    return (*pending, *(str(ws.resolve(p)) for p in stated.get("sealed_files", ())))
 
 
 def sealed_files(root: Path) -> set[Path]:
     """The files this study withholds, reusing its seal list while its records stand."""
-    if not (root / META_FILENAME).is_file():
+    manifest = _record_stamp(root / META_FILENAME)
+    if not manifest:
         return set()
-    protocol = _record_stamp(root / PROTOCOL_FILE)
-    if not protocol:
-        return set()
-    names = _sealed_names(root, protocol, _record_stamp(root / LEDGER_FILENAME))
+    names = _sealed_names(root, manifest, _record_stamp(root / PROTOCOL_FILE),
+                          _record_stamp(root / LEDGER_FILENAME))
     return {(root / name).resolve() for name in names}
 
 

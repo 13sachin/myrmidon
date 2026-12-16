@@ -230,6 +230,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
+    ctx.workspace.reserve(spec.reserved_files())
     problems = spec_problems(spec, ctx)
     if problems:
         return SpecBuild(ok=False, step="check", problems=problems)

@@ -429,9 +429,9 @@ def measured_deliverables(ws, spec) -> dict[str, dict]:
 
 def workflow_context(ws, spec) -> tuple[dict, list[ArtifactRef]]:
     """Only the public context goes to a script or figure. The workflow reserves
-    ``sealed_files`` for paths withheld from readers."""
+    ``sealed_files`` and ``opened_files`` for access decisions."""
     stated, files = workflow_study_context(ws, spec)
-    return {k: v for k, v in stated.items() if k != "sealed_files"}, files
+    return {k: v for k, v in stated.items() if k not in ("sealed_files", "opened_files")}, files
 
 
 def _siblings(ctx: ToolContext, studies: dict[str, Path]) -> tuple[dict, list[ArtifactRef]]:
