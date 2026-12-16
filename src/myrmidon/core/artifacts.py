@@ -2,22 +2,29 @@
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import json
 import os
+import tempfile
 import time
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
+from typing import BinaryIO
 
 from pydantic import BaseModel
 
 
 def sha256_file(path: Path, chunk: int = 1 << 20) -> str:
-    h = hashlib.sha256()
     with path.open("rb") as fh:
-        while data := fh.read(chunk):
-            h.update(data)
+        return _sha256_stream(fh, chunk)
+
+
+def _sha256_stream(fh: BinaryIO, chunk: int = 1 << 20) -> str:
+    h = hashlib.sha256()
+    while data := fh.read(chunk):
+        h.update(data)
     return h.hexdigest()
 
 
@@ -59,11 +66,10 @@ HASHES_FILE = "hashes.json"
 KEEP_HASHES: ContextVar[bool] = ContextVar("keep_hashes", default=True)
 #: a file smaller than this is read again rather than kept: rewriting the record costs more
 PERSISTED_BYTES = 1 << 20
-#: a file last written this recently is hashed afresh and its hash not kept: a rewrite of the
-#: same size within the clock's tick would otherwise leave its old hash standing
+#: Files changed within the same filesystem clock tick can share a stamp.
 SETTLED_NS = 1_000_000_000
-#: study root -> (the record's (mtime_ns, size) when read, path -> [mtime_ns, size, sha256])
-_PERSISTED: dict[Path, tuple[tuple[int, int] | None, dict[str, list]]] = {}
+#: Versioned entries bind a digest to the file opened for hashing.
+_HASH_RECORD_VERSION = 1
 
 
 def _study_of(path: Path) -> Path | None:
@@ -81,100 +87,73 @@ def file_stamp(st: os.stat_result) -> tuple[int, ...]:
     return st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, st.st_ctime_ns
 
 
-def _ledger_hashes(root: Path) -> dict[str, list]:
-    """What the study's ledger recorded of each file, where the file on disk is still the one
-    it recorded: its size the same and last changed no later than the event."""
-    from datetime import datetime
-
-    from myrmidon.core.provenance import LEDGER_FILENAME
-
-    out: dict[str, list] = {}
+def _persisted(record: Path) -> dict[str, list]:
+    """Read digests from the cache format that records the hashed file's stamp."""
     try:
-        lines = (root / LEDGER_FILENAME).read_text().splitlines()
-    except OSError:
-        return out
-    for line in lines:
-        try:
-            event = json.loads(line)
-            at = int(datetime.fromisoformat(event["timestamp"]).timestamp() * 1e9)
-        except (ValueError, KeyError, TypeError):
-            continue
-        for ref in [*(event.get("inputs") or []), *(event.get("outputs") or [])]:
-            if not isinstance(ref, dict) or (ref.get("size_bytes") or 0) < PERSISTED_BYTES:
-                continue
-            rel = str(ref.get("path", ""))
-            try:
-                st = (root / rel).stat()
-            except OSError:
-                continue
-            if (st.st_size == ref["size_bytes"] and max(st.st_mtime_ns, st.st_ctime_ns) <= at
-                    and ref.get("sha256")):
-                out[rel] = [*file_stamp(st), ref["sha256"]]
-    return out
-
-
-def _persisted(root: Path) -> dict[str, list]:
-    """The study's ``hashes.json``, read again when another process wrote it since; seeded
-    from the ledger where the study has none yet."""
-    from myrmidon.core.workspace import STATE_DIRNAME
-
-    record = root / STATE_DIRNAME / HASHES_FILE
-    try:
-        st = record.stat()
-        stamp = (st.st_mtime_ns, st.st_size)
-    except OSError:
-        stamp = None
-    held = _PERSISTED.get(root)
-    if held is not None and held[0] == stamp:
-        return held[1]
-    try:
-        entries = json.loads(record.read_text()) if stamp else _ledger_hashes(root)
+        data = json.loads(record.read_text())
     except (OSError, ValueError):
-        entries = {}
-    _PERSISTED[root] = (stamp, entries if isinstance(entries, dict) else {})
-    return _PERSISTED[root][1]
+        return {}
+    if isinstance(data, dict) and data.get("version") == _HASH_RECORD_VERSION:
+        entries = data.get("entries")
+        if isinstance(entries, dict):
+            return entries
+    return {}
 
 
-def _persist(root: Path, rel: str, entry: list) -> None:
+def _persist(record: Path, rel: str, entry: list) -> None:
     """Keep one file's hash in the study's ``hashes.json``, written whole and replaced at once;
     a process that may not write there (a confined script) keeps it in memory alone."""
-    from myrmidon.core.workspace import STATE_DIRNAME
-
-    entries = _persisted(root)
+    entries = _persisted(record)
     entries[rel] = entry
-    record = root / STATE_DIRNAME / HASHES_FILE
-    tmp = record.with_name(f".{HASHES_FILE}.{os.getpid()}.tmp")
+    tmp = None
     try:
-        tmp.write_text(json.dumps(entries, sort_keys=True))
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=record.parent,
+                                         prefix=f".{HASHES_FILE}.", delete=False) as fh:
+            tmp = Path(fh.name)
+            json.dump({"version": _HASH_RECORD_VERSION, "entries": entries}, fh, sort_keys=True)
         os.replace(tmp, record)
-        st = record.stat()
-        _PERSISTED[root] = ((st.st_mtime_ns, st.st_size), entries)
     except OSError:
-        tmp.unlink(missing_ok=True)
+        if tmp is not None:
+            tmp.unlink(missing_ok=True)
 
 
 def sha256_cached(path: Path) -> str:
-    """A file's SHA-256, read once while its file stamp stands: within a
-    process, and across processes through its study's ``.myrmidon/hashes.json`` (seeded
-    from what the ledger recorded), so an unchanged multi-GB trajectory, restart or grid is
-    never read again byte by byte."""
-    st = path.stat()
-    if time.time_ns() - st.st_mtime_ns < SETTLED_NS:
-        return sha256_file(path)
-    stamp = file_stamp(st)
-    key = (str(path), stamp)
-    if key in _HASH_CACHE:
-        return _HASH_CACHE[key]
-    root = _study_of(Path(os.path.abspath(path))) if st.st_size >= PERSISTED_BYTES else None
-    rel = str(Path(os.path.abspath(path)).relative_to(root)) if root is not None else ""
-    entry = _persisted(root).get(rel) if root is not None else None
-    if entry is not None and entry[:-1] == list(stamp):
-        _HASH_CACHE[key] = entry[-1]
-        return entry[-1]
-    _HASH_CACHE[key] = sha256_file(path)
-    if root is not None and KEEP_HASHES.get():
-        _persist(root, rel, [*stamp, _HASH_CACHE[key]])
-    return _HASH_CACHE[key]
+    """Reuse a SHA-256 while the stamp captured during hashing stands.
+
+    Keep large-file digests in the study's cache across processes. Raise OSError
+    if the file changes or is replaced during the check.
+    """
+    from myrmidon.core.workspace import STATE_DIRNAME
+
+    path = path.absolute()
+    record = None
+    rel = ""
+    with path.open("rb") as fh:
+        st = os.fstat(fh.fileno())
+        stamp = file_stamp(st)
+        key = (str(path), stamp)
+        settled = time.time_ns() - max(st.st_mtime_ns, st.st_ctime_ns) >= SETTLED_NS
+        digest = _HASH_CACHE.get(key) if settled else None
+        if digest is None and settled and st.st_size >= PERSISTED_BYTES:
+            root = _study_of(path)
+            if root is not None:
+                record = root / STATE_DIRNAME / HASHES_FILE
+                rel = str(path.relative_to(root))
+                entry = _persisted(record).get(rel)
+                if (isinstance(entry, list) and entry[:-1] == list(stamp)
+                        and isinstance(entry[-1], str)):
+                    digest = entry[-1]
+        if digest is None:
+            digest = _sha256_stream(fh)
+            if record is not None and KEEP_HASHES.get():
+                if file_stamp(os.fstat(fh.fileno())) != stamp:
+                    raise OSError(errno.ESTALE, "File changed while hashing", path)
+                _persist(record, rel, [*stamp, digest])
+        if file_stamp(path.stat()) != stamp:
+            raise OSError(errno.ESTALE, "File changed while verifying its digest", path)
+    if settled:
+        _HASH_CACHE[key] = digest
+    return digest
 
 
 def _ref_under(root: Path, rel: str, role: str) -> ArtifactRef:

@@ -1,5 +1,6 @@
 """A supplied file's identity: the approved bytes, or a replay of the splices beside it."""
 
+import errno
 import hashlib
 import json
 import os
@@ -36,25 +37,29 @@ def test_a_copy_is_the_approved_bytes_or_their_recorded_splices(tmp_path, source
     assert derived_from(prepared, approved, hashlib.sha256(APPROVED).hexdigest()) is held
 
 
-# (whether the study has hashed the file before, whether the ledger recorded it as it is,
-# whether its bytes are read again in a new process)
-@pytest.mark.parametrize("hashed,recorded,read", [
-    (True, False, False), (False, True, False), (False, False, True)])
+# (whether the cache, ledger or unversioned cache has an entry, and whether a new
+# process reads the file's bytes)
+@pytest.mark.parametrize("cached,recorded,legacy,read", [
+    (True, False, False, False), (False, True, False, True),
+    (False, False, True, True), (False, False, False, True),
+], ids=["cache", "ledger", "unversioned_cache", "none"])
 def test_an_unchanged_large_file_is_hashed_once_across_processes(tmp_path, monkeypatch,
-                                                                 hashed, recorded, read):
+                                                                 cached, recorded, legacy, read):
     from datetime import UTC, datetime, timedelta
 
     from myrmidon.core import artifacts
 
     study = tmp_path / "study"
-    (study / ".myrmidon").mkdir(parents=True)
+    state = study / ".myrmidon"
+    state.mkdir(parents=True)
     trajectory = study / "md" / "md.xtc"
     trajectory.parent.mkdir()
     trajectory.write_bytes(b"x" * artifacts.PERSISTED_BYTES)
-    settled = trajectory.stat().st_mtime - 10  # written before this call, not within its tick
-    os.utime(trajectory, (settled, settled))
+    st = trajectory.stat()
+    after_settling = max(st.st_mtime_ns, st.st_ctime_ns) + artifacts.SETTLED_NS
+    monkeypatch.setattr(artifacts.time, "time_ns", lambda: after_settling)
     digest = hashlib.sha256(trajectory.read_bytes()).hexdigest()
-    if hashed:
+    if cached:
         artifacts.sha256_cached(trajectory)
     if recorded:
         at = (datetime.now(UTC) + timedelta(seconds=1)).isoformat()
@@ -63,11 +68,13 @@ def test_an_unchanged_large_file_is_hashed_once_across_processes(tmp_path, monke
         log = {"path": "md/md.log", "role": "log", "sha256": "0" * 64, "size_bytes": 1}
         (study / "myrmidon.ledger.jsonl").write_text(json.dumps(
             {"timestamp": at, "tool": "job_status", "outputs": [log, ref]}) + "\n")
+    if legacy:
+        (state / artifacts.HASHES_FILE).write_text(json.dumps({
+            "md/md.xtc": [*artifacts.file_stamp(st), "0" * 64]}))
     monkeypatch.setattr(artifacts, "_HASH_CACHE", {})  # a new process
-    monkeypatch.setattr(artifacts, "_PERSISTED", {})
     opened = []
-    real = artifacts.sha256_file
-    monkeypatch.setattr(artifacts, "sha256_file", lambda p, *a: opened.append(p) or real(p))
+    real = artifacts._sha256_stream
+    monkeypatch.setattr(artifacts, "_sha256_stream", lambda fh: opened.append(fh) or real(fh))
     assert (artifacts.sha256_cached(trajectory), bool(opened)) == (digest, read)
 
 
@@ -131,3 +138,23 @@ def test_replacing_a_file_with_the_same_size_and_mtime_invalidates_its_digest(
     shutil.copystat(original, replacement)
     replacement.replace(original)
     assert artifacts.sha256_cached(original) == artifacts.sha256_file(original)
+
+
+def test_replacing_a_file_during_hashing_rejects_the_digest(tmp_path, monkeypatch):
+    from myrmidon.core import artifacts
+
+    original = tmp_path / "input"
+    original.write_bytes(b"a")
+    replacement = original.with_suffix(".new")
+    replacement.write_bytes(b"b")
+    real = artifacts._sha256_stream
+
+    def replace_during_hash(fh):
+        digest = real(fh)
+        replacement.replace(original)
+        return digest
+
+    monkeypatch.setattr(artifacts, "_sha256_stream", replace_during_hash)
+    with pytest.raises(OSError) as exc:
+        artifacts.sha256_cached(original)
+    assert exc.value.errno == errno.ESTALE
