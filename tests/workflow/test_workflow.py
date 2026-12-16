@@ -1803,6 +1803,7 @@ placed = study.context["cryoem_pose"]
 assert not placed["reserved_sealed"]
 maps = {"work": study.root / placed["work_map"],
         "reserved": study.root / placed["reserved_map"]}
+assert maps["reserved"].open("rb").read(1)
 candidates = sorted(placed["candidates"])
 releases = [r for c in candidates for r in placed["candidates"][c]["release"]]
 
@@ -2053,14 +2054,22 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     the lead's script saves the three figures; the report states the three findings as
     measurements from the workflow's scores, choosing no candidate, and a referee shown the
     figures and the same record approves."""
+    from tests.unit.orchestration.test_report import _ran
+
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.core.simulation import read_protocol
+    from myrmidon.execution import sandbox
+    from myrmidon.execution.files import FileReadRequest, read_file
     from myrmidon.execution.jobstore import open_jobstore
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement.evidence import FIGURES
 
+    if sandbox.abi() >= sandbox.NEEDED_ABI:
+        placement_ctx.config.sandbox.mode = "enforce"
+    request = FileReadRequest(path="maps/half_2.mrc")
     ws, held, proposed, result, referee = _placement_ran(placement_ctx, tmp_path, monkeypatch)
+    assert read_file(placement_ctx, request).ok
     ctx = placement_ctx
     record = json.loads((ws.root / "report.json").read_text())
     placed, protocol = record["ligand_placement"], read_protocol(ws)
@@ -2103,6 +2112,8 @@ def test_a_ligand_placement_spec_runs_end_to_end_to_its_report(placement_ctx, tm
     assert not {"preferred", "set", "outcome"} & set(orientation)
     assert review_snapshot(ctx, "post_analysis")["workflow_findings"][
         "orientation_discrimination"] == orientation
+    _ran(ws, releases[-1])
+    assert read_file(ctx, request).error.code == "FILE_SEALED"
     # a later assessment of another work map (a draft's) is not the approved one: no release
     # is scored by it
     from myrmidon.workflows.ligand_placement.evidence import agreed
@@ -2284,6 +2295,9 @@ def test_a_release_is_scored_only_on_the_atoms_the_approval_pinned(placement_ctx
 
     ws = _placement_ran(placement_ctx, tmp_path, monkeypatch, before_scores=_repinned,
                         completes=False)[0]
+    from myrmidon.core.access import sealed_files
+
+    assert sealed_files(ws.root) == {ws.resolve("maps/half_2.mrc")}
     scores = [e for e in ws.ledger.events() if e.tool == scoring.STEP]
     refused = [e for e in scores if not e.ok]
     assert ([(e.params["release"], e.error.code, e.inputs) for e in refused][:1],

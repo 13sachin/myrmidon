@@ -795,7 +795,7 @@ PLACEMENTS = [
 
 
 @pytest.mark.parametrize("crashed,terminal", PLACEMENTS)
-def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens(
+def test_only_the_scorer_can_open_the_reserved_map_at_settlement(
         ws_ctx, crashed, terminal):
     from tests.conftest import sign
 
@@ -847,10 +847,9 @@ def test_every_candidate_reaches_a_terminal_status_before_the_reserved_map_opens
             break
     assert (result.status, {c: (h["status"], list(h["stages"].values()))
                             for c, h in held.items()}) == ("complete", terminal)
-    # the reserved map stays sealed, to a script and to the rigid placements' scoring alike,
-    # exactly while a candidate can still change
-    assert all(sealed == running == rigid for sealed, running, rigid in seen)
-    assert seen[-1] == (False, False, False)
+    # No assessment was recorded, so the trusted scorer cannot complete evaluation.
+    assert all(sealed and running == rigid for sealed, running, rigid in seen)
+    assert seen[-1] == (True, False, False)
 
 
 # (the decisions recorded once both checks are collected, as (subject, choice), then whether

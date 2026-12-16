@@ -906,3 +906,36 @@ def test_a_placements_measurements_bind_pair_distances_over_releases_alone(
     spec = _placement_spec(**{"measure": {"polar": measure}, "design.regime": regime,
                               "site.alignment_atoms": alignment})
     assert [p.split(": ")[0] for p in measure_problems(spec)] == refused
+
+
+def test_the_reserved_map_stays_sealed_through_collection(ws_ctx):
+    from dataclasses import replace
+
+    from tests.unit.orchestration.test_report import _pose_spec, _ran, _screen
+
+    from myrmidon.core.simulation import write_protocol
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.execution.files import FileReadRequest, read_file
+
+    ws, design = ws_ctx.workspace, _screen(releases=1)
+    write_protocol(ws, _pose_spec(design))
+    reserved = ws.resolve(design.reserved_map)
+    reserved.parent.mkdir()
+    reserved.write_text("reserved")
+    ws.resolve(design.work_map).write_text("work")
+    alias = ws.root / "alias"
+    alias.symlink_to(reserved)
+    sibling = Workspace.create(ws.root.parent / "reader", "reader", origin=ws.origin)
+    readers = [(ws_ctx, design.reserved_map), (ws_ctx, "alias"),
+               (replace(ws_ctx, workspace=sibling), str(reserved))]
+    for stage in ("A_on", "A_off1", "B_on"):
+        _ran(ws, stage)
+
+    def reads():
+        return [read_file(ctx, FileReadRequest(path=path)) for ctx, path in readers]
+
+    before = reads()
+    _ran(ws, "B_off1")
+    after = reads()
+    assert read_file(ws_ctx, FileReadRequest(path=design.work_map)).ok
+    assert [r.error.code if r.error else None for r in before + after] == ["FILE_SEALED"] * 6

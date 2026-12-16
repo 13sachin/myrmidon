@@ -767,3 +767,33 @@ def test_a_script_in_the_session_keeps_to_the_envelopes_cores_and_names_it(ws_ct
     event = ws_ctx.workspace.ledger.get(obs.provenance_id)
     assert (obs.ok, obs.placement, obs.stdout_tail, ws_ctx.config.session.ref() in
             event.knowledge_refs, (obs.wall_s or -1) >= 0) == (True, "session", "1", True, True)
+
+
+@CONFINED
+def test_confined_scripts_cannot_open_the_reserved_map(confined_ctx):
+    from tests.unit.orchestration.test_report import _pose_spec, _screen
+
+    from myrmidon.core.simulation import write_protocol
+    from myrmidon.execution.scripts import run_script
+
+    ws, design = confined_ctx.workspace, _screen(releases=1)
+    write_protocol(ws, _pose_spec(design))
+    work, reserved = ws.resolve(design.work_map), ws.resolve(design.reserved_map)
+    work.parent.mkdir()
+    work.write_text("work")
+    reserved.write_text("reserved")
+    confined_ctx.config.sandbox.read = [str(work.parent), str(reserved)]
+    declared = [run_script(confined_ctx, ScriptRequest(
+        code="pass", inputs=[design.reserved_map], preview=preview, walltime_min=2))
+        for preview in (True, False)]
+    guessed = run_script(confined_ctx, ScriptRequest(
+        code="""import json, sys
+try:
+    reserved = open(sys.argv[1]).read()
+except PermissionError:
+    reserved = None
+json.dump(dict(work=open(sys.argv[2]).read(), reserved=reserved), open('read.json', 'w'))
+""", args=[str(reserved), str(work)], results="read.json", walltime_min=2))
+    assert guessed.ok, guessed.summary
+    assert (guessed.results, [r.error.code if r.error else None for r in declared]) == (
+        {"work": "work", "reserved": None}, ["FILE_SEALED"] * 2)

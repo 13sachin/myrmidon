@@ -108,26 +108,62 @@ def settled(ws, design) -> bool:
     return all(c["status"] != "running" for c in design.terminal(pose_states(ws, design)).values())
 
 
-def study_context(ws, protocol) -> tuple[dict, list]:
-    """The protocol's candidate placements as a script reads them, under ``cryoem_pose``,
-    with the maps it is handed: the work map, and the reserved half-map, named and handed,
-    only once every candidate has a terminal status (``settled``: each stage completed,
-    failed, or missing after a failure before it, none running or waiting;
-    ``reserved_sealed`` until then), so no candidate is scored on it while one can
-    change."""
-    from pathlib import Path
+def _comparison(ws, protocol, events) -> str:
+    """Bind the reserved scores to the approved maps, assessment and settings, the
+    candidate histories and terminal states, and the work scores that fix each window."""
+    import hashlib
 
+    from myrmidon.core.mandate import read_mandate
+    from myrmidon.core.stage_run import StageRun
+
+    design = protocol.design_of("ligand_placement")
+    mandate = read_mandate(ws)
+    frozen = {
+        "mandate": mandate.digest if mandate else None,
+        "design": design.model_dump(mode="json"),
+        "terminal": design.terminal(pose_states(ws, design)),
+        "collections": [s.collection for run in StageRun.all(ws, include_failed=True)
+                        if run.stage in design.stages() for s in run.segments],
+        "work": [a.sha256 for e in events if e.tool == STEP and e.ok
+                 and e.params["role"] == "work" for a in e.outputs],
+    }
+    return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
+
+
+def _evaluated(ws, protocol) -> bool:
+    """Every collected release has a reserved score from the same frozen comparison."""
+    from myrmidon.core.simulation import file_hash
+    from myrmidon.core.stage_run import StageRun
+
+    design = protocol.design_of("ligand_placement")
+    events = list(ws.ledger.events())
+    if not any(e.tool == STEP and e.ok and e.params.get("role") == "reserved"
+               for e in events) or not settled(ws, design):
+        return False
+    comparison = _comparison(ws, protocol, events)
+    reserved = file_hash(ws, design.reserved_map)
+    scored = {r["run_id"] for _, r in records(ws, events)
+              if r.get("role") == "reserved" and r.get("comparison") == comparison
+              and r["map"]["sha256"] == reserved}
+    releases = {runs[-1].run_id for c in design.candidates.values() for stage in c.release
+                if (runs := StageRun.all(ws, stage))}
+    return bool(releases) and releases <= scored
+
+
+def study_context(ws, protocol) -> tuple[dict, list]:
+    """Withhold the reserved half-map from readers and scripts through evaluation."""
     from myrmidon.core.artifacts import ArtifactRef
 
     design = protocol.design_of("ligand_placement")
-    opened = settled(ws, design)
-    root = Path(ws.root)
-    maps = [path for path in (design.work_map, design.reserved_map if opened else "")
-            if path and (root / path).is_file()]
+    sealed = bool(design.reserved_map) and not _evaluated(ws, protocol)
     stated = design.model_dump(mode="json")
-    return ({"cryoem_pose": {**stated, "reserved_map": stated["reserved_map"] if opened else "",
-                             "reserved_sealed": not opened}},
-            [ArtifactRef.from_path(root / path, "density_map", root) for path in maps])
+    if sealed:
+        stated["reserved_map"] = ""
+    maps = [ws.resolve(path) for path in (design.work_map, stated["reserved_map"]) if path]
+    return ({"sealed_files": [str(ws.resolve(design.reserved_map))] if sealed else [],
+             "cryoem_pose": {**stated, "reserved_sealed": sealed}},
+            [ArtifactRef.from_path(path, "density_map", ws.root) for path in maps
+             if path.is_file()])
 
 
 def _receptor(ws, record: dict) -> str | None:
@@ -237,6 +273,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         return failed("RELEASE_UNBOUND", f"{params.release}: its atoms are not the ones the "
                       f"approval pinned for {name}",
                       "build the approved spec again so its atoms are bound and pinned")
+    comparison = (_comparison(ws, protocol, ws.ledger.events())
+                  if params.role == "reserved" else None)
     density = poses.read_map(ws.resolve(path))
     shift = _shift(ws, design.candidates[name].refine)
     mask = np.concatenate(placements)
@@ -273,6 +311,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
               "receptor": {"heavy_atoms": len(binding.receptor),
                            "components": binding.components},
               "resolution": resolution, "mask_radius_a": radius}
+    if comparison:
+        record["comparison"] = comparison
     # the run's submission names the file, so no record an earlier event points to changes
     out = ws.stage(STEP) / f"{params.release}_{params.role}_{run.root_submission}.json"
     out.write_text(json.dumps(record, indent=1))
