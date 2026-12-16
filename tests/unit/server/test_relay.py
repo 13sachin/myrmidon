@@ -585,3 +585,69 @@ def test_a_study_that_cannot_be_read_stops_no_request(relay, study, pointer, nam
         file.write(gained)
     _, base = relay(Endpoint(), studies_root=root, max_stall_turns=1)
     assert [_ask(base).status_code for _ in range(3)] == [200, 200, 200]
+
+
+@pytest.mark.parametrize(("client", "path", "url", "account", "usage", "spent"), [
+    ("claude", "v1/messages?beta=true", "https://api.anthropic.com/v1/messages?beta=true",
+     None, {"type": "message_delta", "usage": {"output_tokens": 7,
+            "cache_read_input_tokens": 5}}, (12, 7)),
+    ("codex", "responses", "https://chatgpt.com/backend-api/codex/responses", "subscriber",
+     {"type": "response.completed", "response": {"usage": {"total_tokens": 17,
+      "input_tokens_details": {"cached_tokens": 6}}}}, (17, 11)),
+])
+def test_subscription_forwards_only_inference_with_relay_credentials(
+        relay, cli_env, tmp_path, monkeypatch, client, path, url, account, usage, spent):
+    (tmp_path / "secrets.env").write_text(f"export CLAUDE_CODE_OAUTH_TOKEN={KEY}\n")
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text(json.dumps({"tokens": {
+        "access_token": KEY, "account_id": "subscriber", "refresh_token": "private"}}))
+    seen = []
+
+    def provider(request):
+        seen.append(request)
+        return httpx.Response(200, content=f"data: {json.dumps(usage)}\n\n".encode(),
+                              headers={"content-type": "text/event-stream"})
+
+    made, base = relay(provider, limit=100_000)
+    made.use_subscription(client)
+    target = f"/{client}/{path}"
+    assert _ask(base, target, token="wrong").status_code == 401
+    assert _ask(base, f"/{client}/account").status_code == 403
+    assert _ask(base, "/lab/responses").status_code == 403
+    assert httpx.post(base + target, content=b"opaque",
+                      headers={"Authorization": f"Bearer {TOKEN}"}).status_code == 400
+    body = json.dumps({"stream": True, **({"input": []} if account else ASK)}).encode()
+    result = httpx.post(base + target, content=body, headers={
+        "Authorization": f"Bearer {TOKEN}", "x-api-key": "other",
+        "chatgpt-account-id": "other", "anthropic-beta": "client"})
+    assert result.status_code == 200
+    (request,) = seen
+    assert (str(request.url), request.content) == (url, body)
+    assert (request.headers["authorization"], request.headers.get("x-api-key"),
+            request.headers.get("chatgpt-account-id"), request.headers["anthropic-beta"]) == (
+                f"Bearer {KEY}", None, account, "client")
+    assert (made.ceiling.used, made.ceiling.uncached_used) == spent
+    made.ceiling.limit = made.ceiling.used
+    assert _code(_ask(base, target)) == TOKEN_CEILING_REACHED
+
+
+@pytest.mark.parametrize(("client", "content"), [
+    ("claude", ""), ("codex", ""), ("codex", "{"), ("codex", '{"tokens":null}'),
+])
+def test_missing_subscription_stops_before_serving(
+        relay, cli_env, tmp_path, monkeypatch, client, content):
+    monkeypatch.setenv("CODEX_HOME", str(tmp_path))
+    (tmp_path / "auth.json").write_text(content)
+    made, _ = relay(Endpoint())
+    with pytest.raises(ValueError):
+        made.use_subscription(client)
+
+
+def test_claude_counts_input_without_generation_parameters(relay, cli_env, tmp_path):
+    (tmp_path / "secrets.env").write_text(f"CLAUDE_CODE_OAUTH_TOKEN={KEY}\n")
+    endpoint = Endpoint()
+    made, base = relay(endpoint)
+    made.use_subscription("claude")
+    body = {"messages": []}
+    assert _ask(base, "/claude/v1/messages/count_tokens", body=body).status_code == 200
+    assert json.loads(endpoint.seen[0].content) == body

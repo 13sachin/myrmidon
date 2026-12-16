@@ -3,7 +3,7 @@
     client ──► http://127.0.0.1:<port>/<endpoint>/<path>, the session token as its key
       ──► relay (outside the sandbox)
             ├─ no session token ──────────────────────► 401 RELAY_TOKEN_REQUIRED
-            ├─ an endpoint endpoints.toml does not name ► 403 RELAY_HOST_NOT_CONFIGURED
+            ├─ an endpoint outside the session ► 403 RELAY_HOST_NOT_CONFIGURED
             ├─ the active study's ledger repeats one refusal ► 429 REPEATED_REFUSAL_CIRCUIT_OPEN
             ├─ the active study has not advanced in so many requests
             │                                 ──────► 429 STALL_CIRCUIT_OPEN
@@ -17,8 +17,9 @@
                  └─ streamed back ──► the reservation settled to the usage the endpoint said
 
 The key never enters the sandbox; the session token is worth nothing off this host or after the
-session. A client sends the token the way its endpoint's dialect carries a key (``Authorization:
-Bearer`` for OpenAI chat completions, ``x-api-key`` for Anthropic messages), and the relay puts
+session. A subscription session serves only the selected CLI's inference paths,
+with its bearer credential read here before listening. The client sends its session token as
+``Authorization: Bearer`` or ``x-api-key``. The relay puts
 the endpoint's key in its place. An OpenAI-dialect answer's tool calls reach the client with
 each argument written as the JSON text of an object or list read as that object or list
 (``unwrap_tool_arguments``); its content streams through as it comes. Every request is
@@ -91,7 +92,11 @@ _HOP = {"host", "authorization", "x-api-key", "content-length", "connection", "k
 #: the dialect whose requests name ``/v1/messages`` and carry the key as ``x-api-key``
 _ANTHROPIC = "anthropic-messages"
 #: the paths a model's turn is asked on, in either dialect: what the circuits count and stop
-_TURNS = ("chat/completions", "messages")
+_TURNS = ("chat/completions", "messages", "responses", "responses/compact")
+_SUBSCRIPTION_PATHS = {
+    "claude": ("v1/messages", "v1/messages/count_tokens"),
+    "codex": ("responses", "responses/compact"),
+}
 #: the tools whose calls read a study and leave it where it was
 _LOOKS = frozenset({
     "study_open", "mandate_show", "protocol_preview", "session_summary", "doctor",
@@ -165,6 +170,36 @@ class Relay:
     _resumed: tuple[Path, int] | None = field(default=None, repr=False)
     _read: tuple = field(default=(), repr=False)
     _marks: tuple[Path | None, list[int]] = field(default=(None, []), repr=False)
+
+    subscription: str = ""
+    account_id: str = ""
+
+    def use_subscription(self, client: str) -> None:
+        """Serve only this client's inference API. No login material crosses the socket."""
+        from myrmidon.server.endpoints import load_secrets, secrets_path
+
+        if client == "claude":
+            base, api = "https://api.anthropic.com", _ANTHROPIC
+            key = load_secrets().get("CLAUDE_CODE_OAUTH_TOKEN")
+            if not key:
+                raise ValueError(f"Run `claude setup-token` and set CLAUDE_CODE_OAUTH_TOKEN "
+                                 f"in {secrets_path()}.")
+        elif client == "codex":
+            base, api = "https://chatgpt.com/backend-api/codex", "openai-responses"
+            home = Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex").expanduser()
+            try:
+                tokens = json.loads((home / "auth.json").read_text())["tokens"]
+                key = tokens["access_token"]
+                self.account_id = tokens.get("account_id") or ""
+                if not isinstance(key, str) or not key:
+                    raise ValueError
+            except (OSError, ValueError, KeyError, TypeError):
+                raise ValueError("Sign in with ChatGPT using "
+                                 "`codex login -c cli_auth_credentials_store=file`.") from None
+        else:
+            raise ValueError(f"Unknown subscription client {client!r}")
+        self.subscription = client
+        self.bases, self.apis, self.keys = {client: base}, {client: api}, {client: key}
 
     def record(self) -> None:
         if self.usage is None:
@@ -319,11 +354,13 @@ def _note(line: bytes, said: dict[str, int]) -> None:
         return
     if data.get("type") == "message_start":
         data = data.get("message")
+    elif data.get("type") == "response.completed":
+        data = data.get("response")
     usage = data.get("usage") if isinstance(data, dict) else None
     if not isinstance(usage, dict):
         return
     said.update({k: v for k, v in usage.items() if isinstance(v, int)})
-    details = usage.get("prompt_tokens_details")
+    details = usage.get("prompt_tokens_details") or usage.get("input_tokens_details")
     if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
         said["cached_tokens"] = details["cached_tokens"]
 
@@ -615,7 +652,12 @@ class _Handler(BaseHTTPRequestHandler):
             self._refuse(403, RELAY_HOST_NOT_CONFIGURED, f"{name or self.path!r} is not an "
                          f"endpoint of endpoints.toml ({', '.join(sorted(relay.bases))})")
             return
-        turn = self.command == "POST" and rest.partition("?")[0].endswith(_TURNS)
+        path = rest.partition("?")[0]
+        if relay.subscription and (self.command != "POST" or
+                                   path not in _SUBSCRIPTION_PATHS[relay.subscription]):
+            self._refuse(403, RELAY_HOST_NOT_CONFIGURED, "Only inference requests are allowed")
+            return
+        turn = self.command == "POST" and path.endswith(_TURNS)
         open_circuit = relay.circuit() if turn else None
         if open_circuit is not None:
             self._refuse(429, *open_circuit)
@@ -653,13 +695,14 @@ class _Handler(BaseHTTPRequestHandler):
         into the request, the input's estimate, and the arguments its tools type as a string
         alone; (None, …) once refused."""
         ceiling = self.relay.ceiling
-        if not body:
-            return 0, body, 0, {}
         try:
             data = json.loads(body)
         except ValueError:
             data = None
         if not isinstance(data, dict):
+            if self.relay.subscription:
+                self._refuse(400, "INVALID_REQUEST", "Expected a JSON object")
+                return None, body, 0, {}
             return 0, body, 0, {}
         text = _text_arguments(data) if api != _ANTHROPIC else {}
         prompt = len(body) // BYTES_PER_TOKEN + 1
@@ -671,13 +714,21 @@ class _Handler(BaseHTTPRequestHandler):
                          "UNCACHED_N")
             return None, body, prompt, text
         key = "max_completion_tokens" if "max_completion_tokens" in data else "max_tokens"
-        asked = int(data.get(key) or DEFAULT_OUTPUT)
-        held = ceiling.reserve(prompt + asked, prompt + 1)
+        # Codex sends Responses requests without a completion cap. Reserve the full
+        # allowance or refuse the turn. Chat Completions fields break this protocol.
+        responses = api == "openai-responses"
+        counting = self.path.partition("?")[0].endswith("/messages/count_tokens")
+        asked = DEFAULT_OUTPUT if responses else int(data.get(key) or DEFAULT_OUTPUT)
+        if counting:
+            asked = 0
+        held = ceiling.reserve(prompt + asked, prompt + (asked if responses or counting else 1))
         if not held:
             self._refuse(429, TOKEN_CEILING_REACHED, f"the session's token ceiling "
                          f"({ceiling.limit}) is reached: {ceiling.used} used, {ceiling.held} "
                          "held by requests in flight. The person raises it with /tokens N")
             return None, body, prompt, text
+        if responses or counting or (self.relay.subscription and data.get(key) == held - prompt):
+            return held, body, prompt, text
         data[key] = held - prompt
         if data.get("stream") and api != _ANTHROPIC:  # Anthropic's stream states its usage
             data.setdefault("stream_options", {})["include_usage"] = True
@@ -699,7 +750,11 @@ class _Handler(BaseHTTPRequestHandler):
 
         headers = {k: v for k, v in self.headers.items() if k.lower() not in _HOP}
         secret = self.relay.keys.get(name, "")
-        headers.update({"x-api-key": secret} if api == _ANTHROPIC
+        if self.relay.subscription:
+            headers = {k: v for k, v in headers.items() if k.lower() != "chatgpt-account-id"}
+            if self.relay.account_id:
+                headers["ChatGPT-Account-Id"] = self.relay.account_id
+        headers.update({"x-api-key": secret} if api == _ANTHROPIC and not self.relay.subscription
                        else {"Authorization": f"Bearer {secret}"})
         status, said = 0, {}
         try:
@@ -713,7 +768,7 @@ class _Handler(BaseHTTPRequestHandler):
                 self.send_header("Transfer-Encoding", "chunked")
                 self.end_headers()
                 status, pending = answer.status_code, b""
-                kind = answer.headers.get("content-type", "") if api != _ANTHROPIC else ""
+                kind = answer.headers.get("content-type", "") if api == "openai-completions" else ""
                 stream = _ToolCallStream(text) if "event-stream" in kind else None
                 whole: list[bytes] | None = [] if "json" in kind else None
                 for chunk in answer.iter_bytes():
@@ -759,8 +814,9 @@ def main() -> int:
 
     settings = json.loads(sys.stdin.readline())
     parent = int(settings.get("parent") or os.getppid())
-    endpoints = load_endpoints()
-    secrets = load_secrets()
+    subscription = settings.get("subscription")
+    endpoints = {} if subscription else load_endpoints()
+    secrets = load_secrets() if endpoints else {}
     given = settings.get("keys") or {}
     keys = {n: given.get(ep.key_env) or secrets.get(ep.key_env) or os.environ.get(ep.key_env, "")
             for n, ep in endpoints.items()}
@@ -774,6 +830,12 @@ def main() -> int:
                                 else None),
                   max_stall_turns=int(settings["max_stall_turns"]),
                   max_repeated_refusals=int(settings["max_repeated_refusals"]))
+    if subscription:
+        try:
+            relay.use_subscription(subscription)
+        except ValueError as exc:
+            print(json.dumps({"error": str(exc)}), flush=True)
+            return 1
     server = relay.serve()
     os.environ.update({ep.key_env: keys[n] for n, ep in endpoints.items() if keys[n]})
     listed = [{"name": n, "api": ep.api, "context_window": ep.context_window,
