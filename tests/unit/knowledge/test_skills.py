@@ -45,7 +45,7 @@ SKILL_LINES = 400
 TOPIC_LINES = 300
 
 SECTIONS = ["## Scope", "## Decisions", "## Workflow", "## Topics on demand", "## Reporting"]
-WORKFLOW_FIRST = {"classical-md", "trajectory-analysis"}
+WORKFLOW_FIRST = {"classical-md", "trajectory-analysis", "qmmm-simulation"}
 WORKFLOW_FIRST_SECTIONS = [
     "## Scope", "## Workflow", "## Decisions", "## Topics on demand", "## Reporting",
 ]
@@ -160,6 +160,7 @@ def test_the_index_groups_every_page_and_its_links_in_one_part(ctx, skills):
         assert links.get("uses", "") == ", ".join(uses), name
         assert links.get("study", "") == props["study"], name
         assert not props["study"] or props["study"] in studies, name
+    assert rows["qmmm-simulation"][2]["study"] == "active-site-qmmm"
 
 
 def test_the_opening_menu_offers_the_study_skills_and_no_topic():
@@ -178,6 +179,13 @@ LOOKUPS = [
     ("trajectory-analysis", "", None, "trajectory-analysis/SKILL.md"),
     ("", "orientation", None, "_topics/how-the-harness-works.md"),
     ("", "booking-compute", None, "_topics/booking-compute.md"),
+    ("", "qm-region-thermalisation", None, "topics/qm-region-thermalisation.md"),
+    ("", "pocket-and-process-metrics", None, "_topics/pocket-and-process-metrics.md"),
+    ("anneal", "", None, "qmmm-simulation/SKILL.md"),
+    ("re-anneal", "", None, "qmmm-simulation/SKILL.md"),
+    ("", "nve", None, "qmmm-simulation/SKILL.md"),
+    ("", "equilibration", None, "qmmm-simulation/SKILL.md"),
+    ("equilibrate", "", None, "qmmm-simulation/SKILL.md"),
 ]
 
 

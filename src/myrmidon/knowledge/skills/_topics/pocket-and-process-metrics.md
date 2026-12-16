@@ -34,6 +34,14 @@ coordinate that follows the process. Read the motifs the pocket has; most have s
 
 ## Calling the metrics
 
+- Every deliverable the protocol declares, in one call once the productions are collected:
+  `observable_measure` with `deliverables=["*"]`, or a list of names. Each is recorded as
+  a measurement of its own; a repeat measures only what holds no current result.
+- A quantity `observable_measure` does not offer: `script_run` with
+  `myrmidon_study.metrics`, each number through `record_measurement` under its declared
+  name, with its stage. `metrics.paired_contrasts` gives the per-start contrasts, and no
+  across-start interval the starts do not support.
+
 `observable_measure` takes `rmsd`, `rmsf`, `contacts`, `rdf`, `hydrogen_bonds`,
 `coordination_number`, `pair_distance`, `bond_angle`, `dihedral` and `dipole_moment`: use it
 wherever it offers the quantity. The coordinates below it does not offer are in
@@ -74,11 +82,26 @@ s.record_measurement("carboxylate_asymmetry", {"mean": asymmetry.mean()},
 - Each number goes to `s.record_measurement` with its stage; the thresholds a fraction
   rests on are part of its definition (`decision_record`, category `analysis`).
 
+### Plotting the measured deliverables
+
+Plot from the measured deliverables by name, never from an array picked by position:
+`s.deliverables()` lists each with its data file, axis, quantities and units;
+`s.deliverable_series(name, quantity)` reads one time series; `s.plot_deliverable(name)`
+draws and saves its standard trace with its evidence. A custom plot is saved with
+`save_figure(fig, name, evidence={...})`, naming its measurements, run, frames and sources.
+A figure saved any other way is reported `SCRIPT_FIGURE_UNPROVENANCED` and counts toward
+nothing.
+
+- An angle between two directions is binned by its cosine (`y_is_polar_angle_deg`); empty
+  bins are masked, not coloured.
+
 ## Bound-ligand pose, polarisation and sigma-hole contacts
 
 - Pose: `rmsd` of the ligand's heavy atoms with `align_to` the pocket's residues, not the
   whole backbone; `rmsf` per ligand atom tells a settled core from a mobile substituent.
   The same fit and reference on the classical and the coupled side.
+- Polarisation of a charged ligand or region: bond lengths and bond-length alternation
+  along the path that carries the charge, not the dipole, which depends on its origin.
 - Polarisation of a neutral region (`charge == 0`): the shift of `dipole_moment` between the
   classical charges and the QM series, or between the region in the pocket and in water.
   The dipole of a charged region depends on the origin it is taken about, so its shift
@@ -104,6 +127,11 @@ s.record_measurement("carboxylate_asymmetry", {"mean": asymmetry.mean()},
 `hydrogen_bonds` counts donor–hydrogen···acceptor geometries with the donor–hydrogen pairs
 of the topology. It gives occupancy of an ordinary bond; it cannot say where a shared
 proton is, and after a transfer it still reports the bond the transfer broke.
+
+- A hydrogen bond or proton relay: the sampled occupancy in the donor–acceptor distance and
+  the proton-sharing coordinate (`metrics.occupancy_2d`; `metrics.proton_sharing_summary`
+  for side fractions and recrossings). A short unbiased run gives an occupancy: never a
+  free-energy surface, never a barrier.
 
 `metrics.proton_transfer_coordinates(u, donor, proton, acceptor)` returns the
 donor–acceptor distance R_DA and δ = d(D–H) − d(H···A): negative with the proton on the
@@ -192,6 +220,8 @@ classical shell.
   negative an MM point-charge water sits inside the QM first shell, and every frame from
   there on describes a different Hamiltonian than the one stated: cut the window there and
   report it, never average across.
+- A metal's coordinating atoms: the shell count is per residue; name a donor atom only
+  from a measured metal–atom distance to it.
 - Count the ligands first (`coordination_number`, `unique_coordinators`); an index is
   defined for one coordination number, and a site that changes it mid-run is two
   populations. Then, per frame, every ligand–metal–ligand angle:

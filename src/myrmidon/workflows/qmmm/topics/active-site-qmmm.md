@@ -3,7 +3,7 @@ name: active-site-qmmm
 metadata:
   myrmidon-kind: study
   myrmidon-question: "How do I design and report a QM/MM study?"
-  myrmidon-uses: "pocket-and-process-metrics covalent-qmmm-boundary study-review"
+  myrmidon-uses: "qmmm-simulation qm-region-thermalisation study-review pocket-and-process-metrics"
 ---
 # QM/MM study
 
@@ -108,34 +108,20 @@ The question selects the evidence, before anything is priced. Record the choice 
 
 ## From motifs to the region
 
-Where the region is a site of a biopolymer, `skill_lookup(topic="pocket-and-process-metrics")` holds the motif table: what each motif
-needs inside the region and the coordinate that follows it. Name the pocket's motifs from
-the focal site and the question; most pockets have several, in one region.
-
-| Rule | Is |
-|---|---|
-| cut | only a saturated carbon–carbon bond of a side chain or a linker, declared: `skill_lookup(topic="covalent-qmmm-boundary")` |
-| charge | the integer sum of the stated states of what the region holds; the multiplicity stated with it |
-| MM remainder | reported per cut residue; never redistributed, never rounded into the region |
-| size | the smallest region that holds every motif of the question whole and fits the ceiling |
-| holds | every group whose own bonds the question asks about, on both sides of a contact; a charge the researcher states for a ligand is that molecule's, never the region's |
-
-- Price the candidates first (`protocol_preview`; `stage_prepare` on the first coupled stage
-  for the partition): a larger region pays in sampled time. Record the trade-off, and what
-  stays classical, as one `modeling` decision.
-- A motif the ceiling cannot hold whole is said to the researcher with its price, not cut.
+For the region and the preflight step below, see Workflow in `skill_lookup(skill="qmmm-simulation")`.
 
 ## Sequence and lengths
 
+- In: an equilibrated classical system, or a classical + coupled protocol under one mandate (`classical-md` builds it).
+- Entry, by what the study holds:
+  - an equilibrated system in a cell the coupled engine cannot take: `system_build` with `rebox_from`, a rectangular
+    box, the new solvent equilibrated classically; step 4 before `mandate_write`.
+  - one mandate for classical and coupled stages: a `cubic` box (`classical-md`), the region checked on it
+    (`qm_region`), the whole protocol, one approval; the classical stages, then step 4 before any coupled stage.
+
 1. Classical conditioning (`skill_lookup skill=classical-md`), every state from the same
    curated structure, differing only in the stated state.
-2. Coupled conditioning per coupled production: quench, the energy-conservation check,
-   heating, then equilibration with the QM atoms on their own thermostat.
-3. The QM temperature, read after conditioning (`stage_inspect`: `qm_temperature`,
-   findings). Production starts only on evidence the QM subsystem is thermalised; where it
-   is not, extend the equilibration first.
-4. Production, writing what the declared observables read, at the interval their fastest
-   coordinate needs.
+2. For coupled conditioning through production, follow `skill_lookup(skill="qmmm-simulation")`.
 
 - Lengths come from what the ceiling prices (`protocol_preview`), not from habit: what
   remains after conditioning, divided equally among the productions the design needs.
@@ -143,13 +129,12 @@ the focal site and the question; most pockets have several, in one region.
   every arm of every matched start.
 - Before `mandate_write`, the estimate `protocol_write` states is at or under the ceiling:
   shorten the coupled stages, production last, until it is.
+- Review sources, limits, the estimate; then `mandate_write`.
 - At setup, discover the guides that apply, record the design and submit its priced
   proposal for pre-spend review. The researcher signs the mandate. During a workflow the
   runner advances approved stages, collects their jobs and measures native observables.
   An operational stop can wake the assigned Operator. A change to the chemistry or
   ceiling is a researcher decision.
-- A coupled price marked unmeasured is an estimate. Use the first collected coupled
-  stage to check the measured pace against the approved production lengths and ceiling.
 - At synthesis, read the execution digest for the achieved sampling, open findings and
   outstanding scripted deliverables. Record the measurements, their figures and a claim
   scoped to the sampled arms and windows. The independent referee reads that evidence.
@@ -157,6 +142,45 @@ the focal site and the question; most pockets have several, in one region.
   stated trigger; a single state's coverage too short for its primary observable), never
   to use up the ceiling. Price it from the measured pace before taking it, and record the
   decision with that price.
+
+### The NVE check
+
+For the measurements and actions, see Annealing and the NVE check in `skill_lookup(skill="qmmm-simulation")`.
+
+That check is where the approved walk pauses for you: once it is collected you are asked to decide, up to
+three times at one check; the fourth time the study waits for the researcher. A check whose anneal was
+continued after it ran is run again by the walk before you are asked.
+Each action is priced against the ceiling and may change an unlocked stage's length or
+factor; a stage the researcher locked stays as locked.
+
+| NVE check | Researcher decision |
+|---|---|
+| a fix would change the QM region or the model chemistry, two rounds of fixes failed, or it would pass the ceiling | leave it to the researcher: end your turn without acting and state why; the study waits for the researcher |
+
+### QM temperature after heating
+
+For the tail facts, d and the actions, see `skill_lookup(topic="qm-region-thermalisation")`.
+
+Where the study's approved criterion for the QM temperature states a `tail_fraction`, `stage_inspect` also states
+`over_requested_window`: T(QM) over that closing fraction of the run with every segment joined, a step a continuation
+ran again counted once. It gives the fraction, the values held and used, the first and last time, the mean, SD, standard
+error, effective samples and drift with their units, the run, the log it was read from and how many segments that log
+joins. A claim's controls in the report state, for the nearest earlier stage of the arm's regime at a held temperature,
+this window's values as the latest inspection of the run that arm continued from recorded them.
+
+The two results cover the same steps only when the fractions are equal and the run is one segment (`segments` 1, `log`
+the same file as `tail_log`); their values are then the same. For a run of several segments the `t_*_tail_*` facts cover
+the closing fraction of the last segment's log alone, so with an equal fraction the two means can still differ: they
+describe different parts of the run. Where the fractions differ, so do the windows.
+
+Where the study's approved criteria state a tolerance for the QM temperature, that tolerance decides, and
+the claim says whether the stage met it; otherwise state d in both units and say how you judged it.
+
+A locked length or thermostat stays as locked; changing it is a mandate revision.
+
+| Equilibration | Researcher decision |
+|---|---|
+| a fix would change the QM region or the model chemistry, or pass the ceiling | leave it to the researcher: end your turn without acting and state why |
 
 ## The design, before approval
 
@@ -238,32 +262,11 @@ The comparison a comparison design names:
 Per motif, the coordinate the metrics topic names, on every production of the design: same
 atoms, fit and window across arms.
 
-- Every deliverable the protocol declares, in one call once the productions are collected:
-  `observable_measure` with `deliverables=["*"]`, or a list of names. Each is recorded as
-  a measurement of its own; a repeat measures only what holds no current result.
-- A quantity `observable_measure` does not offer: `script_run` with
-  `myrmidon_study.metrics`, each number through `record_measurement` under its declared
-  name, with its stage. `metrics.paired_contrasts` gives the per-start contrasts, and no
-  across-start interval the starts do not support.
-- A metal's coordinating atoms: the shell count is per residue; name a donor atom only
-  from a measured metal–atom distance to it.
-- Polarisation of a charged ligand or region: bond lengths and bond-length alternation
-  along the path that carries the charge, not the dipole, which depends on its origin.
-- A hydrogen bond or proton relay: the sampled occupancy in the donor–acceptor distance and
-  the proton-sharing coordinate (`metrics.occupancy_2d`; `metrics.proton_sharing_summary`
-  for side fractions and recrossings). A short unbiased run gives an occupancy: never a
-  free-energy surface, never a barrier.
+For metric calls and plots, read `skill_lookup(topic="pocket-and-process-metrics")`.
 
 ## Three figures and a view
 
-Plot from the measured deliverables by name, never from an array picked by position:
-`s.deliverables()` lists each with its data file, axis, quantities and units;
-`s.deliverable_series(name, quantity)` reads one time series; `s.plot_deliverable(name)`
-draws and saves its standard trace with its evidence. A custom plot is saved with
-`save_figure(fig, name, evidence={...})`, naming its measurements, run, frames and sources.
-A figure saved any other way is reported `SCRIPT_FIGURE_UNPROVENANCED` and counts toward
-nothing. Save each of the workflow's figures as PNG: only a PNG figure can be shown to the
-referee.
+Save each of the workflow's figures as PNG: only a PNG figure can be shown to the referee.
 
 | Figure | One state | A comparison |
 |---|---|---|
@@ -271,8 +274,6 @@ referee.
 | process landscape | the sampled occupancy of the motif's coordinate pair | the same, one panel per arm on shared axes |
 | polarisation and coordination | the bond-length reporter or the shell's geometry | the same across arms |
 
-- An angle between two directions is binned by its cosine (`y_is_polar_angle_deg`); empty
-  bins are masked, not coloured.
 - Physical units on every axis; arms and states in a legend, by the protocol's names;
   fonts readable at the size shown; `constrained_layout`, so no text overlaps or is
   clipped; one message per panel.

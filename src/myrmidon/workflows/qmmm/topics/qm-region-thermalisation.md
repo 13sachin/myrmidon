@@ -3,7 +3,7 @@ name: qm-region-thermalisation
 metadata:
   myrmidon-kind: method
   myrmidon-question: "Has the QM region reached the target temperature after heating?"
-  myrmidon-uses: ""
+  myrmidon-uses: "active-site-qmmm"
 ---
 # QM-region thermalisation after heating
 
@@ -21,21 +21,6 @@ they got there is the lead's judgement, made from the measurements below; no cod
 `stage_inspect` on a constant-temperature coupled stage states these facts (the report's stage
 headline states the same). Each `t_*_tail_*` fact is read from one log, the one `tail_log`
 names, over the closing `tail_fraction` that the facts state, the engine's own fixed fraction.
-
-Where the study's approved criterion for the QM temperature states a `tail_fraction`,
-`stage_inspect` also states `over_requested_window`: T(QM) over that closing fraction of the
-run with every segment joined, a step a continuation ran again counted once. It gives the
-fraction, the values held and used, the first and last time, the mean, SD, standard error,
-effective samples and drift with their units, the run, the log it was read from and how many
-segments that log joins. A claim's controls in the report state, for the nearest earlier
-stage of the arm's regime at a held temperature, this window's values as the latest
-inspection of the run that arm continued from recorded them.
-
-The two results cover the same steps only when the fractions are equal and the run is one
-segment (`segments` 1, `log` the same file as `tail_log`); their values are then the same.
-For a run of several segments the `t_*_tail_*` facts cover the closing fraction of the last
-segment's log alone, so with an equal fraction the two means can still differ: they describe
-different parts of the run. Where the fractions differ, so do the windows.
 
 | Fact | What it tells you |
 |---|---|
@@ -72,9 +57,7 @@ Then read the drift's change across the tail against σ_eq, `t_qm_tail_sd` again
 | d small against σ_eq but SE comparable to σ_eq | unresolved: too few effective samples to say |
 | `t_qm_tail_sd` far above σ_eq | T(QM) still moves or jumps over the tail: look at the series (`observable_measure stage=<stage> property=qm_temperature`) before concluding |
 
-How many σ_eq or SE count as "small" or "large" is judgement. Where the study's approved
-criteria state a tolerance for the QM temperature, that tolerance decides, and the claim says
-whether the stage met it; otherwise state d in both units and say how you judged it.
+How many σ_eq or SE count as "small" or "large" is judgement.
 
 ## Actions
 
@@ -84,9 +67,9 @@ whether the stage met it; otherwise state d in both units and say how you judged
 | still relaxing, or unresolved | extend the stage: `stage_run stage=<stage> continue_run=true extend_ps=<ps>`, or, once the pace per step is measured, a longer unlocked length with `protocol_write` |
 | settled off the target with no thermostat local to the QM atoms | change the thermostat: `protocol_write` the stage with the QM atoms on their own chain, then run it again |
 | settled off the target under a local thermostat, or T(MM) off too | read the `troubleshooting` skill before spending again |
-| a fix would change the QM region or the model chemistry, or pass the ceiling | leave it to the researcher: end your turn without acting and state why |
 
-A locked length or thermostat stays as locked; changing it is a mandate revision.
+For the approved window, tolerance, locked settings and researcher decisions, see
+`skill_lookup(topic="active-site-qmmm")`.
 
 ## Sources and confidence
 
