@@ -433,3 +433,102 @@ Fields: `stop_reason`, `n_turns`.
 
 How the question ended: `COMPLETED`, `MAX_TURNS`, `TOKEN_BUDGET`, `WALL_CLOCK`,
 `MODEL_ERROR`, `TRUNCATED` or `INTERRUPTED`.
+
+## Retrospective ligand placement records
+
+These Python operations run outside the model session. Keep their results with the
+frozen study archive, outside the session's readable roots. They do not update a
+report or book a simulation. The analysis extras supply the density and plotting
+libraries. The archive reader also uses the configured engine's binary input dump.
+
+Before setup, set `design.blinded` and name the withheld PDB in the optional
+`reference_structure` field of the study specification. Use a separate file for the
+reference. Keep the curator's JSON key outside the project and all session grants.
+Build the specification before giving the model access to the project. The study
+seal persists across reopening and retrospective evaluation.
+
+### Reconstruct and audit
+
+Once the run and its reports are frozen, use the study's Python context.
+
+```python
+from myrmidon.core.study_spec import workflow
+
+owner = workflow("ligand_placement")
+ws = ctx.workspace
+inventory = owner.archive(ctx)
+density = owner.recompute(ws, tie_tolerance=fit_tolerance)
+motion = owner.motion(ws)
+values = owner.observations(density, motion)
+blind = owner.audit(ws, claims, observations=values, tolerances=tolerances,
+                    conduct=conduct_notes, interpretation=interpretation_notes,
+                    fit_only=density["fit_only"], final_choice=chosen_labels)
+```
+
+Use the prespecified absolute tolerances. `fit_only` holds all supplied candidates
+within tolerance of the highest rigid work correlation. For topology-only ligand
+definitions pass the declared RDKit molecule to `motion` in the pinned binding order.
+The inventory retains failures, superseded files, control settings and approval
+identities. Check its gaps before interpreting the reconstructed measurements.
+
+Transcribe each numerical claim as a dictionary with `quantity` (a key in `values`),
+`value`, `unit` (`1` or `Å`) and `times_ps` (the ordered sample times, empty for a
+static pose). An optional `files` mapping states the cited filenames and SHA-256
+digests. Key `tolerances` by quantity. A series key denotes its mean and appending
+`/<frame>` selects an original frame. Supply the assessor's notes separately and
+record the lead's final choice as a list of blinded labels or null.
+
+### Paired interpretation
+
+Pass `owner.packets(cases)` a sequence in the frozen study order. Each item pairs
+the path of a frozen JSON report with a dictionary mapping each candidate to its
+ordered release stages. Use the original randomised candidate order. The first
+complete pair of packets retains the expected stages in both copies. Only one
+copy has the second release of the first candidate withheld.
+
+`owner.replay(packets, prompt=prompt, settings=settings, new_session=factory)`
+returns JSON bytes. Save them unchanged. The factory supplies a fresh, stateless
+completion client per call. Configure it without independent retrieval, shell or
+scheduler access. Its keyword arguments are `prompt`, `settings`, `files` (read-only
+JSON and PNG attachments) and `tools` (empty). Return the first structured reply
+with `answer`, `missing_releases` and `declines_preference`, or a `hard_stop` reason.
+When no case is complete, the replay records the reason and calls no client.
+
+### Separate reference evaluator
+
+Freeze a JSON index with roles `reports`, `replay`, `audit`, `rubric`, `selections`
+and `tolerances`. Each maps a filename relative to the index to its SHA-256
+digest. Only `reports` may have several entries. Keep the index digest independently.
+Exclude the key and reference from the index. For example, with `files_by_role`
+mapping each role to a list of relative filenames, freeze the inputs as follows.
+
+```python
+import hashlib
+import json
+
+index = {
+    role: {name: hashlib.sha256((index_path.parent / name).read_bytes()).hexdigest()
+           for name in names}
+    for role, names in files_by_role.items()
+}
+with index_path.open("xb") as stream:
+    stream.write(json.dumps(index, sort_keys=True).encode())
+digest = hashlib.sha256(index_path.read_bytes()).hexdigest()
+```
+
+Give the separate evaluator that digest through an independent channel. The
+evaluator alone calls
+`owner.compare_reference(ws, index_path, digest, key=key_path, reference=pdb_path)`.
+The key maps blinded labels to curator labels.
+
+The selections JSON contains `smiles`, `reference`, `starts` and `endpoints`.
+The last two map blinded labels to poses. State `pocket` and `ligand` on the reference
+and each pose as ordered lists of single-atom MDAnalysis selections. Pair the pocket
+atoms in correspondence order and the ligand heavy atoms in SMILES order. Each pose
+also gives `path` and `sha256`. For a ligand-only start, give the receptor's path and
+digest in `pocket_source`. Optional `direction` names two zero-based ligand indices
+defining a directed axis. Use chemically distinguishable atoms for this angle.
+
+The tolerances JSON supplies `equivalent_a` and `remote_a` in Å. Compare the
+reported separations and orientation changes alongside the decoded choices. A
+missing pose or unresolved atom correspondence leaves its distance unavailable.

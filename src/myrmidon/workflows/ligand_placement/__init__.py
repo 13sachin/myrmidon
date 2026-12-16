@@ -12,6 +12,7 @@ from myrmidon.workflows.ligand_placement.density import recompute
 from myrmidon.workflows.ligand_placement.evidence import GUIDE, figure_roles, plots, report_rows
 from myrmidon.workflows.ligand_placement.geometry import motion
 from myrmidon.workflows.ligand_placement.packets import packets
+from myrmidon.workflows.ligand_placement.reference import compare_reference
 from myrmidon.workflows.ligand_placement.replay import replay
 from myrmidon.workflows.ligand_placement.reveal import reveal
 from myrmidon.workflows.ligand_placement.scoring import evaluate, study_context
@@ -53,6 +54,7 @@ class PlacementWorkflow(Workflow):
     packets = staticmethod(packets)
     replay = staticmethod(replay)
     reveal = staticmethod(reveal)
+    compare_reference = staticmethod(compare_reference)
 
 
 WORKFLOW = PlacementWorkflow(spec=SPEC, undecided=undecided, problems=problems, build=build,

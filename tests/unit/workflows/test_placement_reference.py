@@ -71,3 +71,67 @@ def test_failed_freeze_never_reads_the_key_or_structure(ws_ctx, tmp_path, monkey
     with pytest.raises((ValueError, FileNotFoundError)):
         placement.reveal(ws, manifest, digest, key=key, reference=reference)
     assert not opened
+
+
+def _structure(positions):
+    return "".join(f"ATOM  {i:5d} {name:<4} LIG A   1    "
+                   + "".join(f"{v:8.3f}" for v in xyz)
+                   + f"  1.00  0.00          {name[0]:>2}\n"
+                   for i, (name, xyz) in enumerate(zip(
+                       ["P1", "P2", "P3", "C1", "O1", "O2", "N1"], positions,
+                       strict=True), 1)) + "END\n"
+
+
+def test_reveal_superposes_only_the_pocket_and_preserves_equivalence(ws_ctx, tmp_path):
+    import numpy as np
+
+    ws = ws_ctx.workspace
+    xyz = np.array([[0, 0, 0], [1, 0, 0], [0, 1, 0], [3, 0, 0],
+                    [4, 1, 0], [4, -1, 0], [2, 0, 0]])
+    ref = ws.root / "held.pdb"
+    ref.write_text(_structure(xyz))
+    ws.restrict_access((ref.name,), blinded=True)
+    key = tmp_path / "key.json"
+    key.write_text(json.dumps({"a": "left", "b": "right"}))
+    fields = {"pocket": ["name P1", "name P2", "name P3"],
+              "ligand": ["name C1", "name O1", "name O2", "name N1"]}
+
+    def pose(name, positions):
+        path = ws.root / name
+        path.write_text(_structure(positions @ [[0, 1, 0], [-1, 0, 0], [0, 0, 1]] + 5))
+        return {**fields, "path": name, "sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+
+    a = pose("a.pdb", xyz[[0, 1, 2, 3, 5, 4, 6]])
+    flipped = xyz.copy()
+    flipped[3:, 0] = 6 - flipped[3:, 0]
+    b = pose("b.pdb", flipped)
+    records = RECORDS | {"selections": {"smiles": "C(=O)([O-])N", "reference": fields,
+                                        "direction": [0, 3],
+                                        "starts": {"a": a, "b": b},
+                                        "endpoints": {"a": a, "b": a}},
+                         "tolerances": {"equivalent_a": 0.01, "remote_a": 1.0},
+                         "audit": {"fit_only": ["b"], "final_choice": ["a"]}}
+    manifest, digest = _freeze(tmp_path, **records)
+    result = placement.compare_reference(ws, manifest, digest, key=key, reference=ref)
+    assert result["starts"]["a"]["rmsd_a"] == pytest.approx(0, abs=1e-6)
+    assert result["starts"]["b"]["rmsd_a"] == pytest.approx(3**0.5)
+    assert result["orientation_change_a"]["b"] == pytest.approx(3**0.5)
+    assert result["direction_change_deg"] == pytest.approx({"a": 0.0, "b": 180.0}, abs=1e-5)
+    assert result["starts"]["b"]["remote"] and result["converged"]
+    assert not result["equivalent_starts"]
+    assert result["fit_only"] == ["right"] and result["final_choice"] == ["left"]
+    assert read_file(ws_ctx, FileReadRequest(path=ref.name)).error.code == "FILE_SEALED"
+    records["audit"]["final_choice"] = None
+    records["selections"]["endpoints"] = {"b": b | {"ligand": ["name O*"]}}
+    records["selections"]["starts"]["a"] = a | {"pocket": ["name X"]}
+    manifest, digest = _freeze(tmp_path, **records)
+    partial = placement.compare_reference(ws, manifest, digest, key=key, reference=ref)
+    assert partial["endpoints"]["b"]["missing"] == "ambiguous_mapping"
+    assert partial["starts"]["a"]["missing"] == "missing_atom"
+    assert partial["endpoints"]["a"]["missing"] == "missing_pose"
+    assert partial["converged"] is None and partial["final_choice"] is None
+    records["selections"]["starts"]["a"] = a | {
+        "ligand": ["name P1", "name O1", "name O2", "name N1"]}
+    manifest, digest = _freeze(tmp_path, **records)
+    mismatch = placement.compare_reference(ws, manifest, digest, key=key, reference=ref)
+    assert mismatch["starts"]["a"]["missing"] == "element_mismatch"
