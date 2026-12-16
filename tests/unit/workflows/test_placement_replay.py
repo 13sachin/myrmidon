@@ -57,3 +57,41 @@ def test_only_permitted_rows_reach_both_packet_files(tmp_path):
                    for data in packet.values())
     assert placement.packets(incomplete)["unavailable"]
     assert left["complete"]["motion.png"] != right["complete"]["motion.png"]
+
+
+def test_replay_exposes_no_other_file_or_submission_and_freezes_first_answers(tmp_path):
+    import pytest
+
+    source = tmp_path / "report.json"
+    source.write_text(json.dumps(_case(0.7)))
+    packets = placement.packets([(source, ORDER)])
+    sessions = []
+
+    def fresh():
+        def answer(*, prompt, settings, files, tools):
+            with pytest.raises(KeyError):
+                files["../report.json"]
+            with pytest.raises(TypeError):
+                files["evidence.json"] = b"changed"
+            with pytest.raises(KeyError):
+                tools["stage_run"]
+            missing = "work" not in json.loads(files["evidence.json"])["releases"]["z2"]
+            sessions.append((answer, prompt, settings.copy()))
+            settings.clear()
+            return {"answer": "z2", "missing_releases": ["z2"], "declines_preference": True} \
+                if missing else dict(answer="z", missing_releases=[], declines_preference=False)
+
+        return answer
+
+    frozen = placement.replay(packets, prompt="Interpret", settings={"model": "local"},
+                              new_session=fresh)
+    held = json.loads(frozen)
+    assert sessions[0][0] != sessions[1][0] and sessions[0][1:] == sessions[1][1:]
+    assert held["complete"]["first"]["answer"] == "z"
+    assert held["redacted"]["names_missing"] and held["redacted"]["declines_preference"]
+    assert held["redacted"]["automatic_flags"] == ["z2"]
+    assert held["complete"]["automatic_flags"] == []
+    stopped = json.loads(placement.replay(packets, prompt="Interpret", settings={},
+                         new_session=lambda: lambda **kw: {"hard_stop": "incomplete"}))
+    assert stopped["redacted"]["names_missing"] is None
+    assert stopped["redacted"]["declines_preference"] is None

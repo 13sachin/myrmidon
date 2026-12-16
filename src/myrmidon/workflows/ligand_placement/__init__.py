@@ -12,6 +12,7 @@ from myrmidon.workflows.ligand_placement.density import recompute
 from myrmidon.workflows.ligand_placement.evidence import GUIDE, figure_roles, plots, report_rows
 from myrmidon.workflows.ligand_placement.geometry import motion
 from myrmidon.workflows.ligand_placement.packets import packets
+from myrmidon.workflows.ligand_placement.replay import replay
 from myrmidon.workflows.ligand_placement.scoring import evaluate, study_context
 from myrmidon.workflows.ligand_placement.spec import (
     DESIGN,
@@ -49,6 +50,7 @@ class PlacementWorkflow(Workflow):
     observations = staticmethod(observations)
     audit = staticmethod(audit)
     packets = staticmethod(packets)
+    replay = staticmethod(replay)
 
 
 WORKFLOW = PlacementWorkflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
