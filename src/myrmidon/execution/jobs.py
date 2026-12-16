@@ -1263,9 +1263,15 @@ def _run_in_session(ctx: ToolContext, stage, job: StageJob, meta: dict, layout: 
     interval, stopped = 0.05, False
     while True:
         record, state, _, _ = refresh(here, job_id)
-        if state.terminal or (stopped and time.monotonic() > deadline):
+        if state.terminal:
             break
-        if not stopped and time.monotonic() > deadline:
+        if time.monotonic() > deadline:
+            if stopped and isinstance(runner, SessionBackend):
+                runner.kill(record.handle, record.spec)  # it went on past its stop
+                record, state, _, _ = refresh(here, job_id)
+                break
+            if stopped:
+                break
             runner.cancel(record.handle, record.spec)
             stopped, deadline = True, time.monotonic() + SESSION_GRACE_S
         time.sleep(interval)
