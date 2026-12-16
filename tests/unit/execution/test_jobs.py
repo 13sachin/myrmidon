@@ -1513,8 +1513,19 @@ def test_a_job_booked_under_a_mandate_records_its_digest(ws_ctx, monkeypatch, le
     script.write_text("open('ok.txt', 'w').write('1')\n")
     digest = sha256_file(script)
     ws_ctx.person = None
-    call = {"script": "analysis/ok.py", "outputs": ["ok.txt"]}
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access((held.name,), blinded=False)
+    call = {"script": "analysis/ok.py", "outputs": ["ok.txt"], "args": [str(held)]}
     reserve = JobStore.reserve
+    opened = Path.open
+
+    def checked(path, *args, **kwargs):
+        if path == held:
+            pytest.fail("the booking opened a file named only by an argument")
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked)
 
     def reserve_with_backend(store, backend, spec, label, meta, key, limit, digests, **kwargs):
         params = meta["submission"]["params"]

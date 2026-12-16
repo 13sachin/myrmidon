@@ -21,7 +21,6 @@ from pathlib import Path
 
 from myrmidon.config import backend_family
 from myrmidon.core import mandate as mandates
-from myrmidon.core.artifacts import consumed_inputs
 from myrmidon.core.lineage import COLLECTS, named_stage, submission_findings
 from myrmidon.core.provenance import (
     CALL_EVENT,
@@ -31,7 +30,7 @@ from myrmidon.core.provenance import (
 )
 from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, restraint_key
 from myrmidon.core.stage_run import StageRun
-from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.tool import Refused, ToolContext, request_inputs
 from myrmidon.core.validation import Finding, Precondition, Theirs
 from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
@@ -278,7 +277,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
         CALL_MANDATE.set(held.digest)
     if held is not None and held.digest == CALL_MANDATE.get():
         params_json = params.model_dump(mode="json", exclude_none=True)
-        inputs = consumed_inputs(params_json, ws.root, ws.origin)
+        inputs = request_inputs(ctx, params, params_json)
         identity = [tool, held.digest, params_json, [(a.path, a.sha256) for a in inputs]]
         if stage := params_json.get("stage"):
             runs = StageRun.all(ws, stage, include_failed=True)
@@ -298,7 +297,7 @@ def submission_gate(ctx: ToolContext, params, tool: str
                 *submission_findings(
                     ws, spec, held, tool, params_json,
                     resources.model_dump(mode="json", exclude_none=True), backend,
-                    expect=lock_expectations(ctx, spec, held),
+                    inputs=inputs, expect=lock_expectations(ctx, spec, held),
                     compiled_stages=compiled_stages)], checked
     checked.append("mandate")
     reason = mandates.why_not_holding(ws)
@@ -334,7 +333,7 @@ def _charged_in_session(ctx: ToolContext, params, tool: str, reason: str) -> lis
     if held is None or held.digest != CALL_MANDATE.get():
         return [ran]
     params_json = params.model_dump(mode="json", exclude_none=True)
-    inputs = consumed_inputs(params_json, ws.root, ws.origin)
+    inputs = request_inputs(ctx, params, params_json)
     spec = read_protocol(ws)
     compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
         if spec is not None else frozenset()
@@ -343,7 +342,8 @@ def _charged_in_session(ctx: ToolContext, params, tool: str, reason: str) -> lis
             *submission_findings(
                 ws, spec, held, tool, params_json,
                 params.resources().model_dump(mode="json", exclude_none=True), "session",
-                expect=lock_expectations(ctx, spec, held), compiled_stages=compiled_stages)]
+                inputs=inputs, expect=lock_expectations(ctx, spec, held),
+                compiled_stages=compiled_stages)]
 
 
 def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
@@ -354,8 +354,7 @@ def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
     ws = ctx.workspace
     if ctx.backend is None or ctx.backend.name == SimulatedBackend.name or ws is None:
         return []
-    read = consumed_inputs(params.model_dump(mode="json", exclude_none=True), ws.root,
-                           ws.origin)
+    read = request_inputs(ctx, params, params.model_dump(mode="json", exclude_none=True))
     if not ws.ledger.synthetic(read):
         return []
     return [Precondition(

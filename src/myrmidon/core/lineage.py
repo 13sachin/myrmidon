@@ -650,7 +650,8 @@ def _supplied_identity(ws, stage, params: dict) -> list:
 
 
 def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: dict,
-                        backend: str, expect=None, *, compiled_stages: frozenset[str]) -> list:
+                        backend: str, expect=None, *, inputs,
+                        compiled_stages: frozenset[str]) -> list:
     """What stops a job under ``mandate`` over the protocol ``spec`` (None: the study states
     none): an input that does not come from its pinned system (``MANDATE_SYSTEM``), or a
     value that is not what the researcher locked (``MANDATE_DECISION``), read from the job's
@@ -662,7 +663,6 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     compiled)``, ``must_set`` when leaving the key unset breaks the lock too. Every
     other value is the model's. The gate supplies the names of stages whose seed is a compiled
     system of its own. Empty when it may run."""
-    from myrmidon.core.artifacts import consumed_inputs
     from myrmidon.core.mandate import system_hashes
     from myrmidon.core.validation import Finding, Precondition
 
@@ -673,7 +673,6 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     system = system_hashes(ws, mandate) | {f.pin.sha256 for f in seeded}
     names = ", ".join(dict.fromkeys([*(p.path for p in mandate.system_pins),
                                      *(f.pin.path for f in seeded)])) or "none"
-    inputs = consumed_inputs(params, ws.root, ws.origin)
     lin = lineage(ws)
     findings: list[Finding] = []
     if compiled:

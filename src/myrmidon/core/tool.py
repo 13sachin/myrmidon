@@ -429,8 +429,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
     # what this call consumes, hashed before the step can touch it: the runner records the
     # data-flow edges so no step has to remember to
     dumped = params.model_dump(mode="json", exclude_none=True)
-    inputs = (consumed_inputs(dumped, workspace.root, workspace.origin)
-              if workspace is not None else [])
+    inputs = request_inputs(ctx, params, dumped) if workspace is not None else []
     inputs += _included(name, inputs, ctx)
 
     approved_ids: list[str] = []  # warn-severity ids a person's own call accepted
@@ -796,6 +795,18 @@ def _preview(name: str, decision, params) -> Observation:
         error=ToolError(code=stopping[0].id, message=stopping[0].message,
                         hint=stopping[0].suggestion or "") if stopping else None,
         walltime_min=booking.walltime_min, ntasks=booking.ntasks)
+
+
+def request_inputs(ctx: ToolContext, params: BaseModel, dumped: dict) -> list[ArtifactRef]:
+    """The same inputs for the ledger, approval checks and job receipt. A request
+    that resolves its own files names them in place of the parameter walk."""
+    if resolve := getattr(params, "input_files_for_call", None):
+        try:
+            return resolve(ctx)
+        except (Refused, OSError):
+            # The step's precheck reports invalid or inaccessible declarations.
+            return []
+    return consumed_inputs(dumped, ctx.workspace.root, ctx.workspace.origin)
 
 
 def _included(tool: str, inputs: list[ArtifactRef], ctx: ToolContext) -> list[ArtifactRef]:

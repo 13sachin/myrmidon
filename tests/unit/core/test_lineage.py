@@ -290,7 +290,7 @@ def test_a_booked_preparation_is_found_through_its_collection(ws_ctx):
 
 @pytest.mark.parametrize("change", [False, True])
 def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
-    from myrmidon.core.artifacts import sha256_file
+    from myrmidon.core.artifacts import consumed_inputs, sha256_file
     from myrmidon.core.lineage import lineage, stage_files, submission_findings
     from myrmidon.core.mandate import read_mandate
     from myrmidon.core.simulation import read_protocol
@@ -304,8 +304,9 @@ def test_a_compiled_seeds_files_are_held_at_the_gate(supplied_study, change):
     if change:  # a companion edited after its preparation
         ws.resolve(prepared["companion:extra/data"]).chmod(0o644)
         ws.resolve(prepared["companion:extra/data"]).write_bytes(b"different")
+    params = {"stage": "supplied", "inputs": prepared}
     found = submission_findings(ws, read_protocol(ws), mandate, "stage_run",
-                                {"stage": "supplied", "inputs": prepared}, {}, "simulated",
+                                params, {}, "simulated", inputs=consumed_inputs(params, ws.root),
                                 compiled_stages=frozenset({"supplied"}))
     assert ("SEED_INPUT_IDENTITY" in {f.id for f in found}) is change
     assert not [f for f in found if f.severity == "block"] if not change else found
@@ -333,7 +334,8 @@ def test_booking_locks_follow_the_backend_family_or_exact_adapter(
         LockRule(said="Use up to four tasks", target=target, keys={"ntasks": {"max": 4}}),
     ])
     findings = submission_findings(ws_ctx.workspace, None, mandate, "script_run",
-                                  {}, {"ntasks": ntasks}, backend, compiled_stages=frozenset())
+                                  {}, {"ntasks": ntasks}, backend, inputs=[],
+                                  compiled_stages=frozenset())
     assert [(f.id, f.severity) for f in findings] == (
         [("MANDATE_DECISION", "block")] if blocked else [])
 

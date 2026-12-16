@@ -119,11 +119,12 @@ def _tail(path: Path, n: int = 20) -> str:
     return tail(path.read_text(errors="replace"), n) if path.exists() else ""
 
 
-def _read_results(cwd: Path, name: str, out: ScriptCollection, root: Path) -> None:
+def _read_results(cwd: Path, name: str, out: ScriptCollection, policy: SessionPolicy) -> None:
     """The results file an analysis script declared: a JSON object of name → value, hashed
     like an output and read into the collection, looked for where the outputs are. Missing
     or not an object, it is a missing output, since the numbers it promised do not exist."""
-    found = _matches(str(declared_path(cwd, name)), cwd)
+    root = policy.study
+    found = _matches(str(declared_path(cwd, name)), cwd, policy)
     if not found:
         if name not in out.missing:  # also declared an output: it is missing once
             out.missing.append(name)
@@ -194,7 +195,7 @@ def declared_path(cwd: Path, name: str) -> Path:
     return cwd / name
 
 
-def _matches(pattern: str, base: Path) -> list[Path]:
+def _matches(pattern: str, base: Path, policy: SessionPolicy) -> list[Path]:
     if _GLOB_CHARS & set(pattern):
         # pathlib refuses an absolute glob ("Non-relative patterns are unsupported");
         # an output declared with an absolute path (a script whose cwd is outside the
@@ -202,13 +203,18 @@ def _matches(pattern: str, base: Path) -> list[Path]:
         pat = Path(pattern)
         if pat.is_absolute():
             base, pattern = Path(pat.anchor), str(pat.relative_to(pat.anchor))
-        return sorted(p for p in base.glob(pattern) if p.is_file())
-    candidate = base / pattern
-    return [candidate] if candidate.is_file() else []
+        candidates = sorted(p for p in base.glob(pattern) if p.is_file())
+    else:
+        candidate = base / pattern
+        candidates = [candidate] if candidate.is_file() else []
+    # The script can leave a link. The collector runs outside its sandbox.
+    for path in candidates:
+        require_unsealed(policy, path)
+    return candidates
 
 
 def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
-                    exit_code: int | None, root: Path,
+                    exit_code: int | None, policy: SessionPolicy,
                     results: str | None = None, study: bool = False,
                     context: Path | None = None, context_sha: str = "",
                     links: list[str] = ()) -> ScriptCollection:
@@ -218,6 +224,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     saved, the measurements it made and the files it says it opened (the ``myrmidon_study``
     package), each measurement and figure evidence held to ``context``, what it was handed.
     The last lines any script printed are kept, with the file that holds all of them."""
+    root = policy.study
     for name in links:  # the inputs linked for the run are never its outputs
         link = declared_path(cwd, name)
         if link.is_symlink():
@@ -225,7 +232,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
     out = ScriptCollection()
     out.looked_in = [where(cwd, root)]
     for pattern in dict.fromkeys(patterns):
-        matches = _matches(str(declared_path(cwd, pattern)), cwd)
+        matches = _matches(str(declared_path(cwd, pattern)), cwd, policy)
         if not matches:
             out.missing.append(pattern)
         out.artifacts += [ArtifactRef.from_path(p, "output", root=root) for p in matches]
@@ -233,10 +240,12 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         held = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
         out.wrote, out.wrote_total = held[:WROTE_LISTED], len(held)
     if results:
-        _read_results(cwd, results, out, root)
+        _read_results(cwd, results, out, policy)
     if study:
-        _study_left(cwd, root, results, out, context, context_sha)
+        _study_left(cwd, policy, out, context, context_sha)
 
+    for log in (stdout, stderr):
+        require_unsealed(policy, cwd / log)
     stdout_tail = _tail(cwd / stdout)
     stderr_tail = _tail(cwd / stderr, SCRIPT_TAIL_LINES)
     if stdout_tail:
@@ -479,7 +488,7 @@ def _evidence(cwd: Path, root: Path, context: Path | None, out: ScriptCollection
             details={"figure": str(inside), "reason": "unregistered"}))
 
 
-def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollection,
+def _study_left(cwd: Path, policy: SessionPolicy, out: ScriptCollection,
                 context: Path | None = None, context_sha: str = "") -> None:
     """What a script handed the study left in its working directory ``cwd``: the values it
     recorded, beside a declared results file's; each figure it saved, as a figure of the
@@ -487,9 +496,10 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
     (``context``); the files it says it opened."""
     import myrmidon_study as study_sdk
 
+    root = policy.study
     if (cwd / study_sdk.RESULTS).is_file():
         declared = dict(out.results)
-        _read_results(cwd, study_sdk.RESULTS, out, root)
+        _read_results(cwd, study_sdk.RESULTS, out, policy)
         # what the script recorded beside a results file it declared: the declared file's
         # values stand where both name one
         out.results = {**out.results, **declared}
@@ -511,10 +521,10 @@ def _study_left(cwd: Path, root: Path, results: str | None, out: ScriptCollectio
     out.opened = opened(cwd, root)
 
 
-def collect_script_job(record: JobRecord, root: Path) -> ScriptCollection:
+def collect_script_job(record: JobRecord, policy: SessionPolicy) -> ScriptCollection:
     context = record.spec.env.get(CONTEXT_ENV)
     return collect_outputs(Path(record.spec.cwd), record.meta.get("outputs", []),
-                           record.spec.stdout, record.spec.stderr, record.exit_code, root,
+                           record.spec.stdout, record.spec.stderr, record.exit_code, policy,
                            results=record.meta.get("results"),
                            study=bool(record.meta.get("study")),
                            context=Path(context) if context else None,
@@ -690,6 +700,17 @@ class ScriptRequest(BaseModel):
     )
     label: str | None = None
 
+    def input_files_for_call(self, ctx: ToolContext) -> list[ArtifactRef]:
+        """Only the program and declared files are inputs. Arguments are opaque."""
+        named = [(_resolve_input(ctx, name, self.cwd), "input") for name in self.inputs]
+        if self.script:
+            named.insert(0, (_resolve(ctx, self.script, "execute"), "script"))
+        policy = SessionPolicy.of(ctx)
+        for path, _ in named:
+            require_unsealed(policy, path)
+        return [ArtifactRef.from_path(path, role, ctx.workspace.root)
+                for path, role in named if path.is_file()]
+
     def resources(self) -> Resources:
         """What this submission books: the submission gate prices it, so a booking that
         states no resources is never priced as free."""
@@ -859,8 +880,7 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
     if params.code:
         return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
-    if _enforced(ctx):
-        require_unsealed(SessionPolicy.of(ctx), script)
+    require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
         warnings.append(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}",
@@ -897,8 +917,7 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
                 suggestion="name the input by a path that reaches one of them alone",
                 needs=["inputs"]))
         target = _resolve_input(ctx, path, params.cwd)
-        if _enforced(ctx):
-            require_unsealed(SessionPolicy.of(ctx), target)
+        require_unsealed(SessionPolicy.of(ctx), target)
         if not target.exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))
@@ -988,20 +1007,23 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         proc = process.run(ctx, "script", confined(spec), cwd,
                            env={**os.environ, **spec.launch_env},
                            timeout=limit * 60, cpus=session_cpus(envelope))
-        (cwd / spec.stdout).write_text(proc.stdout)
-        (cwd / spec.stderr).write_text(proc.stderr)
+        logs = proc.stdout, proc.stderr
         exit_code = proc.returncode
         state = JobState.COMPLETED if exit_code == 0 else JobState.FAILED
     except process.TimeoutExpired as exc:  # what it wrote before it was killed is its log
-        for name, written in ((spec.stdout, exc.stdout), (spec.stderr, exc.stderr)):
-            text = written.decode(errors="replace") if isinstance(written, bytes) else written
-            (cwd / name).write_text(text or "")
+        logs = exc.stdout, exc.stderr
         exit_code, state = None, JobState.FAILED
         killed = (f"killed at the session envelope's {limit} min: work of that size is a "
                   "job — state walltime_min above the envelope and it is submitted")
+    policy = SessionPolicy.of(ctx)
+    for name, written in zip((spec.stdout, spec.stderr), logs, strict=True):
+        require_unsealed(policy, cwd / name)
+        text = written.decode(errors="replace") if isinstance(written, bytes) else written
+        (cwd / name).write_text(text or "")
     wall_s = round(time.monotonic() - started, 3)
     collected = collect_outputs(cwd, params.outputs, spec.stdout, spec.stderr, exit_code,
-                                ws.root, results=params.results, links=common.pop("links"),
+                                policy, results=params.results,
+                                links=common.pop("links"),
                                 study=CONTEXT_ENV in spec.env,
                                 context=Path(spec.env[CONTEXT_ENV]) if CONTEXT_ENV in spec.env
                                 else None, context_sha=_handed_context(inputs))
@@ -1036,6 +1058,7 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     cwd.mkdir(parents=True, exist_ok=True)
     if params.code:
         script = cwd / INLINE
+        require_unsealed(SessionPolicy.of(ctx), script)
         script.write_text(params.code)
     else:
         script = _resolve(ctx, params.script, "execute")
@@ -1122,7 +1145,7 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
             **common,
         )
     store = open_jobstore(ws)
-    collected = collect_script_job(store.get(job_id), ws.root)
+    collected = collect_script_job(store.get(job_id), SessionPolicy.of(ctx))
     collected.artifacts = [*collected.artifacts, *wrote]
     # collected here, with this call's ledger event: job_status will not collect it again
     store.set_meta(job_id, collected=True, collection_event=CALL_EVENT.get())
@@ -1136,7 +1159,7 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
 def _collect_script(ctx: ToolContext, record, state: JobState, exit_code: int | None):
     """A script job that has ended: its declared outputs hashed and its results read."""
     record = open_jobstore(ctx.workspace).get(record.job_id)  # state and exit code stored
-    collected = collect_script_job(record, ctx.workspace.root)
+    collected = collect_script_job(record, SessionPolicy.of(ctx))
     meta = record.meta
     label = record.label or record.job_id
     return script_observation(

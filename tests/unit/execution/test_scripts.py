@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.tool import Refused
 from myrmidon.execution import sandbox as confinement
 from myrmidon.execution.backend import JobState
@@ -44,7 +45,8 @@ def test_script_declared_measurements_and_figure_sidecars_validate_sources(tmp_p
     (cwd / "_myrmidon_figures.json").write_text(json.dumps([str(cwd / "rmsd.png")]))
     (cwd / "rmsd.png.myrmidon.json").write_text(json.dumps(
         {"evidence": {"measurements": ["rmsd"], "run": run, "sources": sources}}))
-    out = collect_outputs(cwd, [], "o", "e", 0, root, study=True, context=context)
+    out = collect_outputs(cwd, [], "o", "e", 0, SessionPolicy(root), study=True,
+                          context=context)
     assert ([m["context"]["provenance"] for m in out.measurements],
             "figure_evidence" in {a.role for a in out.artifacts},
             [f.id for f in out.findings]) == kept
@@ -66,7 +68,8 @@ def test_evidence_is_refused_where_the_script_rewrote_its_context(tmp_path):
                                    "handed": {"md.xtc": sha256_file(root / "md.xtc")}}))
     (cwd / "_myrmidon_measurements.json").write_text(json.dumps([{
         "name": "rmsd", "statistics": {}, "run": "md@ev-1", "sources": ["md.xtc"]}]))
-    out = collect_outputs(cwd, [], "o", "e", 0, root, study=True, context=context,
+    out = collect_outputs(cwd, [], "o", "e", 0, SessionPolicy(root), study=True,
+                          context=context,
                           context_sha=handed)
     assert ([f.id for f in out.findings], out.measurements) == (
         ["SCRIPT_EVIDENCE_NOT_OF_THIS_STUDY"], [])
@@ -280,7 +283,8 @@ def test_a_figure_counts_only_toward_the_measurement_its_evidence_plots(
         saved = []
     found = [figure_evidence(ws.root, where(Path(f), ws.root), held["deliverables"]).counted
              for f in saved]
-    out = collect_outputs(cwd, [], "o", "e", 0, ws.root, study=True, context=context)
+    out = collect_outputs(cwd, [], "o", "e", 0, SessionPolicy(ws.root), study=True,
+                          context=context)
     assert (found, [(f.id, f.details.get("reason")) for f in out.findings],
             "figure_evidence" in {a.role for a in out.artifacts}) == (
         counted, [("SCRIPT_FIGURE_UNPROVENANCED", r) for r in reasons], kept)
@@ -329,7 +333,7 @@ def test_a_failed_script_states_its_exception_not_the_launchers_line(tmp_path, s
     lines = (SCRIPTS / stderr).read_text().splitlines()[:kept]
     (tmp_path / "s.err").write_text("\n".join(lines) + "\n")
     (tmp_path / "s.out").write_text("")
-    collected = collect_outputs(tmp_path, [], "s.out", "s.err", 1, tmp_path)
+    collected = collect_outputs(tmp_path, [], "s.out", "s.err", 1, SessionPolicy(tmp_path))
     failed = script_observation("script:s", JobState.FAILED, 1, collected, "")
     assert (failed.error.message, collected.log_tail.splitlines()[-1]) == (
         f"script:s failed (exit 1) — {raised}", lines[-1])
@@ -575,7 +579,7 @@ def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(
     (tmp_path / "s.err").write_text("")
     (tmp_path / "out").mkdir()
     (tmp_path / "out" / "results.csv").write_text("1\n")
-    collected = collect_outputs(tmp_path, outputs, "s.out", "s.err", 0, tmp_path,
+    collected = collect_outputs(tmp_path, outputs, "s.out", "s.err", 0, SessionPolicy(tmp_path),
                                 results=results)
     obs = script_observation("script:s", JobState.COMPLETED, 0, collected, "")
     # the refusal names the files the run did leave, where the declared one is not, and
@@ -864,3 +868,85 @@ except PermissionError:
 """, walltime_min=2)
     assert (read.error.code if read.error else None, obs.ok, obs.stdout_tail) == (
         "FILE_SEALED", True, "denied")
+
+
+@pytest.mark.parametrize("mode", ["off", pytest.param("enforce", marks=CONFINED)])
+def test_a_script_argument_is_not_a_record_of_opening_a_file(confined_ctx, mode):
+    confined_ctx.config.sandbox.mode = mode
+    ws = confined_ctx.workspace
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access((held.name,), blinded=False)
+    obs = _run(confined_ctx, code="pass", args=[str(held)], walltime_min=2)
+    assert obs.ok
+    assert [a.role for a in ws.ledger.get(obs.provenance_id).inputs] == ["script"]
+
+
+@pytest.mark.parametrize("source", [{"script": "held", "results": "out.json"},
+                                    {"code": "pass", "inputs": ["held"]}])
+def test_script_declarations_respect_seals_without_confinement(confined_ctx, source, monkeypatch):
+    ws = confined_ctx.workspace
+    confined_ctx.config.sandbox.mode = "off"
+    (ws.root / "held").write_text("pass")
+    ws.restrict_access(("held",), blinded=False)
+    opened = Path.open
+
+    def checked(path, *args, **kwargs):
+        if path == ws.root / "held":
+            pytest.fail("the refused declaration opened the sealed file")
+        return opened(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", checked)
+    obs = _run(confined_ctx, **source, interpreter="python", walltime_min=2)
+    assert not ws.ledger.get(obs.provenance_id).inputs
+    assert obs.error.code == "FILE_SEALED"
+
+
+@pytest.mark.parametrize("mode", ["off", pytest.param("enforce", marks=CONFINED)])
+def test_a_script_cannot_return_a_sealed_file_as_its_results(confined_ctx, mode):
+    ws = confined_ctx.workspace
+    confined_ctx.config.sandbox.mode = mode
+    held = ws.root / "held.json"
+    held.write_text('{"reserved": 1}')
+    ws.restrict_access((held.name,), blinded=False)
+    obs = _run(confined_ctx, code=f"import os\nos.symlink({str(held)!r}, 'results.json')",
+               results="results.json", walltime_min=2)
+    assert not obs.results and obs.error.code == "FILE_SEALED"
+
+
+@CONFINED
+def test_inline_code_cannot_overwrite_a_sealed_script_target(confined_ctx):
+    ws = confined_ctx.workspace
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access((held.name,), blinded=False)
+    (ws.workspace_dir / "analysis.py").symlink_to(held)
+    obs = _run(confined_ctx, code="pass", cwd="workspace", walltime_min=2)
+    assert (held.read_text(), obs.error.code if obs.error else None) == ("reserved", "FILE_SEALED")
+
+
+@CONFINED
+def test_script_cannot_redirect_its_log_onto_a_sealed_file(confined_ctx):
+    ws = confined_ctx.workspace
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access(("held",), blinded=False)
+    obs = _run(confined_ctx, code=f"""
+from pathlib import Path
+Path(Path.cwd().name.split('_', 1)[1] + '.out').symlink_to({str(held)!r})
+print('log')
+""", walltime_min=2)
+    assert (held.read_text(), obs.error.code if obs.error else None) == ("reserved", "FILE_SEALED")
+
+
+def test_job_collection_refuses_a_log_link_to_a_sealed_file(ws_ctx):
+    from myrmidon.execution.scripts import collect_outputs
+
+    ws = ws_ctx.workspace
+    held = ws.root / "held"
+    held.write_text("reserved")
+    ws.restrict_access(("held",), blinded=False)
+    (ws.workspace_dir / "log").symlink_to(held)
+    with pytest.raises(Refused) as refused:
+        collect_outputs(ws.workspace_dir, [], "log", "err", 0, SessionPolicy.of(ws_ctx))
+    assert refused.value.findings[0].id == "FILE_SEALED"
