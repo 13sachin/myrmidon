@@ -916,6 +916,7 @@ def test_the_reserved_map_stays_sealed_through_collection(ws_ctx):
     from myrmidon.core.simulation import write_protocol
     from myrmidon.core.workspace import Workspace
     from myrmidon.execution.files import FileReadRequest, read_file
+    from myrmidon.workflows.ligand_placement.evidence import evidence
 
     ws, design = ws_ctx.workspace, _screen(releases=1)
     write_protocol(ws, _pose_spec(design))
@@ -938,4 +939,6 @@ def test_the_reserved_map_stays_sealed_through_collection(ws_ctx):
     _ran(ws, "B_off1")
     after = reads()
     assert read_file(ws_ctx, FileReadRequest(path=design.work_map)).ok
-    assert [r.error.code if r.error else None for r in before + after] == ["FILE_SEALED"] * 6
+    attempts = before + after
+    assert [r.error.code if r.error else None for r in attempts] == ["FILE_SEALED"] * len(attempts)
+    assert evidence(ws, design, ws.ledger.events())["reserved_opened_at"] is None

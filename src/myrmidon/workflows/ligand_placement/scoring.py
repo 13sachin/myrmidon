@@ -108,6 +108,24 @@ def settled(ws, design) -> bool:
     return all(c["status"] != "running" for c in design.terminal(pose_states(ws, design)).values())
 
 
+def _map_change(ws, design, record: dict, *, reserved: bool) -> Observation | None:
+    """Check the work map before scoring and both assessed maps before opening the reserve."""
+    from myrmidon.core.simulation import file_hash
+    from myrmidon.workflows.ligand_placement.evidence import pinned_as, pins
+
+    held = pins(ws)
+    maps = {"work": design.work_map}
+    if reserved:
+        maps["reserved"] = design.reserved_map
+    for role, path in maps.items():
+        expected = (record["maps"].get(role) or {}).get("sha256")
+        if (not expected or held.get(pinned_as(ws, path)) != expected
+                or file_hash(ws, path) != expected):
+            return failed("PLACEMENT_UNSCORABLE", f"The {role} map differs from the one "
+                          "registered at assessment.", "Restore the approved map file.")
+    return None
+
+
 def _comparison(ws, protocol, events) -> str:
     """Bind the reserved scores to the approved maps, assessment and settings, the
     candidate histories and terminal states, and the work scores that fix each window."""
@@ -274,6 +292,8 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         return failed("RELEASE_UNBOUND", f"{params.release}: its atoms are not the ones the "
                       f"approval pinned for {name}",
                       "build the approved spec again so its atoms are bound and pinned")
+    if changed := _map_change(ws, design, record, reserved=params.role == "reserved"):
+        return changed
     comparison = (_comparison(ws, protocol, ws.ledger.events())
                   if params.role == "reserved" else None)
     density = poses.read_map(ws.resolve(path))
@@ -430,6 +450,8 @@ def score_rigid(ctx: ToolContext, params: RigidRequest) -> Observation:
     if changed:
         return failed("ASSESSMENT_UNRECORDED", "the rigid placements of "
                       f"{', '.join(changed)} are not the files the assessment wrote")
+    if problem := _map_change(ws, design, record, reserved=True):
+        return problem
     density = poses.read_map(ws.resolve(design.reserved_map))
     receptor = receptor_heavy(*_atoms(ws.resolve(receptor_file)))
     mask = np.concatenate(site_atoms(ws, spec.design.candidates, record["chemistry"]["order"]))

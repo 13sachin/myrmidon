@@ -789,6 +789,7 @@ def test_confined_scripts_cannot_open_the_reserved_map(confined_ctx, mode, blind
     declared = [run_script(confined_ctx, ScriptRequest(
         code="pass", inputs=[design.reserved_map], preview=preview, walltime_min=2))
         for preview in (True, False)]
+    assert all(not ws.ledger.get(r.provenance_id).inputs for r in declared)
     guessed = run_script(confined_ctx, ScriptRequest(
         code="""import json, sys
 try:

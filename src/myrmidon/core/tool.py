@@ -557,10 +557,10 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     if measured and not bound:  # a measurement is of the mandate holding when made
         held = holding_mandate(workspace)
         bound = held.digest if held is not None else ""
-    # a look is not a step of the study: its event names what the observation itself
-    # read, never the files its parameters happen to name
-    event_inputs = (list(obs.inputs) if kind == "observe"
-                    else _merge_inputs(inputs, obs.inputs))
+    # A refused read still records the requested path. Counting that path as an input
+    # would mark a withheld file as opened even though the reader received no bytes.
+    explicit = kind == "observe" or (obs.error is not None and obs.error.code == "FILE_SEALED")
+    event_inputs = list(obs.inputs) if explicit else _merge_inputs(inputs, obs.inputs)
     shown = REGISTRY.params_model(step.name) or step.request_model
     event = ProvenanceEvent(
         event_id=CALL_EVENT.get() or new_event_id(),

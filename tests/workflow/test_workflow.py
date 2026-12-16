@@ -2286,24 +2286,34 @@ def _repinned(ws):
     path.write_text(json.dumps({**held, "receptor": held["receptor"][:-1]}))
 
 
-def test_a_release_is_scored_only_on_the_atoms_the_approval_pinned(placement_ctx, tmp_path,
-                                                                   monkeypatch):
-    """A candidate whose pinned binding changed after approval: its releases are refused
-    before any map is read, the other candidate's scored on the work map alone, and the
-    reserved map stays unread while a release stands unscored."""
+def _replaced_work_map(ws):
+    ws.resolve("maps/half_1.mrc").write_bytes(ws.resolve("maps/half_2.mrc").read_bytes())
+
+
+def _replaced_map(ws):
+    """The reserved map replaced with another valid map after approval."""
+    ws.resolve("maps/half_2.mrc").write_bytes(ws.resolve("maps/half_1.mrc").read_bytes())
+
+
+@pytest.mark.parametrize("change,code", [
+    (_repinned, "RELEASE_UNBOUND"),
+    (_replaced_map, "PLACEMENT_UNSCORABLE"),
+    (_replaced_work_map, "PLACEMENT_UNSCORABLE"),
+])
+def test_a_release_is_scored_only_on_the_approved_inputs(
+        placement_ctx, tmp_path, monkeypatch, change, code):
+    from myrmidon.core.access import sealed_files
     from myrmidon.workflows.ligand_placement import scoring
 
-    ws = _placement_ran(placement_ctx, tmp_path, monkeypatch, before_scores=_repinned,
+    ws = _placement_ran(placement_ctx, tmp_path, monkeypatch, before_scores=change,
                         completes=False)[0]
-    from myrmidon.core.access import sealed_files
-
     assert sealed_files(ws.root) == {ws.resolve("maps/half_2.mrc")}
     scores = [e for e in ws.ledger.events() if e.tool == scoring.STEP]
     refused = [e for e in scores if not e.ok]
     assert ([(e.params["release"], e.error.code, e.inputs) for e in refused][:1],
             {e.params["role"] for e in scores if e.ok} <= {"work"},
             any(e.tool == scoring.RIGID_STEP and e.ok for e in ws.ledger.events())) == (
-        [("placement_a_release_1", "RELEASE_UNBOUND", [])], True, False)
+        [("placement_a_release_1", code, [])], True, False)
 
 
 # (what happens to the study, before its releases are scored or after its report; the
