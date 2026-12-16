@@ -61,5 +61,7 @@ def test_a_stage_cannot_request_a_negative_allocation():
 
     from myrmidon.core.simulation import Stage
 
-    with pytest.raises(ValidationError):
+    with pytest.raises(ValidationError) as invalid:
         Stage(**NVT_STAGE, gpus=-1)
+    assert [(e["loc"], e["type"]) for e in invalid.value.errors()] == [
+        (("gpus",), "greater_than_equal")]
