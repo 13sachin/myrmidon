@@ -362,6 +362,7 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     placements' reserved-map scores, as their steps last recorded them
     (``scoring.latest``)."""
     from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.core.access import sealed_files
     from myrmidon.core.mandate import APPROVE_EVENT
     from myrmidon.core.simulation import file_hash, posix_path
     from myrmidon.core.stage_run import StageRun
@@ -378,8 +379,12 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
     released = {r for c in design.candidates.values() for r in c.release}
     from myrmidon.workflows.ligand_placement.scoring import records, scored_runs
 
-    frames, other = {}, {}
+    frames, other, pending = {}, {}, set()
+    withheld = sealed_files(ws.root)
     for _, held in records(ws, events):
+        if ws.resolve(held["record"]).resolve() in withheld:
+            pending.add(held["run_id"])
+            continue
         if held.get("role") == "geometry":
             agrees = computed_by is None or held.get("geometry_sha256") == computed_by.get(
                 "geometry_sha256")
@@ -417,7 +422,8 @@ def evidence(ws, design, events, digests=frozenset(), since=None,
                         "geometry": frames.get(stage, {}).get("geometry"),
                         "other_settings": sorted(other.get(stage, ())),
                         "lost": sorted(role for role in ("work", "reserved")
-                                       if run is not None and role not in frames.get(stage, {})
+                                       if run is not None and run.run_id not in pending
+                                       and role not in frames.get(stage, {})
                                        and role not in other.get(stage, ())
                                        and (stage, role, run.root_submission) in done)}
     terminal = design.terminal(pose_states(ws, design))

@@ -148,38 +148,48 @@ def _comparison(ws, protocol, events) -> str:
     return hashlib.sha256(json.dumps(frozen, sort_keys=True).encode()).hexdigest()
 
 
-def _evaluated(ws, protocol) -> bool:
-    """Every collected release has a reserved score from the same frozen comparison."""
+def _opened(ws, protocol) -> set[str]:
+    """Publish scores together once the ledger covers every collected release.
+    If a record is later lost, the surviving scores still stand, but opening the map
+    requires every record to verify against the same frozen comparison."""
     from myrmidon.core.simulation import file_hash
     from myrmidon.core.stage_run import StageRun
 
     design = protocol.design_of("ligand_placement")
     events = list(ws.ledger.events())
-    if not any(e.tool == STEP and e.ok and e.params.get("role") == "reserved"
-               for e in events) or not settled(ws, design):
-        return False
+    done = scored_runs(ws, events)
+    if not any(role == "reserved" for _, role, _ in done) or not settled(ws, design):
+        return set()
+    releases = {stage: runs[-1] for c in design.candidates.values() for stage in c.release
+                if (runs := StageRun.all(ws, stage))}
+    if not releases or any((stage, "reserved", run.root_submission) not in done
+                           for stage, run in releases.items()):
+        return set()
     comparison = _comparison(ws, protocol, events)
     reserved = file_hash(ws, design.reserved_map)
-    scored = {r["run_id"] for _, r in records(ws, events)
+    scored = {r["run_id"]: r["record"] for _, r in records(ws, events)
               if r.get("role") == "reserved" and r.get("comparison") == comparison
               and r["map"]["sha256"] == reserved}
-    releases = {runs[-1].run_id for c in design.candidates.values() for stage in c.release
-                if (runs := StageRun.all(ws, stage))}
-    return bool(releases) and releases <= scored
+    current = {run.run_id for run in releases.values()}
+    opened = {scored[r] for r in current if r in scored}
+    if current <= scored.keys():
+        opened.add(design.reserved_map)
+    return opened
 
 
 def study_context(ws, protocol) -> tuple[dict, list]:
-    """Withhold the reserved half-map from readers and scripts through evaluation."""
+    """Withhold the reserved half-map and its scores through evaluation."""
     from myrmidon.core.artifacts import ArtifactRef
 
     design = protocol.design_of("ligand_placement")
-    sealed = bool(design.reserved_map) and not _evaluated(ws, protocol)
+    opened = _opened(ws, protocol) if design.reserved_map else set()
+    sealed = bool(design.reserved_map) and design.reserved_map not in opened
     stated = design.model_dump(mode="json")
     if sealed:
         stated["reserved_map"] = ""
     maps = [ws.resolve(path) for path in (design.work_map, stated["reserved_map"]) if path]
     return ({"sealed_files": [design.reserved_map] if sealed else [],
-             "opened_files": [stated["reserved_map"]] if stated["reserved_map"] else [],
+             "opened_files": sorted(opened),
              "cryoem_pose": {**stated, "reserved_sealed": sealed}},
             [ArtifactRef.from_path(path, "density_map", ws.root) for path in maps
              if path.is_file()])
@@ -336,6 +346,10 @@ def score_release(ctx: ToolContext, params: ScoreRequest) -> Observation:
         record["comparison"] = comparison
     # the run's submission names the file, so no record an earlier event points to changes
     out = ws.stage(STEP) / f"{params.release}_{params.role}_{run.root_submission}.json"
+    if params.role == "reserved":
+        # Register the destination before writing, even if the process stops before
+        # the ledger records this release.
+        ws.restrict_access((str(out),), blinded=False)
     out.write_text(json.dumps(record, indent=1))
     written = [ArtifactRef.from_path(out, "measurement_data", root=ws.root)]
     inputs = [ArtifactRef.from_path(ws.resolve(path), "density_map", root=ws.root),

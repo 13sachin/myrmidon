@@ -1941,7 +1941,7 @@ class _Interrupted(BaseException):
     """The process running the walk stopped, as a killed session stops it."""
 
 
-def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False,
+def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: str = "",
                    case: str = "", before_scores=None, completes: bool = True):
     """The placement spec of ``_placements`` (its ``case``) carried through the workflow's
     own build, to its mandate, approved and resumed to a refereed report: the receptor
@@ -1949,7 +1949,7 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
     answering as a program that saves each placement where it was given), each
     candidate's atoms bound and pinned. Parametrising the ligand and solvating each
     candidate need their programs: those two steps answer with the files they would write.
-    ``interrupt``: the walk stops once right after its first successful score;
+    ``interrupt``: stop once after the first score on this map role;
     ``before_scores``: called on the study once, before the first release is scored;
     ``completes``: whether the resumed run must reach its report;
     ``missing_competitor``: the second candidate's second release crashes on every
@@ -2014,11 +2014,13 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
     real = scoring.score_release
 
     def first(ctx, params):
+        if interrupt and params.role != interrupt:
+            return real(ctx, params)
         monkeypatch.setattr(scoring, "score_release", real)
         if before_scores is not None:
             before_scores(ws)
         observed = real(ctx, params)
-        if interrupt and observed.ok:  # the walk stopped right after its first success
+        if interrupt and observed.ok:  # the walk stopped during evaluation
             raise _Interrupted
         return observed
 
@@ -2027,6 +2029,19 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
         with pytest.raises(_Interrupted):
             WorkflowRunner("fake", ctx, transcript_dir=eps, lead_completion_fn=scripted(),
                            critic_completion_fn=scripted(says("approve"))).run(aim, resume=True)
+    if interrupt == "reserved":
+        from myrmidon.core.simulation import read_protocol
+        from myrmidon.execution.files import FileReadRequest, read_file
+        from myrmidon.workflows.ligand_placement.evidence import evidence
+
+        score = next(e.outputs[0] for e in ws.ledger.events() if e.tool == scoring.STEP
+                     and e.params["role"] == "reserved" and e.ok)
+        partial = read_file(ctx, FileReadRequest(path=score.path))
+
+        design = read_protocol(ws).design_of("ligand_placement")
+        held_scores = evidence(ws, design, ws.ledger.events())["releases"]
+        assert not any(row["reserved"] for row in held_scores.values())
+        assert not partial.ok and partial.error.code == "FILE_SEALED"
     referee = Referee()
     result = WorkflowRunner(
         "fake", ctx, transcript_dir=eps, images=True,
@@ -2037,6 +2052,8 @@ def _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt: bool = False
             calls("study_report", claims=[]), done),
         critic_completion_fn=referee.completion).run(aim, resume=True)
 
+    if interrupt == "reserved":
+        assert read_file(ctx, FileReadRequest(path=score.path)).ok
     assert result.status == "completed" or not completes, (
         result.blocker, result.lead_episodes[-1:] and result.lead_episodes[-1].error)
     return ws, held, proposed, result, referee
@@ -2191,22 +2208,22 @@ def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tm
         {"approved": approved, "release_measurements": measured}] * 2
 
 
-# (the case of ``_placements``; the comparison's status, its gaps, whether the second
+# (the case of ``_placements``, interrupted map, comparison status, gaps, whether the second
 # candidate's mean differs from the first's on the reserved map, the stated criterion): the
 # first candidate in the maps' density and the second 3 Å from it, both in one place, the
 # second's second release crashed on every attempt
 COMPARISONS = [
-    ("separated", "complete", [], True, [True]),
-    ("unresolved", "complete", [], False, [False]),
-    ("missing_competitor", "incomplete",
+    ("separated", "reserved", "complete", [], True, [True]),
+    ("unresolved", "work", "complete", [], False, [False]),
+    ("missing_competitor", "reserved", "incomplete",
      [{"release": "placement_b_release_2", "reason": "failed"}], None, [None]),
 ]
 
 
-@pytest.mark.parametrize("case,status,gaps,differs,criterion", COMPARISONS)
+@pytest.mark.parametrize("case,role,status,gaps,differs,criterion", COMPARISONS)
 def test_placement_preserves_the_comparison_through_resume(
-        placement_ctx, tmp_path, monkeypatch, case, status, gaps, differs, criterion):
-    """A placement whose walk is interrupted after its first successful score and resumed on
+        placement_ctx, tmp_path, monkeypatch, case, role, status, gaps, differs, criterion):
+    """A placement whose walk is interrupted during scoring and resumed on
     the same ledger: each candidate's first stage compiled on its own built system, every
     release run that completed is scored once on each map and
     measured once, the report's comparison reads each release's latest run, the rigid
@@ -2216,7 +2233,7 @@ def test_placement_preserves_the_comparison_through_resume(
     from myrmidon.orchestration.report import review_snapshot
     from myrmidon.workflows.ligand_placement import scoring
 
-    ws, held = _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt=True,
+    ws, held = _placement_ran(placement_ctx, tmp_path, monkeypatch, interrupt=role,
                               case=case)[:2]
     events = list(ws.ledger.events())
     releases = [r for c in held["systems"] for r in (f"{c}_release_1", f"{c}_release_2")
