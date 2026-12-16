@@ -6,9 +6,11 @@ from pathlib import Path
 
 from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.ligand_placement.archive import archive
+from myrmidon.workflows.ligand_placement.audit import audit, observations
 from myrmidon.workflows.ligand_placement.compile import build, compile_spec, problems
 from myrmidon.workflows.ligand_placement.density import recompute
 from myrmidon.workflows.ligand_placement.evidence import GUIDE, figure_roles, plots, report_rows
+from myrmidon.workflows.ligand_placement.geometry import motion
 from myrmidon.workflows.ligand_placement.scoring import evaluate, study_context
 from myrmidon.workflows.ligand_placement.spec import (
     DESIGN,
@@ -42,6 +44,9 @@ class PlacementWorkflow(Workflow):
 
     archive = staticmethod(archive)
     recompute = staticmethod(recompute)
+    motion = staticmethod(motion)
+    observations = staticmethod(observations)
+    audit = staticmethod(audit)
 
 
 WORKFLOW = PlacementWorkflow(spec=SPEC, undecided=undecided, problems=problems, build=build,

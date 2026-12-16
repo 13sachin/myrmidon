@@ -2225,7 +2225,13 @@ def test_placement_approval_and_referee_show_the_same_evidence(placement_ctx, tm
                                            "site.local_resolution_a")}) == 3
     from myrmidon.core.study_spec import workflow
 
-    audit = workflow("ligand_placement").recompute(ws, tie_tolerance=0.0)
+    owner = workflow("ligand_placement")
+    audit = owner.recompute(ws, tie_tolerance=0.0)
+    motion = owner.motion(ws)
+    indexed = owner.observations(audit, motion)
+    assert indexed["endpoints/placement_a/placement_b"]["value"] == pytest.approx(
+        placed["release_measurements"]["refined"]["pairs"][0]["rmsd_a"])
+    assert not motion["missing"]
     for role, scores in audit["maps"].items():
         reported = placed["orientation_discrimination"]["by_map"][role]
         for name, row in reported["candidates"].items():

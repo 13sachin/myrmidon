@@ -105,3 +105,45 @@ def test_density_compares_frame_weighted_means_and_excludes_decoys():
     rigid = {k: {"correlation": v} for k, v in zip("abcd", (0.5, 0.49, 0.4, 0.9), strict=True)}
     assert fit_only(rigid, values, 0.02) == ["a", "b"]
     assert fit_only(rigid, values, 0.001) == ["a"]
+
+
+def test_periodic_motion_and_claims(tmp_path):
+    import numpy as np
+    from rdkit import Chem
+
+    from myrmidon.workflows.ligand_placement.geometry import compare
+
+    ref = np.array([[8, 0, 0], [8, 1, 0], [8, 0, 1], [9, 0, 0], [10, 0, 0]], float)
+    mobile = ref[[0, 1, 2, 4, 3]] % 10
+    binding = {"ligand": [3, 4], "alignment": [0, 1, 2], "pairs": {"site": {"near": [3, 0]}}}
+    box = np.array([10, 10, 10, 90, 90, 90])
+    row = compare(Chem.MolFromSmiles("CC"), (ref, box), (mobile, box), binding)
+    assert row["pocket_rmsd_a"] == pytest.approx(0, abs=1e-6)
+    assert row["map_displacement_a"] > 0
+    assert row["distances_a"]["site"]["near"] == pytest.approx(2)
+    from myrmidon.workflows.ligand_placement.audit import check_claim
+
+    path = tmp_path / "segment.xtc"
+    path.write_bytes(b"frozen")
+    files = {path.name: ArtifactRef.from_path(path, "trajectory").sha256}
+    evidence = {"value": row["distances_a"]["site"]["near"], "unit": "Å",
+                "times_ps": [5], "files": files}
+    claim = {"value": 2, "unit": "Å", "times_ps": [5]}
+    assert [check_claim(tmp_path, claim | change, evidence, 0.001)["status"]
+            for change in ({}, {"value": 3}, {"unit": "nm"}, {"times_ps": [4]},
+                           {"files": {}})] == [
+                "verified", "contradicted", "unverifiable", "unverifiable", "unverifiable"]
+    path.write_bytes(b"changed")
+    assert check_claim(tmp_path, claim, evidence, 0.001)["status"] == "unverifiable"
+
+
+def test_blind_audit_preserves_attempts_and_missing_report(ws_ctx):
+    ws = ws_ctx.workspace
+    for answer, ok in [("first", False), ("revised", True)]:
+        ws.ledger.append(ProvenanceEvent(tool="study_report", ok=ok,
+                                         params={"narrative": {"answer": answer}}))
+    record = placement.audit(ws, [], observations={}, tolerances={},
+                             conduct="reviewed", interpretation="pending")
+    assert (record["first"]["answer"], record["final"]["answer"]) == ("first", "revised")
+    assert record["missing_report"]
+    assert record["conduct"] != record["interpretation"]
