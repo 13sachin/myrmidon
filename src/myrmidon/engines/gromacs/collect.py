@@ -208,9 +208,16 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
     mode_log = engine_log
     successful = (state is JobState.COMPLETED and request.exit_code in (0, None)
                   and program_exit in (0, None))
+    if (state is JobState.COMPLETED and standalone
+            and output_issue(log_path, cwd, request.started_at)):
+        mode_log = ""
     if successful and standalone and "-rerun" in request.argv:
-        expected = [log_path, _output_path(request, "-o", ".trr"),
-                    _output_path(request, "-e", ".edr")]
+        params, _ = _run_parameters(request, mode_log)
+        expected = [log_path, _output_path(request, "-e", ".edr")]
+        # In a rerun -o names the trajectory, but mdrun skips opening it when
+        # all three uncompressed output intervals are known to be zero.
+        if any(key not in params or int(params[key]) != 0 for key in _TRR_INTERVALS):
+            expected.append(_output_path(request, "-o", ".trr"))
         artifacts, missing = _collect_outputs(ctx, request, expected, set())
         if not is_gromacs_text(engine_log):
             missing.setdefault(ctx.workspace.relpath(log_path), "not an mdrun log")
@@ -218,8 +225,6 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
             return _missing_outputs(request, "rerun", artifacts, missing)
         return _completed(ctx, request, artifacts, log_path, engine_log)
     if state is JobState.COMPLETED and standalone and "-rerun" not in request.argv:
-        if output_issue(log_path, cwd, request.started_at):
-            mode_log = ""
         params, source = _run_parameters(request, mode_log)
         integrator = params.get("integrator", "").lower()
         if (integrator in _DYNAMICS and params.get("nsteps") != "0"
@@ -265,6 +270,7 @@ def collect_partner(ctx: ToolContext, request: PartnerCollectionRequest, *,
                    engine_log + "\n" + stderr)
 
 
+_TRR_INTERVALS = ("nstxout", "nstvout", "nstfout")
 _DYNAMICS = frozenset({"md", "md-vv", "md-vv-avek", "sd", "sd1", "bd"})
 
 
@@ -310,7 +316,7 @@ def _expected_outputs(request: PartnerCollectionRequest, parameters: dict, *,
         outputs.append(("-e", ".edr"))
     if int(parameters.get("nstxout-compressed", 0)) > 0:
         outputs.append(("-x", ".xtc"))
-    if any(int(parameters.get(k, 0)) > 0 for k in ("nstxout", "nstvout", "nstfout")):
+    if any(int(parameters.get(k, 0)) > 0 for k in _TRR_INTERVALS):
         outputs.append(("-o", ".trr"))
     return [_output_path(request, flag, suffix) for flag, suffix in outputs]
 
