@@ -205,7 +205,12 @@ def submit_job(ctx: ToolContext, spec: JobSpec, *, kind: str, label: str,
     job_id, owner = store.reserve(ctx.backend.name, spec, label, reservation, key, ceiling, digests)
     record = store.get(job_id)
     if owner:
+        from myrmidon.execution.collect import progress_origin
+
         try:
+            origin = progress_origin(record)
+            if origin is not None:
+                store.set_meta(job_id, progress_origin=origin)
             if deps:
                 handle = ctx.backend.submit_with_deps(record.spec, deps, mode="ok")
             else:
@@ -328,7 +333,10 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None
         record, changed = store.observe(
             job_id, status.state, status.exit_code, observed_at=datetime.now(UTC).isoformat(),
             last_refresh_attempt_at=attempted, refresh_status="observed", refresh_error=None,
-            backend_detail=status.detail, exit_signal=status.exit_signal)
+            backend_detail=status.detail, exit_signal=status.exit_signal,
+            progress_clock={key: getattr(status, key, None) for key in (
+                "execution_s", "effective_limit_s", "observed_at", "source", "unavailable_reason"
+            )})
     return record, record.state, record.exit_code, changed
 
 
@@ -674,6 +682,8 @@ class JobStatusRequest(JobRequest):
 def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
     """One tracked job's state and progress, waited on up to ``wait_seconds`` until it ends;
     once it has ended, its collection (``collected``)."""
+    from myrmidon.execution.collect import run_progress
+
     job_id, wait_seconds = params.job_id, params.wait_seconds
     try:
         record, state, exit_code, changed = refresh(ctx, job_id)
@@ -685,6 +695,8 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
         # collected at once, and a scheduler is asked a handful of times more at most
         interval = 0.2
         while time.monotonic() < deadline and record.meta.get('refresh_status') != 'failed':
+            if record.handle and state is JobState.RUNNING:
+                run_progress(record)
             time.sleep(min(interval, max(0.1, deadline - time.monotonic())))
             interval = min(5.0, interval * 2)
             record, state, exit_code, moved = refresh(ctx, job_id)
@@ -699,15 +711,13 @@ def job_status_of(ctx: ToolContext, params: JobStatusRequest) -> Observation:
             obs.cancellation_status = "confirmed"
         return obs
 
-    from myrmidon.execution.collect import run_progress
-
-    progress, line = run_progress(record)
+    progress, _ = run_progress(record)
     status = f"is {state.value}"
     if record.meta.get('refresh_status') == 'failed':
         status = f"last known {state.value}; refresh failed: {record.meta['refresh_error']}"
     obs = Observation(
         ok=True,
-        summary=f"{job_id} {status}" + (f", {line}" if line else ""),
+        summary=f"{job_id} {status}" + (", see progress" if progress else ""),
         job_id=job_id,
         state=state.value,
         exit_code=exit_code,

@@ -343,10 +343,48 @@ def delivery_view(obs: Observation, *, budget: DeliveryBudget | None = None,
     raise ValueError('delivery budget cannot hold the critical evidence and detail reference')
 
 
+class ProgressFact(BaseModel):
+    value: float | bool | None = None
+    unit: str | None = None
+    source: str | None = None  # defaults to the progress source
+    step: int | None = None
+    unavailable_reason: str | None = None
+
+
+class InnerProgress(BaseModel):
+    label: str
+    block: int  # byte offset of the block header in the source
+    iteration: int | None = None
+    limit: int | None = None
+    step: int | None = None
+
+
 class RunProgress(BaseModel):
     step: int | None = None
     time_ps: float | None = None
     ns_per_day: float | None = None
+    ns_per_day_availability: Literal["historical"] | None = None
+    attempt_id: str | None = None
+    source: str | None = None
+    segment: str | None = None
+    start_offset: int | None = None
+    observed_at: str | None = None
+    last_source_change_at: str | None = None
+    last_progress_change_at: str | None = None
+    availability: Literal["measured", "unavailable", "historical"] = "unavailable"
+    unavailable_reason: str | None = None
+    sample_gap: str | None = None
+    initial_step: int | None = None
+    steps_completed: int | None = None
+    steps_requested: int | None = None
+    steps_remaining: int | None = None
+    work_unit: str | None = None
+    seconds_per_step: float | None = None
+    projected_additional_steps: int | None = None
+    inner: InnerProgress | None = None
+    last_inner: InnerProgress | None = None
+    facts: dict[str, ProgressFact] = Field(default_factory=dict)
+    previous: RunProgress | None = None
 
 
 class JobState(StrEnum):

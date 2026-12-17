@@ -19,6 +19,7 @@ from typing import Any, Protocol
 
 from myrmidon.core.artifacts import Splice
 from myrmidon.core.observable import Extracted, Series
+from myrmidon.core.observation import RunProgress
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.validation import Finding
 from myrmidon.engines.fitting import ForceMatcher
@@ -233,6 +234,39 @@ class DeckSplicer(Protocol):
     kind: str
 
     def splice(self, content: bytes, overrides: Mapping[str, object]) -> SpliceResult: ...
+
+
+@dataclass
+class ProgressLog:
+    """An engine's incremental parser state for one log stream."""
+
+    value: RunProgress
+    fields: dict[str, Any] = field(default_factory=dict)
+    inputs: dict[str, Any] = field(default_factory=dict)
+    needs_boundary: bool = False
+    generation: int = 0
+
+    def begin(self, offset: int) -> None:
+        """An engine header identifies a new segment of the stream."""
+        self.reset()
+        self.value.start_offset = offset
+        self.needs_boundary = False
+
+    def reset(self) -> None:
+        old = self.value
+        previous = old.previous
+        if old.availability == "measured" or old.ns_per_day is not None:
+            previous = old.model_copy(update={
+                "availability": "historical", "previous": None, "attempt_id": None,
+                "source": None, "projected_additional_steps": None,
+            })
+        self.value = RunProgress(
+            attempt_id=old.attempt_id, source=old.source, segment=old.segment,
+            start_offset=old.start_offset, sample_gap=old.sample_gap, previous=previous,
+        )
+        self.fields.clear()
+        self.needs_boundary = True
+        self.generation += 1
 
 
 @dataclass(frozen=True)

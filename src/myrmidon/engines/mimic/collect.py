@@ -3,11 +3,12 @@ outcome."""
 
 from __future__ import annotations
 
+import math
 import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, sha256_cached
-from myrmidon.core.observation import JobState, Observation, ToolError
+from myrmidon.core.observation import JobState, Observation, ProgressFact, RunProgress, ToolError
 from myrmidon.core.stage_run import declare_role
 from myrmidon.core.tool import ToolContext
 from myrmidon.engines.mimic.cpmd_deck import keyword_value
@@ -23,13 +24,20 @@ from myrmidon.engines.mimic.diagnostics import (
     parse_cpmd_output,
     parse_population_analysis,
     read_local_errors,
+    read_progress_lines,
     run_completed,
 )
 from myrmidon.engines.mimic.job import partner_engine
 from myrmidon.engines.mimic.reader import halves_agree
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.engines.reading import Reading
-from myrmidon.execution.collect import attempt_started, collector, output_issue, progress
+from myrmidon.execution.collect import (
+    attempt_started,
+    collector,
+    output_issue,
+    progress,
+    read_progress,
+)
 from myrmidon.execution.jobstore import JobRecord
 from myrmidon.execution.receipt import changed
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
@@ -72,18 +80,99 @@ def cpmd_last_words(local_error: str | None, stdout: str, stderr: str) -> str | 
     return cut_at_line(words) if words else None
 
 
-@progress("mimic")
-def _mimic_progress(record: JobRecord) -> tuple[None, str]:
-    """CPMD's own counter for a coupled run in flight: the GROMACS log of a coupled run
-    counts nothing and names the nominal step budget."""
-    out = Path(record.spec.cwd) / "cpmd.out"
-    if not out.exists():
-        return None, ""
-    facts = parse_cpmd_output(out.read_text(errors="replace"))
-    steps, temp = facts.get("md_steps_completed"), facts.get("t_qm_last")
-    parts = [f"step {steps}" if steps is not None else "",
-             f"T(QM) {temp} K" if temp is not None else ""]
-    return None, " · ".join(p for p in parts if p)
+def _submitted_progress_input(record: JobRecord) -> dict:
+    from myrmidon.engines.mimic.pace import cpmd_run_input
+
+    deck = cpmd_run_input(record)
+    if deck is None:
+        return {}
+    work = Path(record.spec.cwd).resolve()
+    if not deck.resolve().is_relative_to(work):
+        return {}
+    source = deck.resolve().relative_to(work).as_posix()
+    try:
+        # The input is small. If the receipt names it, check the exact bytes being parsed.
+        digest = record.meta.get("input_hashes", {}).get(str(deck.resolve()))
+        if digest and digest != sha256_cached(deck):
+            return {}
+        sections = parse_cpmd(deck.read_text())
+    except (OSError, ValueError):
+        return {}
+    settings = {"sections": sections, "input_source": source}
+    for key, keyword in (("requested", "MAXSTEP"), ("scf_limit", "MAXITER"),
+                         ("scf_criterion", "CONVERGENCE ORBITALS")):
+        raw = keyword_value(sections, f"&CPMD/{keyword}")
+        if raw:
+            try:
+                number = float(raw.split()[0].upper().replace("D", "E"))
+            except ValueError:
+                continue
+            if math.isfinite(number) and number > 0:
+                if key == "scf_criterion":
+                    settings[key] = number
+                elif number.is_integer():
+                    settings[key] = int(number)
+    return settings
+
+
+def _mimic_progress_lines(log, lines) -> None:
+    from myrmidon.engines.mimic import system
+
+    read_progress_lines(log, lines)
+    value = log.value
+    if value.step is None or "sections" not in log.inputs:
+        return
+    target_reader = getattr(system, "temperature_target", None)
+    if target_reader is not None:
+        for label, subsystem in (("T(QM)", "qm"), ("ionic_temperature", "ions")):
+            sample = value.facts.get(label)
+            if sample is None:
+                continue
+            step = (sample.step - value.initial_step
+                    if sample.step is not None and value.initial_step is not None else None)
+            target, reason = target_reader(log.inputs["sections"], subsystem=subsystem, step=step)
+            value.facts[f"target_{label}"] = ProgressFact(
+                value=target, unit="K", source=log.inputs["input_source"], step=sample.step,
+                unavailable_reason=reason,
+            )
+
+
+@progress("mimic", sources=lambda record: (record.spec.stdout,))
+def _mimic_progress(record: JobRecord) -> tuple[RunProgress, str]:
+    """Report completed MD work and the unfinished CPMD block separately."""
+    value = read_progress(record, record.spec.stdout, _mimic_progress_lines,
+                          prepare=_submitted_progress_input)
+    parts = []
+    if value.steps_completed is not None:
+        asked = f" of {value.steps_requested}" if value.steps_requested is not None else ""
+        parts.append(f"{value.steps_completed}{asked} MD steps completed")
+    elif value.step is not None:
+        parts.append(f"last MD step {value.step}")
+    if value.inner and value.inner.iteration is not None:
+        limit = f" of {value.inner.limit}" if value.inner.limit is not None else ""
+        parts.append(f"active SCF iteration {value.inner.iteration}{limit}")
+    if (temp := value.facts.get("T(QM)")) and temp.value is not None:
+        parts.append(f"T(QM) {temp.value} K at step {temp.step}")
+    return value, " · ".join(parts)
+
+
+def _walltime_progress(value: RunProgress) -> str:
+    completed = value.steps_completed
+    asked = f" of {value.steps_requested}" if value.steps_requested is not None else ""
+    work = (f"{completed}{asked} MD steps completed" if completed is not None else
+            f"last complete MD row at step {value.step}" if value.step is not None else
+            "Completed MD work unavailable")
+    last = value.last_inner
+    if last and last.iteration is not None:
+        where = f" at step {last.step}" if last.step is not None else ""
+        work += f" · last finished SCF block: {last.iteration} iterations{where}"
+    if (gemax := value.facts.get("last_SCF_GEMAX")) and gemax.value is not None:
+        work += f", GEMAX {gemax.value:g}"
+    if (convergence := value.facts.get("last_SCF_converged")) and convergence.value is not None:
+        work += ", converged" if convergence.value else ", criterion not reached"
+    if value.inner and value.inner.iteration is not None:
+        work += f" · active SCF iteration {value.inner.iteration}"
+    return work
 
 
 @collector("mimic")
@@ -196,6 +285,13 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
             "--- CPMD error ---" if words else "", words,
             "--- cpmd.err ---" if stderr else "", tail(stderr, ERROR_TAIL_LINES) if stderr else "",
             "--- cpmd.out ---" if text else "", tail(text, ERROR_TAIL_LINES)) if part)
+    if state is JobState.TIMEOUT:
+        value, _ = _mimic_progress(record)
+        reason = record.meta.get("backend_detail") or "scheduler walltime limit reached"
+        obs.summary = obs.diagnosis = f"{_walltime_progress(value)}. {reason}"
+        obs.progress = value
+        if obs.error and obs.error.code == "RUN_WALLTIME_REACHED":
+            obs.error.message = obs.diagnosis
     for fm_json in force_references(cwd):
         if current(fm_json):
             obs.artifacts.append(ArtifactRef.from_path(fm_json, "fm_reference", root=root))

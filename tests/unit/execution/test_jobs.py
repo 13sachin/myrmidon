@@ -1368,3 +1368,42 @@ def test_a_continuation_requires_the_latest_recorded_checkpoint(
             "submission": recorded.segments[-1].submission,
             "collection": recorded.segments[-1].collection,
         }
+
+
+def test_job_status_projects_structured_progress_from_the_live_clock(ws_ctx, monkeypatch):
+    from myrmidon.core.observation import DeliveryBudget, delivery_view
+    from myrmidon.execution.jobs import JobStatusRequest, job_status_of, submit_job
+
+    spec = JobSpec(argv=["gmx", "mdrun"], cwd=ws_ctx.workspace.root)
+    log = spec.cwd / "md.log"
+    log.write_text("Input Parameters:\n   init-step = 0\n   nsteps = 500\n"
+                   "           Step           Time\n          500        1.00000\n")
+    offset = log.stat().st_size
+
+    def launched(spec):
+        with log.open("a") as out:
+            out.write("Input Parameters:\n   init-step = 0\n   nsteps = 50\n"
+                      "           Step           Time\n            0        0.00000\n")
+        return "handle"
+
+    poll = NS(state=JobState.RUNNING, exit_code=None, exit_signal=None, detail=None,
+              execution_s=10, effective_limit_s=100)
+    monkeypatch.setattr(ws_ctx.backend, "submit", launched)
+    monkeypatch.setattr(ws_ctx.backend, "poll", lambda *args: poll)
+    submitted = submit_job(ws_ctx, spec, kind="gromacs", label="stage:run")
+    request = JobStatusRequest(job_id=submitted.job_id)
+    first = job_status_of(ws_ctx, request)
+    assert (first.progress.step, first.progress.start_offset) == (0, offset)
+
+    with log.open("a") as out:
+        out.write("           Step           Time\n           10        0.02000\n")
+    poll.execution_s = 30
+    second = job_status_of(ws_ctx, request)
+    second.summary += " details" * 1000
+    payload = delivery_view(second, budget=DeliveryBudget(limit=4000, unit="characters"),
+                            unkept="This view omits some summary text.")
+    progress = payload["data"]["progress"]
+    assert progress["attempt_id"] == submitted.job_id
+    assert (progress["step"], progress["seconds_per_step"],
+            progress["projected_additional_steps"]) == (10, 2, 35)
+    assert "summary" in payload["omitted_fields"]

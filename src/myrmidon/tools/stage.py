@@ -116,9 +116,10 @@ class JobStatusParams(JobStatusRequest):
 
 @tool(
     job_status_of,
-    description="One tracked job: its state and progress while it runs; once ended, the same call "
-                "collects it (outputs hashed into the ledger, or the log's last lines and the "
-                "scheduler's word on a failure). Pass wait_seconds to block until it ends instead "
+    description="One tracked job: its state and structured engine progress while it runs. "
+                "Once ended, the same call collects it (outputs hashed into the ledger, "
+                "or the log's last lines and the scheduler's word on a failure). "
+                "Pass wait_seconds to block until it ends instead "
                 "of polling turn by turn.",
     tags={"jobs"},
 )

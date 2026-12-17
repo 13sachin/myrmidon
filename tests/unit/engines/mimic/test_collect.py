@@ -28,6 +28,7 @@ LAST_WORDS = [
     (None, None, "cpmd/segfault_tight_cell.err", "CANCELLED", "JOB_CANCELLED", [CRASH_WORDS]),
     (None, None, "cpmd/segfault_tight_cell.err", "TIMEOUT", "RUN_WALLTIME_REACHED",
      [CRASH_WORDS]),
+    ("cpmd/acetone_bomd_running.out", None, None, "TIMEOUT", "RUN_WALLTIME_REACHED", []),
 ]
 
 
@@ -68,23 +69,93 @@ def _diagnostic_files(stage, log, local_error, stderr):
 @pytest.mark.parametrize("log,local_error,stderr,state,code,words", LAST_WORDS)
 def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, local_error,
                                                               stderr, state, code, words):
-    from types import SimpleNamespace
-
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.observation import JobState
     from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import JobRecord
 
     stage = ws_ctx.workspace.stage("qmmm")
     sources = _diagnostic_files(stage, log, local_error, stderr)
     spec = JobSpec(argv=["cpmd.x"], cwd=stage, stdout="cpmd.out", stderr="cpmd.err")
-    record = SimpleNamespace(job_id="job", label="qmmm", meta={"deffnm": "mimic"}, spec=spec)
-    obs = _collect_mimic_job(ws_ctx, record, JobState(state), 1)
+    record = JobRecord(job_id="job", backend="local", handle="h", state=JobState(state),
+                       label="qmmm", submitted_at="2000-01-01T00:00:00+00:00",
+                       meta={"deffnm": "mimic"}, spec=spec)
+    obs = _collect_mimic_job(ws_ctx, record, record.state, 1)
     assert (obs.ok, obs.error.code, len(obs.error.message) <= 1200) == (False, code, True)
     evidence = obs.error.message + "\n" + (obs.log_tail or "")
     assert all(word in evidence for word in words)
     assert {a.path: a.sha256 for a in obs.artifacts if a.role == "log"} == {
         ws_ctx.workspace.relpath(stage / name): sha256_file(source)
         for name, source in sources.items()}
+    if code == "RUN_WALLTIME_REACHED" and log:
+        assert obs.progress.steps_completed == 2
+        assert obs.progress.last_inner.iteration == 5
+        assert obs.progress.inner.iteration == 3
+        assert obs.summary.startswith("2 of 20 MD steps completed")
+        assert obs.summary.endswith("scheduler walltime limit reached")
+
+
+def test_a_running_coupled_job_reports_scf_iterations_of_the_step_in_progress(tmp_path):
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.mimic.collect import _mimic_progress
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.collect import progress_origin
+    from myrmidon.execution.jobstore import JobRecord
+
+    (tmp_path / "run.inp").write_text(
+        "&CPMD\n MOLECULAR DYNAMICS BO\n MAXSTEP\n 20\n MAXITER\n 40\n"
+        " CONVERGENCE ORBITALS\n 1.0E-5\n&END\n")
+    spec = JobSpec(argv=["cpmd.x", "run.inp"], cwd=tmp_path, stdout="cpmd.out")
+    record = JobRecord(job_id="job", backend="local", handle="h", spec=spec,
+                       state=JobState.RUNNING, submitted_at="2000-01-01T00:00:00+00:00",
+                       meta={"kind": "mimic", "refresh_status": "observed"})
+    record.meta["progress_origin"] = progress_origin(record)
+    log = tmp_path / spec.stdout
+    log.touch()
+    empty, _ = _mimic_progress(record)
+    assert (empty.availability, empty.step, empty.steps_completed) == ("unavailable", None, None)
+
+    def append(text):
+        with log.open("a") as stream:
+            stream.write(text)
+        return _mimic_progress(record)
+
+    started_on = "-".join(("2000", "01", "01"))
+    begin, line = append(
+        f" PROGRAM CPMD STARTED AT: {started_on} 01:00:00\n"
+        "       NFI   TEMPP           EKS      ECLASSIC         DIS    TCPU\n"
+        "        INFR         GEMAX            ETOT         DETOT     TCPU\n"
+        "           1     5.153E-05      -36.530293     0.000E+00    31.66\n"
+        "           2     9.846E-06      -36.530299    -1.839E-08     1.23")
+    assert (begin.availability, begin.step, begin.steps_completed) == ("measured", 0, 0)
+    assert (begin.inner.iteration, begin.inner.limit) == (1, 40)
+    assert line == "0 of 20 MD steps completed · active SCF iteration 1 of 40"
+    rising, _ = append("\n")
+    assert rising.inner.iteration == 2
+    assert rising.last_progress_change_at == begin.last_progress_change_at
+
+    record.meta["progress_clock"] = {"execution_s": 10, "effective_limit_s": 200}
+    _mimic_progress(record)
+    partial, _ = append(
+        "        SUBSYSTEM TEMPERATURES:\n"
+        "        T(QM) = 2.81\n        T(MM) = 0.42\n"
+        "         1     0.4     -44.61965     -44.61750   0.577E-04   70.59")
+    assert partial.step == 0 and partial.inner is None
+    assert partial.last_inner.iteration == 2 and partial.last_inner.step is None
+    assert "T(QM)" not in partial.facts
+    record.meta["progress_clock"]["execution_s"] = 20
+    current, line = append(
+        "\n        INFR         GEMAX            ETOT         DETOT     TCPU\n"
+        "           1     8.505E-05      -36.530453     0.000E+00    31.63\n")
+    assert (current.step, current.seconds_per_step,
+            current.projected_additional_steps) == (1, 10, 18)
+    assert current.inner.block != current.last_inner.block
+    assert (current.inner.iteration, current.last_inner.iteration,
+            current.last_inner.step) == (1, 2, 1)
+    assert current.facts["last_SCF_converged"].value is True
+    assert (current.facts["T(QM)"].value, current.facts["T(QM)"].step) == (2.81, 1)
+    assert (current.facts["T(MM)"].value, current.facts["T(MM)"].step) == (0.42, 1)
+    assert "T(QM) 2.81 K at step 1" in line
 
 
 

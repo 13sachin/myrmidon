@@ -13,19 +13,27 @@ from myrmidon.core.validation import Finding
 from myrmidon.engines.gromacs.parse import (
     ROLE_BY_SUFFIX,
     TIME_LIMIT,
+    apply_progress_restart,
     dynamics_end,
     dynamics_parameters,
     has_energy_frame,
     is_gromacs_text,
     parse_nsteps,
     parse_progress,
+    read_progress_lines,
     run_facts,
     walltime_diagnosis,
     warning_counts,
 )
 from myrmidon.engines.partner import PartnerCollectionRequest, PartnerCommand, PartnerResources
 from myrmidon.execution.backend import JobState
-from myrmidon.execution.collect import attempt_started, output_issue
+from myrmidon.execution.collect import (
+    attempt_started,
+    output_issue,
+    progress,
+    progress_start_evidence,
+    read_progress,
+)
 from myrmidon.execution.jobstore import JobRecord
 from myrmidon.execution.receipt import changed
 from myrmidon.text import ERROR_TAIL_LINES, LOG_TAIL_LINES, cut_at_line, tail
@@ -139,21 +147,26 @@ def diagnose_log(ctx: ToolContext, path: Path) -> Observation:
                   summary=summary, log_tail=tail(text, LOG_TAIL_LINES), findings=findings, **facts)
 
 
-def run_progress(record: JobRecord) -> tuple[RunProgress | None, str]:
-    """mdrun's own counter for a run in flight, and the line that says it."""
-    log = Path(record.spec.cwd) / f"{spec_deffnm(record)}.log"
-    progress = parse_progress(log)
-    if progress is None:
-        return None, ""
+@progress("gromacs", sources=lambda record: (f"{spec_deffnm(record)}.log", record.spec.stderr))
+def run_progress(record: JobRecord) -> tuple[RunProgress, str]:
+    """Sample mdrun's current segment and report the last printed step."""
+    def consume(log, lines):
+        read_progress_lines(log, lines)
+        if (log.fields.get("checkpoint") and "resumed" not in log.fields
+                and not log.value.sample_gap and log.value.previous is None):
+            apply_progress_restart(log, progress_start_evidence(record, record.spec.stderr))
+
+    value = read_progress(record, f"{spec_deffnm(record)}.log", consume)
     bits = []
-    if progress.step is not None:
-        asked = parse_nsteps(log.read_text(errors="replace"))
-        bits.append(f"step {progress.step}" + (f" of {asked}" if asked else ""))
-    if progress.time_ps is not None:
-        bits.append(f"{progress.time_ps} ps")
-    if progress.ns_per_day is not None:
-        bits.append(f"{progress.ns_per_day} ns/day")
-    return progress, " · ".join(bits)
+    if value.step is not None:
+        bits.append(f"step {value.step}")
+    if value.steps_completed is not None and value.steps_requested is not None:
+        bits.append(f"{value.steps_completed} of {value.steps_requested} steps this attempt")
+    if value.time_ps is not None:
+        bits.append(f"{value.time_ps} ps")
+    if value.ns_per_day is not None:
+        bits.append(f"{value.ns_per_day} ns/day (historical)")
+    return value, " · ".join(bits)
 
 
 def collect_run(ctx: ToolContext, record: JobRecord, state: JobState,

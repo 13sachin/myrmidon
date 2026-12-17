@@ -4,13 +4,15 @@ into how far the run got."""
 from __future__ import annotations
 
 import math
+import os
 import re
 import struct
 from itertools import zip_longest
 from pathlib import Path
 
-from myrmidon.core.observation import RunProgress
+from myrmidon.core.observation import ProgressFact, RunProgress
 from myrmidon.engines.reading import Reading
+from myrmidon.engines.registry import ProgressLog
 
 ROLE_BY_SUFFIX = {
     ".log": "log",
@@ -133,21 +135,148 @@ def has_energy_frame(path: Path) -> bool:
         return stream.tell() + extra <= size
 
 
+_STEP_HEADER = re.compile(r"\s*Step[ \t]+Time\s*")
+_STEP_ROW = re.compile(r"\s*(\d+)\s+([-+\d.eE]+)\s*")
+_RESUMED = re.compile(r"continuing from step\s+(\d+)\b", re.IGNORECASE)
+_PERFORMANCE = re.compile(r"^Performance:\s+([\d.]+)")
+_PARAMETER = re.compile(r"\s*(init-step|nsteps|integrator|tcoupl)\s*=\s*(\S+)")
+
+
+def read_progress_lines(log: ProgressLog, lines: list[tuple[int, str]]) -> None:
+    """Consume mdrun's text log tables, which the energy and trajectory readers do not read."""
+    for offset, line in lines:
+        if "GROMACS - gmx mdrun" in line or _SEGMENT.match(line):
+            if log.needs_boundary or log.value.step is not None or not log.fields.get("header"):
+                log.begin(offset)
+            log.fields["header"] = True
+            if line.lstrip().startswith(("Reading checkpoint", "Restarting from checkpoint")):
+                log.fields["checkpoint"] = True
+                log.value.initial_step = None
+        resumed = _RESUMED.search(line)
+        if resumed:
+            if log.needs_boundary or (
+                log.value.step is not None and not log.fields.get("checkpoint")
+            ):
+                log.begin(offset)
+            log.fields.update(checkpoint=True, resumed=int(resumed[1]))
+        if log.needs_boundary:
+            continue
+        value, fields = log.value, log.fields
+        parameter = _PARAMETER.fullmatch(line)
+        if parameter:
+            key, raw = parameter.groups()
+            fields[key] = int(raw) if key in ("init-step", "nsteps") and raw.isdecimal() else raw
+        _progress_work(value, fields)
+        if fields.pop("step_row", False) and (row := _STEP_ROW.fullmatch(line)):
+            try:
+                step, time_ps = int(row[1]), float(row[2])
+            except ValueError:
+                continue
+            if not math.isfinite(time_ps):
+                continue
+            if value.step is not None and step < value.step:
+                log.reset()
+                log.value.sample_gap = "step counter went backwards without a segment header"
+                continue
+            if value.initial_step is not None and step < value.initial_step:
+                continue
+            if step == 0 and not fields.get("checkpoint"):
+                value.initial_step = 0
+                fields["zero_confirmed"] = True
+            value.step = step
+            value.work_unit = "steps"
+            value.time_ps = None if fields.get("integrator") in _MINIMISERS else time_ps
+            value.availability, value.unavailable_reason = "measured", None
+            _progress_work(value, fields)
+        if _STEP_HEADER.fullmatch(line):
+            fields["step_row"] = True
+        _progress_temperature(value, fields, line)
+        if perf := _PERFORMANCE.match(line):
+            try:
+                speed = float(perf[1])
+            except ValueError:
+                continue
+            if math.isfinite(speed):
+                value.ns_per_day = speed
+                value.ns_per_day_availability = "historical"
+
+
+
+def apply_progress_restart(log: ProgressLog, startup: str) -> None:
+    """Read the explicit restart step mdrun may announce only on stderr."""
+    if log.needs_boundary or not log.fields.get("checkpoint") or "resumed" in log.fields:
+        return
+    starts = set(_RESUMED.findall(startup))
+    if len(starts) == 1:
+        log.fields["resumed"] = int(starts.pop())
+        _progress_work(log.value, log.fields)
+
+
+def _progress_work(value: RunProgress, fields: dict) -> None:
+    initial = fields.get("init-step")
+    if not isinstance(initial, int):
+        initial = 0 if fields.get("zero_confirmed") else None
+    checkpoint = fields.get("checkpoint")
+    value.initial_step = fields.get("resumed") if checkpoint else initial
+    nsteps = fields.get("nsteps")
+    value.steps_requested = None
+    if isinstance(nsteps, int):
+        if not checkpoint:
+            value.steps_requested = nsteps
+        elif value.initial_step is not None and initial is not None:
+            value.steps_requested = max(0, initial + nsteps - value.initial_step)
+    value.steps_completed = value.steps_remaining = None
+    if (value.step is not None and value.initial_step is not None
+            and value.step >= value.initial_step):
+        value.steps_completed = value.step - value.initial_step
+        if value.steps_requested is not None:
+            value.steps_remaining = max(0, value.steps_requested - value.steps_completed)
+
+
+def _progress_temperature(value: RunProgress, fields: dict, line: str) -> None:
+    if (column := fields.pop("temperature_column", None)) is not None:
+        nums = line.split()
+        if len(nums) == column[1] and value.step is not None:
+            try:
+                temp = float(nums[column[0]])
+            except ValueError:
+                pass
+            else:
+                if math.isfinite(temp):
+                    value.facts["temperature"] = ProgressFact(value=temp, unit="K", step=value.step)
+    # mdrun prints 15-character energy columns, with some labels containing spaces.
+    if "Temperature" in line and "Temperature" in line[:75]:
+        labels = [line[i:i + 15].strip() for i in range(0, len(line), 15)]
+        if "Temperature" in labels:
+            fields["temperature_column"] = labels.index("Temperature"), len(labels)
+    if line.lstrip().startswith("ref-t:") and fields.get("tcoupl", "no").lower() != "no":
+        try:
+            targets = {float(token) for token in line.split(":")[1].split()}
+        except ValueError:
+            return
+        if len(targets) == 1 and math.isfinite(target := targets.pop()):
+            value.facts["target_temperature"] = ProgressFact(value=target, unit="K")
+        else:
+            value.facts["target_temperature"] = ProgressFact(
+                unit="K", unavailable_reason="no single thermostat group target")
+
+
 def parse_progress(log_path: Path) -> RunProgress | None:
-    if not log_path.exists():
+    """Read the latest complete mdrun counter records from a bounded log tail."""
+    try:
+        with log_path.open("rb") as stream:
+            start = max(0, os.fstat(stream.fileno()).st_size - 64 * 1024)
+            stream.seek(start)
+            text = stream.read(64 * 1024)
+    except OSError:
         return None
-    text = log_path.read_text(errors="replace")
-    progress = RunProgress()
-    steps = _STEP_TIME.findall(text)
-    if steps:
-        progress.step = int(steps[-1][0])
-        progress.time_ps = float(steps[-1][1])
-    perf = re.findall(r"^Performance:\s+([\d.]+)", text, re.MULTILINE)
-    if perf:
-        progress.ns_per_day = float(perf[-1])
-    if progress.step is None and progress.ns_per_day is None:
-        return None
-    return progress
+    log = ProgressLog(RunProgress(sample_gap="log tail only" if start else None))
+    offset = start
+    for line in text.splitlines(keepends=True):
+        if line.endswith(b"\n") and (offset != start or not start):
+            read_progress_lines(log, [(offset, line.decode(errors="replace").rstrip("\r\n"))])
+        offset += len(line)
+    return log.value if log.value.step is not None or log.value.ns_per_day is not None else None
 
 
 #: what the head of an mdrun log says, finished or not (a log cut short may start at the

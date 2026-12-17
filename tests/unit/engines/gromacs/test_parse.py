@@ -81,3 +81,91 @@ def test_compiled_atom_identity_expands_recorded_molecule_blocks(old, new, valid
     assert (result.value is not None, bool(result.unread)) == (valid, not valid)
     expected = ([0, 1, 1, 2, 3, 3, 3, 3, 3, 3] + [4, 5, 5] * 506) * valid
     assert ((result.value or {}).get("types") or []) == expected
+
+
+def test_a_restart_counts_new_steps_and_repeated_samples_age(tmp_path, monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from myrmidon.core.observation import JobState
+    from myrmidon.engines.gromacs.collect import run_progress
+    from myrmidon.execution import collect
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.jobstore import JobRecord
+
+    time = datetime(2000, 1, 1, tzinfo=UTC)
+
+    class Clock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return time.astimezone(tz)
+
+    monkeypatch.setattr(collect, "datetime", Clock)
+    log = tmp_path / "md.log"
+    log.write_text("Input Parameters:\n  init-step = 0\n   nsteps = 500\n"
+                   "           Step           Time\n          500        1.00000\n"
+                   "Performance: 50.0\n")
+    record = JobRecord(job_id="job", backend="local", handle="h",
+                       spec=JobSpec(argv=["gmx", "mdrun"], cwd=tmp_path),
+                       state=JobState.RUNNING, submitted_at=time.isoformat(),
+                       meta={"kind": "gromacs", "refresh_status": "observed"})
+    stderr = tmp_path / record.spec.stderr
+    stderr.write_text("continuing from step 100\n")
+    record.meta["progress_origin"] = collect.progress_origin(record)
+    unread, _ = run_progress(record)
+    assert unread.availability == "unavailable"
+    assert unread.step is unread.ns_per_day is None
+
+    def append(fragment, elapsed, limit=None):
+        nonlocal time
+        time += timedelta(seconds=1)
+        with log.open("a") as stream:
+            stream.write(fragment)
+        record.meta["progress_clock"] = {"execution_s": elapsed, "effective_limit_s": limit}
+        return run_progress(record)
+
+    with stderr.open("a") as stream:
+        stream.write("continuing from step 500\n")
+    initial, _ = append(
+        "Reading checkpoint file md.cpt\nInput Parameters:\n   init-step = 0\n"
+        "   nsteps = 525\n"
+        "           Step           Time\n          500        1.00000", 5)
+    assert initial.step is initial.steps_completed is None
+    restarted, line = append("\n", 10)
+    assert (restarted.initial_step, restarted.step, restarted.steps_completed) == (500, 500, 0)
+    assert restarted.steps_requested == 25
+    assert restarted.seconds_per_step is restarted.ns_per_day is None
+    assert "step 500 · 0 of 25 steps this attempt" in line
+
+    advanced, _ = append("           Step           Time\n          510        1.02000\n", 30, 95)
+    assert advanced.steps_completed == 10 and advanced.steps_remaining == 15
+    assert advanced.seconds_per_step == 2
+    assert advanced.projected_additional_steps == 15
+    repeated, _ = append(
+        "Report unrelated to integration\n           Step           Time\n"
+        "          510        1.02000\n", 36, 45)
+    assert repeated.observed_at > advanced.observed_at
+    assert repeated.last_progress_change_at == advanced.last_progress_change_at
+    assert repeated.projected_additional_steps == 4
+
+    missing, _ = append("", 40)
+    assert missing.seconds_per_step == 2 and missing.projected_additional_steps is None
+    assert missing.last_source_change_at == repeated.last_source_change_at
+
+    log.write_text(log.read_text().split("Reading checkpoint file")[0])
+    reset, _ = run_progress(record)
+    assert reset.availability == "unavailable" and reset.sample_gap
+    assert reset.step is reset.seconds_per_step is None
+    assert reset.previous.availability == "historical" and reset.previous.step == 510
+
+    resumed, _ = append("Input Parameters:\n  init-step = 0\n"
+                        "           Step           Time\n            0        0.00000\n", 45)
+    assert resumed.steps_completed == 0 and resumed.steps_requested is None
+    assert resumed.seconds_per_step is None and resumed.previous.step == 510
+    assert resumed.segment != resumed.previous.segment
+
+    gap, _ = append(
+        "Unrelated engine output\n" * 4000 + "           Step           Time\n"
+        "            5        0.01000\n", 50)
+    assert gap.sample_gap == "log bytes omitted before the sampled tail"
+    assert gap.step is gap.seconds_per_step is None
+    assert gap.previous.step == 0
