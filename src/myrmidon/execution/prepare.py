@@ -30,7 +30,7 @@ from myrmidon.core.observation import (
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
 from myrmidon.core.tool import Refused, ToolContext, precheck, recorded
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.validation import Finding, Precondition, invalid_fields
 from myrmidon.engines.facts import system_facts, system_requirements
 from myrmidon.engines.file_origin import sidecar_path
 from myrmidon.engines.inputs import (
@@ -39,6 +39,7 @@ from myrmidon.engines.inputs import (
     symlink_component,
     system_file,
 )
+from myrmidon.engines.qm import PartitionRequest
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import (
     adapter,
@@ -876,6 +877,8 @@ def _partition(ctx: ToolContext, spec, stage, structure: str | None, topology: s
             ctx, preparation_request(ctx, spec, stage, structure, topology, rules))
     except ValidationError as exc:  # the region the stage states cannot be partitioned
         return Observation(ok=False, summary=f"invalid parameters for {engine.tool}: {exc}",
+                           findings=list(invalid_fields(PartitionRequest.model_json_schema(),
+                                                        exc.errors(), action=engine.tool)),
                            error=ToolError(code="INVALID_PARAMS", message=str(exc),
                                            hint="state the stage's qm_region so that it "
                                            "partitions: protocol_write it again")), []

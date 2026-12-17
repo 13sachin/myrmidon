@@ -19,9 +19,9 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
+from myrmidon.core.access import SessionPolicy, authorize, missing_file, require_unsealed
 from myrmidon.core.artifacts import Splice, apply_splices
-from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.observation import Observation, refused
 from myrmidon.core.sourcing import ParameterSource, parameter_source
 from myrmidon.core.tool import recorded
 from myrmidon.core.validation import Finding, decide
@@ -370,11 +370,13 @@ def check_file(ctx, params: FileCheckRequest, *, rules: Sequence = ()) -> Observ
     was rendered. A look, never a step; refused for its first blocking finding."""
     path, tpr = params.path, params.tpr
     # what the session may not read is refused whether or not it exists
-    if not authorize(SessionPolicy.of(ctx), ctx.workspace.resolve(path), "read",
-                     named=path).is_file():
-        return failed("FILE_NOT_FOUND", f"no file at {path} in {searched(ctx)}",
-                      "file_read on the directory that should hold it lists what is there",
-                      path=path)
+    directories = []
+    policy = SessionPolicy.of(ctx)
+    target = authorize(policy, ctx.workspace.resolve(path, searched=directories), "read",
+                       named=path)
+    if not target.is_file():
+        return missing_file(policy, path, target, directories,
+                            f"no file at {path} in {searched(ctx)}", path=path)
     real = resolve_in_ws(ctx, path)
     # the engine whose input it is says what it makes of it
     check = next((found for engine in adapters() if engine.input_findings

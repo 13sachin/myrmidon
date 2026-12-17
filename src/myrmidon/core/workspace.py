@@ -129,7 +129,7 @@ class Workspace:
         except (OSError, ValueError):
             return ""
 
-    def resolve(self, path: str | Path) -> Path:
+    def resolve(self, path: str | Path, *, searched: list[Path] | None = None) -> Path:
         """Where a path a tool is given points: an absolute one as given; a relative one
         under the study, or — when nothing is there — under the directory the study was
         made from, which is where the researcher who typed it is; a new study is empty,
@@ -139,15 +139,20 @@ class Workspace:
         that file: a call names what an earlier one wrote without the stage it landed in.
         The project's file of that name wins over a stage's; two stages' files of one name
         are two inputs, and the name resolves to neither."""
+        def probe(candidate):
+            if searched is not None:
+                searched.append(candidate.parent)
+            return candidate
+
         p = Path(path).expanduser()
         if p.is_absolute():
-            return p
+            return probe(p)
         here = self.root / p
-        if here.exists():
+        if probe(here).exists():
             return here
         if self.origin:
             there = Path(self.origin) / p
-            if there.exists():
+            if probe(there).exists():
                 return there
         if len(p.parts) > 1 and p.parts[0] == self.root.name and ".." not in p.parts:
             own = self.root / Path(*p.parts[1:])
@@ -155,14 +160,14 @@ class Workspace:
                 inside = own.resolve().is_relative_to(self.root.resolve())
             except OSError:
                 inside = False
-            if inside and own.exists():
+            if inside and probe(own).exists():
                 return own
-        beside = sibling_file(self.root, self.origin, p)
+        beside = sibling_file(self.root, self.origin, p, searched=searched)
         if beside is not None:
             return beside
         if p.name == str(p):
             found = [self.root / stage / p.name for stage in self.stages()
-                     if (self.root / stage / p.name).is_file()]
+                     if probe(self.root / stage / p.name).is_file()]
             if len(found) == 1:
                 return found[0]
         return here
@@ -258,7 +263,8 @@ def of_project(study: Path, origin: str) -> bool:
     return bool(origin) and bool(theirs) and Path(theirs).resolve() == Path(origin).resolve()
 
 
-def sibling_file(root: Path, origin: str, path: Path) -> Path | None:
+def sibling_file(root: Path, origin: str, path: Path, *,
+                 searched: list[Path] | None = None) -> Path | None:
     """The file ``<study>/<rest>`` names in another study of the project ``root``'s study was
     made from: a study beside it under the same studies root whose manifest records the same
     origin. None for a bare name, a study of another project, or a study recording no
@@ -273,4 +279,6 @@ def sibling_file(root: Path, origin: str, path: Path) -> Path | None:
         inside = found.resolve().is_relative_to(study.resolve())
     except OSError:
         return None
+    if inside and searched is not None:
+        searched.append(found.parent)
     return found if inside and found.exists() else None

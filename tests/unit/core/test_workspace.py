@@ -78,3 +78,24 @@ def test_a_study_file_is_a_record_a_view_or_data(tmp_path, path, kind):
     from myrmidon.core.workspace import study_file_kind
 
     assert study_file_kind(tmp_path / "study", Path(path)) == kind
+
+
+@pytest.mark.parametrize("tool", ["file_check", "file_read"])
+def test_a_miss_shows_the_search_in_order_and_only_accessible_matches(ctx, tmp_path, tool):
+    from myrmidon.core.tool import REGISTRY
+
+    project = tmp_path / "project"
+    ws = ctx.workspace = Workspace.create(tmp_path / "studies" / "box", "box", origin=project)
+    stage = ws.stage("run")
+    (project / "heat.mdp").touch()
+    (tmp_path / "heat.mdp").touch()
+    (ws.root / "head.mdp").symlink_to(tmp_path / "heat.mdp")
+    (stage / "heats.mdp").touch()
+    obs = REGISTRY.call(tool, ctx, {"path": "het.mdp"})
+    finding, = obs.findings
+    assert finding.id == obs.error.code == "FILE_NOT_FOUND"
+    assert finding.details["resolved"] == str(ws.root / "het.mdp")
+    assert finding.details["searched"] == list(map(str, (ws.root, project, stage)))
+    assert finding.details["matches"] == [str(project / "heat.mdp"), str(stage / "heats.mdp")]
+    event = ws.ledger.get(obs.provenance_id)
+    assert event.error == obs.error and event.findings == event.knowledge_refs == []

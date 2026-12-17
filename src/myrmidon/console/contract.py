@@ -7,8 +7,8 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ValidationError
 
-from myrmidon.core.tool import Refused, ToolContext, keys_at
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.validation import Finding, Precondition, invalid_fields
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
 
@@ -112,24 +112,18 @@ class Thing:
             for name, action in self.actions.items()
         }})
 
-    def _invalid(self, verb, model, issue):
-        loc = issue["loc"]
-        suggestion = f"{self.name} describe"
-        if issue["type"] == "extra_forbidden" and loc:
-            near = get_close_matches(str(loc[-1]), keys_at(model, loc[:-1]), n=1, cutoff=0)
-            if near:
-                key = ".".join(map(str, (*loc[:-1], near[0])))
-                suggestion = f"{self.name} {verb} {key}"
-        return Precondition(id="INVALID_ARGUMENT", message=issue["msg"], suggestion=suggestion,
-                            needs=[".".join(map(str, loc))] if loc else None)
-
     def ask(self, verb: str, /, **arguments) -> Answer:
         action = self.actions.get(verb, f"Unknown action {verb!r}.")
         did = Did(self.name, verb, arguments)
         try:
             if isinstance(action, str):
+                opened = sorted(k for k, v in self.actions.items() if isinstance(v, Action))
+                near = get_close_matches(verb, opened, n=1, cutoff=0)
                 raise Refused([Precondition(
-                    id="ACTION_CLOSED", message=action, suggestion=f"{self.name} describe")])
+                    id="ACTION_CLOSED", message=action,
+                    means=f"{self.name} cannot perform {verb!r}.",
+                    details=dict(received=verb, expected=opened, nearest=near[0]),
+                    suggestion=f"{self.name} describe")])
             args = action.arguments.model_validate(arguments, strict=True, extra="forbid")
             defaults = dict(_defaults(args))
             sized = getattr(args, "sized", None)
@@ -145,8 +139,9 @@ class Thing:
         except Refused as error:
             out = Out(findings=tuple(error.findings))
         except ValidationError as error:
-            out = Out(findings=tuple(self._invalid(verb, action.arguments, issue)
-                                     for issue in error.errors()))
+            out = Out(findings=tuple(invalid_fields(
+                action.arguments.model_json_schema(), error.errors(), action=f"{self.name} {verb}",
+                describe=f"{self.name} describe")))
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
         steps = {name: action if isinstance(action, str) else None
                  for name, action in self.actions.items()}

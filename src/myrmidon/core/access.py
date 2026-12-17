@@ -256,3 +256,41 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
         "config",
         needs=[param])])
 
+
+
+def file_search(policy: SessionPolicy, name: str, target: Path, directories: list[Path],
+                operation: Operation = "read") -> dict:
+    """The actual lookup and nearby files the same caller can reach, in search order."""
+    from difflib import get_close_matches
+
+    searched, matches = [], []
+    for directory in dict.fromkeys(directories):
+        try:
+            root = authorize(policy, directory, operation)
+            searched.append(str(root))
+            names = sorted(p.name for p in root.iterdir())
+        except (OSError, Refused, RuntimeError):
+            continue
+        for match in get_close_matches(Path(name).name, names):
+            try:
+                candidate = authorize(policy, root / match, operation)
+                require_unsealed(policy, candidate)
+                if candidate.is_file():
+                    matches.append(str(root / match))
+            except (OSError, Refused, RuntimeError, WorkspaceError):
+                continue
+    return dict(received=name, expected="an existing file", resolved=str(target),
+                searched=searched, matches=matches)
+
+
+def missing_file(policy, name: str, target: Path, searched: list[Path], message: str, **fields):
+    """The two study file readers share the resolver, evidence and repair."""
+    from myrmidon.core.observation import failed
+    from myrmidon.core.validation import Explanation
+
+    hint = "file_read on the directory that should hold it lists what is there"
+    problem = Explanation(
+        id="FILE_NOT_FOUND", message=message, suggestion=hint, needs=["path"],
+        means="There is no file to read at the resolved path.",
+        details=file_search(policy, name, target, searched))
+    return failed(problem.id, message, hint, findings=[problem], **fields)

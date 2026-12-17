@@ -17,6 +17,7 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
+from difflib import get_close_matches
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
@@ -136,3 +137,107 @@ def _locks(value: Any) -> Any:
 
 #: what a decision, a proposal or a settlement locks, by stage-field path
 Locks = Annotated[dict[str, Any], BeforeValidator(_locks)]
+
+
+class Explanation(Precondition):
+    """Repair evidence for a caller. The event keeps the original finding, if any."""
+
+    original: Precondition | None = Field(default=None, exclude=True)
+
+    @classmethod
+    def of(cls, original: Precondition, means: str, **details):
+        fields = original.model_dump(exclude={"severity"})
+        if not original.suggestion and original.needs:
+            fields["suggestion"] = f"set {' or '.join(original.needs)}"
+        return cls(**fields | dict(means=means, details={**original.details, **details}),
+                   original=original)
+
+
+def _example(schema, definitions):
+    """A small instance of the field's JSON schema, including required children."""
+    if "$ref" in schema:
+        return _example(definitions[schema["$ref"].split("/")[-1]], definitions)
+    for key in ("const", "default"):
+        if schema.get(key) is not None:
+            return schema[key]
+    for key in ("examples", "enum"):
+        if schema.get(key):
+            return schema[key][0]
+    choices = schema.get("anyOf") or schema.get("oneOf")
+    if choices:
+        return _example(choices[0], definitions)
+    kind = schema.get("type")
+    if kind == "object":
+        return {key: _example(schema["properties"][key], definitions)
+                for key in schema.get("required", ())}
+    if kind == "array":
+        if "prefixItems" in schema:
+            return [_example(item, definitions) for item in schema["prefixItems"]]
+        return [_example(schema.get("items", {}), definitions)
+                for _ in range(schema.get("minItems", 0))]
+    if kind == "string":
+        pattern = schema.get("pattern", "")
+        if pattern.startswith("^(") and pattern.endswith(")$"):
+            return pattern[2:-2].split("|")[0]
+        return "x" * max(1, schema.get("minLength", 1))
+    if kind in ("integer", "number"):
+        low = schema.get("minimum", 0)
+        if "exclusiveMinimum" in schema:
+            low = schema["exclusiveMinimum"] + 1
+        if "exclusiveMaximum" in schema and low >= schema["exclusiveMaximum"]:
+            low = (schema.get("exclusiveMinimum", 0) + schema["exclusiveMaximum"]) / 2
+        return min(low, schema.get("maximum", low))
+    if kind == "boolean":
+        return False
+    return None
+
+
+def invalid_fields(schema: dict, issues: list, *, action: str, describe: str = ""):
+    """Explain each rejected value against the schema that read the request."""
+    definitions = schema.get("$defs", {})
+
+    def expand(node):
+        return definitions[node["$ref"].split("/")[-1]] if "$ref" in node else node
+
+    for issue in issues:
+        loc = issue["loc"]
+        field = ".".join(map(str, loc))
+        node = schema
+        nearest = None
+        for i, part in enumerate(loc):
+            node = expand(node)
+            options = [expand(o) for o in node.get("anyOf") or node.get("oneOf") or [node]]
+            tag = node.get("discriminator", {}).get("mapping", {}).get(part)
+            if tag:
+                node = expand({"$ref": tag})
+                continue
+            if isinstance(part, int):
+                array = next((o for o in options if o.get("type") == "array"), {})
+                items = array.get("prefixItems", [])
+                node = items[part] if part < len(items) else array.get("items", {})
+                continue
+            parent = next((o for o in options if part in o.get("properties", {})), options[0])
+            props = parent.get("properties", {})
+            if issue["type"] == "extra_forbidden" and i == len(loc) - 1:
+                near = get_close_matches(part, props, n=1, cutoff=0)
+                nearest = near[0] if near else None
+                node = props[nearest] if nearest else parent
+            elif part in props:
+                node = props[part]
+            elif isinstance(parent.get("additionalProperties"), dict):
+                node = parent["additionalProperties"]
+            else:  # a branch label in a union's validation path
+                node = next((o for o in options if o.get("title") == part), parent)
+        expected = expand(node)
+        details = dict(field=field or "$", expected=expected,
+                       received="missing" if issue["type"] == "missing" else issue["input"],
+                       example=_example(expected, definitions))
+        suggestion = describe or f"Correct {field or 'the request'} and retry {action}."
+        if nearest:
+            details["nearest"] = nearest
+            key = ".".join(map(str, (*loc[:-1], nearest)))
+            suggestion = f"{action} {key}"
+        yield Explanation(id="INVALID_ARGUMENT" if describe else "INVALID_PARAMS",
+                          message=issue["msg"],
+                          means=f"{action} cannot use {field or 'this request'}.",
+                          needs=[field] if field else None, details=details, suggestion=suggestion)

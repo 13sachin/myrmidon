@@ -41,12 +41,12 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import Operation, SessionPolicy, authorize, require_unsealed
+from myrmidon.core.access import Operation, SessionPolicy, authorize, file_search, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.validation import Explanation, Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
@@ -95,6 +95,8 @@ WROTE_LISTED = 40
 class ScriptCollection:
     artifacts: list[ArtifactRef] = field(default_factory=list)
     missing: list[str] = field(default_factory=list)
+    searches: list[dict] = field(default_factory=list)
+    declared_results: str | None = None
     results: dict[str, Any] = field(default_factory=dict)  # an analysis script's numbers
     log_tail: str | None = None
     diagnosis: str | None = None
@@ -229,7 +231,7 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         link = declared_path(cwd, name)
         if link.is_symlink():
             link.unlink()
-    out = ScriptCollection()
+    out = ScriptCollection(declared_results=results)
     out.looked_in = [where(cwd, root)]
     for pattern in dict.fromkeys(patterns):
         matches = _matches(str(declared_path(cwd, pattern)), cwd, policy)
@@ -243,6 +245,10 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         _read_results(cwd, results, out, policy)
     if study:
         _study_left(cwd, policy, out, context, context_sha)
+
+    for name in out.missing:
+        path = declared_path(cwd, name)
+        out.searches.append(file_search(policy, name, path, [path.parent]))
 
     for log in (stdout, stderr):
         require_unsealed(policy, cwd / log)
@@ -569,8 +575,28 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
         code, hint = "JOB_CANCELLED", ""
     else:
         code, hint = "SCRIPT_FAILED", collected.hint
+    message = f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else "")
+    if state == JobState.COMPLETED:
+        results = collected.declared_results in collected.missing
+        problem = Explanation(
+            id=code, message=message, means="The declared files could not all be collected.",
+            suggestion="Write the missing files under cwd or correct the declarations.",
+            details=dict(convention="results" if results else "outputs",
+                         received=dict(missing=collected.missing, wrote=collected.wrote,
+                                       diagnosis=collected.diagnosis),
+                         expected=RESULT_FORM if results else OUTPUT_FORM,
+                         searches=collected.searches,
+                         example=RESULT_EXAMPLE if results else OUTPUT_EXAMPLE))
+    else:
+        problem = Explanation(
+            id=code, message=message, means="The script did not complete successfully.",
+            suggestion=hint or "Inspect the exit status and log tail before rerunning the script.",
+            details=dict(received=dict(state=state.value, exit_code=exit_code,
+                                       diagnosis=collected.diagnosis),
+                         expected=JobState.COMPLETED.value))
+    fields["findings"] = [problem, *fields.get("findings", [])]
     return failed(
-        code, f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else ""),
+        code, message,
         hint, artifacts=collected.artifacts, outputs_missing=collected.missing,
         **({"wrote": collected.wrote, "wrote_total": collected.wrote_total}
            if collected.missing else {}),
@@ -829,6 +855,31 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     return str(path)
 
 
+# The declarations a caller can use as they stand.
+OUTPUT_EXAMPLE = """{"kind": "glue",
+ "code": "open('out.txt', 'w').write('done')",
+ "outputs": ["out.txt"]}"""
+RESULT_EXAMPLE = """{"kind": "analysis",
+ "code": "open('values.json', 'w').write('{}')",
+ "results": "values.json"}"""
+OUTPUT_FORM = ScriptRequest.model_fields["outputs"].description
+RESULT_FORM = ScriptRequest.model_fields["results"].description
+SOURCE_FORM = "Supply exactly one program, Python in code or a file path in script."
+PATH_LIMIT = 4096
+PART_LIMIT = 255
+PATH_FORM = (f"A path without newlines, at most {PATH_LIMIT} characters and at most "
+             f"{PART_LIMIT} characters per component.")
+
+
+def _declaration(reason, params, convention, expected, example=RESULT_EXAMPLE):
+    received = {key: getattr(params, key) for key in reason.needs}
+    if convention == "script":
+        received = {"script": params.script}
+    return Explanation.of(reason, f"The script declaration is incomplete. {expected}",
+                          convention=convention, received=received, expected=expected,
+                          example=example)
+
+
 def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding], list[str]]:
     """What holds of a ``script_run`` call before it runs, and what was checked: one program
     named or given, its kind's declarations, the script and its interpreter, then
@@ -836,56 +887,56 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
     warnings: list[Finding] = []
     checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
     if params.kind == "glue" and not params.outputs:
-        warnings.append(Precondition(
+        warnings.append(_declaration(Precondition(
             id="SCRIPT_GLUE_NO_OUTPUT",
             message="a glue script turns files into files, and this one declares none",
             suggestion="what it writes, in `outputs`",
             needs=["outputs"],
-        ))
+        ), params, "outputs", OUTPUT_FORM, OUTPUT_EXAMPLE))
     if not params.script and not params.code:
-        return [Precondition(
+        return [_declaration(Precondition(
             id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
             suggestion="set script to a file in the study, or code to the program",
-            needs=["script", "code"])], checked
+            needs=["script", "code"]), params, "source", SOURCE_FORM)], checked
     if params.script and params.code:
-        return [Precondition(
+        return [_declaration(Precondition(
             id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
             "script and gives code", suggestion="keep script or code, not both",
-            needs=["script", "code"])], checked
+            needs=["script", "code"]), params, "source", SOURCE_FORM)], checked
     if params.kind == "analysis" and not params.results and not params.code:
-        warnings.append(Precondition(
+        warnings.append(_declaration(Precondition(
             id="SCRIPT_ANALYSIS_NO_RESULTS",
             message="an analysis script's numbers exist only in its `results` file, and "
             "this one names none: whatever it prints is not read",
             suggestion="a JSON file of name → value, named in `results`",
             needs=["results"],
-        ))
+        ), params, "results", RESULT_FORM))
     if params.kind == "physics":
         warnings.append(Finding(
             id="SCRIPT_IS_PHYSICS",
             message="this script computes what an engine computes: its numbers are its "
             "author's, not an engine's, and the report will say so",
         ))
-    if "\n" in params.script or len(params.script) > 4096 or \
-            any(len(part) > 255 for part in Path(params.script).parts):
+    if "\n" in params.script or len(params.script) > PATH_LIMIT or \
+            any(len(part) > PART_LIMIT for part in Path(params.script).parts):
         # a whole program passed as the path: stat() on it raises "File name too long",
         # an OSError that would take the session down instead of being a finding
-        return [Precondition(
+        return [_declaration(Precondition(
             id="SCRIPT_NOT_A_PATH",
             message="script is a program's text, not a path to one: script_run runs a "
             "file in the study, so what it ran is kept on record",
             suggestion="pass the program as `code`, which runs it and keeps it on record",
             needs=["code"],
-        )], checked
+        ), params, "script", PATH_FORM)], checked
     if params.code:
         return _gated(ctx, params, warnings), checked
     script = _resolve(ctx, params.script, "execute")
     require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
-        warnings.append(Precondition(
-            id="SCRIPT_MISSING", message=f"script not found: {params.script}",
-            needs=["script"],
-        ))
+        warnings.append(Explanation.of(Precondition(
+            id="SCRIPT_MISSING", message=f"script not found: {params.script}", needs=["script"]),
+            "There is no program to execute.", **file_search(
+                SessionPolicy.of(ctx), params.script, script, [script.parent], "execute")))
     interp = script_interpreter(params, script)
     if interp is not None and shutil.which(interp) is None and not Path(interp).is_file():
         warnings.append(Precondition(
@@ -921,11 +972,12 @@ def _gated(ctx: ToolContext, params, warnings: list) -> list:
         if not target.exists():
             looked = " and ".join(dict.fromkeys(
                 ([params.cwd] if params.cwd else []) + ["the study root"]))
-            warnings.append(Precondition(
+            directories = ([at_cwd.parent] if at_cwd else []) + [at_root.parent]
+            warnings.append(Explanation.of(Precondition(
                 id=f"INPUT_MISSING_{i}",
-                message=f"input not found: {path}, looked for under {looked}",
-                needs=["inputs"],
-            ))
+                message=f"input not found: {path}, looked for under {looked}", needs=["inputs"]),
+                "The script cannot be given this input.", **file_search(
+                    SessionPolicy.of(ctx), path, target, directories)))
     if params.after:
         backend = ctx.backend.name if ctx.backend is not None else ctx.config.backend
         if backend in ("psij-local", "psij-slurm"):

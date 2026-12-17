@@ -33,7 +33,7 @@ from myrmidon.core.observation import (
 )
 from myrmidon.core.study_spec import Workflow, workflow
 from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Precondition, invalid_fields
 from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
@@ -1151,12 +1151,17 @@ class AgentLoop:
                 # answered with them whether or not they accept it: nothing runs unseen
                 self._asked.add(name)
                 self._answered_fields.add(call_id)
+                schema = self._whole[name]["function"]["parameters"]
+                issues = [dict(loc=(key,), type="missing", msg="Field required")
+                          for key in schema.get("required", [])] or [
+                    dict(loc=(), type="empty", input={}, msg=BY_NAME_NOTE)]
                 obs = failed(
                     "INVALID_PARAMS",
                     f"{name} was called with no argument while it was listed by name: "
                     "nothing ran. `parameters` states the fields it takes; each later "
                     "request that offers tools states them in full.",
                     failure="invalid_params", record=False,
+                    findings=list(invalid_fields(schema, issues, action=name)),
                     parameters=fields_of(self._whole[name]))
             elif held is not None and not args.get("again"):
                 obs = Observation(

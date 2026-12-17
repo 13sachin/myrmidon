@@ -335,6 +335,9 @@ def test_a_failed_script_states_its_exception_not_the_launchers_line(tmp_path, s
     (tmp_path / "s.out").write_text("")
     collected = collect_outputs(tmp_path, [], "s.out", "s.err", 1, SessionPolicy(tmp_path))
     failed = script_observation("script:s", JobState.FAILED, 1, collected, "")
+    problem, = failed.findings
+    assert problem.means and problem.suggestion
+    assert problem.details["received"]["diagnosis"] == raised
     assert (failed.error.message, collected.log_tail.splitlines()[-1]) == (
         f"script:s failed (exit 1) — {raised}", lines[-1])
 
@@ -582,6 +585,9 @@ def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(
     collected = collect_outputs(tmp_path, outputs, "s.out", "s.err", 0, SessionPolicy(tmp_path),
                                 results=results)
     obs = script_observation("script:s", JobState.COMPLETED, 0, collected, "")
+    problem, = obs.findings
+    assert problem.details["received"]["missing"] == missing
+    assert len(problem.details["example"].splitlines()) == 3
     # the refusal names the files the run did leave, where the declared one is not, and
     # states what the script printed once, with the file that holds it
     assert (obs.ok, obs.error.code, obs.outputs_missing, obs.wrote, obs.wrote_total) == (
@@ -981,3 +987,16 @@ except PermissionError:
     assert (read.error.code if read.error else None, run.ok, run.stdout_tail,
             write.error.code if write.error else None, login.read_text()) == (
         "FILE_SEALED", True, "denied", "FILE_SEALED", "synthetic-login")
+
+@pytest.mark.parametrize("params", [
+    {"kind": "glue", "code": "pass"}, {"script": "pass\npass"}, {"script": "missing.py"},
+])
+def test_declaration_repairs_leave_the_record_intact(ws_ctx, params):
+    obs = _run(ws_ctx, **params)
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    assert event.error == obs.error
+    assert [f.id for f in obs.findings] == [f.id for f in event.findings]
+    problem = obs.findings[0]
+    assert problem.means and problem.suggestion and problem.details["expected"]
+    assert len(problem.details["example"].splitlines()) == 3
+    assert not event.findings[0].details

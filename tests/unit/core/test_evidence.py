@@ -41,7 +41,10 @@ def test_a_reference_the_study_does_not_hold_is_a_refusal(study):
         Reference(kind="file", ref="absent.txt", claim="nothing"),
         Reference(kind="event", ref="nvt@ev-held", claim="the run"),
         Reference(kind="event", ref="nvt@ev-none", claim="nothing")])
-    assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"] * 2
+    findings = unresolved(basis, study)
+    assert [f.details["received"] for f in findings] == ["absent.txt", "ev-none"]
+    assert all(f.means and f.details["expected"] and f.suggestion for f in findings)
+    assert [f.id for f in findings] == ["BASIS_REFERENCE_UNRESOLVED"] * 2
     # the event a run id names is what the decision records
     assert [r.ref for r in basis.references] == ["absent.txt", "ev-held", "ev-none"]
 
@@ -71,7 +74,10 @@ def test_an_inputset_reference_resolves_as_the_template_it_names(study, ref):
 def test_a_knowledge_reference_without_a_resolver_is_unresolved(study):
     basis = Basis(says="the method", references=[Reference(
         kind="knowledge", ref="method:light@v1", claim="the method")])
-    assert [f.id for f in unresolved(basis, study)] == ["BASIS_REFERENCE_UNRESOLVED"]
+    findings = unresolved(basis, study)
+    assert [f.details["received"] for f in findings] == ["method:light@v1"]
+    assert all(f.means and f.details["expected"] and f.suggestion for f in findings)
+    assert [f.id for f in findings] == ["BASIS_REFERENCE_UNRESOLVED"]
 
 
 def test_the_studys_decisions_are_read_from_its_ledger_in_order():

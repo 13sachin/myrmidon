@@ -23,9 +23,9 @@ from types import SimpleNamespace
 
 from pydantic import BaseModel
 
-from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
+from myrmidon.core.access import SessionPolicy, authorize, file_search, require_unsealed
 from myrmidon.core.tool import Refused
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Explanation, Precondition
 
 #: how long one model request may take before it is abandoned; without it a hung request
 #: holds a session for the OpenAI client's own default (ten minutes, then retries).
@@ -66,13 +66,20 @@ def read_attachment(ctx, part: dict) -> bytes:
                      f"an image of type {media_type} is not shown to a model "
                      f"({', '.join(IMAGE_SIGNATURES)} is)", "attach the figure's PNG")
     if ctx.workspace is None:
-        raise refuse("FILE_NOT_FOUND", "no study is open to hold the image",
-                     "open the study the figure belongs to")
+        raise Refused([Explanation(
+            id="FILE_NOT_FOUND", message=f"{path}: no study is open to hold the image",
+            means="The attachment has no study directory to resolve from.",
+            details=dict(received=path, expected="an open study", resolved=None,
+                         searched=[], matches=[]),
+            suggestion="open the study the figure belongs to")])
     policy = SessionPolicy.of(ctx)
     target = authorize(policy, ctx.workspace.root / path, "read", named=path)
     if not target.is_file():
-        raise refuse("FILE_NOT_FOUND", "the study holds no such file",
-                     "attach a figure the study's report lists")
+        raise Refused([Explanation(
+            id="FILE_NOT_FOUND", message=f"{path}: the study holds no such file",
+            means="The image cannot be attached.",
+            details=file_search(policy, path, target, [target.parent]),
+            suggestion="attach a figure the study's report lists")])
     require_unsealed(policy, target)
     size = target.stat().st_size
     if size > MAX_ATTACHMENT_BYTES:

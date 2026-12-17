@@ -45,7 +45,7 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import Finding, Precondition, decide
+from myrmidon.core.validation import Explanation, Finding, Precondition, decide, invalid_fields
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -568,6 +568,12 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     explicit = kind == "observe" or (obs.error is not None and obs.error.code == "FILE_SEALED")
     event_inputs = list(obs.inputs) if explicit else _merge_inputs(inputs, obs.inputs)
     shown = REGISTRY.params_model(step.name) or step.request_model
+    # Repair examples describe the call to its reader. Only the original checks
+    # contribute to the record and its knowledge references.
+    record = obs
+    if any(isinstance(f, Explanation) for f in obs.findings):
+        checks = [f.original if isinstance(f, Explanation) else f for f in obs.findings]
+        record = obs.model_copy(update={"findings": [f for f in checks if f is not None]})
     event = ProvenanceEvent(
         event_id=CALL_EVENT.get() or new_event_id(),
         tool=step.name,
@@ -580,12 +586,12 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         warnings_acknowledged=approved,
         ok=obs.ok,
         error=obs.error,
-        findings=obs.findings,
+        findings=record.findings,
         duration_s=round(duration_s, 3),
         exit_code=getattr(obs, "exit_code", None),
         log_tail=obs.log_tail,
         kind=kind,
-        knowledge_refs=knowledge_refs(obs),
+        knowledge_refs=knowledge_refs(record),
         params_schema=params_schema_hash(shown),
         mandate=bound,
         measured=measured,
@@ -702,6 +708,8 @@ class ToolRegistry:
                                 + (f"; give {', '.join(missing)}" if missing else "")
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
+                findings=list(invalid_fields(spec.params_model.model_json_schema(),
+                                             exc.errors(), action=name)),
                 failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)
@@ -788,12 +796,15 @@ def _preview(name: str, decision, params) -> Observation:
     said = [w.message for w in (*decision.blocking, *decision.unapproved, *decision.advisory)]
     verdict = "would be submitted" if decision.allowed else "would not be submitted"
     stopping = [*decision.blocking, *decision.unapproved]
+    first = stopping[0] if stopping else None
+    if isinstance(first, Explanation) and first.original:
+        first = first.original
     booking = params.resources()  # a booking tool's, as the gate priced it
     return Observation(
         ok=decision.allowed, summary=f"preview of {name}: {verdict}; nothing was submitted. "
         + " ".join(said), findings=[*stopping, *decision.advisory],
-        error=ToolError(code=stopping[0].id, message=stopping[0].message,
-                        hint=stopping[0].suggestion or "") if stopping else None,
+        error=ToolError(code=first.id, message=first.message,
+                        hint=first.suggestion or "") if first else None,
         walltime_min=booking.walltime_min, ntasks=booking.ntasks)
 
 

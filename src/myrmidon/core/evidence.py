@@ -19,7 +19,7 @@ from pydantic_core import core_schema
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Result
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Explanation, Precondition
 
 if TYPE_CHECKING:
     from myrmidon.core.workspace import Workspace
@@ -280,7 +280,8 @@ def study_decisions(events, *, category: str | None = None, forms: bool = True
 
 
 def resolves(reference: Reference, workspace: Workspace, *,
-             knowledge_exists: Callable[[str], bool] | None = None) -> bool | None:
+             knowledge_exists: Callable[[str], bool] | None = None,
+             details: dict | None = None) -> bool | None:
     """Whether a reference to the study names something it holds: an event its ledger
     records, a file the path reaches within the study, the directory it was made from or
     the project's other studies (an absolute path elsewhere is no file of the study). None
@@ -292,15 +293,27 @@ def resolves(reference: Reference, workspace: Workspace, *,
             ref = "template:" + ref.removeprefix("inputset:")
         return knowledge_exists(ref) if knowledge_exists is not None else False
     if reference.kind == "event":
+        if details is not None:
+            details["expected"] = "an event id in this study's ledger"
         return workspace.ledger.get(reference.ref) is not None
     if reference.kind == "file":
         from myrmidon.core.workspace import sibling_file
 
-        found = workspace.resolve(reference.ref)
+        searched = []
+        found = workspace.resolve(reference.ref, searched=searched)
         roots = [workspace.root, *([workspace.origin] if workspace.origin else [])]
         within = any(found.resolve().is_relative_to(Path(r).resolve()) for r in roots) or (
             sibling_file(workspace.root, workspace.origin, Path(reference.ref)) is not None)
-        return found.is_file() and within
+        held = found.is_file() and within
+        if not held and details is not None:
+            from myrmidon.core.access import SessionPolicy, file_search
+
+            policy = SessionPolicy(workspace.root,
+                                   project=Path(workspace.origin) if workspace.origin else None,
+                                   studies=workspace.root.parent)
+            details.update(file_search(policy, reference.ref, found.resolve(), searched))
+            details["expected"] = "a file of this study, its project or a sibling study"
+        return held
     return None
 
 
@@ -309,15 +322,25 @@ def unresolved(basis: Basis | None, workspace: Workspace, *,
     """A refusal for each reference to the study that names nothing it holds."""
     if basis is None:
         return []
-    return [Precondition(
-        id="BASIS_REFERENCE_UNRESOLVED",
-        message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
-        suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
-                    "template:<id>@v<version> (or inputset:<id>@v<version>); append #<parameter> "
-                    "only for a parameter of that exact loaded version; a skill or a topic "
-                    "is cited as kind 'source'"
-                    if r.kind == "knowledge" else
-                    "cite an event id of this study's ledger or a path of one of its files, "
-                    "or give it as kind 'source' when it is outside the study"), needs=["basis"])
-        for r in basis.references
-        if resolves(r, workspace, knowledge_exists=knowledge_exists) is False]
+
+    problems = []
+    for r in basis.references:
+        details = dict(kind=r.kind, received=r.ref,
+                       expected=Reference.model_fields["ref"].description)
+        if resolves(r, workspace, knowledge_exists=knowledge_exists, details=details) is not False:
+            continue
+        reason = Precondition(
+            id="BASIS_REFERENCE_UNRESOLVED",
+            message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
+            suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
+                        "template:<id>@v<version> (or inputset:<id>@v<version>); append "
+                        "#<parameter> "
+                        "only for a parameter of that exact loaded version; a skill or a topic "
+                        "is cited as kind 'source'"
+                        if r.kind == "knowledge" else
+                        "cite an event id of this study's ledger or a path of one of its files, "
+                        "or give it as kind 'source' when it is outside the study"),
+            needs=["basis"])
+        problems.append(Explanation.of(reason, "The cited evidence could not be located.",
+                                       **details))
+    return problems

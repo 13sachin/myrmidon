@@ -179,3 +179,14 @@ def test_script_arguments(ctx, arguments):
     else:
         assert answer.did.arguments["walltime_min"] == answer.out.values["minutes"] == 5
         assert answer.did.defaults["walltime_min"] == "ScriptRequest.sized"
+
+
+def test_repairs_name_the_nearest_nested_field_and_a_value_it_accepts():
+    thing = example(None)
+    finding, = thing.ask("show", selection={"region": "chain", "indx": 3}).out.findings
+    assert finding.means and finding.details["nearest"] == "index"
+    assert finding.details["received"] == 3
+    assert not thing.ask("show", selection={
+        "region": "chain", "index": finding.details["example"]}).out.findings
+    closed, = thing.ask("shwo").out.findings
+    assert closed.means and closed.details["nearest"] == "show"

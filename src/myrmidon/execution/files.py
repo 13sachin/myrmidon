@@ -9,7 +9,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import SessionPolicy, authorize, is_record, require_unsealed
+from myrmidon.core.access import SessionPolicy, authorize, is_record, missing_file, require_unsealed
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
@@ -109,7 +109,9 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     # what is read goes to the model's server, and the machine's secrets are files too:
     # the session's policy decides what it may read
     policy = SessionPolicy.of(ctx)
-    target = authorize(policy, ctx.workspace.resolve(path), "read", named=path)
+    directories = []
+    target = authorize(policy, ctx.workspace.resolve(path, searched=directories), "read",
+                       named=path)
     where = _where(ctx, target)
     if target.is_dir():
         # A directory is the question "what is in here"; an agent with no listing guesses
@@ -127,9 +129,8 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
             + ("".join(f"\n{line}" for line in parsers) if parsers else ""),
         )
     if not target.is_file():
-        return failed("FILE_NOT_FOUND", f"file not found: {path} (looked in "
-                      f"{searched(ctx)})", "file_read on the directory that should hold it "
-                      "lists what is there")
+        return missing_file(policy, path, target, directories,
+                            f"file not found: {path} (looked in {searched(ctx)})")
     require_unsealed(policy, target)
     text = target.read_text(errors="replace")
     end = min(len(text), offset + max_chars)

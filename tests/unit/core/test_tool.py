@@ -720,3 +720,17 @@ def test_every_stop_names_a_call_that_would_be_accepted():
             if (lines := _stops_without_an_exit(p))} == {}
 
 
+
+
+def test_invalid_fields_show_the_schema_at_each_location(ctx):
+    call = {"kind": "other", "wait_seconds": -1, "args": [2]}
+    obs = REGISTRY.call("script_run", ctx, call)
+    assert obs.error.code == "INVALID_PARAMS"
+    problems = {f.details["field"]: f.details for f in obs.findings}
+    assert set(problems) == {"kind", "wait_seconds", "args.0"}
+    assert problems["wait_seconds"]["expected"]["minimum"] == 0
+    assert problems["args.0"]["received"] == 2
+    assert problems["kind"]["example"] in problems["kind"]["expected"]["enum"]
+    fixed = {name: p["example"] for name, p in problems.items()}
+    fixed["args"] = [fixed.pop("args.0")]
+    REGISTRY.params_model("script_run").model_validate(fixed, strict=True)

@@ -17,7 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SerializeAsAny, field_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.validation import Finding
+from myrmidon.core.validation import Explanation, Finding
 
 
 class ToolError(BaseModel):
@@ -283,7 +283,13 @@ def model_view(obs: Observation) -> dict:
         dump.pop(k, None)
     if data:
         dump["data"] = data
-    return _strip_empty(dump)
+    view = _strip_empty(dump)
+    # An empty list, null or an empty string can be precisely the rejected value
+    # or the smallest valid example.
+    for finding, shown in zip(obs.findings, view.get("findings", ()), strict=False):
+        if isinstance(finding, Explanation):
+            shown["details"] = finding.model_dump(mode="json")["details"]
+    return view
 
 
 def delivered_text(view: dict) -> str:
