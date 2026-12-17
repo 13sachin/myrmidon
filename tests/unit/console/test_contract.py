@@ -1,4 +1,4 @@
-from dataclasses import asdict
+from dataclasses import fields
 from typing import Literal
 
 import pytest
@@ -22,37 +22,49 @@ class Read(BaseModel, extra="forbid"):
 def example(ctx):
     return Thing("length", {
         "show": Action("Read a length", lambda args: Out(units={"length": args.unit}),
-                       Read, rules=("A selection requires nm.",)),
+                       Read, valid={"unit": "pm"}, refused={"unit": "s"},
+                       rules=("A selection requires nm.",)),
         **dict.fromkeys(VERBS - {"show", "describe"}, "Only reading is supported."),
-    }, state={"available": True})
+    }, state={"available": True}, ctx=ctx)
 
 
 @pytest.mark.parametrize("build", [example, *THINGS.values()])
 @pytest.mark.parametrize("verb", sorted(VERBS))
 def test_every_action(ctx, build, verb):
+    _exercise(ctx, build, verb)
+
+
+def _exercise(ctx, build, verb):
     thing = build(ctx)
     assert set(thing.actions) == VERBS
     descriptions = thing.ask("describe").out.values["actions"]
     assert set(descriptions) == VERBS
-    answer = thing.ask(verb)
-    assert isinstance(answer, Answer)
-    assert set(asdict(answer)) == {"did", "out", "state", "cost", "next"}
-    assert (answer.did.thing, answer.did.action) == (thing.name, verb)
-    assert set(answer.next) == VERBS
-    assert answer.state == thing.state
-    assert isinstance(answer.out, Out)
-    assert answer.cost.core_h_left is not None and answer.cost.tokens_left is not None
     action = thing.actions[verb]
     if isinstance(action, str):
+        answer = thing.ask(verb)
+        _check_answer(thing, verb, answer, refused=True)
         assert action.strip() and answer.next[verb] == action
         assert answer.out.findings[0].message == action
         assert descriptions[verb]["closed"] == action
     else:
         assert descriptions[verb]["description"].strip()
         assert "arguments" in descriptions[verb]
-    for finding in answer.out.findings:
-        assert isinstance(finding, Finding)
-        assert answer.next["describe"] is None
+        _check_answer(thing, verb, thing.ask(verb, **action.valid), refused=False)
+        fresh = build(ctx)
+        _check_answer(fresh, verb, fresh.ask(verb, **action.refused), refused=True)
+
+
+def _check_answer(thing, verb, answer, *, refused):
+    assert isinstance(answer, Answer)
+    assert {f.name for f in fields(answer)} == {"did", "out", "state", "cost", "next"}
+    assert (answer.did.thing, answer.did.action) == (thing.name, verb)
+    assert set(answer.next) == VERBS
+    assert answer.state == thing.state
+    assert isinstance(answer.out, Out)
+    assert answer.cost.core_h_left is not None and answer.cost.tokens_left is not None
+    assert all(isinstance(f, Finding) for f in answer.out.findings)
+    assert any(f.kind != "info" for f in answer.out.findings) == refused
+    assert answer.next["describe"] is None
 
 
 def test_describe_preserves_schema_and_marks_unwritten_meanings():
@@ -77,13 +89,93 @@ def test_resolved_arguments_distinguish_explicit_values_from_defaults():
     assert nested.did.arguments["selection"]["index"] == 0
 
 
-@pytest.mark.parametrize(("verb", "arguments", "field"), [
-    ("show", {"unit": "s"}, "unit"),
-    ("show", {"units": "pm"}, "units"),
-    ("describe", {"unit": "nm"}, "unit"),
+@pytest.mark.parametrize(("verb", "arguments", "field", "suggestion"), [
+    ("show", {"unit": "s"}, "unit", "length describe"),
+    ("show", {"units": "pm"}, "units", "length show unit"),
+    ("show", {"selection": {"region": "chain", "indx": 2}}, "selection.indx",
+     "length show selection.index"),
+    ("describe", {"unit": "nm"}, "unit", "length describe"),
 ])
-def test_invalid_arguments_are_findings(verb, arguments, field):
+def test_invalid_arguments_are_findings(verb, arguments, field, suggestion):
     refused = example(None).ask(verb, **arguments)
     assert refused.did.arguments == arguments
     assert refused.out.findings[0].needs == [field]
     assert refused.next["describe"] is None
+    assert refused.out.findings[0].suggestion == suggestion
+
+
+def test_action_examples_reach_the_handler(ctx):
+    from myrmidon.execution.jobs import StageRunRequest
+
+    def broken(_):
+        raise RuntimeError("handler reached")
+
+    def build(ctx):
+        thing = example(ctx)
+        thing.actions["do"] = Action("Run a stage", broken, StageRunRequest,
+                                     valid={"stage": "nvt"}, refused={})
+        return thing
+
+    with pytest.raises(RuntimeError, match="handler reached"):
+        _exercise(ctx, build, "do")
+
+
+def test_refused_preserves_findings_and_recomputes_availability():
+    from myrmidon.core.tool import Refused
+    from myrmidon.core.validation import Precondition
+
+    thing = example(None)
+    reasons = [Precondition(id="MISSING_INPUT", message="No input"),
+               Finding(id="SOURCE", message="File")]
+
+    def refuse(_):
+        thing.actions["show"] = "Input required"
+        raise Refused(reasons)
+
+    thing.actions["show"].run = refuse
+    answer = thing.ask("show")
+    assert answer.out.findings == tuple(reasons)
+    assert answer.next["show"] == thing.actions["show"]
+    assert answer.next["describe"] is None
+
+
+def test_post_action_snapshot():
+    thing = example(None)
+    thing.state["changes"] = []
+    show = thing.actions["show"]
+    thing.actions["show"] = "No input"
+
+    def change(_):
+        thing.state["changes"].append("saved")
+        thing.actions["show"] = show
+        return Out()
+
+    thing.actions["do"] = Action("Save input", change, valid={}, refused={"extra": 1})
+    first = thing.ask("do")
+    thing.ask("do")
+    assert first.next["show"] is None
+    assert tuple(first.state["changes"]) == ("saved",)
+    with pytest.raises(TypeError):
+        first.state["changes"][0] = "changed"
+    with pytest.raises(TypeError):
+        first.next["show"] = "closed"
+
+
+@pytest.mark.parametrize("arguments", [{"walltime_mni": 20}, {"walltime_min": "20"}, {}])
+def test_script_arguments(ctx, arguments):
+    from myrmidon.execution.scripts import ScriptRequest
+
+    ctx.config.session.max_minutes = 5
+    thing = example(ctx)
+    thing.actions["check"] = Action("Size a script", lambda args: Out(
+        values={"minutes": args.walltime_min}), ScriptRequest,
+        valid={}, refused={"walltime_mni": 20})
+    answer = thing.ask("check", **arguments)
+    if arguments:
+        finding, = answer.out.findings
+        assert finding.needs == list(arguments)
+        if "walltime_mni" in arguments:
+            assert finding.suggestion == "length check walltime_min"
+    else:
+        assert answer.did.arguments["walltime_min"] == answer.out.values["minutes"] == 5
+        assert answer.did.defaults["walltime_min"] == "ScriptRequest.sized"

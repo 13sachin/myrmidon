@@ -173,6 +173,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
                     tokens_left=left)
 
     return Thing("session", {
-        "show": Action("Show limits, usage and activity since the study opened.", show),
+        "show": Action("Show limits, usage and activity since the study opened.", show,
+                       valid={}, refused={"limit": 1}),
         **dict.fromkeys(VERBS - {"show", "describe"}, "Session accounting is read-only."),
-    }, state={"route": route}, read_cost=cost, details={"ceilings": meanings})
+    }, state={"route": route}, ctx=ctx, read_cost=cost, details={"ceilings": meanings})

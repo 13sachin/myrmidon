@@ -1,10 +1,13 @@
 """A thing offers an action or says why it is closed. Both give an answer."""
 
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from difflib import get_close_matches
+from types import MappingProxyType
 
 from pydantic import BaseModel, ValidationError
 
+from myrmidon.core.tool import Refused, ToolContext, keys_at
 from myrmidon.core.validation import Finding, Precondition
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
@@ -35,13 +38,26 @@ class Cost:
     tokens_left: dict[str, int | str] | str = "not applicable"
 
 
-@dataclass
+def _snapshot(value):
+    """Freeze the mappings and sequences of a state as it stands at return."""
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    if isinstance(value, Mapping):
+        return MappingProxyType({key: _snapshot(item) for key, item in value.items()})
+    if isinstance(value, (list, tuple)):
+        return tuple(map(_snapshot, value))
+    if isinstance(value, set):
+        return frozenset(map(_snapshot, value))
+    return value
+
+
+@dataclass(frozen=True)
 class Answer:
     did: Did
     out: Out
-    state: dict
+    state: Mapping
     cost: Cost
-    next: dict[str, str | None]
+    next: Mapping[str, str | None]
 
 
 class NoArguments(BaseModel, extra="forbid"):
@@ -54,6 +70,8 @@ class Action:
     run: Callable[[BaseModel], Out]
     arguments: type[BaseModel] = NoArguments
     rules: tuple[str, ...] = ()
+    valid: dict = field(kw_only=True)
+    refused: dict = field(kw_only=True)
 
     def describe(self) -> dict:
         schema = self.arguments.model_json_schema()
@@ -80,11 +98,13 @@ class Thing:
     name: str
     actions: dict[str, Action | str]
     state: dict
+    ctx: ToolContext
     read_cost: Callable[[str, Out], Cost] | None = None
     details: dict = field(default_factory=dict)
 
     def __post_init__(self):
-        self.actions["describe"] = Action("List actions and their arguments.", self._describe)
+        self.actions["describe"] = Action(
+            "List actions and their arguments.", self._describe, valid={}, refused={"verb": ""})
 
     def _describe(self, _) -> Out:
         return Out(values={**self.details, "actions": {
@@ -92,24 +112,42 @@ class Thing:
             for name, action in self.actions.items()
         }})
 
-    def ask(self, verb: str, **arguments) -> Answer:
-        steps = {name: action if isinstance(action, str) else None
-                 for name, action in self.actions.items()}
+    def _invalid(self, verb, model, issue):
+        loc = issue["loc"]
+        suggestion = f"{self.name} describe"
+        if issue["type"] == "extra_forbidden" and loc:
+            near = get_close_matches(str(loc[-1]), keys_at(model, loc[:-1]), n=1, cutoff=0)
+            if near:
+                key = ".".join(map(str, (*loc[:-1], near[0])))
+                suggestion = f"{self.name} {verb} {key}"
+        return Precondition(id="INVALID_ARGUMENT", message=issue["msg"], suggestion=suggestion,
+                            needs=[".".join(map(str, loc))] if loc else None)
+
+    def ask(self, verb: str, /, **arguments) -> Answer:
         action = self.actions.get(verb, f"Unknown action {verb!r}.")
         did = Did(self.name, verb, arguments)
-        if isinstance(action, str):
-            out = Out(findings=(Precondition(
-                id="ACTION_CLOSED", message=action, suggestion=f"{self.name} describe"),))
-        else:
-            try:
-                args = action.arguments.model_validate(arguments)
-            except ValidationError as error:
-                out = Out(findings=tuple(Precondition(
-                    id="INVALID_ARGUMENT", message=issue["msg"], suggestion=f"{self.name} describe",
-                    needs=[".".join(map(str, issue["loc"]))] if issue["loc"] else None,
-                ) for issue in error.errors()))
-            else:
-                did = Did(self.name, verb, args.model_dump(mode="json"), dict(_defaults(args)))
-                out = action.run(args)
+        try:
+            if isinstance(action, str):
+                raise Refused([Precondition(
+                    id="ACTION_CLOSED", message=action, suggestion=f"{self.name} describe")])
+            args = action.arguments.model_validate(arguments, strict=True, extra="forbid")
+            defaults = dict(_defaults(args))
+            sized = getattr(args, "sized", None)
+            resolved = args.model_dump(mode="json")
+            if callable(sized):
+                args = sized(self.ctx)
+                before, resolved = resolved, args.model_dump(mode="json")
+                defaults.update(_defaults(args))
+                defaults.update({key: sized.__qualname__ for key, value in resolved.items()
+                                 if key not in before or before[key] != value})
+            did = Did(self.name, verb, resolved, defaults)
+            out = action.run(args)
+        except Refused as error:
+            out = Out(findings=tuple(error.findings))
+        except ValidationError as error:
+            out = Out(findings=tuple(self._invalid(verb, action.arguments, issue)
+                                     for issue in error.errors()))
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
-        return Answer(did, out, self.state, cost, steps)
+        steps = {name: action if isinstance(action, str) else None
+                 for name, action in self.actions.items()}
+        return Answer(did, out, _snapshot(self.state), cost, _snapshot(steps))
