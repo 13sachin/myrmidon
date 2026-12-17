@@ -9,11 +9,12 @@ from myrmidon.console.contract import VERBS, Action, Answer, Out, Thing
 from myrmidon.core.validation import Finding
 
 
-class Selection(BaseModel):
+class Selection(BaseModel, extra="forbid"):
     region: str
+    index: int = 0
 
 
-class Read(BaseModel):
+class Read(BaseModel, extra="forbid"):
     unit: Literal["nm", "pm"] = Field("nm", description="Length unit")
     selection: Selection | None = None
 
@@ -38,6 +39,9 @@ def test_every_action(ctx, build, verb):
     assert set(asdict(answer)) == {"did", "out", "state", "cost", "next"}
     assert (answer.did.thing, answer.did.action) == (thing.name, verb)
     assert set(answer.next) == VERBS
+    assert answer.state == thing.state
+    assert isinstance(answer.out, Out)
+    assert answer.cost.core_h_left is not None and answer.cost.tokens_left is not None
     action = thing.actions[verb]
     if isinstance(action, str):
         assert action.strip() and answer.next[verb] == action
@@ -68,6 +72,18 @@ def test_resolved_arguments_distinguish_explicit_values_from_defaults():
     assert answer.did.arguments == {"unit": "nm", "selection": None}
     assert answer.did.defaults == {"unit": "Read.unit", "selection": "Read.selection"}
     assert thing.ask("show", unit="nm").did.defaults == {"selection": "Read.selection"}
-    refused = thing.ask("show", unit="s")
-    assert refused.out.findings[0].needs == ["unit"]
+    nested = thing.ask("show", selection={"region": "chain"})
+    assert nested.did.defaults == {"unit": "Read.unit", "selection.index": "Selection.index"}
+    assert nested.did.arguments["selection"]["index"] == 0
+
+
+@pytest.mark.parametrize(("verb", "arguments", "field"), [
+    ("show", {"unit": "s"}, "unit"),
+    ("show", {"units": "pm"}, "units"),
+    ("describe", {"unit": "nm"}, "unit"),
+])
+def test_invalid_arguments_are_findings(verb, arguments, field):
+    refused = example(None).ask(verb, **arguments)
+    assert refused.did.arguments == arguments
+    assert refused.out.findings[0].needs == [field]
     assert refused.next["describe"] is None
