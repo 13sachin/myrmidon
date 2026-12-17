@@ -193,8 +193,16 @@ def launch(directory: Path | None = None, *, model: str = "", continue_: bool = 
     token = secrets.token_urlsafe(32)
     socket = (server_fn or start_server)(cwd, desc, session, mode, secret, token)
     os.environ.update({PORT_ENV: socket.read_text().strip(), TOKEN_ENV: token})
+    relay_extra = (
+        {"max_uncached_tokens": config.session.max_uncached_tokens,
+         "max_stall_turns": config.session.max_stall_turns,
+         "max_repeated_refusals": config.session.max_repeated_refusals,
+         "origin": cwd}
+        if relay_fn is None else {}
+    )
     relay = (relay_fn or start_relay)(Path(socket).parent, config.session.max_tokens, secret,
-                                      keys, Path(config.studies_root).expanduser().resolve())
+                                      keys, Path(config.studies_root).expanduser().resolve(),
+                                      **relay_extra)
     os.environ[RELAY_ENV] = json.dumps({k: relay[k] for k in ("base", "token", "endpoints")})
     person = hand_over(secret, Path(socket).parent)
     os.environ.update(person)
@@ -316,7 +324,9 @@ RELAY_ENV = "MYRMIDON_RELAY"
 
 
 def start_relay(runtime: Path, max_tokens: int, person: str = "",
-                keys: dict[str, str] | None = None, studies_root: Path | None = None) -> dict:
+                keys: dict[str, str] | None = None, studies_root: Path | None = None, *,
+                max_uncached_tokens: int | None = None, max_stall_turns: int | None = None,
+                max_repeated_refusals: int | None = None, origin: Path | None = None) -> dict:
     """Start the session's model relay outside the client (server/relay.py), handing it the
     session token, the person's secret and the studies root the confined client's
     observations are written under on a pipe; return what the client is told: the
@@ -331,10 +341,19 @@ def start_relay(runtime: Path, max_tokens: int, person: str = "",
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                             stderr=(runtime / "relay.log").open("ab"),
                             start_new_session=True, text=True)
-    proc.stdin.write(json.dumps({"token": token, "person": person, "max_tokens": max_tokens,
-                                 "keys": keys or {}, "parent": os.getpid(),
-                                 "usage": str(runtime / "relay-usage.json"),
-                                 "studies_root": str(studies_root or "")}) + "\n")
+    settings: dict = {"token": token, "person": person, "max_tokens": max_tokens,
+                      "keys": keys or {}, "parent": os.getpid(),
+                      "usage": str(runtime / "relay-usage.json"),
+                      "studies_root": str(studies_root or "")}
+    if max_uncached_tokens is not None:
+        settings["max_uncached_tokens"] = max_uncached_tokens
+    if max_stall_turns is not None:
+        settings["max_stall_turns"] = max_stall_turns
+    if max_repeated_refusals is not None:
+        settings["max_repeated_refusals"] = max_repeated_refusals
+    if origin is not None:
+        settings["origin"] = str(origin)
+    proc.stdin.write(json.dumps(settings) + "\n")
     proc.stdin.close()
     line = proc.stdout.readline()
     if not line:

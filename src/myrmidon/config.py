@@ -165,6 +165,15 @@ class SessionEnvelope(BaseModel):
     #: the model tokens (input and output together) a session may spend through the relay,
     #: the client's requests and its shell's alike; the person raises it, never the model
     max_tokens: int = Field(default=20_000_000, ge=1)
+    #: the uncached model tokens (input, cache writes and output, excluding cache reads)
+    #: a session may spend through the relay before the person raises the ceiling
+    max_uncached_tokens: int = Field(default=4_000_000, ge=1)
+    #: the most model requests the relay forwards while an active study makes no
+    #: state-advancing ledger progress and has no active job
+    max_stall_turns: int = Field(default=25, ge=1)
+    #: refused ledger calls of one error code since the last advancing event that open
+    #: the repeated-refusal circuit breaker
+    max_repeated_refusals: int = Field(default=4, ge=2)
 
     def ref(self) -> str:
         """How a call that ran in the session names this envelope on its ledger event:
