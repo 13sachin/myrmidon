@@ -16,7 +16,7 @@ from pydantic import BaseModel, Field, ValidationError
 from myrmidon.core.artifacts import ArtifactRef, fresh_path
 from myrmidon.core.contracts import Contract, Produces, includes_of
 from myrmidon.core.evidence import StagePreparation
-from myrmidon.core.lineage import latest_outputs, stage_parameters
+from myrmidon.core.lineage import latest_outputs, stage_parameters, written_with
 from myrmidon.core.observation import (
     InputSetSource,
     Observation,

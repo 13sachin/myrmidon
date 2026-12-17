@@ -497,7 +497,11 @@ def protocol_selection(ctx, spec, reference: str | int | SelectionDefinition,
 
     ws = ctx.workspace
     key = selection_key(reference)
-    if spec.system.resolved or spec.system.manifest is not None:
+    pinned = (spec.system.manifest is None and bool(spec.system.resolved)) or (
+        spec.system.manifest is not None
+        and (manifest is None or manifest.digest == spec.system.manifest.digest)
+    )
+    if pinned:
         found = pinned_selection(ws, spec, key)
         if found is not None:
             return found

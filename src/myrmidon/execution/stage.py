@@ -611,7 +611,8 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
                      facts: dict[str, SystemFact], atoms: int | None, paces: list[Pace],
                      compute, invariants: list = (), sides: dict | None = None,
                      manifest=None, ws=None, qm: QMStepPricer | None = None,
-                     rules: list = ()) -> ProtocolCompiled:
+                     rules: list = (),
+                     stage_systems: dict[str, dict] | None = None) -> ProtocolCompiled:
     """Every stage compiled by each template that tells an engine it: the keys its
     physical terms set, what only a render supplies, what the stage as stated cannot be
     told at all; and its price on this machine, each at the step the researcher's ``rules``
@@ -656,9 +657,12 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
             else:
                 lines.append("no engine template tells this stage: its own tool runs it")
             continue
+        own = (stage_systems or {}).get(stage.name, {})
+        stage_facts = own.get("facts", facts if at == 0 else later_facts)
+        stage_atoms = own.get("atoms", atoms)
         for template in found:
             res = compile_stage(spec, stage, template, templates=templates,
-                                methods=methods, facts=facts if at == 0 else later_facts,
+                                methods=methods, facts=stage_facts,
                                 rules=rules)
             if res.frames is not None:
                 framed.setdefault(stage.name, res)
@@ -670,8 +674,9 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
                      if k in forms and forms[k].depends()]
             lines.append(f"{template.id}: " + (", ".join(shown) or "nothing of the stage's")
                          + (f"; set at render: {', '.join(later)}" if later else ""))
-        price = price_stage(spec, stage, templates=templates, methods=methods, atoms=atoms,
-                            paces=paces, compute=compute, qm=qm, rules=rules)
+        price = price_stage(spec, stage, templates=templates, methods=methods,
+                            atoms=stage_atoms, paces=paces, compute=compute, qm=qm,
+                            rules=rules)
         out.prices[stage.name] = price
         out.priced[stage.name] = (f"{price.core_h:g} core-h ({price.walltime_min} min): "
                                   if price.core_h is not None else "") + price.basis
@@ -687,8 +692,10 @@ def compile_protocol(spec: SimulationSpec, *, templates: TemplateStore, methods:
             out.problems.append(f"deliverable {name} is measured over {d.over!r}, no stage "
                                 f"of the protocol ({', '.join(sorted(stages))})")
         if d.property:
-            measured = resolve_deliverable(spec, name, d, sides or {}, manifest, ws=ws,
-                                           ran=False)
+            obs_own = (stage_systems or {}).get(d.over, {})
+            measured = resolve_deliverable(
+                spec, name, d, obs_own.get("sides", sides or {}),
+                obs_own.get("manifest", manifest), ws=ws, ran=False)
             out.problems += measured.problems
             out.notes += measured.notes
             out.measured[name] = measured.line()

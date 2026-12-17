@@ -226,7 +226,7 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
             cutoff_angstrom=params.cutoff_angstrom, angle_cutoff_deg=params.angle_cutoff_deg)
     stated = side_names(observable) or (observable.reference_state is not None
                                         and observable.reference_state.kind == "structure")
-    manifest = _manifest(ctx, spec, params) if stated else None
+    manifest = _manifest(ctx, spec, params, observable) if stated else None
     sides = sides_of(ctx, spec, manifest, observable)
     ws = ctx.workspace
     resolved = (resolve_deliverable(spec, params.deliverable, found, sides, manifest, ws=ws)
@@ -293,16 +293,185 @@ def _resolved(ctx: ToolContext, params: MeasurementSpec) -> MeasurementSpec:
     return out
 
 
-def _manifest(ctx: ToolContext, spec, params: MeasurementSpec):
-    """The manifest an Observable's subsystems are read in: the protocol's; with no protocol,
-    the one the system files the call names publish."""
+def _manifest(ctx: ToolContext, spec, params: MeasurementSpec,
+              observable: Observable | None = None):
+    """The manifest an Observable's subsystems are read in: the verified study manifest of
+    the stage or run input targeted when the study holds more than one system, else the
+    protocol's; with no protocol, the one the system files the call names publish."""
     from myrmidon.engines.facts import system_manifest
 
+    if spec is None or (params.topology and not params.deliverable):
+        files = {kind: resolve_in_ws(ctx, path) for kind, path in
+                 (("topology", params.topology), ("structure", params.structure)) if path}
+        return system_manifest(ctx, files)
+    found = _target_manifest(ctx, spec, params, observable)
+    return found if found is not None else protocol_manifest(ctx, spec)
+
+
+def _study_manifests(ctx: ToolContext, spec) -> tuple[dict[str, object], dict[str, object]]:
+    """(by_digest, by_topology_sha256) for every resolved system manifest recorded in this
+    study: the protocol's pinned manifest, manifests pinned under ``system/``, and manifests
+    cached or derivable from topologies recorded in the study's ledger or system files."""
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.simulation import PINNED_DIR, read_manifest
+    from myrmidon.engines.facts import manifest_location, system_manifest
+
+    ws = ctx.workspace
+    by_digest: dict[str, object] = {}
+    by_top: dict[str, object] = {}
+
+    def keep(m) -> None:
+        if m is not None and getattr(m, "status", None) == "resolved":
+            by_digest[m.digest] = m
+            if getattr(m, "topology", None) is not None:
+                by_top[m.topology.sha256] = m
+
+    keep(protocol_manifest(ctx, spec))
+    pinned_dir = ws.root / PINNED_DIR
+    if pinned_dir.is_dir():
+        for path in sorted(pinned_dir.glob("*.system.json")):
+            keep(read_manifest(path))
+    candidates: list[dict[str, Path]] = []
     if spec is not None:
-        return protocol_manifest(ctx, spec)
-    files = {kind: resolve_in_ws(ctx, path) for kind, path in
-             (("topology", params.topology), ("structure", params.structure)) if path}
-    return system_manifest(ctx, files)
+        by_dir: dict[Path, dict[str, Path]] = {}
+        for f in spec.system.files:
+            resolved = ws.resolve(f.path)
+            if resolved.is_file() and f.kind in ("topology", "structure", "index"):
+                by_dir.setdefault(resolved.parent, {}).setdefault(f.kind, resolved)
+        candidates.extend(d for d in by_dir.values() if "topology" in d)
+    for ev in ws.ledger.events():
+        if not ev.ok:
+            continue
+        files: dict[str, Path] = {}
+        for art in (*ev.outputs, *ev.inputs):
+            if art.role in ("topology", "structure", "index"):
+                resolved = ws.resolve(art.path)
+                if resolved.is_file() and sha256_cached(resolved) == art.sha256:
+                    files.setdefault(art.role, resolved)
+        if "topology" in files:
+            candidates.append(files)
+    for files in candidates:
+        top = files["topology"]
+        top_sha = sha256_cached(top)
+        if top_sha in by_top:
+            continue
+        cached = read_manifest(manifest_location(ws, top))
+        if cached is not None and getattr(cached, "topology", None) is not None \
+                and cached.topology.sha256 == top_sha:
+            keep(cached)
+        elif "structure" in files:
+            keep(system_manifest(ctx, files))
+    return by_digest, by_top
+
+
+def _tpr_manifest_ref(ws, path: Path, _seen: set[str] | None = None
+                      ) -> tuple[str | None, str]:
+    """(manifest digest or ``top:<sha256>``, why not) for a ``.tpr`` run input: read from its
+    compile sidecar when its recorded hash still matches the file on disk, else traced
+    through the ledger to a parent ``.tpr`` (continuation) or the topology that compiled it."""
+    import json
+
+    from myrmidon.core.artifacts import sha256_cached
+
+    if not path.is_file():
+        return None, ""
+    sha = sha256_cached(path)
+    rel = ws.relpath(path) if path.resolve().is_relative_to(ws.root.resolve()) else str(path)
+    record = path.with_name(path.name + ".myrmidon.json")
+    try:
+        held = json.loads(record.read_text())
+    except (OSError, ValueError):
+        held = None
+    if isinstance(held, dict):
+        run_info = held.get("run_input")
+        if isinstance(run_info, dict) and run_info.get("sha256") and run_info["sha256"] != sha:
+            return None, f"{rel} changed since its compile record was written"
+        if "layout" in held:
+            if held.get("layout") != "verified" or not held.get("manifest"):
+                return None, (f"{rel} was not compiled on the system the selections were "
+                              "resolved in: its atoms are not known to be theirs")
+            return str(held["manifest"]), ""
+        if held.get("manifest"):
+            return str(held["manifest"]), ""
+    seen = (_seen or set()) | {sha}
+    writers = lineage(ws).writers.get(sha)
+    writer = writers[-1] if writers else None
+    if writer is None:
+        return None, (f"{rel} carries no verified system record for this study: its atoms "
+                      "are not known to be the system's")
+    for inp in writer.inputs:
+        if inp.role in ("tpr", "run_input") and inp.sha256 not in seen:
+            parent = ws.resolve(inp.path)
+            if parent.is_file() and sha256_cached(parent) == inp.sha256:
+                return _tpr_manifest_ref(ws, parent, seen)
+    for inp in writer.inputs:
+        if inp.role == "topology":
+            return f"top:{inp.sha256}", ""
+    return None, (f"{rel} carries no verified system record for this study: its atoms "
+                  "are not known to be the system's")
+
+
+def _target_manifest(ctx: ToolContext, spec, params: MeasurementSpec,
+                     observable: Observable | None):
+    """The study manifest belonging to the stage or structure file this measurement reads;
+    None when none is established or the file is foreign to the study."""
+    from myrmidon.analysis.selection import structure_layout
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.lineage import stage_files, written_with
+
+    ws = ctx.workspace
+    over = observable.over if observable is not None else params.stage
+    target: Path | None = None
+    if params.structure and not params.deliverable:
+        target = resolve_in_ws(ctx, params.structure)
+    elif over:
+        try:
+            run = StageRun.of(ws, over)
+            art = run.file("run_input") or run.file("structure")
+            target = ws.resolve(art.path) if art is not None else None
+        except StageRunError:
+            prepared = stage_files(ws, over).get("run_input")
+            if prepared:
+                target = ws.resolve(prepared)
+    if target is None and params.structure:
+        target = resolve_in_ws(ctx, params.structure)
+    by_digest, by_top = _study_manifests(ctx, spec)
+    if target is not None and target.is_file():
+        if target.suffix.lower() == ".tpr":
+            ref, _ = _tpr_manifest_ref(ws, target)
+            if ref is None:
+                return None
+            return by_top.get(ref[4:]) if ref.startswith("top:") else by_digest.get(ref)
+        sha = sha256_cached(target)
+        writers = lineage(ws).writers.get(sha)
+        writer = writers[-1] if writers else None
+        if writer is not None:
+            for art in (*writer.outputs, *writer.inputs):
+                if art.role in ("tpr", "run_input"):
+                    tpr_path = ws.resolve(art.path)
+                    ref, _ = _tpr_manifest_ref(ws, tpr_path)
+                    found = (by_top.get(ref[4:]) if ref and ref.startswith("top:")
+                             else by_digest.get(ref or ""))
+                    if found is not None and not structure_layout(target, found):
+                        return found
+                if art.role == "topology" and art.sha256 in by_top:
+                    found = by_top[art.sha256]
+                    if not structure_layout(target, found):
+                        return found
+        paired_top = written_with(ws, target, "topology")
+        if paired_top:
+            top_path = ws.resolve(paired_top)
+            if top_path.is_file():
+                found = by_top.get(sha256_cached(top_path))
+                if found is not None and not structure_layout(target, found):
+                    return found
+    if over and spec is not None:
+        stage = spec.stage(over)
+        if stage is not None and stage.parameters_from:
+            top_path = ws.resolve(stage.parameters_from)
+            if top_path.is_file():
+                return by_top.get(sha256_cached(top_path))
+    return None
 
 
 def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, list[Finding]]:
@@ -314,13 +483,29 @@ def _held_to(ctx: ToolContext, run_input: str | None, manifest) -> tuple[str, li
     if not run_input or manifest is None:
         return "", []
     path = ctx.workspace.resolve(run_input)
+    if path.suffix.lower() == ".tpr":
+        ref, why = _tpr_manifest_ref(ctx.workspace, path)
+        if not ref:
+            return why or (f"{run_input} was not compiled on the system the selections "
+                           "were resolved in: its atoms are not known to be theirs"), []
+        if ref.startswith("top:"):
+            top_sha = getattr(getattr(manifest, "topology", None), "sha256", None)
+            if top_sha == ref[4:]:
+                return "", []
+            return (f"{run_input} was not compiled on the system the selections were "
+                    "resolved in: its atoms are not known to be theirs"), []
+        if ref != getattr(manifest, "digest", None):
+            return (f"{run_input} was not compiled on the system the protocol's selections "
+                    "were resolved in: its atoms are not known to be theirs"), []
+        return "", []
     record = path.with_name(path.name + ".myrmidon.json")
     try:
         held = json.loads(record.read_text())
     except (OSError, ValueError):
         held = None
     if held is not None and "layout" in held:
-        if held.get("layout") != "verified" or held.get("manifest") != manifest.digest:
+        if held.get("layout") != "verified" or held.get("manifest") != getattr(
+                manifest, "digest", None):
             return (f"{run_input} was not compiled on the system the protocol's selections "
                     "were resolved in: its atoms are not known to be theirs"), []
         return "", []
