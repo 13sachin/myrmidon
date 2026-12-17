@@ -30,8 +30,9 @@ def example(ctx):
 
 @pytest.mark.parametrize("build", [example, *THINGS.values()])
 @pytest.mark.parametrize("verb", sorted(VERBS))
-def test_every_action(ctx, build, verb):
-    _exercise(ctx, build, verb)
+def test_every_action(ws_ctx, build, verb):
+    ws_ctx.process.answer("script")
+    _exercise(ws_ctx, build, verb)
 
 
 def _exercise(ctx, build, verb):

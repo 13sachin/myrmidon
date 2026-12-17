@@ -31,7 +31,7 @@ from myrmidon.core.artifacts import ArtifactRef, file_stamp
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.study_spec import workflow
 from myrmidon.core.tool import Refused
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Explanation, Precondition
 from myrmidon.core.workspace import (
     ALLOWANCE_FILE,
     LEDGER_FILENAME,
@@ -157,9 +157,10 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
     identity = _record_stamp(target)[:2]
     if any(target == path.resolve() or (identity and _record_stamp(path)[:2] == identity)
            for path in policy.logins):
-        raise Refused([Precondition(
+        raise Refused([Explanation.of(Precondition(
             id="FILE_SEALED", message=f"{target.name} is a login file",
-            suggestion="name a study input")])
+            suggestion="name a study input"), "Login files are inaccessible to the session.",
+            received=target.name, expected="a study input")])
     parents = tuple(target.parents)
     required = {policy.study, policy.home, *parents}
     roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *parents))
@@ -174,9 +175,11 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
             continue
         if target in sealed or (identity and any(
                 _record_stamp(path)[:2] == identity for path in sealed)):
-            raise Refused([Precondition(
+            raise Refused([Explanation.of(Precondition(
                 id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
-                suggestion="read it after the workflow opens it")])
+                suggestion="read it after the workflow opens it"),
+                "This study has not released the file.", received=target.name,
+                expected="a file outside the workflow's seal")])
 
 
 def records(study: Path) -> tuple[Path, ...]:
@@ -247,14 +250,15 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
     if _inside(policy, target, operation):
         return target
     roots = ", ".join(str(r) for r in policy.roots(operation))
-    raise Refused([Precondition(
+    raise Refused([Explanation.of(Precondition(
         id="ACCESS_OUTSIDE_SESSION",
         message=f"{named or path} is outside what this session may {operation.replace('_', ' ')}"
         f" ({roots}), or hidden",
         suggestion=harness_hint(target) or "name a file in the study or the project directory; "
         "the researcher lists other directories to read under [sandbox] read in the machine "
         "config",
-        needs=[param])])
+        needs=[param]), "The session cannot access this path.", received=str(named or path),
+        expected=dict(operation=operation, roots=list(map(str, policy.roots(operation)))))])
 
 
 
@@ -286,7 +290,6 @@ def file_search(policy: SessionPolicy, name: str, target: Path, directories: lis
 def missing_file(policy, name: str, target: Path, searched: list[Path], message: str, **fields):
     """The two study file readers share the resolver, evidence and repair."""
     from myrmidon.core.observation import failed
-    from myrmidon.core.validation import Explanation
 
     hint = "file_read on the directory that should hold it lists what is there"
     problem = Explanation(

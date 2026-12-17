@@ -45,7 +45,14 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import Explanation, Finding, Precondition, decide, invalid_fields
+from myrmidon.core.validation import (
+    Explanation,
+    Finding,
+    Precondition,
+    decide,
+    invalid_fields,
+    keys_at,
+)
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -385,17 +392,22 @@ def run_step(step: Step, ctx: ToolContext | None, request: BaseModel,
         CALL_EVENT.reset(event)
 
 
+def no_study(name: str) -> Observation:
+    message = f"{name} needs an open study"
+    hint = ("study_open with no path opens the active one or names "
+            "this project's studies; study_create makes a new one")
+    return refused([Explanation(
+        id="NO_STUDY", message=message, suggestion=hint,
+        means="There is no study directory for the call or ledger for its record.",
+        details=dict(received=None, expected="an open study"))], failure="no_workspace")
+
+
 def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
          body: Callable[[ToolContext, BaseModel], Observation]) -> Observation:
     name = step.name
     workspace = getattr(ctx, "workspace", None)
     if step.needs_workspace and workspace is None:
-        return Observation(
-            ok=False, summary=f"{name} needs an open study",
-            error=ToolError(code="NO_STUDY", message=f"{name} needs an open study",
-                            hint="study_open with no path opens the active one or names "
-                            "this project's studies; study_create makes a new one"),
-            failure="no_workspace")
+        return no_study(name)
 
     if step.external and ctx is not None and ctx.blinded:
         obs = _refusal(name, [Precondition(
@@ -708,8 +720,7 @@ class ToolRegistry:
                                 + (f"; give {', '.join(missing)}" if missing else "")
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
-                findings=list(invalid_fields(spec.params_model.model_json_schema(),
-                                             exc.errors(), action=name)),
+                findings=list(invalid_fields(spec.params_model, exc.errors(), action=name)),
                 failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)
@@ -956,30 +967,6 @@ def lenient(model: type[BaseModel], raw: dict) -> dict:
         if field is not None:
             out[name] = _as_meant(field.annotation, value)
     return out
-
-
-def _models_in(annotation) -> list[type[BaseModel]]:
-    """Every model an annotation admits, at any depth of its unions and containers."""
-    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
-        return [annotation]
-    return [m for arg in typing.get_args(annotation) for m in _models_in(arg)]
-
-
-def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
-    """The keys the object at ``loc`` of a call's parameters takes, as a validation error
-    states the path: the fields of the model it leads to, [] where it leads to none or to
-    more than one. A list position is passed over; a part that is no field chooses, among
-    the models a union admits, the one a field of which takes it as a literal value (the
-    tag of a discriminated union)."""
-    models = [model]
-    for part in loc:
-        if isinstance(part, int):
-            continue
-        fields = [m.model_fields[part] for m in models if part in m.model_fields]
-        models = ([m for f in fields for m in _models_in(f.annotation)] if fields else
-                  [m for m in models if any(part in typing.get_args(f.annotation)
-                                            for f in m.model_fields.values())])
-    return list(models[0].model_fields) if len(models) == 1 else []
 
 
 def contract_of(tool: str) -> Contract | None:

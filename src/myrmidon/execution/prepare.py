@@ -877,7 +877,7 @@ def _partition(ctx: ToolContext, spec, stage, structure: str | None, topology: s
             ctx, preparation_request(ctx, spec, stage, structure, topology, rules))
     except ValidationError as exc:  # the region the stage states cannot be partitioned
         return Observation(ok=False, summary=f"invalid parameters for {engine.tool}: {exc}",
-                           findings=list(invalid_fields(PartitionRequest.model_json_schema(),
+                           findings=list(invalid_fields(PartitionRequest,
                                                         exc.errors(), action=engine.tool)),
                            error=ToolError(code="INVALID_PARAMS", message=str(exc),
                                            hint="state the stage's qm_region so that it "

@@ -72,6 +72,7 @@ class Action:
     rules: tuple[str, ...] = ()
     valid: dict = field(kw_only=True)
     refused: dict = field(kw_only=True)
+    partial: Callable[[dict, list], tuple[Finding, ...]] | None = None
 
     def describe(self) -> dict:
         schema = self.arguments.model_json_schema()
@@ -100,14 +101,16 @@ class Thing:
     state: dict
     ctx: ToolContext
     read_cost: Callable[[str, Out], Cost] | None = None
-    details: dict = field(default_factory=dict)
+    details: dict | Callable[[], dict] = field(default_factory=dict)
+    read_state: Callable[[], dict] | None = None
 
     def __post_init__(self):
         self.actions["describe"] = Action(
             "List actions and their arguments.", self._describe, valid={}, refused={"verb": ""})
 
     def _describe(self, _) -> Out:
-        return Out(values={**self.details, "actions": {
+        details = self.details() if callable(self.details) else self.details
+        return Out(values={**details, "actions": {
             name: {"closed": action} if isinstance(action, str) else action.describe()
             for name, action in self.actions.items()
         }})
@@ -139,9 +142,15 @@ class Thing:
         except Refused as error:
             out = Out(findings=tuple(error.findings))
         except ValidationError as error:
-            out = Out(findings=tuple(invalid_fields(
-                action.arguments.model_json_schema(), error.errors(), action=f"{self.name} {verb}",
-                describe=f"{self.name} describe")))
+            issues = error.errors()
+            problems = tuple(invalid_fields(
+                action.arguments, issues, action=f"{self.name} {verb}",
+                describe=f"{self.name} describe"))
+            if action.partial:
+                problems += action.partial(arguments, issues)
+            out = Out(findings=problems)
+        if self.read_state:
+            self.state = self.read_state()
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
         steps = {name: action if isinstance(action, str) else None
                  for name, action in self.actions.items()}

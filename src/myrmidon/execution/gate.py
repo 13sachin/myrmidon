@@ -16,7 +16,7 @@ import hashlib
 import json
 from collections.abc import Collection
 from contextlib import contextmanager
-from contextvars import ContextVar
+from contextvars import ContextVar, copy_context
 from pathlib import Path
 
 from myrmidon.config import backend_family
@@ -27,6 +27,7 @@ from myrmidon.core.provenance import (
     CALL_MANDATE,
     ProvenanceEvent,
     collection_event_id,
+    new_event_id,
 )
 from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, restraint_key
 from myrmidon.core.stage_run import StageRun
@@ -205,7 +206,18 @@ def _unknown_slurm_route(resources: Resources, backend: str, held: mandates.Mand
     ) for key in ("partition", "account") if key in locked and not getattr(resources, key)]
 
 
-def submission_gate(ctx: ToolContext, params, tool: str
+def preview_submission(ctx: ToolContext, params, tool: str) -> list[Finding]:
+    """Read the gate under the current approval, leaving charges and call bindings alone."""
+    def inspect():
+        held = mandates.holding(ctx.workspace)
+        CALL_MANDATE.set(held.digest if held else "")
+        CALL_EVENT.set(new_event_id())
+        return submission_gate(ctx, params, tool, settle=False)[0]
+
+    return copy_context().run(inspect)
+
+
+def submission_gate(ctx: ToolContext, params, tool: str, *, settle: bool = True
                     ) -> tuple[list[Finding], list[str]]:
     """A call whose params allow the session (``SESSION_OK``) and fit its envelope runs
     there and books nothing, once a mandate is approved where its params say it needs one
@@ -293,12 +305,13 @@ def submission_gate(ctx: ToolContext, params, tool: str
         _REQUEST.set((CALL_EVENT.get(), identity))
         if isinstance(held, mandates.Allowance):
             checked.append("project_allowance")
-            return list(_within(ctx, held, est, findings, gpus=resources.gpus)), checked
+            return list(_within(ctx, held, est, findings, gpus=resources.gpus,
+                                settle=settle)), checked
         checked += ["mandate_ceiling", "mandate_system", "mandate_decisions"]
         spec = read_protocol(ws)
         compiled_stages = frozenset(s.name for s in spec.stages if compiled_seed(s)) \
             if spec is not None else frozenset()
-        return [*_within(ctx, held, est, findings, gpus=resources.gpus),
+        return [*_within(ctx, held, est, findings, gpus=resources.gpus, settle=settle),
                 *protocol_findings(ws, spec, held),
                 *extension_findings(ctx, spec, held, params, tool, inputs),
                 *_unknown_slurm_route(resources, backend, held),
@@ -580,13 +593,13 @@ def bookable_core_h(ctx: ToolContext) -> float | None:
 
 
 def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
-            findings: list[Finding], *, gpus: int):
+            findings: list[Finding], *, gpus: int, settle: bool = True):
     """The price against what the mandate has left: the ceiling less what ended jobs were
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
     limit and the fit still do."""
     ws = ctx.workspace
-    spent, left = _budget(ctx, held, settle=True)
+    spent, left = _budget(ctx, held, settle=settle)
     ceiling = held.ceiling_core_h
     yield from findings
     if isinstance(held, mandates.Allowance):

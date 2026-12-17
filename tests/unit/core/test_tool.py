@@ -734,3 +734,14 @@ def test_invalid_fields_show_the_schema_at_each_location(ctx):
     fixed = {name: p["example"] for name, p in problems.items()}
     fixed["args"] = [fixed.pop("args.0")]
     REGISTRY.params_model("script_run").model_validate(fixed, strict=True)
+
+
+def test_rejected_fields_inside_a_string_encoded_object_use_its_own_schema(ctx):
+    call = dict(category="analysis", subject="time", choice="start", by="model",
+                basis=dict(says="evidence", references=[
+                    dict(kind="event", reff="ev-none", claim="missing")]))
+    obs = REGISTRY.call("decision_record", ctx, call)
+    missing, extra = [f.details for f in obs.findings if f.id == "INVALID_PARAMS"]
+    assert extra["field"] == "basis.references.0.reff" and extra["nearest"] == "ref"
+    assert extra["expected"] == missing["expected"]
+    assert extra["expected"]["type"] == "string" and isinstance(extra["example"], str)

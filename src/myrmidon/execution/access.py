@@ -10,7 +10,7 @@ from pathlib import Path
 
 from myrmidon.core.access import SessionPolicy, _inside, sealed_files
 from myrmidon.core.tool import Refused
-from myrmidon.core.validation import Precondition
+from myrmidon.core.validation import Explanation, Precondition
 from myrmidon.execution.sandbox import Allowlist
 
 
@@ -74,7 +74,8 @@ def python_reads(executable: Path, site: bool = False) -> tuple[Path, ...]:
     return tuple(out)
 
 
-def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path) -> tuple[Path, ...]:
+def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path, *,
+                  problems: list | None = None) -> tuple[Path, ...]:
     """The directories a model-written script may write, as named (its working directory,
     the directories of its outputs and results, its temporary directory): each inside the
     directory this call makes (``stage``, a fresh run directory), or a ``write_workspace``
@@ -86,13 +87,21 @@ def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path) -> tupl
     for path in paths:
         target = path.expanduser().resolve()
         if not (target.is_relative_to(stage) or _inside(policy, target, "write_workspace")):
-            raise Refused([Precondition(
+            reason = Precondition(
                 id="ACCESS_OUTSIDE_SESSION",
                 message=f"{path} is outside what a script of this call may write: its own "
                 f"stage {stage}, or {', '.join(str(r) for r in policy.roots('write_workspace'))}",
                 suggestion="leave cwd unset (the call's stage) or name workspace/, and declare "
                 "outputs there; the researcher lists other directories under [sandbox] write",
-                needs=["cwd", "outputs"])])
+                needs=["cwd", "outputs"])
+            finding = Explanation.of(
+                reason, "This directory cannot be granted to the script.",
+                received=str(path),
+                expected=[str(stage), *map(str, policy.roots("write_workspace"))])
+            if problems is None:
+                raise Refused([finding])
+            problems.append(finding)
+            continue
         out.append(target)
     return tuple(dict.fromkeys(out))
 

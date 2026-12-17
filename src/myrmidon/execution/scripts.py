@@ -34,6 +34,7 @@ import shutil
 import sys
 import time
 import uuid
+from contextlib import contextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar, Literal
@@ -49,20 +50,22 @@ from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, rec
 from myrmidon.core.validation import Explanation, Finding, Precondition
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
-from myrmidon.errors import JobNotFoundError
+from myrmidon.errors import ConfigError, JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
+from myrmidon.execution.accounting import estimate_core_h, spec_booking
 from myrmidon.execution.backend import (
     JobSpec,
     JobState,
     Placement,
     Resources,
+    SubmissionRejected,
     confined,
     place,
     session_cpus,
 )
 from myrmidon.execution.collect import collector
-from myrmidon.execution.gate import submission_gate
-from myrmidon.execution.jobs import refresh, submit_job
+from myrmidon.execution.gate import booking_resources, preview_submission, submission_gate
+from myrmidon.execution.jobs import existing_jobstore, refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.study_context import (
     CONTEXT,
@@ -799,10 +802,12 @@ def _siblings(ctx: ToolContext, names: list[str]) -> dict[str, Path]:
     for name in names:
         held = sibling_file(ws.root, ws.origin, Path(name) / META_FILENAME)
         if held is None:
-            raise Refused([Precondition(
+            raise Refused([Explanation.of(Precondition(
                 id="SCRIPT_STUDY_UNKNOWN", message=f"{name} is no other study of this "
                 "study's project beside it", suggestion="name a study directory beside this "
-                "one, made from the same project", needs=["studies"])])
+                "one, made from the same project", needs=["studies"]),
+                "The script cannot be given this study.", received=name,
+                expected=ScriptRequest.model_fields["studies"].description)])
         found[name] = held.parent
     return found
 
@@ -827,14 +832,14 @@ def _enforced(ctx: ToolContext) -> bool:
 
 
 def _script_writes(ctx: ToolContext, params, cwd: Path, stage: Path,
-                   token: str) -> tuple[Path, ...]:
+                   token: str, *, problems=None) -> tuple[Path, ...]:
     """What a script may write: its working directory, the directories of its declared
     outputs and results, and a temporary directory in its stage (not the directory the
     study's context was written to, which it reads as it was hashed), each held to the call's
     stage and the session's workspace (``execution/access.py::script_writes``)."""
     named = [*params.outputs, *([params.results] if params.results else [])]
     return script_writes(SessionPolicy.of(ctx), [cwd, stage / f".tmp-{token}", *(
-        declared_path(cwd, n).parent for n in named)], stage)
+        declared_path(cwd, n).parent for n in named)], stage, problems=problems)
 
 
 def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str) -> str:
@@ -865,6 +870,7 @@ RESULT_EXAMPLE = """{"kind": "analysis",
 OUTPUT_FORM = ScriptRequest.model_fields["outputs"].description
 RESULT_FORM = ScriptRequest.model_fields["results"].description
 SOURCE_FORM = "Supply exactly one program, Python in code or a file path in script."
+CONFINED_TASKS = 1
 PATH_LIMIT = 4096
 PART_LIMIT = 255
 PATH_FORM = (f"A path without newlines, at most {PATH_LIMIT} characters and at most "
@@ -875,35 +881,46 @@ def _declaration(reason, params, convention, expected, example=RESULT_EXAMPLE):
     received = {key: getattr(params, key) for key in reason.needs}
     if convention == "script":
         received = {"script": params.script}
-    return Explanation.of(reason, f"The script declaration is incomplete. {expected}",
+    return Explanation.of(reason, "The program cannot run with this declaration.",
                           convention=convention, received=received, expected=expected,
                           example=example)
 
 
-def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding], list[str]]:
-    """What holds of a ``script_run`` call before it runs, and what was checked: one program
-    named or given, its kind's declarations, the script and its interpreter, then
-    :func:`_gated`."""
-    warnings: list[Finding] = []
-    checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
+def _source_problems(params):
+    """The runner stops at the first unreadable source. A check can continue."""
+    if not params.script and not params.code:
+        yield _declaration(Precondition(
+            id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
+            suggestion="set script to a file in the study, or code to the program",
+            needs=["script", "code"]), params, "source", SOURCE_FORM)
+    if params.script and params.code:
+        yield _declaration(Precondition(
+            id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
+            "script and gives code", suggestion="keep script or code, not both",
+            needs=["script", "code"]), params, "source", SOURCE_FORM)
+    if "\n" in params.script or len(params.script) > PATH_LIMIT or \
+            any(len(part) > PART_LIMIT for part in Path(params.script).parts):
+        # a whole program passed as the path: stat() on it raises "File name too long",
+        # an OSError that would take the session down instead of being a finding
+        yield _declaration(Precondition(
+            id="SCRIPT_NOT_A_PATH",
+            message="script is a program's text, not a path to one: script_run runs a "
+            "file in the study, so what it ran is kept on record",
+            suggestion="pass the program as `code`, which runs it and keeps it on record",
+            needs=["code"],
+        ), params, "script", PATH_FORM)
+
+
+def _kind_findings(params):
+    warnings = []
     if params.kind == "glue" and not params.outputs:
         warnings.append(_declaration(Precondition(
             id="SCRIPT_GLUE_NO_OUTPUT",
             message="a glue script turns files into files, and this one declares none",
             suggestion="what it writes, in `outputs`",
             needs=["outputs"],
-        ), params, "outputs", OUTPUT_FORM, OUTPUT_EXAMPLE))
-    if not params.script and not params.code:
-        return [_declaration(Precondition(
-            id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
-            suggestion="set script to a file in the study, or code to the program",
-            needs=["script", "code"]), params, "source", SOURCE_FORM)], checked
-    if params.script and params.code:
-        return [_declaration(Precondition(
-            id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
-            "script and gives code", suggestion="keep script or code, not both",
-            needs=["script", "code"]), params, "source", SOURCE_FORM)], checked
-    if params.kind == "analysis" and not params.results and not params.code:
+        ), params, "outputs", "Declare at least one output file or glob.", OUTPUT_EXAMPLE))
+    if params.kind == "analysis" and params.script and not params.results and not params.code:
         warnings.append(_declaration(Precondition(
             id="SCRIPT_ANALYSIS_NO_RESULTS",
             message="an analysis script's numbers exist only in its `results` file, and "
@@ -917,19 +934,10 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
             message="this script computes what an engine computes: its numbers are its "
             "author's, not an engine's, and the report will say so",
         ))
-    if "\n" in params.script or len(params.script) > PATH_LIMIT or \
-            any(len(part) > PART_LIMIT for part in Path(params.script).parts):
-        # a whole program passed as the path: stat() on it raises "File name too long",
-        # an OSError that would take the session down instead of being a finding
-        return [_declaration(Precondition(
-            id="SCRIPT_NOT_A_PATH",
-            message="script is a program's text, not a path to one: script_run runs a "
-            "file in the study, so what it ran is kept on record",
-            suggestion="pass the program as `code`, which runs it and keeps it on record",
-            needs=["code"],
-        ), params, "script", PATH_FORM)], checked
-    if params.code:
-        return _gated(ctx, params, warnings), checked
+    return warnings
+
+
+def _program(ctx, params, warnings, *, syntax):
     script = _resolve(ctx, params.script, "execute")
     require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
@@ -939,109 +947,190 @@ def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding],
                 SessionPolicy.of(ctx), params.script, script, [script.parent], "execute")))
     interp = script_interpreter(params, script)
     if interp is not None and shutil.which(interp) is None and not Path(interp).is_file():
-        warnings.append(Precondition(
+        warnings.append(Explanation.of(Precondition(
             id="INTERPRETER_MISSING",
             message=f"interpreter '{interp}' not found anywhere on this machine",
-            needs=["interpreter"],
-        ))
+            needs=["interpreter"]),
+            "The program cannot be started.", received=interp,
+            expected="an interpreter on PATH or an existing file",
+            convention="interpreter", example=RESULT_EXAMPLE))
     elif interp is None and script.is_file() and not (script.stat().st_mode & 0o111):
-        warnings.append(Precondition(
+        warnings.append(Explanation.of(Precondition(
             id="SCRIPT_NOT_EXECUTABLE",
             message=f"{params.script} is not executable and no interpreter was given",
-            needs=["interpreter"],
-        ))
-    return _gated(ctx, params, warnings), checked
+            needs=["interpreter"]),
+            "There is no interpreter or execute permission.", received=params.script,
+            expected=ScriptRequest.model_fields["interpreter"].description,
+            convention="interpreter", example=RESULT_EXAMPLE))
+    if syntax and script.is_file() and interp == sys.executable:
+        warnings.extend(_syntax(script.read_bytes(), str(script)))
 
 
-def _gated(ctx: ToolContext, params, warnings: list) -> list:
-    """What holds of a call whatever program it runs: its inputs, its dependencies, the
-    sandbox it runs in, its working directory."""
-    for i, path in enumerate(params.inputs):
-        at_root = _resolve(ctx, path)
-        at_cwd = _resolve(ctx, str(_resolve(ctx, params.cwd) / path)) if params.cwd else None
-        if (at_cwd is not None and at_cwd.is_file() and at_root.is_file()
-                and not at_cwd.samefile(at_root)):
-            warnings.append(Precondition(
-                id=f"SCRIPT_INPUT_NAME_TAKEN_{i}",
-                message=f"input {path} names two files: {ctx.workspace.relpath(at_cwd)} under "
-                f"cwd and {ctx.workspace.relpath(at_root)} at the study root",
-                suggestion="name the input by a path that reaches one of them alone",
-                needs=["inputs"]))
-        target = _resolve_input(ctx, path, params.cwd)
-        require_unsealed(SessionPolicy.of(ctx), target)
-        if not target.exists():
-            looked = " and ".join(dict.fromkeys(
-                ([params.cwd] if params.cwd else []) + ["the study root"]))
-            directories = ([at_cwd.parent] if at_cwd else []) + [at_root.parent]
-            warnings.append(Explanation.of(Precondition(
-                id=f"INPUT_MISSING_{i}",
-                message=f"input not found: {path}, looked for under {looked}", needs=["inputs"]),
-                "The script cannot be given this input.", **file_search(
-                    SessionPolicy.of(ctx), path, target, directories)))
-    if params.after:
-        backend = ctx.backend.name if ctx.backend is not None else ctx.config.backend
-        if backend in ("psij-local", "psij-slurm"):
-            warnings.append(Precondition(
-                id="SCRIPT_DEPENDENCIES_UNSUPPORTED",
-                message=f"{backend} cannot submit scripts with scheduler dependencies",
-                suggestion="verify the predecessors' completion with job_status, then submit "
-                "the script without after",
-                needs=["after"],
-            ))
-        store = open_jobstore(ctx.workspace)
-        for job_id in params.after:
-            try:
-                store.get(job_id)
-            except JobNotFoundError:
-                warnings.append(Precondition(
-                    id="AFTER_UNKNOWN_JOB",
-                    message=f"dependency job '{job_id}' is not tracked in this workspace",
-                    needs=["after"],
-                ))
+def _syntax(source, name):
+    """Use the interpreter's compiler, without importing or executing the program."""
+    try:
+        compile(source, name, "exec", dont_inherit=True)
+    except SyntaxError as exc:
+        yield Precondition(
+            id="SCRIPT_SYNTAX", message=str(exc), means="Python cannot compile this program.",
+            suggestion="Correct the indicated line and check the program again.",
+            details=dict(convention="Python syntax", expected="a Python program",
+                         received=dict(line=exc.lineno, column=exc.offset, text=exc.text),
+                         example=RESULT_EXAMPLE))
 
-    if _enforced(ctx):
-        from myrmidon.execution import sandbox
 
-        # the directory this call will make, which no existing path can be: a check makes
-        # nothing
-        stage = ctx.workspace.root / STATE_DIRNAME / f"script-run-{uuid.uuid4().hex}"
+def _input(ctx, params, i, path, warnings):
+    at_root = _resolve(ctx, path)
+    at_cwd = _resolve(ctx, str(_resolve(ctx, params.cwd) / path)) if params.cwd else None
+    if (at_cwd is not None and at_cwd.is_file() and at_root.is_file()
+            and not at_cwd.samefile(at_root)):
+        warnings.append(Explanation.of(Precondition(
+            id=f"SCRIPT_INPUT_NAME_TAKEN_{i}",
+            message=f"input {path} names two files: {ctx.workspace.relpath(at_cwd)} under "
+            f"cwd and {ctx.workspace.relpath(at_root)} at the study root",
+            suggestion="name the input by a path that reaches one of them alone",
+            needs=["inputs"]), "The input is ambiguous.", received=[str(at_cwd), str(at_root)],
+            expected="a path identifying one input", example=RESULT_EXAMPLE,
+            convention="inputs"))
+    target = _resolve_input(ctx, path, params.cwd)
+    require_unsealed(SessionPolicy.of(ctx), target)
+    if not target.exists():
+        looked = " and ".join(dict.fromkeys(
+            ([params.cwd] if params.cwd else []) + ["the study root"]))
+        directories = ([at_cwd.parent] if at_cwd else []) + [at_root.parent]
+        warnings.append(Explanation.of(Precondition(
+            id=f"INPUT_MISSING_{i}",
+            message=f"input not found: {path}, looked for under {looked}", needs=["inputs"]),
+            "The script cannot be given this input.", **file_search(
+                SessionPolicy.of(ctx), path, target, directories)))
+
+
+def _dependencies(ctx, params, warnings, *, read_only):
+    backend = ctx.backend.name if ctx.backend is not None else ctx.config.backend
+    if backend in ("psij-local", "psij-slurm"):
+        warnings.append(_declaration(Precondition(
+            id="SCRIPT_DEPENDENCIES_UNSUPPORTED",
+            message=f"{backend} cannot submit scripts with scheduler dependencies",
+            suggestion="verify the predecessors' completion with job_status, then submit "
+            "the script without after",
+            needs=["after"]), params, "after", []))
+    store = existing_jobstore(ctx.workspace) if read_only else open_jobstore(ctx.workspace)
+    for job_id in params.after:
         try:
-            _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
-                           stage, "gate")
-        except Refused as refused:
-            warnings += refused.findings
-        placement = _placement(ctx, params)
-        if params.ntasks > 1:
-            return [Precondition(
-                id="SCRIPT_TASKS_UNCONFINED",
-                message="a model-written script of several tasks needs the scheduler's "
-                "process sockets, which the sandbox refuses; it does not run unconfined",
-                suggestion="run it as one task (cpus_per_task for its threads), or run the "
-                "work as an engine stage",
-                needs=["ntasks"])]
-        if not placement.in_session \
-                and ctx.config.sandbox.script_jobs == "refused":
-            return [Precondition(
-                id="SCRIPT_JOB_UNCONFINED",
-                message="this script would be a job, and this machine's nodes cannot run a "
-                "model-written script confined ([sandbox] script_jobs = \"refused\")",
-                suggestion="fit it in the session envelope (cores and walltime_min), where it "
-                "runs confined; or run the work as an engine stage",
-                needs=["walltime_min", "ntasks", "cpus_per_task"])]
-        if placement.in_session and sandbox.abi() < sandbox.NEEDED_ABI:
-            return [Precondition(
-                id=sandbox.CODE,
-                message="this kernel cannot confine a model-written script, and the "
-                "session's sandbox is enforced: it does not run unconfined",
-                suggestion="the researcher sets [sandbox] mode = \"off\" to run scripts "
-                "unconfined, a choice the ledger records")]
-    if params.cwd is not None and not is_inside(ctx.workspace.root, _resolve(ctx, params.cwd)):
-        warnings.append(Finding(
-            id="CWD_OUTSIDE_WORKSPACE",
-            message=f"cwd {params.cwd} is outside the workspace: outputs will be hashed "
-            "but recorded with absolute paths, and the workspace does not own them",
-        ))
-    return warnings
+            if store is None:
+                raise JobNotFoundError(job_id)
+            store.get(job_id)
+        except JobNotFoundError:
+            warnings.append(Explanation.of(Precondition(
+                id="AFTER_UNKNOWN_JOB",
+                message=f"dependency job '{job_id}' is not tracked in this workspace",
+                needs=["after"]), "The scheduler cannot be given this dependency.",
+                received=job_id, expected="a tracked job id in this workspace",
+                convention="after", example=RESULT_EXAMPLE))
+
+
+def _confinement(ctx, params):
+    from myrmidon.execution import sandbox
+
+    placement = _placement(ctx, params)
+    if params.ntasks > CONFINED_TASKS:
+        yield _declaration(Precondition(
+            id="SCRIPT_TASKS_UNCONFINED",
+            message="a model-written script of several tasks needs the scheduler's "
+            "process sockets, which the sandbox refuses; it does not run unconfined",
+            suggestion="run it as one task (cpus_per_task for its threads), or run the "
+            "work as an engine stage",
+            needs=["ntasks"]), params, "ntasks", CONFINED_TASKS)
+    if not placement.in_session \
+            and ctx.config.sandbox.script_jobs == "refused":
+        yield _declaration(Precondition(
+            id="SCRIPT_JOB_UNCONFINED",
+            message="this script would be a job, and this machine's nodes cannot run a "
+            "model-written script confined ([sandbox] script_jobs = \"refused\")",
+            suggestion="fit it in the session envelope (cores and walltime_min), where it "
+            "runs confined; or run the work as an engine stage",
+            needs=["walltime_min", "ntasks", "cpus_per_task"]), params, "placement",
+            ctx.config.session.model_dump(include={"max_cores", "max_minutes"}))
+    if placement.in_session and (abi := sandbox.abi()) < sandbox.NEEDED_ABI:
+        yield Explanation.of(Precondition(
+            id=sandbox.CODE,
+            message="this kernel cannot confine a model-written script, and the "
+            "session's sandbox is enforced: it does not run unconfined",
+            suggestion="the researcher sets [sandbox] mode = \"off\" to run scripts "
+            "unconfined, a choice the ledger records"),
+            "The kernel lacks required confinement features.",
+            received=abi, expected={"minimum": sandbox.NEEDED_ABI})
+
+
+def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = False,
+                input_indices: list[int] | None = None
+                ) -> tuple[list[Finding], list[str]]:
+    """Check a declaration. Only a full check continues after independent refusals,
+    checks Python syntax and looks up sibling studies before the run.
+    """
+    checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
+    sources = list(_source_problems(params))
+    if sources and not complete:
+        return sources[:1], checked
+    warnings = [*sources, *_kind_findings(params)]
+
+    @contextmanager
+    def independent():
+        try:
+            yield
+        except Refused as exc:
+            if not complete:
+                raise
+            warnings.extend(exc.findings)
+        except (OSError, ValueError, RuntimeError) as exc:
+            if not complete:
+                raise
+            warnings.append(Precondition(
+                id="GATE_RAISED", message=str(exc), means="A declaration could not be checked.",
+                details=dict(received=str(exc), expected="readable script paths"),
+                suggestion="Check the named paths and their permissions."))
+
+    if params.script and not any(f.id == "SCRIPT_NOT_A_PATH" for f in sources):
+        with independent():
+            _program(ctx, params, warnings, syntax=complete)
+    if complete:
+        checked.extend(["studies", "sandbox"])
+        if params.code:
+            warnings.extend(_syntax(params.code, INLINE))
+            if params.cwd:
+                with independent():
+                    require_unsealed(SessionPolicy.of(ctx), _resolve(ctx, params.cwd) / INLINE)
+        for name in params.studies:
+            with independent():
+                _siblings(ctx, [name])
+    for i, path in enumerate(params.inputs):
+        with independent():
+            _input(ctx, params, i if input_indices is None else input_indices[i], path, warnings)
+    if params.after:
+        _dependencies(ctx, params, warnings, read_only=complete)
+    if _enforced(ctx):
+        stage = ctx.workspace.root / STATE_DIRNAME / f"script-run-{uuid.uuid4().hex}"
+        with independent():
+            try:
+                _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
+                               stage, "gate", problems=warnings if complete else None)
+            except Refused as refused:
+                warnings += refused.findings
+        for reason in _confinement(ctx, params):
+            if not complete:
+                return [reason], checked
+            warnings.append(reason)
+    with independent():
+        if params.cwd is not None and not is_inside(ctx.workspace.root, _resolve(ctx, params.cwd)):
+            warnings.append(Finding(
+                id="CWD_OUTSIDE_WORKSPACE",
+                message=f"cwd {params.cwd} is outside the workspace: outputs will be hashed "
+                "but recorded with absolute paths, and the workspace does not own them",
+            ))
+    if complete:
+        # A refused working directory can be reached from several declarations.
+        warnings = list({f.model_dump_json(): f for f in warnings}.values())
+    return warnings, checked
 
 
 def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
@@ -1094,6 +1183,88 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         refs=[envelope.ref()], **common)
 
 
+def _command(ctx, params, token, *, create):
+    ws = ctx.workspace
+    stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")
+    stage = ws.stage(params.stage, create=create)
+    if _enforced(ctx) or params.code:
+        stage = ws.run_dir(stage, f"{stem}-{token}", create=create)
+    cwd = _resolve(ctx, params.cwd) if params.cwd else stage
+    script = cwd / INLINE if params.code else _resolve(ctx, params.script, "execute")
+    interp = sys.executable if params.code else script_interpreter(params, script)
+    argv = ([interp] if interp else []) + [str(script), *params.args]
+    return stem, stage, cwd, script, interp, argv
+
+
+def script_conventions(ctx: ToolContext) -> dict:
+    """Describe the declarations, interpreter selection and current session policy."""
+    from myrmidon.execution import sandbox
+
+    limits = ctx.config.session.model_dump(include={"max_cores", "max_minutes"})
+    limits.update(block_core_h=ctx.config.compute.block_core_h,
+                  default_walltime_min=DEFAULT_WALLTIME_MIN,
+                  script_jobs=ctx.config.sandbox.script_jobs)
+    access = {"confined": _enforced(ctx), "sdk": SDK_MODULE}
+    if ctx.workspace:
+        policy = SessionPolicy.of(ctx)
+        access["program_roots"] = list(map(str, policy.roots("execute")))
+        access["inputs"] = ScriptRequest.model_fields["inputs"].description
+    if access["confined"]:
+        limits.update(landlock_abi=sandbox.abi(), required_abi=sandbox.NEEDED_ABI,
+                      max_tasks=CONFINED_TASKS)
+        access.update(network=False, run_directory_writable=True,
+                      exclusions="Sealed files and login files remain inaccessible.")
+        if ctx.workspace:
+            grants = allowlist(policy)
+            access.update(read=list(map(str, grants.read)), write=list(map(str, grants.write)))
+    kinds = ScriptRequest.model_json_schema()["properties"]["kind"]["enum"]
+    declarations = {
+        source: {kind: [field for f in _kind_findings(ScriptRequest(kind=kind, **{source: value}))
+                        for field in f.needs or ()] for kind in kinds}
+        for source, value in (("script", "program.py"), ("code", "pass"))}
+    limits["placement"] = {
+        "gpus": place(Resources(gpus=1), ctx.config.session).where,
+        "after": place(Resources(), ctx.config.session, after=True).where}
+    return dict(limits=limits, access=access, interpreters=dict(_INTERPRETERS),
+                examples=[OUTPUT_EXAMPLE, RESULT_EXAMPLE],
+                source=SOURCE_FORM, script=PATH_FORM, outputs=OUTPUT_FORM, results=RESULT_FORM,
+                declarations=declarations)
+
+
+def preview_script(ctx: ToolContext, params: ScriptRequest) -> tuple[dict, list[Finding]]:
+    """Price a sized request and check approval without making or reserving anything."""
+    findings, _ = script_gate(ctx, params, complete=True)
+    if any(f.id == "GATE_RAISED" for f in findings):
+        return {}, findings
+    findings.extend(preview_submission(ctx, params, run_script.step.name))
+    placement = _placement(ctx, params)
+    values = dict(placement=placement.where, reason=placement.reason, booking=None,
+                  core_h_estimate=0 if placement.in_session else "unknown")
+    if any(f.kind == "block" and f.id in ("ACCESS_OUTSIDE_SESSION", "FILE_SEALED",
+                                          "SCRIPT_NOT_A_PATH", "SCRIPT_SOURCE_MISSING",
+                                          "SCRIPT_SOURCE_CONFLICT") for f in findings):
+        return values, findings
+    _, stage, cwd, _, _, argv = _command(ctx, params, "TOKEN", create=False)
+    resources = params.resources()
+    values.update(command=argv, cwd=str(cwd), stage=str(stage), resources=resources.model_dump(),
+                  generated_suffix="TOKEN" if _enforced(ctx) or params.code else None,
+                  outputs=[str(declared_path(cwd, n)) for n in params.outputs],
+                  results=str(declared_path(cwd, params.results)) if params.results else None,
+                  inputs=[str(_resolve_input(ctx, n, params.cwd)) for n in params.inputs])
+    if not placement.in_session:
+        backend = ctx.backend.name if ctx.backend else ctx.config.backend
+        values["backend"] = backend
+        try:
+            resources = booking_resources(ctx, resources, backend)
+            spec = JobSpec(argv=argv, cwd=cwd, resources=resources)
+            values.update(booking=spec_booking(spec, ctx.config.compute),
+                          resources=resources.model_dump(),
+                          core_h_estimate=estimate_core_h(resources, ctx.config.compute))
+        except (SubmissionRejected, ConfigError):
+            pass  # the submission gate supplies the routing or tariff finding
+    return values, findings
+
+
 @recorded("script_run", expensive=True, gate=submission_gate)
 def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     """A research script run with provenance: the program and every study file it is handed
@@ -1102,19 +1273,11 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     precheck(ctx, script_gate(ctx, params)[0])
     ws = ctx.workspace
     token = uuid.uuid4().hex[:6]
-    stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")
-    stage = ws.stage(params.stage)
-    if _enforced(ctx) or params.code:  # a directory of its own call alone
-        stage = ws.run_dir(stage, f"{stem}-{token}")
-    cwd = _resolve(ctx, params.cwd) if params.cwd else stage
+    stem, stage, cwd, script, interp, argv = _command(ctx, params, token, create=True)
     cwd.mkdir(parents=True, exist_ok=True)
     if params.code:
-        script = cwd / INLINE
         require_unsealed(SessionPolicy.of(ctx), script)
         script.write_text(params.code)
-    else:
-        script = _resolve(ctx, params.script, "execute")
-    interp = sys.executable if params.code else script_interpreter(params, script)
     # a Python program that imports the study's SDK is handed the study; any other, nothing
     siblings = _siblings(ctx, params.studies)
     reads_study = interp == sys.executable and (bool(siblings) or SDK_MODULE in (
@@ -1127,7 +1290,6 @@ def run_script(ctx: ToolContext, params: ScriptRequest) -> Observation:
     wrote = [a for a in handed if (ws.root / a.path).resolve().is_relative_to(study.resolve())]
     if params.code:  # the program the call was given, kept as the file it ran
         wrote.insert(0, ArtifactRef.from_path(script, "script", root=ws.root))
-    argv = ([interp] if interp else []) + [str(script), *params.args]
     tmp = stage / f".tmp-{token}"
     spec = JobSpec(
         argv=argv,

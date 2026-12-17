@@ -190,8 +190,8 @@ class Workspace:
                  if child.is_dir() and (m := STAGE_RE.match(child.name))]
         return [name for _, name in sorted(found)]
 
-    def stage(self, name: str) -> Path:
-        """Return the stage directory for `name`, creating and numbering it if new."""
+    def stage(self, name: str, *, create: bool = True) -> Path:
+        """Return the stage directory for `name`, numbering it if new and optionally creating it."""
         # dots are kept: stage names such as "sp1.select" read as they were given
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "stage"
         stages = self.stages()
@@ -204,10 +204,11 @@ class Workspace:
         n = max((int(STAGE_RE.match(st).group(1)) for st in stages), default=0) + 1
         path = self.root / f"{n:02d}_{safe}"
         # a call running beside this one may have just made the same stage: it is this one's
-        path.mkdir(exist_ok=True)
+        if create:
+            path.mkdir(exist_ok=True)
         return path
 
-    def run_dir(self, stage: Path, label: str) -> Path:
+    def run_dir(self, stage: Path, label: str, *, create: bool = True) -> Path:
         """A fresh, numbered directory under ``stage`` for one submission: ``01_<label>``,
         ``02_<label>``, … in the order they were made, and never handed out twice (mkdir
         fails rather than reuse one). An engine that writes fixed file names — CPMD's
@@ -215,10 +216,12 @@ class Workspace:
         overwrite the previous run's outputs in a shared stage, and the hashes the ledger
         recorded for them would name files that have been overwritten."""
         safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", label).strip("_") or "run"
-        taken = [int(m.group(1)) for child in stage.iterdir()
+        children = stage.iterdir() if create or stage.is_dir() else ()
+        taken = [int(m.group(1)) for child in children
                  if child.is_dir() and (m := STAGE_RE.match(child.name))]
         path = stage / f"{max(taken, default=0) + 1:02d}_{safe}"
-        path.mkdir()
+        if create:
+            path.mkdir()
         return path
 
     def sibling_path(self, path: Path) -> str:

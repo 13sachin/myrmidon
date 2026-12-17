@@ -18,7 +18,7 @@ A finding is one of three kinds, by its class:
 from __future__ import annotations
 
 from difflib import get_close_matches
-from typing import Annotated, Any, ClassVar, Literal
+from typing import Annotated, Any, ClassVar, Literal, get_args
 
 from pydantic import (
     BaseModel,
@@ -192,9 +192,35 @@ def _example(schema, definitions):
     return None
 
 
-def invalid_fields(schema: dict, issues: list, *, action: str, describe: str = ""):
+def _models_in(annotation) -> list[type[BaseModel]]:
+    """Every model an annotation admits, at any depth of its unions and containers."""
+    if isinstance(annotation, type) and issubclass(annotation, BaseModel):
+        return [annotation]
+    return [m for arg in get_args(annotation) for m in _models_in(arg)]
+
+
+def _model_at(model: type[BaseModel], loc: tuple) -> type[BaseModel] | None:
+    """Follow field names and discriminated union tags past list positions."""
+    models = [model]
+    for part in loc:
+        if isinstance(part, int):
+            continue
+        fields = [m.model_fields[part] for m in models if part in m.model_fields]
+        models = ([m for f in fields for m in _models_in(f.annotation)] if fields else
+                  [m for m in models if any(part in get_args(f.annotation)
+                                            for f in m.model_fields.values())])
+    return models[0] if len(models) == 1 else None
+
+
+def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
+    parent = _model_at(model, loc)
+    return list(parent.model_fields) if parent else []
+
+
+def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
+                   action: str, describe: str = ""):
     """Explain each rejected value against the schema that read the request."""
-    definitions = schema.get("$defs", {})
+    schema = request if isinstance(request, dict) else request.model_json_schema()
 
     def expand(node):
         return definitions[node["$ref"].split("/")[-1]] if "$ref" in node else node
@@ -202,9 +228,16 @@ def invalid_fields(schema: dict, issues: list, *, action: str, describe: str = "
     for issue in issues:
         loc = issue["loc"]
         field = ".".join(map(str, loc))
-        node = schema
+        node, path = schema, loc
+        # A nested model can be published as a string while its validator reads
+        # an object. Ask the owner of the rejected field for its own schema.
+        if len(loc) > 1 and not isinstance(request, dict) and isinstance(loc[-1], str):
+            owner = _model_at(request, loc[:-1])
+            if owner:
+                node, path = owner.model_json_schema(), loc[-1:]
+        definitions = node.get("$defs", {})
         nearest = None
-        for i, part in enumerate(loc):
+        for i, part in enumerate(path):
             node = expand(node)
             options = [expand(o) for o in node.get("anyOf") or node.get("oneOf") or [node]]
             tag = node.get("discriminator", {}).get("mapping", {}).get(part)
@@ -218,7 +251,7 @@ def invalid_fields(schema: dict, issues: list, *, action: str, describe: str = "
                 continue
             parent = next((o for o in options if part in o.get("properties", {})), options[0])
             props = parent.get("properties", {})
-            if issue["type"] == "extra_forbidden" and i == len(loc) - 1:
+            if issue["type"] == "extra_forbidden" and i == len(path) - 1:
                 near = get_close_matches(part, props, n=1, cutoff=0)
                 nearest = near[0] if near else None
                 node = props[nearest] if nearest else parent
@@ -237,6 +270,11 @@ def invalid_fields(schema: dict, issues: list, *, action: str, describe: str = "
             details["nearest"] = nearest
             key = ".".join(map(str, (*loc[:-1], nearest)))
             suggestion = f"{action} {key}"
+        elif issue["type"] != "missing" and isinstance(details["received"], str):
+            choices = [value for value in expected.get("enum", ()) if isinstance(value, str)]
+            if choices:
+                details["nearest"], = get_close_matches(details["received"], choices,
+                                                        n=1, cutoff=0)
         yield Explanation(id="INVALID_ARGUMENT" if describe else "INVALID_PARAMS",
                           message=issue["msg"],
                           means=f"{action} cannot use {field or 'this request'}.",
