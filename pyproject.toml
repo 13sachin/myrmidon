@@ -145,7 +145,7 @@ root_packages = ["myrmidon", "myrmidon_study"]
 # joins modules of one row. From the top:
 #   cli ──► server (its agent, its clients) ──► tools (every @tool)
 #   ──► workflows (each a package of its own, which nothing imports: see below)
-#   ──► orchestration ──► the engines (gromacs, mimic: nothing imports them, the registry
+#   ──► console ──► orchestration ──► the engines (gromacs, mimic: nothing imports them, the registry
 #   loads them by name) ──► execution ──► analysis ──► engines.structure, engines.facts,
 #   engines.file_origin ──► knowledge ──► the engine interface (engines.registry, qm, partner,
 #   fitting, reading, inputs, process, discovery, synthetic) ──► core ──► config, errors,
@@ -158,6 +158,7 @@ layers = [
     "myrmidon.server",
     "myrmidon.tools",
     "myrmidon.workflows",
+    "myrmidon.console",
     "myrmidon.orchestration",
     "myrmidon.engines.gromacs : myrmidon.engines.mimic",
     "myrmidon.execution",
@@ -177,7 +178,7 @@ layers = [
 name = "Nothing in the framework imports a workflow"
 type = "forbidden"
 source_modules = [
-    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools",
+    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools", "myrmidon.console",
     "myrmidon.orchestration", "myrmidon.engines", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.config", "myrmidon.errors", "myrmidon.text", "myrmidon.client_registry",
@@ -194,7 +195,7 @@ allow_indirect_imports = true
 name = "Nothing outside an engine imports it"
 type = "forbidden"
 source_modules = [
-    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools",
+    "myrmidon.__main__", "myrmidon.cli", "myrmidon.server", "myrmidon.tools", "myrmidon.console",
     "myrmidon.workflows", "myrmidon.orchestration", "myrmidon.execution", "myrmidon.analysis",
     "myrmidon.knowledge", "myrmidon.core",
     "myrmidon.engines.structure", "myrmidon.engines.facts", "myrmidon.engines.file_origin",
