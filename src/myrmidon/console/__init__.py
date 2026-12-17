@@ -1,8 +1,5 @@
 """Things a session can inspect and operate."""
 
-from collections.abc import Callable
+from myrmidon.console.session import session
 
-from myrmidon.console.contract import Thing
-from myrmidon.core.tool import ToolContext
-
-THINGS: dict[str, Callable[[ToolContext], Thing]] = {}
+THINGS = {"session": session}

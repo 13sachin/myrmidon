@@ -32,6 +32,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
+from myrmidon.console.session import opening
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
@@ -893,6 +894,7 @@ class WorkflowRunner:
                 return False
             if capped():
                 return False
+            prefix = ""
             if wake or session["wake"] or phase != session["phase"]:
                 lead.phase = phase  # the phase's tools (tools/profiles.yaml, lead_<phase>)
                 lead.start(transcript=transcript, messages=[
@@ -901,11 +903,13 @@ class WorkflowRunner:
                 transcript.emit(SESSION_EVENT, phase=phase)
                 session["phase"] = phase
                 previous = "" if check else previous_session(recorded, phase).lstrip("\n")
-                prompt = (handoff(self.ctx, None if revision else last_review(recorded))
-                          + (previous + "\n\n" if previous else "") + prompt)
+                prefix = (handoff(self.ctx, None if revision else last_review(recorded))
+                          + (previous + "\n\n" if previous else ""))
             session["wake"] = False
             lead.token_budget, lead.spend_limit = self._episode_budget(), left
             lead.billed_budget = self.ctx.config.session.max_episode_billed
+            if len(lead.messages) == 1:
+                prompt = prefix + opening(lead, MAX_ALLOWANCE_STOPS) + "\n\n" + prompt
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:
