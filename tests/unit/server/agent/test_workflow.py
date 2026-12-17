@@ -2,6 +2,7 @@
 no network, no LLM, nothing booked."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
@@ -44,6 +45,7 @@ from myrmidon.server.agent.workflow import (
     CRITIC_OPENING_CHARS,
     DRAFT_CHARS,
     LEAD_EPISODE,
+    MAX_ALLOWANCE_STOPS,
     POST_ANALYSIS_REFEREE_PROMPT,
     PRE_SPEND_CRITIC_PROMPT,
     QUESTION_HEAD,
@@ -51,6 +53,7 @@ from myrmidon.server.agent.workflow import (
     previous_session,
     review_section,
     run_critic,
+    tokens_used,
 )
 from myrmidon.workflows.force_matching.evidence import GUIDE as CALIBRATION_GUIDE
 from myrmidon.workflows.qmmm.evidence import GUIDE
@@ -975,6 +978,8 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     run = _proposed(ws_ctx)
     WorkflowRunner("fake", ws_ctx, transcript_dir=eps, lead_completion_fn=scripted(did()),
                    critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    prior = tokens_used(eps)
+    assert prior > 0
     _drafted(ws_ctx, monkeypatch, run=run, reported=False)
     decided = record_decision(ws_ctx, DecisionRequest(
         category="analysis", subject="window", choice="the second half of production",
@@ -1012,6 +1017,13 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert "setup, running, analysis, report" in told["summary"]
     analysis, revision = (opened[sessions.index(name)][1]["content"]
                           for name in ("analysis", "report"))
+    initial = _text(model_calls(events)[0]["messages"][1])
+    limits = ws_ctx.config.session
+    for prompt, used in ((initial, 0), (analysis, prior)):
+        numbers = [int(n) for n in re.findall(r"\b\d+\b", prompt)]
+        expected = [40, 3600, limits.max_episode_tokens, limits.max_episode_billed,
+                    limits.max_tokens - used, limits.max_tokens, MAX_ALLOWANCE_STOPS]
+        assert any(numbers[i:i + len(expected)] == expected for i in range(len(numbers)))
     assert analysis.startswith(handoff(ws_ctx)) and decided in analysis
     asked = next(e["issues"] for e in events if e["kind"] == "review_revision")
     assert "the window is unstated" in asked

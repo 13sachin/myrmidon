@@ -69,6 +69,9 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from types import MappingProxyType
+
+from myrmidon.console.session import Limit
 
 TOKEN_CEILING_REACHED = "TOKEN_CEILING_REACHED"
 UNCACHED_TOKEN_CEILING_REACHED = "UNCACHED_TOKEN_CEILING_REACHED"
@@ -120,10 +123,17 @@ class Ceiling:
     held: int = 0
     lock: threading.Lock = field(default_factory=threading.Lock)
 
+    def _billed(self):
+        return Limit(self.limit, self.used, self.held)
+
+    def limits(self):
+        with self.lock:
+            return self._billed(), Limit(self.uncached_limit, self.uncached_used)
+
     def reserve(self, wanted: int, least: int) -> int:
         """Hold up to ``wanted`` tokens, at least ``least``; 0 when the ceiling leaves less."""
         with self.lock:
-            left = self.limit - self.used - self.held
+            left = self._billed().left
             if left < least:
                 return 0
             granted = min(wanted, left)
@@ -240,6 +250,46 @@ class Relay:
         except Exception:  # noqa: BLE001 — files other processes write: unread, never fatal
             return None
 
+    def _counters(self, study, events):
+        """Read the current turn boundaries without starting a turn or resetting a circuit."""
+        marks = self._marks[1] if self._marks[0] == study else []
+        last = max((n for n, (_, advanced, _) in enumerate(events) if advanced), default=-1)
+        stalled = self._turns if self._advanced == (study, last) else 0
+        since = last + 1
+        if self._resumed is not None and self._resumed[0] == study:
+            since = max(since, self._resumed[1])
+        # a turn's calls lie between two marks. Events before the first were written
+        # before the relay saw a turn: each is its own, but for a step's refusal that
+        # the next event, another tool's, repeats, the call that ran the step
+        turns = [bisect.bisect_right(marks, n) or -n - 1 for n in range(len(events))]
+        echoed = False
+        for n in range(len(events) - 1):
+            (tool, _, code), (after, _, again) = events[n], events[n + 1]
+            echoed = (not echoed and turns[n] < 0 and turns[n + 1] < 0 and bool(code)
+                      and code == again and tool != after)
+            if echoed:
+                turns[n] = turns[n + 1]
+        refused = Counter(code for code, _ in {
+            (code, turns[n]) for n, (_, _, code) in enumerate(events)
+            if n >= since and code}).most_common(1)
+        code, count = refused[0] if refused else ("", 0)
+        return last, stalled, code, count
+
+    def limits(self):
+        """The reservations and circuit counts a request would meet now."""
+        with self._lock:
+            read = self._progress() if self.studies_root is not None else None
+            stalled = repeated = None
+            if read is not None:
+                _, stalled, _, repeated = self._counters(*read)
+            billed, uncached = self.ceiling.limits()
+            return MappingProxyType({
+                "turns": Limit(), "wall_s": Limit(), "once": Limit(),
+                "billed": billed, "uncached": uncached,
+                "stall": Limit(self.max_stall_turns, stalled),
+                "repeated_refusals": Limit(self.max_repeated_refusals, repeated),
+            })
+
     def circuit(self) -> tuple[str, str] | None:
         """The circuit that stops a request now, as (code, message); else None, with the
         request counted against the active study's stall. Nothing stops, and nothing is
@@ -256,28 +306,9 @@ class Relay:
             marks = self._marks[1]
             if not marks or marks[-1] != len(events):
                 marks.append(len(events))
-            last = max((n for n, (_, advanced, _) in enumerate(events) if advanced), default=-1)
-            if self._advanced != (study, last):
-                self._advanced, self._turns = (study, last), 0
-            since = last + 1
-            if self._resumed is not None and self._resumed[0] == study:
-                since = max(since, self._resumed[1])
-            # a turn's calls lie between two marks. Events before the first were written
-            # before the relay saw a turn: each is its own, but for a step's refusal that
-            # the next event, another tool's, repeats, the call that ran the step
-            turns = [bisect.bisect_right(marks, n) or -n - 1 for n in range(len(events))]
-            echoed = False
-            for n in range(len(events) - 1):
-                (tool, _, code), (after, _, again) = events[n], events[n + 1]
-                echoed = (not echoed and turns[n] < 0 and turns[n + 1] < 0 and bool(code)
-                          and code == again and tool != after)
-                if echoed:
-                    turns[n] = turns[n + 1]
-            refused = Counter(code for code, _ in {
-                (code, turns[n]) for n, (_, _, code) in enumerate(events)
-                if n >= since and code}).most_common(1)
-            if refused and refused[0][1] >= self.max_repeated_refusals:
-                code, count = refused[0]
+            last, self._turns, code, count = self._counters(study, events)
+            self._advanced = (study, last)
+            if code and count >= self.max_repeated_refusals:
                 return REPEATED_REFUSAL_CIRCUIT_OPEN, (
                     f"study {study.name}: {count} turns were refused with {code} since the "
                     f"study last advanced (max_repeated_refusals = "
@@ -738,10 +769,11 @@ class _Handler(BaseHTTPRequestHandler):
             return 0, body, 0, {}
         text = _text_arguments(data) if api != _ANTHROPIC else {}
         prompt = len(body) // BYTES_PER_TOKEN + 1
-        if ceiling.uncached_used >= ceiling.uncached_limit:
+        billed, uncached = ceiling.limits()
+        if uncached.left == 0:
             self._refuse(429, UNCACHED_TOKEN_CEILING_REACHED, f"the session's uncached token "
-                         f"ceiling ({ceiling.uncached_limit}) is reached: "
-                         f"{ceiling.uncached_used} of the {ceiling.used} tokens used were not "
+                         f"ceiling ({uncached.limit}) is reached: "
+                         f"{uncached.used} of the {billed.used} tokens used were not "
                          "read from a prompt cache. The person raises it with /tokens N "
                          "UNCACHED_N")
             return None, body, prompt, text

@@ -17,9 +17,11 @@ from dataclasses import replace
 from enum import StrEnum
 from pathlib import Path
 from threading import Event
+from types import MappingProxyType
 
 from pydantic import BaseModel, Field
 
+from myrmidon.console.session import Limit
 from myrmidon.core.observation import (
     DeliveryBudget,
     JobState,
@@ -1032,16 +1034,44 @@ class AgentLoop:
             episode.stop_reason = closing_stop if closing else StopReason.COMPLETED
             break
 
+    def _token_limits(self, episode):
+        billed = episode.prompt_tokens + episode.completion_tokens if episode else None
+        limits = {"once": Limit(self.token_budget, episode.new_tokens if episode else None),
+                  "billed": Limit(self.billed_budget, billed)}
+        if self.spend_limit is not None:
+            limits["spend"] = Limit(self.spend_limit, billed)
+        return limits
+
+    def limits(self, episode: Episode | None, started: float | None = None, *,
+               workflow: Limit | None = None):
+        """Freeze the counters of a request, keeping missing usage distinct from zero."""
+        elapsed = time.monotonic() - started if started is not None else None
+        if elapsed is None and episode and episode.wall_s:
+            elapsed = episode.wall_s
+        tokens = self._token_limits(episode if episode and episode.tokens_known else None)
+        # A request cannot spend more than its caller still allows, even when
+        # its own episode ceilings leave room.
+        bound = tokens.get("spend")
+        if workflow is not None:
+            bound = replace(workflow, bound=tokens.pop("spend", None))
+            tokens["workflow"] = bound
+        for key in ("once", "billed"):
+            tokens[key] = replace(tokens[key], bound=bound)
+        return MappingProxyType({
+            "turns": Limit(self.max_turns, episode.n_turns if episode else None),
+            "wall_s": Limit(self.wall_clock_s, elapsed), **tokens,
+        })
+
     def _tokens_spent(self, episode: Episode) -> StopReason | None:
         """How the episode ends on its tokens, None while every limit holds: its caller's
         spend (``spend_limit``, every call's prompt and completion) before its own work
         (``token_budget``, each token once; ``billed_budget``, what its calls are billed)."""
-        billed = episode.prompt_tokens + episode.completion_tokens
-        if self.spend_limit is not None and billed >= self.spend_limit:
+        limits = self._token_limits(episode)
+        if "spend" in limits and limits["spend"].left == 0:
             return StopReason.TOKEN_CEILING
-        if self.billed_budget is not None and billed >= self.billed_budget:
+        if limits["billed"].left == 0 or limits["once"].left == 0:
             return StopReason.TOKEN_BUDGET
-        return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
+        return None
 
     def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
         if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):

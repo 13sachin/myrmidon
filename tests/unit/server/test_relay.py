@@ -713,3 +713,22 @@ def test_relay_reports_incomplete_cleanup(cli_env, tmp_path, monkeypatch, capsys
     status = main()
     assert (status, str(state) in capsys.readouterr().err, (tmp_path / "tmp").exists()) == (
         1, True, False)
+
+
+def test_refusal_snapshot(ctx, study):
+    from myrmidon.console import THINGS
+
+    root, record = study
+    live = Relay({}, {}, "", "", Ceiling(120, 80), studies_root=root, max_repeated_refusals=2)
+    thing = THINGS["session"](ctx, relay=live)
+    for turn in (1, 2):
+        assert live.circuit() is None
+        record(REFUSED)
+        seen = thing.ask("show").out.values["ceilings"]
+        assert seen["stall"]["used"] == seen["repeated_refusals"]["used"] == turn
+        record(REFUSED)  # Reading the limits leaves parallel calls in the same turn.
+    assert live.circuit()[0] == REPEATED_REFUSAL_CIRCUIT_OPEN
+    limits = thing.ask("show").out.values["ceilings"]
+    assert limits["repeated_refusals"] == {"limit": 2, "used": 2, "left": 0}
+    live.resume()
+    assert thing.ask("show").out.values["ceilings"]["repeated_refusals"]["used"] == 0

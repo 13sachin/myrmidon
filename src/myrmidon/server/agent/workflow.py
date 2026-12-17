@@ -28,11 +28,12 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from types import MappingProxyType
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
 
-from myrmidon.console.session import opening
+from myrmidon.console.session import Limit, opening
 from myrmidon.core import mandate as mandates
 from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
@@ -66,7 +67,7 @@ from myrmidon.orchestration.report import (
     standing_request,
 )
 from myrmidon.orchestration.spec import pinned_spec, spec_view
-from myrmidon.server.agent.loop import OPERATOR_TOKEN_LIMIT, Episode, StopReason
+from myrmidon.server.agent.loop import OPERATOR_TOKEN_LIMIT, AgentLoop, Episode, StopReason
 from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
@@ -502,6 +503,20 @@ def tokens_used(directory: Path) -> int:
                for path in Path(directory).glob("*.jsonl"))
 
 
+def _workflow_limit(ctx, directory):
+    return Limit(ctx.config.session.max_tokens, tokens_used(directory))
+
+
+def limits(loop: AgentLoop, episode: Episode | None, started: float | None = None):
+    """The recorded balance across roles, bounded by the current request's spend."""
+    budget = _workflow_limit(loop.ctx, loop.transcript_dir)
+    counters = dict(loop.limits(episode, started, workflow=budget))
+    if loop.tool_profile not in ("operator", "critic"):
+        stops = len(allowance_stops(loop.transcript.events())) if loop.transcript else None
+        counters["consecutive_stops"] = Limit(MAX_ALLOWANCE_STOPS, stops)
+    return MappingProxyType(counters)
+
+
 def _model_tokens(transcript: Transcript) -> int:
     total = 0
     for event in transcript.events():
@@ -802,12 +817,11 @@ class WorkflowRunner:
     def _allowance(self) -> tuple[int, str]:
         """(the tokens the study may still spend, what to say once none is left): the
         session's ``max_tokens`` less what every role's recorded sessions have spent."""
-        limit = self.ctx.config.session.max_tokens
-        used = tokens_used(self.transcript_dir)
-        return max(0, limit - used), (
-            f"the study's token ceiling is reached ({used} of {limit} model tokens, all roles "
-            "and resumes): raise [session] max_tokens in the project config, then `myrmidon "
-            "workflow --resume` carries the study on from where it stopped")
+        budget = _workflow_limit(self.ctx, self.transcript_dir)
+        return budget.left, (
+            f"the study's token ceiling is reached ({budget.used} of {budget.limit} model tokens, "
+            "all roles and resumes): raise [session] max_tokens in the project config, then "
+            "`myrmidon workflow --resume` carries the study on from where it stopped")
 
     def _episode_budget(self) -> int:
         """The tokens one episode may take, each counted once; what its calls are billed
@@ -909,7 +923,9 @@ class WorkflowRunner:
             lead.token_budget, lead.spend_limit = self._episode_budget(), left
             lead.billed_budget = self.ctx.config.session.max_episode_billed
             if len(lead.messages) == 1:
-                prompt = prefix + opening(lead, MAX_ALLOWANCE_STOPS) + "\n\n" + prompt
+                budget = opening(lead.limits(None), self.ctx.config.session.max_tokens,
+                                 MAX_ALLOWANCE_STOPS)
+                prompt = prefix + budget + "\n\n" + prompt
             episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
             result.lead_episodes.append(episode)
             if episode.stop_reason is StopReason.MODEL_ERROR:

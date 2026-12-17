@@ -1,7 +1,8 @@
 """Read a session's limits from the counters that enforce them."""
 
 import json
-from time import monotonic
+from dataclasses import dataclass
+from types import MappingProxyType
 
 from myrmidon.console.contract import VERBS, Action, Cost, Out, Thing
 from myrmidon.core.tool import ToolContext
@@ -9,78 +10,69 @@ from myrmidon.execution.gate import bookable_core_h
 from myrmidon.orchestration.study import summarize
 
 
-def opening(lead, stop_limit: int) -> str:
-    return (f"Each request allows {lead.max_turns} turns, {lead.wall_clock_s:g} seconds, "
-            f"{lead.token_budget} tokens counted once, {lead.billed_budget} billed.\n"
-            f"Across all roles and resumes, {lead.spend_limit} of "
-            f"{lead.ctx.config.session.max_tokens} billed tokens remain.\n"
+def opening(limits, total: int, stop_limit: int) -> str:
+    return (f"Each request allows {limits['turns'].limit} turns, "
+            f"{limits['wall_s'].limit:g} seconds, {limits['once'].limit} tokens counted once, "
+            f"{limits['billed'].limit} billed.\n"
+            f"Across all roles and resumes, {limits['spend'].limit} of {total} "
+            "billed tokens remain.\n"
             f"After {stop_limit} consecutive requests end at an episode limit, "
             "the study waits for the researcher.")
 
 
-def _counter(limit=None, used=None):
-    left = "unknown"
-    if limit is not None and used is not None:
-        left = max(0, limit - used)
-    return {"limit": limit if limit is not None else "unknown",
-            "used": used if used is not None else "unknown", "left": left}
+@dataclass(frozen=True)
+class Limit:
+    """One enforced counter. An unknown hold or enclosing allowance leaves no known balance."""
+
+    limit: int | float | None = None
+    used: int | float | None = None
+    held: int | None = 0
+    bound: "Limit | None" = None
+
+    @property
+    def unspent(self):
+        if self.limit is None or self.used is None:
+            return None
+        return max(0, self.limit - self.used)
+
+    @property
+    def left(self):
+        unspent = self.unspent
+        if unspent is None or self.held is None:
+            return None
+        available = max(0, unspent - self.held)
+        if self.bound is None:
+            return available
+        cap = self.bound.left
+        return min(available, cap) if cap is not None else None
 
 
-def _client(config, relay, usage):
-    if relay is not None:
-        ceiling = relay.ceiling
-        with ceiling.lock:
-            held = ceiling.held
-            billed = _counter(ceiling.limit, ceiling.used)
-            uncached = _counter(ceiling.uncached_limit, ceiling.uncached_used)
-        with relay._lock:
-            stalled = relay._turns if relay._advanced else None
-        config = relay
-    else:
-        # The relay publishes settled usage and raised limits, but no reservations.
-        try:
-            record = json.loads(usage.read_text())
-        except (OSError, ValueError):
-            record = {}
-        if not isinstance(record, dict):
-            record = {}
-        record = {k: v for k, v in record.items() if type(v) is int and v >= 0}
-        held = stalled = None
-        billed = _counter(record.get("limit"), record.get("tokens"))
-        uncached = _counter(record.get("uncached_limit"), record.get("uncached_tokens"))
-    billed["unspent"] = billed["left"]
-    billed["held"] = held if held is not None else "unknown"
-    billed["left"] = max(0, billed["unspent"] - held) if held is not None else "unknown"
-    return {"turns": _counter(), "wall_s": _counter(), "once": _counter(),
-            "billed": billed, "uncached": uncached,
-            "stall": _counter(config.max_stall_turns, stalled),
-            "repeated_refusals": _counter(config.max_repeated_refusals)}
+def _published(config, usage):
+    """The relay publishes settled usage and raised limits, without reservations."""
+    try:
+        record = json.loads(usage.read_text())
+    except (OSError, ValueError):
+        record = {}
+    if not isinstance(record, dict):
+        record = {}
+    record = {k: v for k, v in record.items() if type(v) is int and v >= 0}
+    return MappingProxyType({
+        "turns": Limit(), "wall_s": Limit(), "once": Limit(),
+        "billed": Limit(record.get("limit"), record.get("tokens"), held=None),
+        "uncached": Limit(record.get("uncached_limit"), record.get("uncached_tokens")),
+        "stall": Limit(config.max_stall_turns),
+        "repeated_refusals": Limit(config.max_repeated_refusals),
+    })
 
 
-def _native(loop, episode, started, workflow):
-    known = episode is not None and episode.tokens_known
-    billed = episode.prompt_tokens + episode.completion_tokens if known else None
-    elapsed = monotonic() - started if started is not None else None
-    if elapsed is None and episode and episode.wall_s:
-        elapsed = episode.wall_s
-    limits = {
-        "turns": _counter(loop.max_turns, episode.n_turns if episode else None),
-        "wall_s": _counter(loop.wall_clock_s, elapsed),
-        "once": _counter(loop.token_budget, episode.new_tokens if known else None),
-        "billed": _counter(loop.billed_budget, billed),
-    }
-    if loop.billed_budget is None:
-        limits["billed"].update(limit="not applicable", left="not applicable")
-    if workflow is not None:
-        limits["workflow"] = _counter(loop.ctx.config.session.max_tokens,
-                                      workflow.tokens_used(loop.transcript_dir))
-        if loop.tool_profile not in ("operator", "critic"):
-            stops = (len(workflow.allowance_stops(loop.transcript.events()))
-                     if loop.transcript else None)
-            limits["consecutive_stops"] = _counter(workflow.MAX_ALLOWANCE_STOPS, stops)
-    elif loop.spend_limit is not None:
-        limits["spend"] = _counter(loop.spend_limit, billed)
-    return limits
+def _view(route, key, counter):
+    row = dict(limit=counter.limit, used=counter.used, left=counter.left)
+    if key == "billed":
+        if route == "client":
+            row.update(held=counter.held, unspent=counter.unspent)
+        elif route in ("native", "workflow") and counter.limit is None:
+            row.update(limit="not applicable", left="not applicable")
+    return MappingProxyType({k: v if v is not None else "unknown" for k, v in row.items()})
 
 
 def _activity(ctx):
@@ -137,28 +129,37 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
     else:
         route = "unknown"
 
-    def ceilings():
+    def snapshot():
         if route == "client":
-            return _client(config, relay, usage)
-        if loop is not None:
-            return _native(loop, episode, started, workflow)
-        return {name: _counter() for name in meanings}
+            limits = relay.limits() if relay is not None else _published(config, usage)
+        elif route == "workflow":
+            limits = workflow.limits(loop, episode, started)
+        elif route == "native":
+            limits = loop.limits(episode, started)
+        else:
+            limits = dict.fromkeys(meanings, Limit())
+        core_h = bookable_core_h(ctx)
+        return MappingProxyType({
+            "ceilings": MappingProxyType({key: _view(route, key, counter)
+                                          for key, counter in limits.items()}),
+            "bookable": core_h if core_h is not None else "not applicable",
+        })
 
     def show(_) -> Out:
-        values = {"ceilings": ceilings(), "sandbox": ctx.config.sandbox.mode, **_activity(ctx)}
+        values = {**snapshot(), "sandbox": ctx.config.sandbox.mode, **_activity(ctx)}
         if route == "unknown":
             values["configured"] = config.model_dump(exclude={"max_cores", "max_minutes"})
         return Out(values=values, units={"booked": "core-h", "settled": "core-h",
-                                         "wall_s": "s"})
+                                         "bookable": "core-h", "wall_s": "s"})
 
     def cost(verb, out):
-        limits = out.values["ceilings"] if verb == "show" and not out.findings else ceilings()
+        usage = out.values if verb == "show" and not out.findings else snapshot()
+        limits = usage["ceilings"]
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")
         left = {key: limits[key]["left"] for key in keys if key in limits}
-        core_h = bookable_core_h(ctx)
-        return Cost(core_h_spent=0, core_h_left=core_h if core_h is not None else "not applicable",
-                    tokens_spent=0, tokens_left=left)
+        return Cost(core_h_spent=0, core_h_left=usage["bookable"], tokens_spent=0,
+                    tokens_left=left)
 
     return Thing("session", {
         "show": Action("Show limits, usage and activity since the study opened.", show,

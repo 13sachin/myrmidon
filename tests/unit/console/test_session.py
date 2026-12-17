@@ -48,7 +48,11 @@ def test_relay_reservations_and_changes_to_limits(ctx, tmp_path):
     thing = THINGS["session"](ctx, relay=relay)
     relay.ceiling.settle(0, 40, 17)
     relay.ceiling.reserve(30, 1)
+    before = relay.limits()
+    with pytest.raises(TypeError):
+        before["billed"] = None
     relay.ceiling.raise_to(140, 90)
+    assert before["billed"].left == 50
     answer = thing.ask("show")
     assert answer.cost.tokens_left == {"billed": 70, "uncached": 73}
     assert answer.out.values["ceilings"]["billed"]["held"] == 30
@@ -82,7 +86,7 @@ def test_session_uses_recorded_charges_without_touching_the_ledger(ws_ctx, nvt_s
     values = answer.out.values
     assert values["calls"]["stage_run"] == values["refusals"] == 1
     assert (values["booked"], values["settled"]) == (6, 2)
-    assert answer.cost.core_h_left == approval.ceiling_core_h - 5
+    assert answer.cost.core_h_left == values["bookable"] == approval.ceiling_core_h - 5
     assert values["sandbox"] == ws_ctx.config.sandbox.mode
 
 
@@ -120,3 +124,23 @@ def test_unsettled_job(ws_ctx, nvt_system, monkeypatch, method, reported, charge
     assert store.get(job).meta.get("core_h_billed", 1) == charge
     assert result.id == "MANDATE_WITHIN"
     assert left == approval.ceiling_core_h - charge
+
+
+@pytest.mark.parametrize("spend,recorded,left,stop", [
+    (100, 100, 0, StopReason.TOKEN_CEILING), (130, 100, 30, None), (400, 490, 10, None),
+])
+def test_workflow_spend_limit(ctx, tmp_path, spend, recorded, left, stop):
+    ctx.config.session.max_tokens = 500
+    loop = AgentLoop("local", ctx, spend_limit=spend, billed_budget=500, transcript_dir=tmp_path)
+    episode = Episode(episode_id="lead", model="local", task="", stop_reason=StopReason.MAX_TURNS,
+                      n_turns=1, prompt_tokens=90, completion_tokens=10)
+    loop.transcript = Transcript(tmp_path, "lead")
+    loop.transcript.emit("model_call", response={"usage": {"prompt_tokens": recorded}})
+    assert loop._tokens_spent(episode) == stop
+    native = THINGS["session"](ctx, loop=loop, episode=episode).ask("show")
+    assert native.cost.tokens_left["spend"] == spend - 100
+    assert native.cost.tokens_left["billed"] == native.cost.tokens_left["once"] == spend - 100
+    show = THINGS["session"](ctx, loop=loop, episode=episode, workflow=workflow).ask("show")
+    assert show.cost.tokens_left["workflow"] == left
+    assert show.cost.tokens_left["billed"] == show.cost.tokens_left["once"] == left
+    assert show.out.values["ceilings"]["workflow"]["left"] == left
