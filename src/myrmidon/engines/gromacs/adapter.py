@@ -82,6 +82,31 @@ def _energy_reader(term: str, unit: str) -> ObservableReader:
                             series=partial(energy_term, term=term))
 
 
+_PAIR_HINT = (
+    "set energygrps on the stage (for example 'energygrps = Protein <LIG>') or "
+    "evaluate the trajectory with a single_point_calculation (gmx mdrun -rerun) stage "
+    "setting energygrps to decompose pairwise short-range interaction energies"
+)
+
+
+def _pair_energy_reader(component: str, term: str) -> ObservableReader:
+    """Short-range pairwise nonbonded energy decomposed across GROMACS ``energygrps``."""
+    from functools import partial
+
+    from myrmidon.analysis.energy import pair_energy_terms
+
+    return ObservableReader(
+        reads="energy", term=term, unit="kJ/mol", drift_per="ns",
+        series=partial(
+            pair_energy_terms, component=component,
+            prefixes=("Coul-SR:", "LJ-SR:"),
+            whole_system=("Coulomb-(SR)", "LJ-(SR)"),
+            remainder="rest",
+            pair_hint=_PAIR_HINT,
+        ),
+    )
+
+
 #: each physical quantity a classical run's energy file states, by the term's own label
 #: and the unit GROMACS writes it in (its manual's units: kJ/mol, K, bar, kg/m^3, nm^3)
 OBSERVABLE_READERS = {
@@ -93,6 +118,10 @@ OBSERVABLE_READERS = {
     "kinetic_energy": _energy_reader("Kinetic-En.", "kJ/mol"),
     "total_energy": _energy_reader("Total-Energy", "kJ/mol"),
     "conserved_energy": _energy_reader("Conserved-En.", "kJ/mol"),
+    "density_fitting": _energy_reader("Dens.-fitting", "kJ/mol"),
+    "interaction_energy": _pair_energy_reader("interaction_energy", "Coul-SR + LJ-SR"),
+    "coulomb_sr": _pair_energy_reader("coulomb_sr", "Coul-SR:<A>-<B>"),
+    "lj_sr": _pair_energy_reader("lj_sr", "LJ-SR:<A>-<B>"),
 }
 
 ADAPTER = EngineAdapter(

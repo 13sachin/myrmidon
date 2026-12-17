@@ -11,9 +11,10 @@ import shutil
 import sys
 from pathlib import Path
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from myrmidon.config import MyrmidonConfig
+from myrmidon.core.validation import Finding
 from myrmidon.engines import process
 
 
@@ -45,10 +46,49 @@ class EngineInfo(BaseModel):
     path: str | None = None
     version: str = "unknown"
     available: bool = False
-    hint: str = ""  # why unavailable / how to fix
+    hint: str = ""  # why unavailable / how to fix, or an environment trap warning
     data_dir: str | None = None  # gromacs: <prefix>/share/gromacs/top (force fields)
+    mpi_library: str | None = None  # gromacs: MPI | thread_mpi | none
+    warnings: list[Finding] = Field(default_factory=list)
     #: the subcommands it offers, for a program that is many (mimicpy)
     subcommands: list[str] = []
+
+
+def _slurm_mpi_trap_warning(config: MyrmidonConfig, path: str,
+                            mpi_library: str | None) -> tuple[str, list[Finding]]:
+    """Warn when Slurm multi-core execution points at a non-MPI GROMACS binary."""
+    if config.backend != "slurm" or mpi_library is None:
+        return "", []
+    if mpi_library.lower() not in ("thread_mpi", "none"):
+        return "", []
+    _, node = config.compute.billing()
+    cores_per_node = max(
+        node.cores_per_node,
+        config.compute.cores_per_node,
+        *(p.cores_per_node for p in config.compute.partitions.values()),
+    )
+    if cores_per_node <= 1:
+        return "", []
+    msg = (
+        f"'{config.gromacs_bin}' ({path}) is built with MPI library '{mpi_library}': "
+        "launching a thread_mpi or non-MPI GROMACS binary under multi-task srun on Slurm "
+        "spawns independent colliding single-node simulations on every rank instead of one "
+        'parallel job — set gromacs_bin = "gmx_mpi" in the myrmidon config'
+    )
+    finding = Finding(
+        id="GROMACS_SLURM_THREAD_MPI",
+        severity="warn",
+        message=msg,
+        suggestion='set gromacs_bin = "gmx_mpi" in the myrmidon config',
+        details={
+            "gromacs_bin": config.gromacs_bin,
+            "executable": path,
+            "mpi_library": mpi_library,
+            "backend": config.backend,
+            "cores_per_node": cores_per_node,
+        },
+    )
+    return msg, [finding]
 
 
 def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
@@ -72,14 +112,18 @@ def find_gromacs(config: MyrmidonConfig) -> EngineInfo:
     text = out.stdout + out.stderr
     m = re.search(r"GROMACS version:?\s*(\S+)", text)
     version = m.group(1) if m else "unknown"
+    mm = re.search(r"MPI library:\s*(\S+)", text, re.I)
+    mpi_library = mm.group(1) if mm else None
     data_dir = None
     pm = re.search(r"Data prefix:\s*(\S+)", text)
     if pm:
         candidate = Path(pm.group(1)) / "share" / "gromacs" / "top"
         if candidate.is_dir():
             data_dir = str(candidate)
+    hint, warnings = _slurm_mpi_trap_warning(config, path, mpi_library)
     return EngineInfo(
-        name="gromacs", path=path, version=version, available=True, data_dir=data_dir
+        name="gromacs", path=path, version=version, available=True,
+        data_dir=data_dir, mpi_library=mpi_library, hint=hint, warnings=warnings,
     )
 
 

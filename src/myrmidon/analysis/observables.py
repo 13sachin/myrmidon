@@ -94,6 +94,13 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
     _engine("total_energy", "potential plus kinetic energy"),
     _engine("conserved_energy", "the quantity the integrator conserves, thermostat and "
             "barostat work included"),
+    _engine("density_fitting", "density-guided fitting energy"),
+    _engine("interaction_energy",
+            "short-range nonbonded interaction energy (Coulomb plus Lennard-Jones) "
+            "between energy groups",
+            aliases=("nonbonded_interaction_energy",)),
+    _engine("coulomb_sr", "short-range Coulomb interaction energy between energy groups"),
+    _engine("lj_sr", "short-range Lennard-Jones interaction energy between energy groups"),
     _extractor("rmsd", "RMSD of the target after superposing align_to", "rmsd", "Å",
                takes=_FIT),
     _extractor("rmsf", "per-atom fluctuation of the target after superposing align_to",
@@ -135,7 +142,9 @@ OBSERVABLES: dict[str, ObservableDef] = {d.name: d for d in (
 GROUPS: dict[str, tuple[str, ...]] = {
     "of the whole system over a stage": ("temperature", "pressure", "density", "volume",
                                          "potential_energy", "kinetic_energy",
-                                         "total_energy", "conserved_energy"),
+                                         "total_energy", "conserved_energy",
+                                         "density_fitting"),
+    "of energy groups over a stage": ("interaction_energy", "coulomb_sr", "lj_sr"),
     "of a target": ("rmsd", "rmsf", "radius_of_gyration", "dipole_moment"),
     "of the two regions of a coupled stage": ("qm_temperature", "mm_temperature"),
     "between a target and a reference": ("min_distance", "contacts", "rdf",
