@@ -1,9 +1,11 @@
 from time import monotonic
 
+import pytest
+
 from myrmidon.console import THINGS
 from myrmidon.core.mandate import holding
 from myrmidon.core.provenance import ProvenanceEvent
-from myrmidon.execution.backend import JobSpec, JobState
+from myrmidon.execution.backend import JobSpec, JobState, JobStatus
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.server.agent import workflow
 from myrmidon.server.agent.loop import AgentLoop, Episode, StopReason
@@ -94,3 +96,27 @@ def test_session_without_a_counter_source(ctx):
     for name, counter in answer.out.values["ceilings"].items():
         assert counter["used"] == counter["left"] == "unknown"
         assert set(descriptions[name]) == {"counts", "configured", "reached"}
+
+
+@pytest.mark.parametrize("method,reported,charge", [
+    ("elapsed_s", 3660, 1.017),
+    ("accounting", JobStatus(state=JobState.COMPLETED, execution_s=1800), 0.5),
+    ("accounting", None, 1),
+])
+def test_unsettled_job(ws_ctx, nvt_system, monkeypatch, method, reported, charge):
+    from myrmidon.execution.gate import _within
+
+    ws = ws_ctx.workspace
+    approval = holding(ws)
+    store = open_jobstore(ws)
+    monkeypatch.setattr(ws_ctx.backend, method, lambda handle, spec: reported, raising=False)
+    job = store.add(ws_ctx.backend.name, "first", JobSpec(argv=[], cwd=ws.root),
+                    meta={"mandate": approval.digest, "core_h_estimate": 1})
+    store.update(job, JobState.COMPLETED)
+    before = store.get(job)
+    left = THINGS["session"](ws_ctx).ask("show").cost.core_h_left
+    assert store.get(job) == before
+    result, = _within(ws_ctx, approval, left, [], gpus=0)
+    assert store.get(job).meta.get("core_h_billed", 1) == charge
+    assert result.id == "MANDATE_WITHIN"
+    assert left == approval.ceiling_core_h - charge

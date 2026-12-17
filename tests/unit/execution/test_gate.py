@@ -11,7 +11,7 @@ from tests.conftest import NVT_STAGE, RENDERS, _approved, _prepared
 from myrmidon.core import mandate as mandates
 from myrmidon.core.tool import CALL_MANDATE, REGISTRY
 from myrmidon.execution.fitting import EvaluationCall
-from myrmidon.execution.gate import submission_gate
+from myrmidon.execution.gate import bookable_core_h, submission_gate
 from myrmidon.execution.jobs import StageRunRequest
 from myrmidon.execution.scripts import ScriptRequest
 from myrmidon.execution.simulated import Completed, TimedOut
@@ -173,6 +173,13 @@ def _grant(ctx, ceiling=10, largest=1):
                                ceiling_core_h=ceiling, max_job_core_h=largest)
     grant.approve(approver="researcher", origin="terminal", myrmidon_version="")
     return grant
+
+
+@pytest.mark.parametrize("ceiling,largest,left", [(10, 1, 1), (2, 5, 2), (0, 5, 0)])
+def test_bookable_project_charge(project, ws_ctx, ceiling, largest, left):
+    grant = _grant(ws_ctx, ceiling=ceiling, largest=largest)
+    assert bookable_core_h(ws_ctx) == left
+    assert grant.refusal(left, ceiling) is None
 
 
 def _outside_mandate(ctx):

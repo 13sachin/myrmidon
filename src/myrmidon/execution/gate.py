@@ -559,18 +559,35 @@ def _reserved(ws):
     return False
 
 
+def _budget(ctx, held, *, settle):
+    from myrmidon.execution.jobs import approval_spend
+
+    spent = approval_spend(ctx.workspace, held, ctx.backend, ctx.config.compute, settle=settle)
+    return spent, remaining_core_h(held.ceiling_core_h, [spent.total])
+
+
+def bookable_core_h(ctx: ToolContext) -> float | None:
+    """The approval available for one more job, without recording any settlements."""
+    if ctx.workspace is None:
+        return None
+    held = mandates.holding(ctx.workspace) or _allowance(ctx)
+    if held is None:
+        return None
+    _, left = _budget(ctx, held, settle=False)
+    if isinstance(held, mandates.Allowance):
+        left = min(left, held.max_job_core_h)
+    return max(0.0, left)
+
+
 def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
             findings: list[Finding], *, gpus: int):
     """The price against what the mandate has left: the ceiling less what ended jobs were
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
     limit and the fit still do."""
-    from myrmidon.execution.jobs import approval_spend
-
     ws = ctx.workspace
-    spent = approval_spend(ws, held, ctx.backend, ctx.config.compute)
+    spent, left = _budget(ctx, held, settle=True)
     ceiling = held.ceiling_core_h
-    left = remaining_core_h(ceiling, [spent.total])
     yield from findings
     if isinstance(held, mandates.Allowance):
         if refusal := held.refusal(est, left):

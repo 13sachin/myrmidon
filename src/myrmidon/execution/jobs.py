@@ -793,8 +793,8 @@ def refresh(ctx: ToolContext, job_id: str, *, timeout: float | None = None,
 
 
 def billed_core_h(store: JobStore, record: JobRecord, backend,
-                  compute: ComputeDefaults) -> float | None:
-    """Settle an ended attempt at its reservation rate once its backend reports elapsed time."""
+                  compute: ComputeDefaults, *, settle: bool = True) -> float | None:
+    """Price an ended attempt at its reservation rate, optionally recording the settlement."""
     if record.meta.get("core_h_billed") is not None:
         return float(record.meta["core_h_billed"])
     if not record.state.terminal or not record.handle or backend is None:
@@ -802,7 +802,7 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
     backend = booked_on(backend, record)
     if backend is None:
         return None
-    if store.read_only:
+    if settle and store.read_only:
         store = JobStore(store.path)
     record = store.get(record.job_id)
     if record.meta.get("core_h_billed") is not None:
@@ -823,7 +823,7 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
             return None
     except (OSError, subprocess.SubprocessError, MyrmidonError):
         return None
-    if status is not None:
+    if settle and status is not None:
         allocation = status.model_dump(mode="json", exclude_none=True)
         record, _ = store.observe(
             record.job_id, status.state, status.exit_code, expected_revision=record.revision,
@@ -843,6 +843,8 @@ def billed_core_h(store: JobStore, record: JobRecord, backend,
         billed = charge_core_h(estimate, elapsed, walltime * 60)
     else:
         billed = spec_core_h(record.spec, compute, minutes=elapsed / 60)
+    if not settle:
+        return billed
     fields = {"accounting": {"execution_s": elapsed, "source": backend.name}}
     if status is not None:
         fields["accounting"] = allocation
@@ -888,7 +890,7 @@ class Spend(NamedTuple):
 
 
 def spent_under_mandates(workspace, digests: set[str], backend,
-                         compute: ComputeDefaults) -> Spend:
+                         compute: ComputeDefaults, *, settle: bool = True) -> Spend:
     """What the study's jobs submitted under any of these mandates hold against a ceiling:
     an ended job what it was billed, else its booking (the most the scheduler may bill),
     used; a job in flight its booking."""
@@ -903,18 +905,18 @@ def spent_under_mandates(workspace, digests: set[str], backend,
         if not rec.state.terminal:
             in_flight += booking
             continue
-        billed = billed_core_h(store, rec, backend, compute)
+        billed = billed_core_h(store, rec, backend, compute, settle=settle)
         used += booking if billed is None else billed
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
 
 
-def approval_spend(workspace, held, backend, compute, *, others_only=False) -> Spend:
+def approval_spend(workspace, held, backend, compute, *, others_only=False, settle=True) -> Spend:
     """Charge all revisions of the approval, across studies for a project allowance."""
     from myrmidon.core.workspace import Workspace
 
     if not isinstance(held, gate.mandates.Allowance):
         return spent_under_mandates(workspace, gate.mandates.approved_digests(workspace),
-                                    backend, compute)
+                                    backend, compute, settle=settle)
     grants = gate.mandates.allowances(workspace)
     digests = {grant.digest for grant in grants}
     studies = gate.mandates.allowance_studies(workspace, grants)
@@ -922,7 +924,7 @@ def approval_spend(workspace, held, backend, compute, *, others_only=False) -> S
         raise ValueError("the study is outside the project's recorded studies")
     if others_only:
         studies.remove(workspace.root)
-    charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute)
+    charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute, settle=settle)
                for path in studies]
     return Spend(round(sum(c.used for c in charges), 3),
                  round(sum(c.in_flight for c in charges), 3))

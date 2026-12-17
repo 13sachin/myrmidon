@@ -4,11 +4,8 @@ import json
 from time import monotonic
 
 from myrmidon.console.contract import VERBS, Action, Cost, Out, Thing
-from myrmidon.core import mandate
 from myrmidon.core.tool import ToolContext
-from myrmidon.execution.accounting import remaining_core_h
-from myrmidon.execution.gate import _allowance
-from myrmidon.execution.jobs import approval_spend
+from myrmidon.execution.gate import bookable_core_h
 from myrmidon.orchestration.study import summarize
 
 
@@ -96,16 +93,6 @@ def _activity(ctx):
             else "unknown"}
 
 
-def _compute_left(ctx):
-    if ctx.workspace is None:
-        return "not applicable"
-    approval = mandate.holding(ctx.workspace) or _allowance(ctx)
-    if approval is None:
-        return "not applicable"
-    spent = approval_spend(ctx.workspace, approval, None, ctx.config.compute)
-    return remaining_core_h(approval.ceiling_core_h, [spent.total])
-
-
 def _meaning(counts, configured, reached):
     return {"counts": counts, "configured": configured, "reached": reached}
 
@@ -169,8 +156,9 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")
         left = {key: limits[key]["left"] for key in keys if key in limits}
-        return Cost(core_h_spent=0, core_h_left=_compute_left(ctx), tokens_spent=0,
-                    tokens_left=left)
+        core_h = bookable_core_h(ctx)
+        return Cost(core_h_spent=0, core_h_left=core_h if core_h is not None else "not applicable",
+                    tokens_spent=0, tokens_left=left)
 
     return Thing("session", {
         "show": Action("Show limits, usage and activity since the study opened.", show,
