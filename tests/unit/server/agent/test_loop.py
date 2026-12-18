@@ -497,6 +497,7 @@ def test_the_last_turn_an_episode_allows_offers_no_tool_and_is_the_models_answer
             [bool(n) for n in offered]) == (stop, answer, worked, [True] * worked + [False])
     last = model_calls(_events(episode))[-1]
     assert (last["tools"], last["messages"]) == ([], loop.messages[:len(last["messages"])])
+    assert last["messages"][-2]["content"].startswith("Left this request: 1 turn,")
     recorded = [e for e in _events(episode) if e["kind"] == "turn"]
     assert [e.get("closing", False) for e in recorded] == [False] * worked + [True]
     assert [e.get("allowance_stated") for e in recorded] == stated

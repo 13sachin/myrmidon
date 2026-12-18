@@ -955,3 +955,22 @@ def test_a_balance_does_not_follow_a_store_link_out_of_scope(project, ws_ctx):
     JobStore(other)
     (ws_ctx.workspace.state_dir / JOBSTORE_FILENAME).symlink_to(other)
     assert bookable_core_h(ws_ctx) is None
+
+
+@pytest.mark.parametrize("record", [mandates.ALLOWANCE_FILE, mandates.STUDIES_FILE])
+def test_a_sealed_project_record_cannot_supply_a_balance(project, ws_ctx, record):
+    from myrmidon.execution.gate import bookable_core_h
+
+    _grant(ws_ctx)
+    ws_ctx.workspace.restrict_access((str(project / record),), blinded=False)
+    assert bookable_core_h(ws_ctx) is None
+
+
+def test_a_balance_does_not_follow_the_project_record_out_of_scope(project, ws_ctx):
+    from myrmidon.execution.gate import bookable_core_h
+
+    _grant(ws_ctx)
+    record = project / mandates.ALLOWANCE_FILE
+    other = record.rename(project / ".private")
+    record.symlink_to(other)
+    assert bookable_core_h(ws_ctx) is None

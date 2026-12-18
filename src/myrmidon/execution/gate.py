@@ -585,7 +585,18 @@ def bookable_core_h(ctx: ToolContext) -> float | None:
 
         check(ws.root / MANDATE_FILE)
         check(ws.root / LEDGER_FILENAME)
-        held = mandates.holding(ws, check_pin=check) or _allowance(ctx)
+        held = mandates.holding(ws, check_pin=check)
+        if held is None and ws.origin and ctx.operator_events is None:
+            # The gate owns these two project records. A link to another file
+            # needs the session's read permission on its destination as well.
+            project = authorize(policy, ws.origin, "read")
+            for name in (ALLOWANCE_FILE, mandates.STUDIES_FILE):
+                record = project / name
+                if record.resolve() != record:
+                    check(record)
+                else:
+                    require_unsealed(policy, record)
+            held = _allowance(ctx)
         if held is None:
             return None
         _, left = _balance(ctx, held, None, check_store=check)

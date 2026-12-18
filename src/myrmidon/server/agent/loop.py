@@ -224,7 +224,8 @@ class Remaining:
         def show(value):
             return "unknown" if value is None else str(value)
 
-        return (f"Left this request: {self.turns} turns, {self.seconds} s, "
+        unit = "turn" if self.turns == 1 else "turns"
+        return (f"Left this request: {self.turns} {unit}, {self.seconds} s, "
                 f"{show(self.once)} tokens counted once, {show(self.billed)} billed. "
                 f"Billed left across roles/resumes={show(self.across)} "
                 f"| last turn billed={show(self.last)} | new job core-h={show(self.core_h)}")
@@ -549,8 +550,8 @@ class AgentLoop:
         that passed either) offers no tool and says so, so
         an episode at its limit ends ``MAX_TURNS`` or ``TOKEN_BUDGET`` with the model's
         account of where it stands as its answer, not on a call whose result nobody
-        reads. ``ALLOWANCE_NOTE_CALLS`` calls before that it is told, once, the calls and
-        tokens left.
+        reads. The lead sees the remaining allowance on every turn. Other roles hear it
+        once, within ``ALLOWANCE_NOTE_CALLS`` calls of the end.
 
         ``attachments`` are images of the study shown with the message
         (``transcript.image_part``): the history holds each as that reference, and the
@@ -835,7 +836,7 @@ class AgentLoop:
                 billed = min((n for n in (billed_left, across) if n is not None), default=None)
                 known = episode.tokens_known
                 limits = Remaining(
-                    max(1, calls_left),
+                    1 if closing else calls_left,
                     max(0, int(self.wall_clock_s - (time.monotonic() - started))),
                     once if known else None, billed if known and self.spend_known else None,
                     across if known and self.spend_known else None,
