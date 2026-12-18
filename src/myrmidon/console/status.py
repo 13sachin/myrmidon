@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 
 from myrmidon.console.contract import VERBS, Action, Out, Thing
 from myrmidon.console.session import session
-from myrmidon.core.access import SessionPolicy
+from myrmidon.core.mandate import schema_refusal
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import studies_dir
 from myrmidon.core.tool import ToolContext, no_study
@@ -45,8 +45,7 @@ def _details(board: StudyBoard) -> dict:
 
 def status(ctx: ToolContext, **counters) -> Thing:
     """Read the study and its recorded charges without consulting a scheduler."""
-    policy = SessionPolicy(study=ctx.workspace.root) if ctx.workspace else None
-    ctx = replace(ctx, backend=None, policy=policy)
+    ctx = replace(ctx, backend=None)
     accounting = session(ctx, **counters)
     ws = ctx.workspace
     card = None
@@ -58,8 +57,14 @@ def status(ctx: ToolContext, **counters) -> Thing:
         # Use the same read as show. Describe and refusals take a fresh look.
         current, card = card or study_card(ws.root, studies_dir(ctx)), None
         # Inbox questions and diagnostics can quote arbitrary text.
-        wait = current.attention[0].source if current.attention else (
-            current.wait if current.state == "blocked" else "")
+        wait = ""
+        if current.attention:
+            wait = current.attention[0].source
+        elif current.state == "blocked":
+            problem = schema_refusal(ws)
+            wait = problem.means if problem else current.wait
+        elif current.wait:
+            wait = "The study records could not be read."
         return dict(study=".", lifecycle=current.state, wait=wait)
 
     def show(args):
@@ -77,4 +82,4 @@ def status(ctx: ToolContext, **counters) -> Thing:
         "show": Action("Show the study's outstanding work, waits, jobs and latest milestone.",
                        show, StatusRequest, valid={}, refused={"depth": "other"}),
         **dict.fromkeys(VERBS - {"show", "describe"}, "Status only reads recorded study facts."),
-    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost)
+    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost, show_paths=False)

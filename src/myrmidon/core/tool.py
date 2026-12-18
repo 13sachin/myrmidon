@@ -549,7 +549,8 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         # a warn the step's own check let through is one the person calling accepted
         approved_ids = [*approved_ids, *(f.id for f in noticed if f.severity == "warn"
                                          and f.id not in approved_ids)]
-    if obs.ok and workspace is not None:
+    reading = read_only(type(params), dumped)
+    if obs.ok and workspace is not None and not reading:
         # a number the approved mandate names as a deliverable, measured otherwise; the
         # call has run, so a fault here is said and the call is still recorded
         try:
@@ -565,8 +566,9 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         obs.findings = [*obs.findings, *read_findings, *(
             Finding(id="CONTRACT_OUTPUT_MISSING", message=f"{name}: {note}")
             for note in missing)]
-    if read_only(type(params), dumped):
+    if reading:
         obs.record = False
+        obs.read_only = True
         return obs
     _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
             kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
@@ -754,11 +756,9 @@ class ToolRegistry:
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
                 findings=problems,
-                failure="invalid_params")
+                failure="invalid_params", read_only=reading)
         else:
             obs = run_step(step, ctx, params, body)
-        if reading:
-            obs.read_only = True
         if finish is not None:
             try:
                 shown = obs.model_copy(deep=True)

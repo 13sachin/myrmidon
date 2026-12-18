@@ -1,6 +1,7 @@
 """Read a session's limits from the counters that enforce them."""
 
 import json
+import sqlite3
 from dataclasses import dataclass
 from types import MappingProxyType
 
@@ -138,7 +139,10 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
             limits = loop.limits(episode, started)
         else:
             limits = dict.fromkeys(meanings, Limit())
-        core_h = bookable_core_h(ctx)
+        try:
+            core_h = bookable_core_h(ctx)
+        except sqlite3.DatabaseError:
+            core_h = "unknown"
         return MappingProxyType({
             "ceilings": MappingProxyType({key: _view(route, key, counter)
                                           for key, counter in limits.items()}),

@@ -67,12 +67,14 @@ def _snapshot(value):
     return value
 
 
-_PATH = re.compile(r"""(?<![\w./#*])/[^\s'"()\[\]{},;`<>]+""")
+_PART = r"""[^\s'"()\[\]{},;`<>]"""
+_PATH = re.compile(rf"(?<![\w./#*])/{_PART}+")
+_ANY_PATH = re.compile(rf"(?<!{_PART}){_PART}*/{_PART}+")
 
 
-def _display(arguments, ctx=None):
+def _display(arguments, ctx=None, *, show_paths=True):
     """Use study names for paths and withhold environment values wherever repeated."""
-    policy = SessionPolicy.of(ctx) if ctx and ctx.workspace else None
+    policy = SessionPolicy.of(ctx) if show_paths and ctx and ctx.workspace else None
     env = arguments.get("env")
     hidden = ([v for v in env.values() if isinstance(v, str) and v]
               if isinstance(env, dict) else [])
@@ -86,7 +88,7 @@ def _display(arguments, ctx=None):
         return (policy.display(path) if policy else None) or "<path>"
 
     def text(value, *, redact=False):
-        value = _PATH.sub(relative, value)
+        value = _PATH.sub(relative, value) if show_paths else _ANY_PATH.sub("<path>", value)
         if redact and echoes:
             value = echoes.sub(lambda m: f"<str length={len(m.group())}>", value)
         bounded = received_value(value)
@@ -132,15 +134,17 @@ class Answer:
     next: Mapping[str, str | None]
 
     @classmethod
-    def present(cls, ctx, did, out, state, cost, steps):
+    def present(cls, ctx, did, out, state, cost, steps, *, show_paths=True):
         """Bound the answer after execution, leaving the request and its record intact."""
-        show = _display(did.arguments, ctx)
+        show = _display(did.arguments, ctx, show_paths=show_paths)
         request = Did(show(did.thing, ("did", "thing")), show(did.action, ("did", "action")),
                       show(_bounded(did.arguments)), show(did.defaults))
         values = show(out.values, ("out",))
-        # Keep the structure of the published form, counters and typed error.
+        # Bound each study row separately so a longer table keeps its records.
         for key, value in values.items():
-            if key not in {"actions", "ceilings", "configured", "error"}:
+            if key in {"stages", "deliverables", "jobs", "attention"} and isinstance(value, list):
+                values[key] = [received_value(row) for row in value]
+            elif key not in {"actions", "ceilings", "configured", "error"}:
                 values[key] = received_value(value, key)
         result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
@@ -204,6 +208,7 @@ class Thing:
     details: dict | Callable[[], dict] = field(default_factory=dict)
     read_state: Callable[[], dict] | None = None
     step: Step | None = None
+    show_paths: bool = True
 
     @property
     def opened(self):
@@ -255,4 +260,5 @@ class Thing:
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
         steps = {name: action if isinstance(action, str) else None
                  for name, action in self.actions.items()}
-        return Answer.present(self.ctx, did, out, self.state, cost, steps)
+        return Answer.present(self.ctx, did, out, self.state, cost, steps,
+                              show_paths=self.show_paths)

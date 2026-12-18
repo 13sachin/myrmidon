@@ -73,7 +73,8 @@ def test_status_needs_the_sessions_study(ctx):
     assert answer.state["study"] is None and answer.next["describe"] is None
 
 
-def test_status_does_not_repeat_an_outside_pin_or_rejected_path(ctx, tmp_path):
+@pytest.mark.parametrize("relative", [True, False])
+def test_status_does_not_repeat_an_outside_pin_or_rejected_path(ctx, tmp_path, relative):
     from myrmidon.core.mandate import read_mandate, write_mandate
     from myrmidon.core.simulation import Pin
 
@@ -81,14 +82,37 @@ def test_status_does_not_repeat_an_outside_pin_or_rejected_path(ctx, tmp_path):
     other = planted_study(root, "sibling", origin=tmp_path)
     ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
     path = other.root / "private.input"
+    path.write_text("input")
+    name = str(path.relative_to(root)) if relative else str(path)
     mandate = read_mandate(ws)
-    mandate.system_pins = [Pin(path=str(path), sha256="")]
+    mandate.system_pins = [Pin(path=name, sha256="")]
     write_mandate(ws, mandate)
+    path.unlink()
     thing = THINGS["status"](ctx)
     blocked = thing.ask("show")
     assert blocked.state["lifecycle"] == "blocked" and blocked.state["wait"]
-    refused = thing.ask("show", path=str(path), api_key="withheld")
+    refused = thing.ask("show", path=name, api_key="withheld")
     assert {f.id for f in refused.out.findings} == {"INVALID_ARGUMENT"}
     for answer in (blocked, refused):
         assert "private.input" not in repr(answer)
         assert "withheld" not in repr(answer)
+
+
+def test_full_status_keeps_individual_stage_records(ctx, tmp_path):
+    names = [f"sample{i}" for i in range(12)]
+    ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path, stages=names)
+    answer = THINGS["status"](ctx).ask("show", depth="full")
+    assert [row["name"] for row in answer.out.values["stages"]] == names
+
+
+def test_unreadable_jobs_leave_the_compute_balance_unknown(ctx, tmp_path):
+    from myrmidon.execution.jobstore import JOBSTORE_FILENAME
+
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path)
+    (ws.state_dir / JOBSTORE_FILENAME).write_bytes(b"unreadable")
+    relay = Relay({}, {}, "", "", Ceiling(120, 80), usage=tmp_path / "usage")
+    answer = THINGS["status"](ctx, relay=relay).ask("show")
+    assert answer.state["lifecycle"] == "unknown"
+    assert answer.out.values["jobs_live"] is None
+    assert answer.cost.core_h_left == "unknown"
+    assert answer.cost.tokens_left == {"billed": 120, "uncached": 80}

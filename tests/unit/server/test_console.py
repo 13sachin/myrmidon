@@ -322,3 +322,14 @@ def test_status_leaves_the_study_untouched(ws_ctx, tool_name, request_args, erro
     assert contents() == before
     assert result.get("error", {}).get("code") == error
     assert result.get("provenance_id") is None
+
+
+@pytest.mark.parametrize("record,state", [
+    ("protocol.yaml", "unknown"), ("mandate.yaml", "blocked"),
+])
+def test_status_withholds_invalid_record_contents(ws_ctx, record, state):
+    ws_ctx.config.session.console = True
+    (ws_ctx.workspace.root / record).write_text("schema: key=withheld\n")
+    result = _call(build_server(ctx=ws_ctx), "command", thing="status", action="show")
+    assert result["data"]["state"]["lifecycle"] == state
+    assert "withheld" not in json.dumps(result)
