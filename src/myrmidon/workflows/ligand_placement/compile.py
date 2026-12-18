@@ -55,15 +55,24 @@ def stage_words() -> list[str]:
     return [*(s.name for s in _prepared()), "refine", "release"]
 
 
+def _question(spec):
+    return spec.aim or f"ligand placement of {spec.ligand}"
+
+
 def problems(spec: LigandPlacementSpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps a ligand placement from compiling, each as ``field: cause``: a measurement
     it does not take, retries stated outside the evaluation block, and an override on no
     stage word or setting a length or a key the refinement or the releases set. A regime
     that simulates the candidates also needs the refinement and releases sections and a
     pressure for the equilibration. One undecided or stopping at assessment needs neither."""
-    from myrmidon.orchestration.spec import bare_key, length_keys
+    from myrmidon.orchestration.mandate import question_problem
+    from myrmidon.orchestration.spec import bare_key, length_keys, system_problems
 
     out = measure_problems(spec)
+    if issue := question_problem(_question(spec)):
+        out.append(f"aim: {issue.summary}")
+    if not stops_at_assessment(spec):
+        out += system_problems(spec)
     if ctx is not None and ctx.blinded:
         files = {"system.source.structure": spec.system.source.structure,
                  "maps.work": spec.maps.work, "maps.reserved": spec.maps.reserved,
@@ -247,7 +256,6 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
         select_structure,
     )
     from myrmidon.execution.jobs import (
-        BuildRequest,
         LigandRequest,
         build_system,
         parametrize_ligand,
@@ -293,16 +301,13 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
             return None
         role = {a.role: a.path for a in made}
         itp, restraints = role["itp"], role.get("position_restraints")
-    model = spec.system.model
+    from myrmidon.orchestration.spec import system_request
+
     systems = {}
     for candidate, path in candidates.items():
-        built = step(build_system, BuildRequest(
-            structure=receptor.path, ligands=[ComponentFiles(structure=path, itp=itp,
-                                                             restraints=restraints)],
-            forcefield=model.force_field, water=model.water, box_type=model.box.shape,
-            distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
-            concentration_mol_l=model.ions.salt_molar, output_prefix=candidate),
-            f"design.candidates.{candidate}")
+        components = [ComponentFiles(structure=path, itp=itp, restraints=restraints)]
+        built = step(build_system, system_request(spec.system.model, receptor.path, components,
+                                                  candidate), f"design.candidates.{candidate}")
         if built is None:
             return None
         systems[candidate] = {role: next(a.path for a in built if a.role == role)
@@ -312,6 +317,9 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
 
 def preview_spec(spec: LigandPlacementSpec) -> CompiledSpec:
     """Expand the candidate stages without reading maps or binding atoms."""
+    if not spec.system.model or (not stops_at_assessment(spec) and
+                                 not (spec.refinement and spec.releases)):
+        return CompiledSpec()
     systems = dict.fromkeys(spec.design.candidates)
     stages = [] if stops_at_assessment(spec) else placement_stages(spec, systems)
     locks = _locks(spec, stages, _named(spec), systems, {}) if stages else []
@@ -390,7 +398,7 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     locks = _locks(spec, stages, named, systems, shifts)
     budget = spec.budget
     out.mandate = {
-        "question": spec.aim or f"ligand placement of {spec.ligand}",
+        "question": _question(spec),
         "ceiling_core_h": budget.ceiling_core_h, "reruns": spec.evaluation.retry_allowance,
         "model_fixes": budget.model_fixes, "questions": questions(spec, "approval"),
         "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
@@ -429,5 +437,5 @@ def _locks(spec, stages, named, systems, shifts):
                       for s in stages if getattr(s, condition) is not None]
     for word, keys in spec.overrides.items():
         locks += [LockRule(said=said.get(f"overrides.{word}", f"overrides.{word}"),
-                           target=stage, keys=keys) for stage in named[word]]
+                           target=stage, keys=keys) for stage in named.get(word, [])]
     return locks

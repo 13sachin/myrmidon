@@ -360,7 +360,11 @@ class StudySpec(_Spec):
 
     def reserved_files(self) -> tuple[str, ...]:
         """Inputs the study withholds from setup until its workflow releases them."""
-        return ()
+        return tuple(self.reserved_inputs().values())
+
+    def reserved_inputs(self) -> dict[str, str]:
+        """Withheld inputs by the field that names each file."""
+        return {}
 
     def readings(self) -> dict[str, tuple[Any, str, bool]]:
         """How the approval reads a field whose value alone does not say what it means, by

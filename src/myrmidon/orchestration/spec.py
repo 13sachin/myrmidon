@@ -14,6 +14,7 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
+from pydantic import ValidationError
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.mandate import SPEC_PINS, over_ceiling
@@ -231,13 +232,56 @@ class SpecBuild:
     last: Observation | None = None
 
 
+def system_request(model, structure, ligands, prefix):
+    """The build request shared by workflows that solvate a selected structure."""
+    from myrmidon.execution.jobs import BuildRequest
+
+    return BuildRequest(structure=structure, ligands=ligands,
+                        forcefield=model.force_field, water=model.water, box_type=model.box.shape,
+                        distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
+                        concentration_mol_l=model.ions.salt_molar, output_prefix=prefix)
+
+
+def system_problems(spec: StudySpec) -> list[str]:
+    """Validate the model before selection supplies the structure and components."""
+    model, source = spec.system.model, spec.system.source
+    if not model or not model.box or not model.water:
+        return []  # the undecided fields are reported separately
+    try:
+        system_request(model, source.structure or source.pdb, [], "system")
+    except ValidationError as exc:
+        return [f"system.model.water: {error['msg']}" for error in exc.errors()]
+    return []
+
+
+def _reserved_problems(ws, spec):
+    from myrmidon.core.access import is_record
+
+    return [f"{field}: study records cannot be reserved as inputs"
+            for field, name in spec.reserved_inputs().items()
+            if is_record(ws.root, ws.resolve(name))]
+
+
 def build_problems(ctx: ToolContext, spec: StudySpec) -> list[str]:
     """Check under the same restrictions the build will apply, without changing the study."""
+    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.engines.facts import data_dir_of, system_facts
+    from myrmidon.knowledge.methods import MethodStore, methods_for
+
     if getattr(spec.design, "blinded", False):
         ctx = replace(ctx, session_blinded=True)
-    problems = spec_problems(spec, ctx)
+    problems = [*spec_problems(spec, ctx), *_reserved_problems(ctx.workspace, spec)]
     if spec.system.source.pdb and ctx.blinded:
         problems.append("system.source.structure: supply a local receptor file for a blinded study")
+    if model := spec.system.model:
+        files = {kind: ctx.workspace.resolve(path)
+                 for kind, path in spec.system.source.files.items()}
+        facts = system_facts({k: p for k, p in files.items() if p.is_file()},
+                             data_dir_of(ctx.engines), {"forcefield"}).value
+        ff = facts.get("forcefield")
+        protocol = SimulationSpec(hamiltonian={"mm": model.force_field})
+        methods = methods_for(protocol, MethodStore.default(), ff.value if ff else None)
+        problems.extend(f"system.model.force_field: {why}" for why in methods.missing)
     return problems
 
 
@@ -247,19 +291,23 @@ def preview_spec(ctx: ToolContext, spec: StudySpec, *, price: bool = True
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.execution.accounting import cores_booked
     from myrmidon.execution.pace import price_stages, read_paces
-    from myrmidon.orchestration.mandate import MandateStatement
+    from myrmidon.orchestration.mandate import MandateStatement, lock_problems, unread_targets
+    from myrmidon.orchestration.protocol import ProtocolStatement
 
     owner = workflow(spec.design.kind)
     plan = (owner.preview_spec(spec) if owner.preview_spec else
             compile_spec(ctx, spec, {"": spec.system.source.files}, ""))
-    if plan.problems:
+    if plan.problems or not plan.protocol:
         return [], plan.problems
+    ProtocolStatement.model_validate(plan.protocol)
     protocol = SimulationSpec(**{key: plan.protocol[key]
                                 for key in ("stages", "hamiltonian", "protocol")
                                 if key in plan.protocol})
     locks = MandateStatement.model_validate(plan.mandate).locks or []
-    if not price:
-        return [], []
+    problems = [f"locks: {why}" for why in lock_problems(protocol, locks)]
+    problems += [f"locks: {f.message}" for f in unread_targets(ctx, locks, protocol.stages)]
+    if problems or not price:
+        return [], problems
     compute = ctx.config.compute
     prices = price_stages(protocol, compute, read_paces(ctx.config.pace_file), locks)
     rows = []
@@ -291,6 +339,8 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
 
+    if reserved := _reserved_problems(ctx.workspace, spec):
+        return SpecBuild(ok=False, step="check", problems=reserved)
     ctx.workspace.restrict_access(spec.reserved_files(),
                                   blinded=getattr(spec.design, "blinded", False))
     problems = build_problems(ctx, spec)

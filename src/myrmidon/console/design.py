@@ -196,13 +196,12 @@ def design(ctx: ToolContext, **counters) -> Thing:
                   "undecided": [r["field"] for r in rows if r["origin"] == "undecided"],
                   "defaults": {r["field"]: r["value"] for r in rows if r["origin"] == "default"},
                   "origins": {r["field"]: r["basis"] for r in rows if r["origin"] == "default"}}
-        if problems:
-            return Out(values=values, findings=tuple(map(_problem, problems)))
         try:
-            stages, problems = preview_spec(ctx, spec, price=preview)
+            stages, issues = preview_spec(ctx, spec, price=preview and not problems)
+            problems.extend(issues)
         except ValidationError as exc:
-            return Out(findings=tuple(_problem(
-                f"{'.'.join(map(str, e['loc'])) or 'stages'}: {e['msg']}") for e in exc.errors()))
+            problems.extend(f"{'.'.join(map(str, e['loc'])) or 'stages'}: {e['msg']}"
+                            for e in exc.errors())
         if problems:
             return Out(values=values, findings=tuple(map(_problem, problems)))
         if build:

@@ -182,8 +182,8 @@ class LigandPlacementSpec(StudySpec):
         yield from self.design.candidates.values()
         yield self.maps.work
 
-    def reserved_files(self) -> tuple[str, ...]:
-        return (self.maps.reserved,) if self.maps.reserved else ()
+    def reserved_inputs(self) -> dict[str, str]:
+        return {"maps.reserved": self.maps.reserved} if self.maps.reserved else {}
 
     def readings(self) -> dict:
         """The three resolutions a placement reports, each labelled for what it is: the

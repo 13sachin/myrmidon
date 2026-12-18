@@ -257,6 +257,22 @@ def _compared_rows(spec: SimulationSpec, design,
     return rows
 
 
+def production_problem(name, stage, bindings):
+    """What prevents a single state's production stage from carrying its primary."""
+    reason = ("stage_mismatch" if stage is None else
+              "regime_mismatch" if stage.regime == "mm" else
+              "binding_missing" if bindings is not None and all(b.stage != name for b in bindings)
+              else "")
+    if reason:
+        return {"reason": reason, "stage": name, "message": {
+            "stage_mismatch": f"production stage {name!r} is no stage of the protocol",
+            "regime_mismatch": f"production stage {name} is classical: one state is "
+            "characterized over stages sampled with the coupled Hamiltonian",
+            "binding_missing": f"production stage {name} binds no primary "
+            "deliverable"}[reason]}
+    return None
+
+
 def resolved(protocol: SimulationSpec, comparison: str = "") -> dict | None:
     """The guided design a protocol states, as it resolves on that protocol
     (``design_record``): one state's primary bindings over its production stages, or a
@@ -272,17 +288,9 @@ def resolved(protocol: SimulationSpec, comparison: str = "") -> dict | None:
         rows = []
         for name in design.production:
             stage = protocol.stage(name)
-            reason = ("stage_mismatch" if stage is None else
-                      "regime_mismatch" if stage.regime == "mm" else
-                      "binding_missing" if all(b.stage != name for b in design.primary)
-                      else "")
-            if reason:
-                unresolved.append({"reason": reason, "stage": name, "message": {
-                    "stage_mismatch": f"production stage {name!r} is no stage of the protocol",
-                    "regime_mismatch": f"production stage {name} is classical: one state is "
-                    "characterized over stages sampled with the coupled Hamiltonian",
-                    "binding_missing": f"production stage {name} binds no primary "
-                    "deliverable"}[reason]})
+            problem = production_problem(name, stage, design.primary)
+            if problem:
+                unresolved.append(problem)
         for binding in design.primary:
             where = {"start": "", "arm": design.state}
             if binding.stage not in design.production:

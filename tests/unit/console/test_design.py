@@ -259,3 +259,82 @@ def test_failed_setup(ws_ctx):
     data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
     answer = THINGS["design"](ws_ctx).ask("do", spec=data)
     assert answer.out.findings and ws.meta == before
+
+
+def test_reserved_record(ws_ctx):
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.core.workspace import MANDATE_FILE
+
+    spec = _placement_spec(**{"maps.reserved": MANDATE_FILE})
+    data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    before = _contents(ws_ctx.workspace)
+    thing = THINGS["design"](ws_ctx)
+    answers = [thing.ask(action, spec=data) for action in ("check", "preview", "do")]
+    assert not thing.ask("describe").out.findings
+    assert all(any(f.needs == ["maps.reserved"] for f in a.out.findings) for a in answers)
+    assert _contents(ws_ctx.workspace) == before
+
+
+_BAD_FIELDS = {"aim": "  ", "system.model.force_field": "unknown",
+               "measure.bond.over": "classical_equilibration"}
+
+
+@pytest.mark.parametrize("changes", [{k: v} for k, v in _BAD_FIELDS.items()] + [_BAD_FIELDS],
+                         ids=[*_BAD_FIELDS, "together"])
+def test_form(ws_ctx, changes):
+    data = yaml.safe_load(prepared(ws_ctx))
+    for path, value in changes.items():
+        data = _with(path, value, data)
+    before = _contents(ws_ctx.workspace)
+    thing = THINGS["design"](ws_ctx)
+    answers = [thing.ask(action, spec=data) for action in ("check", "preview", "do")]
+    assert [{k for f in a.out.findings for k in f.needs or ()} for a in answers] == [
+        set(changes)] * 3
+    assert _contents(ws_ctx.workspace) == before and not ws_ctx.process.calls
+
+
+def test_unbound_pair(ws_ctx):
+    data = _with("measure.bond.pairs.co", ["MOL:Z", "MOL:Q"], yaml.safe_load(prepared(ws_ctx)))
+    thing = THINGS["design"](ws_ctx)
+    answers = [thing.ask(action, spec=data) for action in ("check", "preview", "do")]
+    assert [[f.needs for f in a.out.findings] for a in answers] == [
+        [["measure.bond.pairs.co"]] * 2] * 3
+
+
+def test_build_fields(ws_ctx):
+    data = _with("system.source", {"structure": "local.pdb"})
+    data = _with("system.model.water", "none", data)
+    data["aim"] = " "
+    data["overrides"] = {"absent": {"nsteps": 2}}
+    answer = THINGS["design"](ws_ctx).ask("check", spec=data)
+    assert {k for f in answer.out.findings for k in f.needs} == {
+        "aim", "system.model.water", "overrides.absent", "overrides.absent.nsteps"}
+
+
+def test_independent_stage_problem(ws_ctx):
+    data = _with("sampling.coupled", {"production_ps": 1e-10, "reference_frames": 2})
+    data["aim"] = " "
+    for verb in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(verb, spec=data)
+        assert {k for f in answer.out.findings for k in f.needs} == {"aim", "sampling_ps"}
+
+
+@pytest.mark.parametrize("stage", ["refine", "unknown"])
+def test_unread_locks(ws_ctx, stage):
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    spec = _placement_spec(overrides={stage: {"absent_setting": 1}})
+    data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    for verb in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(verb, spec=data)
+        field = "absent_setting" if stage == "refine" else "overrides.unknown"
+        assert any(field in f.message for f in answer.out.findings)
+
+
+def test_step_lock(ws_ctx):
+    data = _with("sampling.coupled.timestep_fs", 1e-10, yaml.safe_load(prepared(ws_ctx)))
+    answers = [THINGS["design"](ws_ctx).ask(verb, spec=data)
+               for verb in ("check", "preview", "do")]
+    assert all(any("integration step" in f.message for f in a.out.findings)
+               for a in answers), [a.out.findings for a in answers]

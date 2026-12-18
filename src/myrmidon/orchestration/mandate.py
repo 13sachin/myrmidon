@@ -299,6 +299,22 @@ def _observe(ctx: ToolContext, mandate: mandates.Mandate, summary: str) -> Obser
                              decided=decided))
 
 
+def lock_problems(view: simulation.SimulationSpec, locks: list) -> list[str]:
+    """The locks the proposed stages would not keep."""
+    from myrmidon.knowledge.methods import TemplateStore, step_problems
+
+    return [*mandates.lock_findings(view, locks),
+            *step_problems(view, locks, TemplateStore.default())]
+
+
+def question_problem(question: str | None) -> Observation | None:
+    """A proposal must carry the researcher's question."""
+    if not (question or "").strip():
+        return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
+                      "question, verbatim", "question: the researcher's words")
+    return None
+
+
 @recorded("mandate_write")
 def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     """The study's mandate written from a mandate_write call: the question, the ceiling, the
@@ -321,9 +337,8 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
             "reruns": existing.recovery.reruns, "model_fixes": existing.recovery.model_fixes,
             "deadline_h": existing.recovery.deadline_h}.items()
             if k not in stated or (k == "question" and not (params.question or "").strip())})
-    if not (params.question or "").strip():
-        return failed("MANDATE_QUESTION_MISSING", "a mandate states the researcher's "
-                      "question, verbatim", "question: the researcher's words")
+    if missing_question := question_problem(params.question):
+        return missing_question
     missing = [f for f in params.system_files if not ws.resolve(f).is_file()]
     if missing:
         return failed("MANDATE_SYSTEM_FILE_MISSING", "no such system file(s): "
@@ -352,10 +367,7 @@ def write_mandate(ctx: ToolContext, params: MandateStatement) -> Observation:
     if (refusal := unsupported_scan(view.stages)) is not None:
         return refusal
     dropped = _held_elsewhere_dropped(view, locks)
-    from myrmidon.knowledge.methods import TemplateStore, step_problems
-
-    unbound = [*mandates.lock_findings(view, locks),
-               *step_problems(view, locks, TemplateStore.default())]
+    unbound = lock_problems(view, locks)
     if unbound:  # the researcher would approve locks the protocol does not keep
         return incoherent(unbound)
     dropped += _unread_dropped(view, locks)

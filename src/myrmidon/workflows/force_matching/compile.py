@@ -20,6 +20,7 @@ from myrmidon.execution.fitting import (
     fit_revision,
 )
 from myrmidon.execution.gate import booking_resources
+from myrmidon.orchestration.mandate import question_problem
 from myrmidon.orchestration.spec import resolved_criteria
 from myrmidon.workflows.force_matching.spec import ForceMatchingSpec, criteria, undecided
 
@@ -28,7 +29,7 @@ def problems(spec: ForceMatchingSpec, ctx: ToolContext | None = None) -> list[st
     """Check what the sources, the paired arms and the criteria will read."""
     design = spec.design
     out = [f"{field}: undecided" for field in undecided(spec)]
-    if not spec.aim.strip():
+    if question_problem(spec.aim):
         out.append("aim: state the question the mandate will hold")
     if not spec.system.source.files:
         out.append("system.source.files: supply the prepared parent system")
@@ -154,6 +155,8 @@ def build(ctx: ToolContext, spec: ForceMatchingSpec, deposit: str | None, step):
 
 def preview_spec(spec: ForceMatchingSpec) -> CompiledSpec:
     """Include the paired arms, leaving the frozen topology unbound."""
+    if not spec.system.model:
+        return CompiledSpec()
     return CompiledSpec(protocol=_protocol(spec, spec.system.source.files))
 
 

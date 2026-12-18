@@ -23,7 +23,7 @@ from myrmidon.workflows.qmmm.binding import (
     _System,
     _unbound,
 )
-from myrmidon.workflows.qmmm.evidence import resolved
+from myrmidon.workflows.qmmm.evidence import production_problem, resolved
 from myrmidon.workflows.qmmm.spec import ComparisonSpec, NamedComparisons, QMMMSpec, undecided
 
 #: the published sequence ``sampling`` sets where the spec names none (``sampling.protocol``):
@@ -161,14 +161,24 @@ def stage_words(spec: QMMMSpec) -> set[str]:
     return words
 
 
+def _question(spec):
+    return spec.aim or f"{spec.design.kind} {spec.design.state or spec.design.mode}"
+
+
 def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps a QM/MM spec from compiling, each as ``field: cause``: a value of its own
     nobody decided, a sequence it cannot start from, a design or measurement this harness
     cannot bind yet, a name that is no stage of the sequence, a lock nothing can hold, and,
     given the context that knows the engines' keys, an override key no stage reads."""
     from myrmidon.knowledge.methods import MethodStore, ProtocolStore
+    from myrmidon.orchestration.mandate import question_problem
+    from myrmidon.orchestration.spec import system_problems
 
     out = [f"{name}: undecided" for name in undecided(spec)]
+    if issue := question_problem(_question(spec)):
+        out.append(f"aim: {issue.summary}")
+    if not spec.system.source.files:
+        out += system_problems(spec)
     template = sampled_protocol(spec)
     published = published_stages(template)
     if not _sets_lengths(published):
@@ -205,6 +215,10 @@ def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
                 if label in members]
     out += _proton_problems(spec)
     primary = spec.measure.get(spec.design.primary)
+    if not spec.design.compares and primary:
+        name = ROLES.get(primary.over, primary.over)
+        if name in published and (problem := production_problem(name, published[name], None)):
+            out.append(f"measure.{spec.design.primary}.over: {problem['message']}")
     several = [held for held in [primary.pairs, *primary.arm_pairs.values()] if len(held) > 1
                ] if primary is not None and primary.quantity == "pair_distance" else []
     if several:  # the design binds one quantity
@@ -255,6 +269,16 @@ def problems(spec: QMMMSpec, ctx: ToolContext | None = None) -> list[str]:
             if lock.field == COUPLED_STAGES and not stated
             or lock.field.startswith(COUPLED_STAGES + ".")
             and lock.field.split(".")[3] not in stated]
+    if ctx and ctx.workspace and spec.system.source.files and spec.method:
+        from myrmidon.engines.facts import system_manifest
+
+        files = spec.system.source.files
+        paths = {kind: ctx.workspace.resolve(path) for kind, path in files.items()}
+        manifest = system_manifest(ctx, paths, cached_only=True)
+        if manifest is not None:
+            held = _bound_system(ctx, spec, files, spec.system.states, out, manifest)
+            if held:
+                _measurements(spec, {"": held}, out)
     return out
 
 
@@ -449,11 +473,35 @@ def preview_spec(spec: QMMMSpec) -> CompiledSpec:
     """Expand every arm and start before binding the region to particular atoms."""
     from myrmidon.knowledge.methods import ProtocolStore
 
+    if undecided(spec) or not _sets_lengths(published_stages(sampled_protocol(spec))):
+        return CompiledSpec()
     published = ProtocolStore.default().get(sampled_protocol(spec))
     stages, named, _ = _sequence(spec, published, dict.fromkeys(_systems_of(spec)))
     return CompiledSpec(protocol={"stages": stages, "protocol": published.ref,
                                   "hamiltonian": _hamiltonian(spec, published)},
                         mandate={"locks": _locks(spec, stages, named)})
+
+
+def _measurements(spec, bound, problems):
+    """Bind the measurements and site to the available systems, independently of timing."""
+    first = next(iter(bound.values()))
+    definitions, selections = {}, {}
+    for name, measure in spec.measure.items():
+        defined = {}  # per system the arm is built on: a state may rename an atom it holds
+        for key, held in bound.items():
+            at = _observable(name, measure, held, selections, problems, key)
+            if at is not None:
+                defined[key] = at
+        if not defined:
+            continue
+        definitions[name] = defined
+    site = spec.design.site  # each part of the site the design names, a selection the study reads
+    for part, label in ([("metal", site.metal), ("ligand", site.ligand)] + [
+            (f"residue_{n}", label) for n, label in enumerate(site.residues, 1)]
+            if site is not None else []):
+        if label is not None and _subsystem(label, first, selections, f"site_{part}") is None:
+            problems.append(f"design.site: {label!r} names nothing of the built system")
+    return definitions, selections
 
 
 def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, str]],
@@ -477,15 +525,10 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
     stages, named, read_on = _sequence(spec, published, bound)
     design = spec.design
 
-    observables, selections = {}, {}
-    for name, measure in spec.measure.items():
-        defined = {}  # per system the arm is built on: a state may rename an atom it holds
-        for key, held in bound.items():
-            at = _observable(name, measure, held, selections, out.problems, key)
-            if at is not None:
-                defined[key] = at
-        if not defined:
-            continue
+    definitions, selections = _measurements(spec, bound, out.problems)
+    observables = {}
+    for name, defined in definitions.items():
+        measure = spec.measure[name]
         shared = next(iter(defined.values()))
         over = named.get(measure.over) or [measure.over]
         if design.compares and measure.over in ("each_arm", "coupled_production"):
@@ -497,12 +540,6 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
         else:
             observables.update({f"{name}_{stage}": {**shared, "over": stage}
                                 for stage in over})
-    site = design.site  # each part of the site the design names, a selection the study reads
-    for part, label in ([("metal", site.metal), ("ligand", site.ligand)] + [
-            (f"residue_{n}", label) for n, label in enumerate(site.residues, 1)]
-            if site is not None else []):
-        if label is not None and _subsystem(label, first, selections, f"site_{part}") is None:
-            out.problems.append(f"design.site: {label!r} names nothing of the built system")
     if out.problems:
         return out
 
@@ -576,7 +613,7 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
 
     locks = _locks(spec, stages, named)
     budget = spec.budget
-    out.mandate = {"question": spec.aim or f"{design.kind} {design.state or design.mode}",
+    out.mandate = {"question": _question(spec),
                    "ceiling_core_h": budget.ceiling_core_h, "reruns": budget.reruns,
                    "model_fixes": budget.model_fixes,
                    "locks": [lock.model_dump(mode="json", exclude_defaults=True)
@@ -632,7 +669,7 @@ def _locks(spec, stages, named):
                     keys={key: round(part.timestep_fs * PS_PER["fs"] / PS_PER[unit], 6)}))
     for name, keys in spec.overrides.items():
         locks += [LockRule(said=said.get(f"overrides.{name}", f"overrides.{name}"),
-                           target=stage, keys=keys) for stage in named.get(name, [name])]
+                           target=stage, keys=keys) for stage in named.get(name, [])]
     return locks
 
 
@@ -656,7 +693,6 @@ def _build_system(ctx: ToolContext, spec: QMMMSpec, deposit: str, system: str, s
         select_structure,
     )
     from myrmidon.execution.jobs import (
-        BuildRequest,
         LigandRequest,
         build_system,
         parametrize_ligand,
@@ -695,13 +731,11 @@ def _build_system(ctx: ToolContext, spec: QMMMSpec, deposit: str, system: str, s
         role = {a.role: a.path for a in made}
         components.append(ComponentFiles(structure=role["structure"], itp=role["itp"],
                                          restraints=role.get("position_restraints")))
-    model = spec.system.model
-    built = step(build_system, BuildRequest(
-        structure=next(a.path for a in selected if a.role == "structure"), ligands=components,
-        forcefield=model.force_field, water=model.water, box_type=model.box.shape,
-        distance_nm=model.box.clearance_nm, neutralize=model.ions.neutralise,
-        concentration_mol_l=model.ions.salt_molar, output_prefix=system or "system"),
-        "system.model")
+    from myrmidon.orchestration.spec import system_request
+
+    structure = next(a.path for a in selected if a.role == "structure")
+    built = step(build_system, system_request(spec.system.model, structure, components,
+                                              system or "system"), "system.model")
     if built is None:
         return None
     return {role: next(a.path for a in built if a.role == role)

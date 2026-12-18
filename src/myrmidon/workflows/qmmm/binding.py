@@ -63,7 +63,7 @@ def _waters() -> set[str]:
 
 
 def _bound_system(ctx: ToolContext, spec: QMMMSpec, files: dict[str, str],
-                  states: dict, problems: list[str]):
+                  states: dict, problems: list[str], manifest=None):
     """One built system read for the spec: its manifest, a way to name a deposited label's
     residue in it, and the QM region it holds with its charge (the states stated, crystal
     waters neutral, the rest from the topology's whole residues, so a residue cut at C-alpha
@@ -74,7 +74,8 @@ def _bound_system(ctx: ToolContext, spec: QMMMSpec, files: dict[str, str],
 
     system_files = [{"path": path, "kind": kind} for kind, path in files.items()]
     bound = SimulationSpec.model_validate({"system": {"files": system_files}, "stages": []})
-    manifest = protocol_manifest(ctx, bound)
+    if manifest is None:
+        manifest = protocol_manifest(ctx, bound)
     if manifest is None:
         problems.append("system: the built system has no manifest to bind labels to")
         return None
