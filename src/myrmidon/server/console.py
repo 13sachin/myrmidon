@@ -16,6 +16,10 @@ from myrmidon.tools.profiles import exposed
 
 
 class _Request(BaseModel, extra="forbid"):
+    @staticmethod
+    def read_only(arguments):
+        return arguments.get("thing") == "status"
+
     def input_files_for_call(self, ctx):
         """Only the requested step resolves and records the files it consumes."""
         return []

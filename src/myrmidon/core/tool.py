@@ -268,6 +268,12 @@ def books(spec: ToolSpec) -> bool:
     return spec.delegates_booking or _books(spec.params_model)
 
 
+def read_only(model: type[BaseModel], arguments: dict) -> bool:
+    """Whether this request leaves the ledger and derived study views untouched."""
+    check = getattr(model, "read_only", None)
+    return bool(check and check(arguments))
+
+
 def walks(params: BaseModel) -> bool:
     """Whether this call of a booking tool books nothing itself: it makes the tool's calls
     one after another through the registry (its params say so with ``walks()``), and each
@@ -559,6 +565,9 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         obs.findings = [*obs.findings, *read_findings, *(
             Finding(id="CONTRACT_OUTPUT_MISSING", message=f"{name}: {note}")
             for note in missing)]
+    if read_only(type(params), dumped):
+        obs.record = False
+        return obs
     _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
             kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
     return obs
@@ -712,7 +721,8 @@ class ToolRegistry:
         spec, fn, step = self._tools[name]
         finish = None
         view_error = None
-        if self.result_finalizer is not None:
+        reading = read_only(spec.params_model, raw_params)
+        if self.result_finalizer is not None and not reading:
             try:
                 finish = self.result_finalizer(ctx)
             except Exception as exc:  # a view failure must not prevent the action
@@ -747,6 +757,8 @@ class ToolRegistry:
                 failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)
+        if reading:
+            obs.read_only = True
         if finish is not None:
             try:
                 shown = obs.model_copy(deep=True)

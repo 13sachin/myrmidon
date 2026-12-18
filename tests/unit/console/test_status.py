@@ -1,0 +1,94 @@
+"""One study's recorded work, waits and balances."""
+
+import pytest
+from tests.conftest import planted_run, planted_study
+
+from myrmidon.console import THINGS
+from myrmidon.execution.backend import JobState
+from myrmidon.orchestration.continuation import CONTINUE, STOP, Inbox
+from myrmidon.orchestration.lab import study_board
+from myrmidon.server.relay import Ceiling, Relay
+
+
+def test_status_follows_the_study_without_polling_or_reviewing(ctx, tmp_path, monkeypatch):
+    def unexpected(*args, **kwargs):
+        pytest.fail("A brief look must not poll or build a report")
+
+    root = ctx.config.studies_root
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path,
+                                       stages=["heat", "sample", "extend"])
+    planted_run(ws, "heat", job=JobState.COMPLETED)
+    planted_run(ws, "sample", job=JobState.RUNNING, collected=False)
+    relay = Relay({}, {}, "", "", Ceiling(120, 80), usage=tmp_path / "usage")
+    relay.ceiling.settle(0, 40, 17)
+    thing = THINGS["status"](ctx, relay=relay)
+    for method in ("poll", "elapsed_s", "submit"):
+        monkeypatch.setattr(ctx.backend, method, unexpected)
+    with monkeypatch.context() as brief:
+        brief.setattr("myrmidon.orchestration.report.execution_digest", unexpected)
+        answer = thing.ask("show")
+    assert answer.state["lifecycle"] == "running"
+    assert answer.cost.core_h_spent == answer.cost.tokens_spent == 0
+    assert answer.cost.core_h_left == 7
+    assert answer.cost.tokens_left == {"billed": 80, "uncached": 63}
+    values = answer.out.values
+    assert "stages" not in values
+    assert values["jobs_live"] == 1
+    assert values["last"]["stage"] == "heat"
+    assert values["outstanding"] == ["sample", "extend"]
+    assert values["waits_for"] == {"extend": "sample"}
+
+    question = Inbox(ws.root).ask("study", "continue?", [], [CONTINUE, STOP])
+    refused = thing.ask("do")
+    assert refused.state["lifecycle"] == "needs_you"
+    full = thing.ask("show", depth="full")
+    board = study_board(ctx, root)
+    assert full.state["lifecycle"] == board.state == "needs_you"
+    assert full.state["wait"] == question.entry_id
+    assert full.out.values["attention"][0]["source"] == question.entry_id
+    assert full.out.values["jobs"] == [j.model_dump() for j in board.execution.jobs]
+    assert full.out.values["last"] == board.execution.last.model_dump()
+    assert [s["reached"] for s in full.out.values["stages"]] == [s.reached for s in board.stages]
+    assert full.out.values["spend"] == board.spend.model_dump()
+
+
+@pytest.mark.parametrize("depth", ["brief", "full"])
+def test_status_withholds_other_studies_and_private_text(ctx, tmp_path, depth):
+    root = ctx.config.studies_root
+    other = planted_study(root, "sibling", origin=tmp_path, stages=["elsewhere"])
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path, mandate="ready")
+    question = Inbox(ws.root).ask("study", f"key=withheld {other.root}/notes", [], [STOP])
+    answer = THINGS["status"](ctx).ask("show", depth=depth)
+    assert answer.state["study"] == "."
+    assert [(a["kind"], a["owner"], a["source"]) for a in answer.out.values["attention"]] == [
+        ("approval", "researcher", "mandate.yaml"), ("inbox", "researcher", question.entry_id)]
+    for private in (str(tmp_path), "sibling", "withheld"):
+        assert private not in repr(answer)
+
+
+def test_status_needs_the_sessions_study(ctx):
+    answer = THINGS["status"](ctx).ask("show")
+    finding, = answer.out.findings
+    assert finding.id == "NO_STUDY" and finding.means and finding.suggestion
+    assert answer.state["study"] is None and answer.next["describe"] is None
+
+
+def test_status_does_not_repeat_an_outside_pin_or_rejected_path(ctx, tmp_path):
+    from myrmidon.core.mandate import read_mandate, write_mandate
+    from myrmidon.core.simulation import Pin
+
+    root = ctx.config.studies_root
+    other = planted_study(root, "sibling", origin=tmp_path)
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
+    path = other.root / "private.input"
+    mandate = read_mandate(ws)
+    mandate.system_pins = [Pin(path=str(path), sha256="")]
+    write_mandate(ws, mandate)
+    thing = THINGS["status"](ctx)
+    blocked = thing.ask("show")
+    assert blocked.state["lifecycle"] == "blocked" and blocked.state["wait"]
+    refused = thing.ask("show", path=str(path), api_key="withheld")
+    assert {f.id for f in refused.out.findings} == {"INVALID_ARGUMENT"}
+    for answer in (blocked, refused):
+        assert "private.input" not in repr(answer)
+        assert "withheld" not in repr(answer)

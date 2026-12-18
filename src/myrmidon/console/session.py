@@ -153,7 +153,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
                                          "bookable": "core-h", "wall_s": "s"})
 
     def cost(verb, out):
-        usage = out.values if verb == "show" and not out.findings else snapshot()
+        usage = out.values if verb == "show" and "ceilings" in out.values else snapshot()
         limits = usage["ceilings"]
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")

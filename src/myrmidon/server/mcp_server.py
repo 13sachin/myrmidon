@@ -27,7 +27,7 @@ from pydantic import Field
 from myrmidon.config import MyrmidonConfig, backend_kind, validate_backend
 from myrmidon.core.observation import DeliveryBudget, delivered_text
 from myrmidon.core.provenance import new_event_id, session_end, session_start
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec
+from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec, read_only
 from myrmidon.engines.discovery import discover
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
@@ -107,9 +107,12 @@ def delivered_call(spec: ToolSpec, ctx: ToolContext, arguments: dict,
                    ) -> list[TextContent | ImageContent]:
     """One call through the registry, as the model receives it: the observation's text
     within the delivery budget, and the images it delivers."""
-    session.mark(ctx)  # the study the call is made in, or one it opens or makes
+    mark = not read_only(spec.params_model, arguments)
+    if mark:
+        session.mark(ctx)  # the study the call is made in, or one it opens or makes
     obs = registry.call(spec.name, ctx, arguments)
-    session.mark(ctx)
+    if mark:
+        session.mark(ctx)
     from myrmidon.server.delivery import prepare_delivery
 
     # the text is the server's own: handed on as a mapping, the conversion indents it

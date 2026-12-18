@@ -90,8 +90,8 @@ def test_the_command_cannot_reach_a_script_outside_its_profile(ws_ctx, profile):
     ws_ctx.config.tool_profile = profile
     server = build_server(ctx=ws_ctx)
     data = _call(server, "describe")["data"]
-    assert data["out"]["values"]["things"] == ["session"]
-    assert {step["thing"] for step in data["next"]["command"]} == {"session"}
+    assert data["out"]["values"]["things"] == ["session", "status"]
+    assert {step["thing"] for step in data["next"]["command"]} == {"session", "status"}
     refusal = _call(server, "command", thing="script", action="do", arguments={"code": "pass"})
     assert not refusal["ok"] and refusal["error"]["code"] == "THING_UNAVAILABLE"
     assert not ws_ctx.process.calls
@@ -301,3 +301,24 @@ def test_partial_exception(ws_ctx, nvt_system):
     assert "log_tail" not in result
     assert {f["id"] for f in result["data"]["out"]["findings"]} >= {
         "INVALID_ARGUMENT", "GATE_RAISED"}
+
+
+@pytest.mark.parametrize("tool_name,request_args,error", [
+    ("command", {"action": "show"}, None),
+    ("command", {"action": "show", "arguments": {"path": "another"}}, "INVALID_ARGUMENT"),
+    ("describe", {}, None),
+    ("command", {"action": "show", "arguments": []}, "INVALID_PARAMS"),
+])
+def test_status_leaves_the_study_untouched(ws_ctx, tool_name, request_args, error):
+    ws_ctx.config.session.console = True
+    root = ws_ctx.workspace.root
+
+    def contents():
+        return {p: p.stat().st_mtime_ns for p in root.rglob("*")}
+
+    server = build_server(ctx=ws_ctx)
+    before = contents()
+    result = _call(server, tool_name, thing="status", **request_args)
+    assert contents() == before
+    assert result.get("error", {}).get("code") == error
+    assert result.get("provenance_id") is None
