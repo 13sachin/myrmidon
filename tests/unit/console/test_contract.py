@@ -30,12 +30,15 @@ def example(ctx):
 
 @pytest.mark.parametrize("build", [example, *THINGS.values()])
 @pytest.mark.parametrize("verb", sorted(VERBS))
-def test_every_action(ws_ctx, build, verb, request):
+def test_every_action(ws_ctx, build, verb):
     if build is THINGS["stage"] and verb == "show":
+        from tests.conftest import nvt_study
+
         from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
 
-        request.getfixturevalue("nvt_system")
-        assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+        args = build(ws_ctx).actions[verb].valid
+        nvt_study(ws_ctx, args["stage"])
+        assert prepare_stage(ws_ctx, StagePrepareRequest(**args)).ok
     if build is THINGS["design"] and verb in {"check", "preview", "do"}:
         from tests.unit.console.test_design import prepared
 

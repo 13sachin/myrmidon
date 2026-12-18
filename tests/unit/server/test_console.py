@@ -545,7 +545,9 @@ def test_prepared_parameters_reach_the_session_without_a_write(ws_ctx, nvt_syste
     assert result["ok"] and "delivery_notice" not in result
     assert RESULT_BUDGET.size(result) <= RESULT_BUDGET.limit
     values = result["data"]["out"]["values"]
-    assert values["parameters"] and values["next_offset"] == len(values["parameters"])
+    assert len(values["parameters"]) == values["total"] > 0 and values["next_offset"] is None
+    assert all(row["effective"] is None for row in values["parameters"])
+    assert values["sources"]["gromacs"]["status"] == "unattested"
     assert _contents(ws_ctx.workspace) == before
 
 

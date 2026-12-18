@@ -678,9 +678,13 @@ def sign(ws_ctx) -> str:
 def nvt_system(ws_ctx):
     """The protein and ligand in the study under an approved mandate of one NVT stage;
     grompp answering each compile with the -pp it wrote for a stage that restrains nothing."""
+    return nvt_study(ws_ctx, NVT_STAGE["name"])
+
+
+def nvt_study(ws_ctx, name):
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
-    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE])
+    approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE | {"name": name}])
     return files
 
 

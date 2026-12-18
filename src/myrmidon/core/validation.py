@@ -210,7 +210,7 @@ class ApprovalExplanation(Theirs):
 Explained = Explanation | ApprovalExplanation
 
 
-def _example(schema, definitions):
+def schema_example(schema, definitions):
     """A small instance of the field's JSON schema, including required children."""
     for key in ("const", "default"):
         if schema.get(key) is not None:
@@ -219,18 +219,18 @@ def _example(schema, definitions):
         if schema.get(key):
             return schema[key][0]
     if "$ref" in schema:
-        return _example(definitions[schema["$ref"].split("/")[-1]], definitions)
+        return schema_example(definitions[schema["$ref"].split("/")[-1]], definitions)
     choices = schema.get("anyOf") or schema.get("oneOf")
     if choices:
-        return _example(choices[0], definitions)
+        return schema_example(choices[0], definitions)
     kind = schema.get("type")
     if kind == "object":
-        return {key: _example(schema["properties"][key], definitions)
+        return {key: schema_example(schema["properties"][key], definitions)
                 for key in schema.get("required", ())}
     if kind == "array":
         if "prefixItems" in schema:
-            return [_example(item, definitions) for item in schema["prefixItems"]]
-        return [_example(schema.get("items", {}), definitions)
+            return [schema_example(item, definitions) for item in schema["prefixItems"]]
+        return [schema_example(schema.get("items", {}), definitions)
                 for _ in range(schema.get("minItems", 0))]
     if kind == "string":
         pattern = schema.get("pattern", "")
@@ -331,7 +331,7 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
         expected = expand(node)
         details = dict(field=field or "$", expected=expected,
                        received="missing" if issue["type"] == "missing" else issue["input"],
-                       example=_example(expected, definitions))
+                       example=schema_example(expected, definitions))
         if describe:
             details["received"] = shown_scalar(details["received"])
             # An optional section can require a choice once present, even with no

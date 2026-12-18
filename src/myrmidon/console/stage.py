@@ -9,8 +9,14 @@ from myrmidon.core.artifacts import memory_hashes
 from myrmidon.core.contracts import canonical
 from myrmidon.core.simulation import protocol_digest
 from myrmidon.core.tool import ToolContext, no_study
-from myrmidon.core.validation import Finding, Precondition
-from myrmidon.engines.file_origin import UNCHANGED, check_file, file_origin, sidecar_path
+from myrmidon.core.validation import Finding, Precondition, schema_example
+from myrmidon.engines.file_origin import (
+    UNCHANGED,
+    check_file,
+    file_origin,
+    record_status,
+    sidecar_path,
+)
 from myrmidon.engines.registry import adapters
 from myrmidon.execution.jobs import existing_jobstore
 from myrmidon.execution.prepare import StagePrepareRequest
@@ -22,8 +28,8 @@ _PAGE = 24
 
 class StageRequest(BaseModel, extra="forbid"):
     stage: str = Field(description=StagePrepareRequest.model_fields["stage"].description)
-    parameter: str | None = Field(None, description="One engine key. Omit to see all parameters.")
-    offset: int = Field(0, ge=0, description="Start at this row, using next_offset to continue.")
+    parameter: str | None = None
+    offset: int = Field(0, ge=0, description=f"First row of up to {_PAGE} parameters.")
 
 
 def _parameters(engine, keys, effective, parameter):
@@ -34,7 +40,8 @@ def _parameters(engine, keys, effective, parameter):
     # A catalog keyword can cover multiple written options. Keep every input row.
     requested = [(identity(k.key), k) for k in keys]
     seen = {name for name, _ in requested}
-    for name, key in [*requested, *((k, None) for k in processed if k not in seen)]:
+    requested.extend((k, None) for k in processed if k not in seen)
+    for name, key in requested:
         if selected is not None and name != selected:
             continue
         value = key.value if key else None
@@ -104,29 +111,39 @@ def _show(ctx, args, current):
         files.append(name)
         processed = (engine.processed_parameters(event.command, path)
                      if engine.processed_parameters and event.command else None)
+        source = sources[engine.name] = dict(requested=name, effective=None)
         effective = {}
         if processed:
-            processed = study_file(processed)
-            try:
-                effective = engine.read_values(processed)
-            except (OSError, UnicodeError):
-                effective = {}
+            target = study_file(processed)
+            output = ws.relpath(processed)
+            recorded = next((a for a in event.outputs if ws.root / a.path == processed), None)
+            reason = record_status(target, recorded)
+            if reason is None:
+                try:
+                    effective = engine.read_values(target)
+                    reason = None if effective else "empty"
+                except (OSError, UnicodeError):
+                    reason = "unreadable"
             if effective:
-                files.append(ws.relpath(processed))
-        sources[engine.name] = dict(requested=name,
-                                    effective=ws.relpath(processed) if effective else None)
-        if not effective:
-            findings.append(Finding(
-                id="STAGE_PARAMETERS_UNAVAILABLE",
-                message=f"No processed parameters are available for {name}.",
-                means="The effective values and differences are unknown."))
+                files.append(output)
+                source["effective"] = output
+            elif reason == "unattested":
+                source.update(processed=output, status=reason,
+                              attestation="not attested by the record")
+            else:
+                source.update(processed=output, status=reason)
+                findings.append(Finding(
+                    id="STAGE_PARAMETERS_UNAVAILABLE",
+                    message=f"{engine.name} processed parameters {output}: {reason}",
+                    details=dict(engine=engine.name, path=output, status=reason)))
         rows.extend(_parameters(engine, origin.keys, effective, args.parameter))
 
     if not sources:
         return Out(findings=(Precondition(
-            id="STAGE_NOT_PREPARED", message="No rendered parameter file is available.",
-            means="There is no recorded stage input to inspect.", needs=["stage"],
-            suggestion="Name a stage with a prepared parameter file."),))
+            id="STAGE_NOT_PREPARED", message=f"{held.stage}: {held.state}",
+            means=f"No input recorded for these roles: {', '.join(readers)}.", needs=["stage"],
+            details=dict(stage=held.stage, preparation=held.state),
+            suggestion="status show"),))
     end = args.offset + _PAGE
     return Out(values=dict(sources=sources, parameters=rows[args.offset:end], total=len(rows),
                            next_offset=end if end < len(rows) else None),
@@ -152,16 +169,6 @@ def stage(ctx: ToolContext, **counters) -> Thing:
         return view if view.findings else _show(ctx, args, current)
 
     return Thing("stage", {
-        "show": Action(__doc__, show, StageRequest, valid={"stage": "nvt"}, refused={},
-                       rules=("Requested values and origins come from the current input and "
-                              "its record. Effective values come from the output named by the "
-                              "recorded compile command.",
-                              "Differences compare parameter text. A null difference means "
-                              "there is no comparison.")),
-        "check": "Show reads the preparation without checking settings.",
-        "preview": "Show reads an existing preparation. It cannot compile a draft.",
-        "diff": "Show includes the difference for each parameter.",
-        "explain": "Show includes each value's origin. Use parameter to select one key.",
-        "try": "Inspecting the stage does not start a trial.",
-        "do": "This view cannot prepare or run a stage.",
+        "show": Action(__doc__, show, StageRequest,
+                       valid=schema_example(StageRequest.model_json_schema(), {}), refused={}),
     }, state={}, ctx=ctx, read_state=state, read_cost=study.read_cost, steps=(check_file.step,))

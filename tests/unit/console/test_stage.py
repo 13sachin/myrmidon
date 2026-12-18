@@ -15,7 +15,26 @@ def prepared(ws_ctx, nvt_system):
     return result
 
 
-def test_stage_compares_the_rendered_input_with_the_engines_output(ws_ctx, prepared, monkeypatch):
+@pytest.fixture
+def attested(ws_ctx, prepared):
+    return _record_output(ws_ctx, prepared)
+
+
+def _record_output(ws_ctx, prepared):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import new_event_id
+
+    ws = ws_ctx.workspace
+    event = ws.ledger.get(prepared.provenance_id)
+    path = ws.resolve(event.command[event.command.index("-po") + 1])
+    output = ArtifactRef.from_path(path, "processed", ws.root)
+    recorded = event.model_copy(update={"event_id": new_event_id(),
+                                        "outputs": [*event.outputs, output]})
+    ws.ledger.append(recorded)
+    return recorded
+
+
+def test_stage_compares_recorded_parameters(ws_ctx, prepared, attested, monkeypatch):
     from myrmidon.core import artifacts
 
     monkeypatch.setattr(artifacts, "PERSISTED_BYTES", 0)
@@ -27,13 +46,14 @@ def test_stage_compares_the_rendered_input_with_the_engines_output(ws_ctx, prepa
     thing = THINGS["stage"](ws_ctx)
     answer = thing.ask("show", stage="nvt")
     assert not answer.out.findings
-    assert answer.state["event"] == prepared.provenance_id
+    assert answer.state["event"] == attested.event_id
     assert answer.state["preparation"] == "prepared"
     assert answer.cost.core_h_spent == 0
     assert answer.cost.core_h_left == 5000
     path = prepared.files["mdp"]
     assert path in answer.out.files
     assert str(ws.root) not in repr(answer)
+    assert answer.out.values["next_offset"] is not None
     rows = []
     while True:
         values = answer.out.values
@@ -66,19 +86,17 @@ def test_unprepared_stage_has_no_effective_values(ws_ctx, nvt_system):
     assert answer.next["describe"] is None
 
 
-@pytest.mark.parametrize("change", [
-    pytest.param(lambda p: p.unlink(), id="missing"),
-    pytest.param(lambda p: p.write_text(""), id="empty"),
-    pytest.param(lambda p: p.write_bytes(b"\xff"), id="unreadable"),
-])
-def test_unavailable_processed_output_keeps_the_request(ws_ctx, prepared, change):
+@pytest.mark.parametrize(("contents", "status"), [(b"", "empty"), (b"\xff", "unreadable")])
+def test_unavailable_processed_output_keeps_the_request(ws_ctx, prepared, contents, status):
     command = prepared.command
-    change(ws_ctx.workspace.resolve(command[command.index("-po") + 1]))
+    ws_ctx.workspace.resolve(command[command.index("-po") + 1]).write_bytes(contents)
+    _record_output(ws_ctx, prepared)
     answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="NSTLOG")
     row, = answer.out.values["parameters"]
     assert row["requested"] == "25" and row["origin"] == "user"
     assert row["effective"] is row["difference"] is None
-    assert answer.out.findings[0].kind == "info"
+    finding, = answer.out.findings
+    assert finding.kind == "info" and finding.details["status"] == status
 
 
 @pytest.mark.parametrize("role", ["input", "sidecar", "processed"])
@@ -102,7 +120,7 @@ def test_parameter_files_are_confined(ws_ctx, prepared, role, access, tmp_path):
     assert not answer.out.files and name not in repr(answer) and "withheld" not in repr(answer)
 
 
-def test_a_missing_trace_does_not_make_the_request_an_engine_default(ws_ctx, prepared):
+def test_missing_trace(ws_ctx, prepared, attested):
     ws_ctx.workspace.resolve(prepared.files["mdp"] + ".myrmidon.json").unlink()
     answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="nstlog")
     row, = answer.out.values["parameters"]
@@ -110,7 +128,7 @@ def test_a_missing_trace_does_not_make_the_request_an_engine_default(ws_ctx, pre
     assert row["difference"] == "changed"
 
 
-def test_an_edit_is_distinct_from_the_processed_value(ws_ctx, prepared):
+def test_an_edit_is_distinct_from_the_processed_value(ws_ctx, prepared, attested):
     path = ws_ctx.workspace.resolve(prepared.files["mdp"])
     path.write_text(path.read_text() + "\nnstlog = 12\napi_key = withheld\n")
     stage = THINGS["stage"](ws_ctx)
@@ -148,7 +166,8 @@ def test_each_engine_has_its_own_parameter_source(ws_ctx, coupled):
     assert row["requested"] and row["origin"] == "system"
     assert row["effective"] is row["difference"] is None
     assert sources[row["engine"]] == {"requested": coupled.files["cpmd_input"], "effective": None}
-    assert sources["gromacs"]["effective"] in answer.out.files
+    assert sources["gromacs"]["requested"] == coupled.files["mdp"]
+    assert sources["gromacs"]["effective"] is None
 
 
 def test_a_new_render_does_not_inherit_the_previous_compile(ws_ctx, prepared):
@@ -241,3 +260,24 @@ def test_provenance(ws_ctx, prepared, replace):
     assert [(f.id, f.details["file"]) for f in answer.out.findings
             if f.details.get("section") == "provenance"] == [("READER_DATA_UNREAD", name)]
     assert "falseSource" not in repr(answer) and "withheld" not in repr(answer)
+
+
+@pytest.mark.parametrize(("fixture", "change", "status", "state"), [
+    pytest.param("prepared", lambda p: p.write_text("nstlog = 777\n"),
+                 "unattested", "prepared", id="unattested"),
+    pytest.param("attested", lambda p: p.write_text("nstlog = 777\n"),
+                 "mismatch", "prepared, stale", id="mismatch"),
+    pytest.param("attested", lambda p: p.unlink(), "missing", "prepared, stale", id="missing"),
+])
+def test_output_identity(ws_ctx, fixture, change, status, state, request):
+    command = request.getfixturevalue(fixture).command
+    path = ws_ctx.workspace.resolve(command[command.index("-po") + 1])
+    change(path)
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="nstlog")
+    row, = answer.out.values["parameters"]
+    assert row["effective"] is row["difference"] is None
+    assert answer.out.values["sources"]["gromacs"]["effective"] is None
+    source = answer.out.values["sources"]["gromacs"]
+    assert source["processed"] == ws_ctx.workspace.relpath(path)
+    assert source["status"] == status
+    assert answer.state["preparation"] == state
