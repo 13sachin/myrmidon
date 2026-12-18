@@ -1,12 +1,16 @@
 """A thing offers an action or says why it is closed. Both give an answer."""
 
+import re
+import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
+from pathlib import Path
 from types import MappingProxyType
 
 from pydantic import BaseModel, ValidationError
 
+from myrmidon.core.access import SessionPolicy
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition, invalid_fields, received_value
 
@@ -66,6 +70,14 @@ def _snapshot(value):
     return value
 
 
+_PATH = re.compile(r"""(?<![\w./#*])/[^\s'"()\[\]{},;`<>]+""")
+
+
+def shown_arguments(arguments):
+    """The same bounds apply to a command record and its resolved arguments."""
+    return {key: received_value(value, key) for key, value in arguments.items()}
+
+
 @dataclass(frozen=True)
 class Answer:
     did: Did
@@ -73,6 +85,53 @@ class Answer:
     state: Mapping
     cost: Cost
     next: Mapping[str, str | None]
+
+    @classmethod
+    def present(cls, ctx, did, out, state, cost, steps):
+        """Bound the answer after execution, leaving the request and its record intact."""
+        policy = SessionPolicy.of(ctx) if ctx and ctx.workspace else None
+
+        def relative(match):
+            path = Path(match.group())
+            if path == Path(sys.executable):
+                return path.name
+            return (policy.display(path) if policy else None) or "<path>"
+
+        env = did.arguments.get("env")
+        hidden = ([v for v in env.values() if isinstance(v, str) and v]
+                  if isinstance(env, dict) else [])
+
+        def text(value):
+            bounded = received_value(_PATH.sub(relative, value))
+            return bounded if isinstance(bounded, str) else bounded["preview"] + "…"
+
+        def show(value):
+            if isinstance(value, str):
+                return text(value)
+            if isinstance(value, Mapping):
+                return {text(k): show(v) for k, v in value.items()}
+            if isinstance(value, (list, tuple)):
+                return type(value)(map(show, value))
+            if isinstance(value, Finding):
+                fields = {k: show(v) for k, v in vars(value).items()}
+                fields["details"] = show(shown_arguments(value.details))
+                return value.model_copy(update=fields)
+            return value
+
+        request = Did(text(did.thing), text(did.action), show(shown_arguments(did.arguments)),
+                      show(did.defaults))
+        values = out.values.copy()
+        for key in ("stdout_tail", "log_tail"):
+            if values.get(key):
+                for secret in hidden:
+                    values[key] = values[key].replace(secret, f"<str length={len(secret)}>")
+        # Keep the structure of the published form, counters and typed error.
+        for key, value in values.items():
+            if key not in {"actions", "ceilings", "configured", "error"}:
+                values[key] = received_value(value, key)
+        result = Out(show(values), show(out.units), show(out.messages), show(out.files),
+                     show(out.findings))
+        return cls(request, result, _snapshot(show(state)), cost, _snapshot(show(steps)))
 
 
 class NoArguments(BaseModel, extra="forbid"):
@@ -168,12 +227,9 @@ class Thing:
             out = Out(findings=problems)
         except Exception:
             out = Out.raised(self.name)
-        if any(f.kind != "info" for f in out.findings):
-            did.arguments = {key: received_value(value, key)
-                             for key, value in did.arguments.items()}
         if self.read_state:
             self.state = self.read_state()
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
         steps = {name: action if isinstance(action, str) else None
                  for name, action in self.actions.items()}
-        return Answer(did, out, _snapshot(self.state), cost, _snapshot(steps))
+        return Answer.present(self.ctx, did, out, self.state, cost, steps)

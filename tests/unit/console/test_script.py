@@ -54,7 +54,7 @@ def test_preview_is_priced_and_do_has_one_record(ws_ctx, minutes, placement):
     assert _contents(ws) == before and not ctx.process.calls
     assert values["placement"] == placement
     assert values["command"][-1] == "sample"
-    assert Path(values["cwd"]).is_relative_to(ws.root)
+    assert not Path(values["cwd"]).is_absolute()
     assert preview.cost.core_h_spent == 0
     expected = estimate_core_h(Resources(walltime_min=minutes), ctx.config.compute)
     assert values["core_h_estimate"] == (expected if placement == "job" else 0)
@@ -63,7 +63,9 @@ def test_preview_is_priced_and_do_has_one_record(ws_ctx, minutes, placement):
     event, = (ev for ev in ws.ledger.events() if ev.tool == "script_run")
     assert event.ok
     assert event.event_id == answer.state["event"] == answer.out.values["provenance_id"]
-    assert event.command == answer.out.values["command"]
+    interpreter, script, *args = event.command
+    assert answer.out.values["command"] == [Path(interpreter).name,
+                                            str(Path(script).relative_to(ws.root)), *args]
     assert answer.out.values["core_h_estimate"] == values["core_h_estimate"]
     assert answer.out.files == tuple(a.path for a in event.outputs)
     assert preview.state["event"] is None
@@ -102,7 +104,7 @@ def test_description_and_sizing_follow_the_current_session(ws_ctx):
     assert description["declarations"]["script"]["analysis"] == ["results"]
     assert description["declarations"]["code"]["analysis"] == []
     assert description["declarations"]["code"]["glue"] == ["outputs"]
-    assert str(ws_ctx.workspace.workspace_dir) in description["access"]["write"]
+    assert ws_ctx.workspace.workspace_dir.name in description["access"]["write"]
     assert not ws_ctx.process.calls
 
 

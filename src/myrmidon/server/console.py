@@ -3,10 +3,11 @@
 import json
 from dataclasses import replace
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_serializer
 from pydantic_core import to_jsonable_python
 
 from myrmidon.console import ask
+from myrmidon.console.contract import shown_arguments
 from myrmidon.core.observation import Observation, refused
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec
 from myrmidon.core.validation import decide
@@ -27,6 +28,10 @@ class Command(_Request):
     thing: str = Field(description="A name listed by describe.")
     action: str = Field(description="An action listed for this thing.")
     arguments: dict = Field(default_factory=dict, description="Fields for this action.")
+
+    @field_serializer("arguments")
+    def record_arguments(self, arguments):
+        return shown_arguments(arguments)
 
 
 def _share_schemas(actions):
@@ -75,7 +80,7 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
         if not decision.allowed:
             return refused([*decision.blocking, *decision.unapproved, *decision.advisory],
                            failure="gate_refused", **data)
-        return Observation(ok=True, summary=f"{request.thing} {request.action}",
+        return Observation(ok=True, summary=f"{answer.did.thing} {answer.did.action}",
                            findings=decision.advisory, kind="observe", **data)
 
     def describe(context, request):

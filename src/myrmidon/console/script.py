@@ -33,7 +33,7 @@ def _state(ctx):
     store = existing_jobstore(ws) if latest else None
     job = next((r for r in store.list() if r.meta.get("event_id") == latest.event_id),
                None) if store else None
-    return dict(study=str(ws.root) if ws else None, event=latest.event_id if latest else None,
+    return dict(study="." if ws else None, event=latest.event_id if latest else None,
                 ok=latest.ok if latest else None, job_id=job.job_id if job else None,
                 job=job.state.value if job else None)
 

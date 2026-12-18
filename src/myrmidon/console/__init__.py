@@ -1,13 +1,12 @@
 """Things a session can inspect and operate."""
 
 from collections.abc import Collection
-from types import MappingProxyType
 
 from myrmidon.console.contract import RESEARCHER_ONLY, Answer, Did, Out
 from myrmidon.console.script import script
 from myrmidon.console.session import session
 from myrmidon.core.tool import ToolContext
-from myrmidon.core.validation import Precondition, received_value
+from myrmidon.core.validation import Precondition
 
 THINGS = {"session": session, "script": script}
 
@@ -29,9 +28,8 @@ def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,
             means="Only the listed things can be used in this session.",
             details=details, suggestion="session describe")
         out = Out(findings=(finding,))
-        did = Did(thing, action, {k: received_value(v, k) for k, v in arguments.items()})
-        return Answer(did, out, MappingProxyType(accounting.state),
-                      accounting.read_cost(action, out), MappingProxyType(steps))
+        return Answer.present(ctx, Did(thing, action, arguments), out, accounting.state,
+                              accounting.read_cost(action, out), steps)
 
     subject = THINGS[thing](ctx, **counters)
     subject.actions.update(RESEARCHER_ONLY)

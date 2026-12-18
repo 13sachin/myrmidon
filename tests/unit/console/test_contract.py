@@ -217,3 +217,16 @@ def test_an_unavailable_thing_offers_only_available_descriptions(ws_ctx, thing):
     assert finding.kind == "block" and finding.details["expected"] == ["session"]
     assert finding.suggestion in answer.next
     assert not ws_ctx.process.calls
+
+
+def test_answer_fields_share_display_limits(ws_ctx):
+    thing = example(ws_ctx)
+    long = "x" * 2048
+    private = {"api_key": "hidden"}
+    thing.actions["show"].run = lambda _: Out(
+        values={"sample": private}, messages=(long,),
+        findings=(Finding(id="SOURCE", message=long, details=private),))
+    thing.actions["do"] = long
+    answer = thing.ask("show")
+    assert "hidden" not in repr(answer) and long not in repr(answer)
+    assert answer.out.values["sample"]["api_key"] == {"type": "str", "length": 6}

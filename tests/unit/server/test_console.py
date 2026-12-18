@@ -157,10 +157,10 @@ def test_command_outcome(ws_ctx, code, exit_code, failure):
     ws_ctx.process.answer("script", returncode=exit_code)
     registry, _ = session_tools(ws_ctx, counters={})
     result = registry.call("command", ws_ctx, dict(
-        thing="script", action="do", arguments={"code": code}))
+        thing="script", action="do", arguments={"code": code, "label": "x" * 2048}))
     event = ws_ctx.workspace.ledger.get(result.provenance_id)
     assert event.tool == "script_run" and not event.ok and not result.ok
-    assert result.error.code == event.error.code
+    assert result.error.code == event.error.code == result.out["values"]["error"]["code"]
     assert result.failure == failure
     assert result.out["values"].get("exit_code") == event.exit_code == exit_code
 
@@ -179,3 +179,47 @@ def test_action_exception(ws_ctx, inputs):
     assert result["data"]["next"]["describe"] is None
     assert __file__ not in json.dumps(result)
     assert "log_tail" not in result["data"]["out"]["values"]
+
+
+@pytest.mark.parametrize("action", ["check", "preview", "do"])
+def test_answer_bounds(ws_ctx, action):
+    ws_ctx.config.session.console = True
+    value = "x" * 2048
+    ws_ctx.process.answer("script", stdout="hidden " + value)
+    result = _call(build_server(ctx=ws_ctx), "command", thing="script", action=action,
+                   arguments={"code": "pass", "env": {"API_KEY": "hidden", "MODE": "s"},
+                              "args": [value]})
+    assert result["ok"]
+    assert "hidden" not in json.dumps(result) and value not in json.dumps(result)
+    args = result["data"]["did"]["arguments"]
+    assert result["data"]["did"]["thing"] == "script" and args["code"] == "pass"
+    assert args["env"] == {"type": "dict", "length": 2}
+    assert args["args"][0]["length"] == len(value)
+
+
+@pytest.mark.parametrize("action", ["describe", "preview", "do"])
+def test_answer_paths(ws_ctx, action):
+    import sys
+
+    ws_ctx.config.session.console = True
+    ws_ctx.process.answer("script")
+    server = build_server(ctx=ws_ctx)
+    result = (_call(server, "describe", thing="script") if action == "describe" else
+              _call(server, "command", thing="script", action=action, arguments={"code": "pass"}))
+    assert result["ok"]
+    shown = json.dumps(result)
+    assert sys.executable not in shown
+    assert str(ws_ctx.workspace.root) not in shown and ws_ctx.workspace.origin not in shown
+    assert result["data"]["state"]["study"] == "."
+
+
+def test_command_record_bounds(ws_ctx):
+    from myrmidon.orchestration.report import render_report
+
+    ws_ctx.config.session.console = True
+    result = _call(build_server(ctx=ws_ctx), "command", thing="script", action="check",
+                   arguments={"code": "if :", "env": {"API_KEY": "hidden-value"}})
+    assert not result["ok"] and "hidden-value" not in json.dumps(result)
+    event = ws_ctx.workspace.ledger.get(result["provenance_id"])
+    assert event.params["arguments"]["env"] == {"type": "dict", "length": 1}
+    assert "hidden-value" not in render_report(ws_ctx.workspace)
