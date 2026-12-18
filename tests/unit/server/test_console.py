@@ -201,14 +201,15 @@ def test_answer_bounds(ws_ctx, action):
     ws_ctx.config.session.console = True
     value = "x" * 2048
     ws_ctx.process.answer("script", stdout="hidden " + value,
-                          writes={"values.json": '{"sample": "hidden"}'})
+                          writes={"values.json": '{"sample": "hidden", "code": "hidden"}'})
     result = _call(build_server(ctx=ws_ctx), "command", thing="script", action=action,
-                   arguments={"code": "pass", "env": {"API_KEY": "hidden", "MODE": "s"},
+                   arguments={"code": "pass  # hidden",
+                              "env": {"API_KEY": "hidden", "MODE": "script"},
                               "args": [value], "results": "values.json"})
     assert result["ok"]
     assert "hidden" not in json.dumps(result) and value not in json.dumps(result)
     args = result["data"]["did"]["arguments"]
-    assert result["data"]["did"]["thing"] == "script" and args["code"] == "pass"
+    assert result["data"]["did"]["thing"] == "script" and args["code"].startswith("pass")
     assert args["env"] == {"type": "dict", "length": 2}
     assert args["args"][0]["length"] == len(value)
 
@@ -234,9 +235,12 @@ def test_command_record_bounds(ws_ctx):
 
     ws_ctx.config.session.console = True
     result = _call(build_server(ctx=ws_ctx), "command", thing="script", action="check",
-                   arguments={"code": "if :", "env": {"API_KEY": "hidden-value"}})
-    assert not result["ok"] and "hidden-value" not in json.dumps(result)
+                   arguments={"code": "if :  # hidden-value",
+                              "env": {"API_KEY": "hidden-value"}})
+    assert not result["ok"]
     event = ws_ctx.workspace.ledger.get(result["provenance_id"])
+    assert "hidden-value" not in event.model_dump_json()
+    assert "hidden-value" not in json.dumps(result)
     assert event.params["arguments"]["env"] == {"type": "dict", "length": 1}
     assert "hidden-value" not in render_report(ws_ctx.workspace)
 

@@ -70,9 +70,57 @@ def _snapshot(value):
 _PATH = re.compile(r"""(?<![\w./#*])/[^\s'"()\[\]{},;`<>]+""")
 
 
+def _display(arguments, ctx=None):
+    """Use study names for paths and withhold environment values wherever repeated."""
+    policy = SessionPolicy.of(ctx) if ctx and ctx.workspace else None
+    env = arguments.get("env")
+    hidden = ([v for v in env.values() if isinstance(v, str) and v]
+              if isinstance(env, dict) else [])
+    alternatives = "|".join(map(re.escape, sorted(hidden, key=len, reverse=True)))
+    echoes = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)") if hidden else None
+
+    def relative(match):
+        path = Path(match.group())
+        if path == Path(sys.executable):
+            return path.name
+        return (policy.display(path) if policy else None) or "<path>"
+
+    def text(value, *, redact=False):
+        value = _PATH.sub(relative, value)
+        if redact and echoes:
+            value = echoes.sub(lambda m: f"<str length={len(m.group())}>", value)
+        bounded = received_value(value)
+        return bounded if isinstance(bounded, str) else bounded["preview"] + "…"
+
+    def show(value, path=()):
+        if isinstance(value, str):
+            # Only the record's own identifiers are structural. A script can return
+            # arbitrary data under keys such as "code" and "id".
+            identity = path in {("did", "thing"), ("did", "action"),
+                                ("out", "error", "code"), ("out", "failure"),
+                                ("out", "provenance_id"), ("out", "job_id"),
+                                ("state", "event"), ("state", "job_id")}
+            return text(value, redact=not identity)
+        if isinstance(value, Mapping):
+            return {text(k): show(v, (*path, k)) for k, v in value.items()}
+        if isinstance(value, (list, tuple)):
+            return type(value)(map(show, value))
+        if isinstance(value, Finding):
+            fields = {k: show(v) for k, v in vars(value).items() if k != "id"}
+            fields["details"] = _bounded(fields["details"])
+            return value.model_copy(update=fields)
+        return value
+
+    return show
+
+
+def _bounded(fields):
+    return {key: received_value(value, key) for key, value in fields.items()}
+
+
 def shown_arguments(arguments):
-    """The same bounds apply to a command record and its resolved arguments."""
-    return {key: received_value(value, key) for key, value in arguments.items()}
+    """The command records the bounded request, leaving the program's inputs intact."""
+    return _display(arguments)(_bounded(arguments))
 
 
 @dataclass(frozen=True)
@@ -86,52 +134,18 @@ class Answer:
     @classmethod
     def present(cls, ctx, did, out, state, cost, steps):
         """Bound the answer after execution, leaving the request and its record intact."""
-        policy = SessionPolicy.of(ctx) if ctx and ctx.workspace else None
-
-        def relative(match):
-            path = Path(match.group())
-            if path == Path(sys.executable):
-                return path.name
-            return (policy.display(path) if policy else None) or "<path>"
-
-        env = did.arguments.get("env")
-        hidden = ([v for v in env.values() if isinstance(v, str) and v]
-                  if isinstance(env, dict) else [])
-        alternatives = "|".join(map(re.escape, sorted(hidden, key=len, reverse=True)))
-        echoes = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)") if hidden else None
-
-        def text(value, *, redact=False):
-            value = _PATH.sub(relative, value)
-            if redact and echoes:
-                value = echoes.sub(lambda m: f"<str length={len(m.group())}>", value)
-            bounded = received_value(value)
-            return bounded if isinstance(bounded, str) else bounded["preview"] + "…"
-
-        def show(value, key=""):
-            if isinstance(value, str):
-                # Record identifiers and outcome codes refer back to the recorded call.
-                return text(value, redact=key not in {
-                    "id", "code", "failure", "provenance_id", "event", "job_id", "type"})
-            if isinstance(value, Mapping):
-                return {text(k): show(v, k) for k, v in value.items()}
-            if isinstance(value, (list, tuple)):
-                return type(value)(map(show, value))
-            if isinstance(value, Finding):
-                fields = {k: show(v, k) for k, v in vars(value).items()}
-                fields["details"] = shown_arguments(fields["details"])
-                return value.model_copy(update=fields)
-            return value
-
-        request = Did(text(did.thing), text(did.action), show(shown_arguments(did.arguments)),
-                      show(did.defaults))
-        values = show(out.values)
+        show = _display(did.arguments, ctx)
+        request = Did(show(did.thing, ("did", "thing")), show(did.action, ("did", "action")),
+                      show(_bounded(did.arguments)), show(did.defaults))
+        values = show(out.values, ("out",))
         # Keep the structure of the published form, counters and typed error.
         for key, value in values.items():
             if key not in {"actions", "ceilings", "configured", "error"}:
                 values[key] = received_value(value, key)
         result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
-        return cls(request, result, _snapshot(show(state)), cost, _snapshot(show(steps)))
+        return cls(request, result, _snapshot(show(state, ("state",))), cost,
+                   _snapshot(show(steps)))
 
 
 class NoArguments(BaseModel, extra="forbid"):
