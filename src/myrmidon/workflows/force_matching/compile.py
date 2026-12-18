@@ -10,7 +10,7 @@ from myrmidon.core.fitting import FitStage, SplitRole
 from myrmidon.core.lineage import fit_chain
 from myrmidon.core.study_spec import CompiledSpec
 from myrmidon.core.tool import ToolContext
-from myrmidon.execution.accounting import estimate_core_h
+from myrmidon.execution.accounting import cores_booked, estimate_core_h
 from myrmidon.execution.fitting import (
     DatasetCall,
     EvaluationCall,
@@ -165,11 +165,22 @@ def compile_spec(ctx: ToolContext, spec: ForceMatchingSpec, systems: dict[str, d
     if not fitted:
         return CompiledSpec(problems=["design.stages: no frozen topology for the fitted arm"])
     protocol = _protocol(spec, systems[""], fitted)
-    calls = {stage: _fit(spec, stage) for stage in spec.design.stages}
-    calls["evaluation"] = EvaluationCall(dataset=spec.design.dataset, selected_fit="")
     protocol["workflow"]["design"]["estimates"] = {
-        name: estimate_core_h(booking_resources(ctx, call.sized(ctx).resources(),
-                                                ctx.config.backend), ctx.config.compute)
-        for name, call in calls.items()}
+        row["stage"]: row["core_h"] for row in prices(ctx, spec)}
     return CompiledSpec(protocol=protocol, mandate={
         "question": spec.aim, "system_files": [archived], **spec.budget.model_dump()})
+
+
+def prices(ctx: ToolContext, spec: ForceMatchingSpec) -> list[dict]:
+    """Estimate each fit and the frozen evaluation on the configured booking route."""
+    calls = {stage: _fit(spec, stage) for stage in spec.design.stages}
+    calls["evaluation"] = EvaluationCall(dataset=spec.design.dataset, selected_fit="")
+    rows = []
+    for name, call in calls.items():
+        sized = call.sized(ctx)
+        resources = booking_resources(ctx, sized.resources(), ctx.config.backend)
+        rows.append(dict(stage=name, basis=sized.walltime_basis, partition=resources.partition,
+                         cores=cores_booked(resources, ctx.config.compute),
+                         walltime_min=resources.walltime_min,
+                         core_h=estimate_core_h(resources, ctx.config.compute)))
+    return rows

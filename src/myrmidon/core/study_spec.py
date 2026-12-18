@@ -536,6 +536,8 @@ class Workflow:
     tool_modules: Mapping[str, str | None] = field(default_factory=dict)
     #: Stages and pricing inputs before any system is built or any file is pinned.
     preview_spec: Callable[[StudySpec], CompiledSpec] | None = None
+    #: Bookings priced separately from the protocol's stage graph.
+    prices: Callable[[ToolContext, StudySpec], list[dict]] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``

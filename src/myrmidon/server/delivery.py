@@ -86,6 +86,9 @@ def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None)
     if fits and not retain:
         return full
     try:
+        if obs.kind == "preview":
+            return delivery_view(obs, budget=budget, unkept="Preview shortened to fit. "
+                                 "No observation file was written.")
         if workspace is None:
             return delivery_view(obs, budget=budget, unkept=UNKEPT)
         reference = _persist(full, workspace, obs.provenance_id)

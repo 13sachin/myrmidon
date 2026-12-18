@@ -128,7 +128,10 @@ def test_a_calibration_spec_compiles_to_its_stage_graph_and_mandate(ws_ctx, star
 
     plan, issues = preview_spec(ws_ctx, spec)
     assert not issues
-    assert [row["stage"] for row in plan] == [s["name"] for s in out.protocol["stages"]]
+    count = len(out.protocol["stages"])
+    assert [row["stage"] for row in plan[:count]] == [s["name"] for s in out.protocol["stages"]]
+    assert {row["stage"]: row["core_h"] for row in plan[count:]} == (
+        out.protocol["workflow"]["design"]["estimates"])
     assert all(row["core_h"] and row["walltime_min"] and row["cores"] for row in plan)
     written = write_study_protocol(ws_ctx, ProtocolStatement.model_validate(out.protocol))
     assert written.ok, written.summary

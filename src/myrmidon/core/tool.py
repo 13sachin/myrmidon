@@ -258,6 +258,12 @@ class ToolSpec:
     delegates_booking: bool = False
 
 
+def preview_only(model, arguments) -> bool:
+    """Whether the request declares a read-only preview, even if its form is invalid."""
+    preview = getattr(model, "preview_only", None)
+    return bool(preview and isinstance(arguments, dict) and preview(arguments))
+
+
 def _books(model) -> bool:
     """Whether a call of this request model books resources: it states ``resources()``."""
     return callable(getattr(model, "resources", None))
@@ -570,6 +576,8 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     workspace = getattr(ctx, "workspace", None)
     if workspace is None:
         return
+    if preview_only(step.request_model, params):
+        return
     if not obs.record and (obs.ok or obs.provenance_id):
         return  # an unchanged poll, or the delegated step already recorded its outcome
     if kind in STOPS and stop_reason(step.name, obs) == _last_stop(workspace):
@@ -742,7 +750,9 @@ class ToolRegistry:
 
         finish = None
         view_error = None
-        if self.result_finalizer and not getattr(params, "supplies_study_view", False):
+        preview = preview_only(spec.params_model, raw_params)
+        if (self.result_finalizer and not preview
+                and not getattr(params, "supplies_study_view", False)):
             try:
                 finish = self.result_finalizer(ctx)
             except Exception as exc:  # a view failure must not prevent the action
@@ -750,6 +760,8 @@ class ToolRegistry:
 
         if params is not None:
             obs = run_step(step, ctx, params, body)
+        if preview:
+            obs.kind, obs.record = "preview", False
         if finish is not None:
             try:
                 shown = obs.model_copy(deep=True)

@@ -205,3 +205,20 @@ def test_field_examples(ws_ctx, path, value):
     last = parts[-1]
     node[int(last) if last.isdigit() else last] = problem.details["example"]
     parse_spec(data)
+
+
+def test_fit_cost(ws_ctx):
+    from tests.unit.workflows.test_force_matching import calibration_spec
+
+    spec = calibration_spec()
+    thing = THINGS["design"](ws_ctx)
+
+    def estimate(stages):
+        spec["design"]["stages"] = stages
+        result = thing.ask("preview", spec=spec)
+        assert not result.out.findings
+        values = result.out.values
+        assert values["estimate_core_h"] == sum(row["core_h"] for row in values["stages"])
+        return values["estimate_core_h"]
+
+    assert estimate(["charges", "bonded"]) > estimate(["charges"])

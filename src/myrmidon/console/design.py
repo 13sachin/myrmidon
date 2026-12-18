@@ -208,8 +208,12 @@ def design(ctx: ToolContext, **counters) -> Thing:
             result.values.update(values)
             return result
         if preview:
-            return Out(values={**values, "stages": stages},
-                       units={"core_h": "core-h", "walltime_min": "min", "duration_ps": "ps"})
+            priced = sum(r["core_h"] for r in stages if r["core_h"] is not None)
+            values.update(estimate_core_h=priced,
+                          unpriced=[r["stage"] for r in stages if r["core_h"] is None],
+                          stages=stages)
+            return Out(values=values, units={"estimate_core_h": "core-h", "core_h": "core-h",
+                                             "walltime_min": "min", "duration_ps": "ps"})
         return Out(values=values)
 
     refused = {"spec": {}}

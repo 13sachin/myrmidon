@@ -276,6 +276,8 @@ def preview_spec(ctx: ToolContext, spec: StudySpec, *, price: bool = True
             partition, billing = compute.billing()
             row.update(cores=billing.cores_per_node, partition=partition)
         rows.append(row)
+    if owner.prices:
+        rows.extend(owner.prices(ctx, spec))
     return rows, []
 
 

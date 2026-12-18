@@ -37,6 +37,10 @@ class Command(_Request):
     action: str
     arguments: dict = Field(default_factory=dict)
 
+    @staticmethod
+    def preview_only(arguments):
+        return arguments.get("action") == "preview"
+
     @field_serializer("arguments")
     def record_arguments(self, arguments):
         return shown_arguments(arguments)

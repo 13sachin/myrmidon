@@ -426,3 +426,35 @@ def test_a_phase_without_preparation_cannot_build_a_design(ws_ctx):
                                 phase_tools={"protocol_write", "mandate_write"})
     answer = registry.call("command", ws_ctx, {"thing": "design", "action": "do"})
     assert answer.error.code == "THING_UNAVAILABLE"
+
+
+@pytest.mark.parametrize("arguments", [{"spec": {}}, []], ids=["spec", "arguments"])
+def test_refused_preview(ws_ctx, arguments):
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.server.console import session_tools
+    from myrmidon.server.delivery import prepare_delivery
+
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={})
+    before = _contents(ws_ctx.workspace)
+    result = registry.call("command", ws_ctx, dict(
+        thing="design", action="preview", arguments=arguments))
+    assert not result.ok and _contents(ws_ctx.workspace) == before
+    prepare_delivery(result, ws_ctx.workspace, None)
+    assert _contents(ws_ctx.workspace) == before
+
+
+def test_large_preview(ws_ctx):
+    from tests.unit.console.test_script import _contents
+    from tests.unit.workflows.test_force_matching import calibration_spec
+
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    ws_ctx.config.session.console = True
+    spec = calibration_spec()
+    spec["sampling"]["starts"] = [f"s{i}" for i in range(20)]
+    server = build_server(ctx=ws_ctx, delivery_budget=RESULT_BUDGET)
+    before = _contents(ws_ctx.workspace)
+    result = _call(server, "command", thing="design", action="preview", arguments={"spec": spec})
+    assert result["ok"] and _contents(ws_ctx.workspace) == before
