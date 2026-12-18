@@ -230,7 +230,9 @@ def call(
     ctx = tool_context(workspace)
     if not inside_agent():  # a person at a terminal: their call accepts what it raises
         ctx.person = getpass.getuser()
-    obs = REGISTRY.call(spec.name, ctx, params)
+    from myrmidon.server.delivery import explain_refusal
+
+    obs = explain_refusal(REGISTRY.call(spec.name, ctx, params), ctx)
     history = []
     if spec.name in {"job_status", "job_cancel"} and ctx.workspace is not None:
         from myrmidon.execution.jobs import watch_records

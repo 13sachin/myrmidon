@@ -42,11 +42,11 @@ import numpy as np
 from pydantic import BaseModel, Field
 
 from myrmidon.core.access import Operation, SessionPolicy, authorize, require_unsealed
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import KEEP_HASHES, ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.validation import Finding, Precondition, received_value
 from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import JobNotFoundError
@@ -827,6 +827,62 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     path = ws.state_dir / f"sandbox-{token}.json"
     path.write_text(allow.to_json())
     return str(path)
+
+
+def _readable(ctx: ToolContext, path: str, cwd: str | None = None) -> bool:
+    """Check the same names as the input resolver, without choosing between them."""
+    token = KEEP_HASHES.set(False)
+    try:
+        policy = SessionPolicy.of(ctx)
+        require_unsealed(policy, _resolve(ctx, path))
+        if cwd:
+            require_unsealed(policy, _resolve(ctx, str(_resolve(ctx, cwd) / path)))
+    except Refused:
+        return False
+    finally:
+        KEEP_HASHES.reset(token)
+    return True
+
+
+def script_repairs(ctx: ToolContext, params: ScriptRequest, findings: list[Finding]
+                   ) -> tuple[list[Finding], list[dict], bool]:
+    """Withhold inaccessible alternatives even when no ambiguity was reported.
+    A detail link only on the unambiguous call would itself disclose the difference."""
+    hidden = {i for i, path in enumerate(params.inputs)
+              if not _readable(ctx, path, params.cwd)}
+    private = bool(hidden)
+    visible, repairs = [], []
+    for finding in findings:
+        fields = finding.needs or []
+        if finding.kind != "block" or not all(k in ScriptRequest.model_fields for k in fields):
+            visible.append(finding)
+            continue
+        if finding.id == "SCRIPT_NOT_A_PATH":
+            fields = ["script"]
+        if finding.id.startswith(("INPUT_MISSING_", "SCRIPT_INPUT_NAME_TAKEN_")):
+            index = int(finding.id.rsplit("_", 1)[1])
+            if index in hidden:
+                continue
+            values = {f"inputs.{index}": params.inputs[index]}
+        else:
+            values = {k: getattr(params, k) for k in fields}
+        if finding.id == "SCRIPT_STUDY_UNKNOWN":
+            finding = finding.model_copy(update={"message": finding.suggestion})
+            private = True
+        visible.append(finding)
+        for path, value in values.items():
+            key = path.split(".")[0]
+            info = ScriptRequest.model_fields[key]
+            required = finding.suggestion or info.description or finding.message
+            received = received_value(value, (key,)) if value else "missing"
+            if key == "studies":
+                received = "withheld"
+            if (key == "script" and value and finding.id == "SCRIPT_SOURCE_CONFLICT"
+                    and not _readable(ctx, value)):
+                received, private = "withheld", True
+            repairs.append(dict(field=path, received=received, expected=required,
+                                repair=finding.suggestion or f"set {key}"))
+    return visible, repairs, private
 
 
 def script_gate(ctx: ToolContext, params: ScriptRequest) -> tuple[list[Finding], list[str]]:

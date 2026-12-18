@@ -17,6 +17,7 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
+import re
 from typing import Annotated, Any, ClassVar, Literal
 
 from pydantic import (
@@ -28,6 +29,21 @@ from pydantic import (
 )
 
 Severity = Literal["block", "warn", "info"]
+
+
+_PRIVATE = re.compile(
+    r"env(?:ironment)?|secret|token|pass(?:word|wd|phrase)|pwd|credential|auth|cookie|bearer|"
+    r"(?:api|access|private|signing)[_. -]?key|^key$", re.I)
+
+
+def received_value(value, path: tuple):
+    """Bound a rejected input without echoing credentials or enclosing objects."""
+    private = any(_PRIVATE.search(str(part)) for part in path)
+    if (private or value is None or value == "" or isinstance(value, (dict, list, tuple))
+            or len(str(value)) > 512):
+        length = len(value) if isinstance(value, (dict, list, tuple, str)) else len(str(value))
+        return {"type": type(value).__name__, "length": length}
+    return value
 
 
 class Finding(BaseModel):

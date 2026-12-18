@@ -273,6 +273,8 @@ def render_observation(obs: Observation) -> str:
     of the engine, what it was checked for, what it refuses to assume, what it made."""
     lines = [obs.summary.rstrip()]
     values = parsed_values(obs)
+    for repair in values.pop("repairs", []):
+        lines.append(json.dumps(repair, ensure_ascii=False))
     if obs.study is not None:
         lines.append(f'study: {obs.study}')
     if obs.changed:

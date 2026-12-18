@@ -1233,7 +1233,7 @@ class AgentLoop:
         dump = obs.model_dump(mode="json", exclude_none=True)
         # a result over the budget is kept whole in the study and sent abbreviated, with
         # the reference that reads it; without a study it is shortened with a note saying so
-        payload = prepare_delivery(obs, self.ctx.workspace, RESULT_BUDGET)
+        payload = prepare_delivery(obs, ctx, RESULT_BUDGET)
         result_text = delivered_text(payload)
         transcript.emit(
             "tool_result",

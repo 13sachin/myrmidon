@@ -112,7 +112,7 @@ def delivered_call(spec: ToolSpec, ctx: ToolContext, arguments: dict,
     from myrmidon.server.delivery import prepare_delivery
 
     # the text is the server's own: handed on as a mapping, the conversion indents it
-    payload = prepare_delivery(obs, ctx.workspace, delivery_budget)
+    payload = prepare_delivery(obs, ctx, delivery_budget)
     text = delivered_text(payload)
 
     def size(of: str) -> int:

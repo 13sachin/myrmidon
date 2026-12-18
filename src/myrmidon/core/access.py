@@ -239,6 +239,10 @@ def harness_hint(target: Path) -> str | None:
             "and protocols")
 
 
+READ_HINT = ("name a file in the study or the project directory; the researcher lists other "
+             "directories to read under [sandbox] read in the machine config")
+
+
 def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
               named: str | None = None, param: str = "path") -> Path:
     """The path, resolved, when the session may ``operation`` it; else raises a refusal
@@ -251,8 +255,6 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
         id="ACCESS_OUTSIDE_SESSION",
         message=f"{named or path} is outside what this session may {operation.replace('_', ' ')}"
         f" ({roots}), or hidden",
-        suggestion=harness_hint(target) or "name a file in the study or the project directory; "
-        "the researcher lists other directories to read under [sandbox] read in the machine "
-        "config",
+        suggestion=harness_hint(target) or READ_HINT,
         needs=[param])])
 

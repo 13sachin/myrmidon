@@ -26,6 +26,24 @@ ALLOWED_OPENING = (
     "Billed left across roles/resumes=3000 | last turn billed=unknown | new job core-h=unknown"
 )
 
+# Only the delivered text changes. Stored refusals and their detail files stay fixed.
+ALLOWED_DELIVERIES = {
+    "invalid": "b036487b84d8f75c260e7ea98ecdf6b6d2319a66247b229bd35e874cd13f4472",
+    "sealed": "3105f275cb8ef3bd4b84b84121618f955a07e0b94ee6190144d18177b5861716",
+    "outside": "ef2d833c08ad9287e2dc1de32483b5e69d3759a54c233e36b471ce0625202c51",
+    "escape": "265dcad80784b7d78396fa3437edc8e4024892f5e7819d4eac33806c3b771788",
+    "source": "9aff5684adfa3900b8f4b1829c0ec430071e2717d8b279d8e6c1c620cc3091fa",
+    "conflict": "a5aa6fd15d96fe27430c587291c030453d4641aabe55a39ecf0eda127b16baa6",
+    "results": "737df748b06cd07f37e92db9867970c21bec6b9668928e41fbae7a7ea28c2fb8",
+    "glue": "b1ee7b14b4dc4d6f03733d48e20b402610bde36b0b8fd20cf03fb52099a0c0d7",
+    "precedence": "37fc986c978be3d34cc570d0f1ce1eb9a58a2d654aabffac78db1584d234c7b8",
+    "ambiguous": "9b76c4a3f2e8f0fb4a2d33f4886e19f33735d5ff60816e90b7c34366646e3b2d",
+    "dependency": "ccd40567fb1fea69255bce82f214c82026c39466e1ef5bfe944a93077d8e7b81",
+    "denied": "ed53ca5ce16d9924f1da6c5e775b327d92d9f7f31877542a53d6d7a5ea7417e3",
+    "reserved": "91753eacad8e841988bf906472a5cebe61cc59698108ebf1d19aae9050fd0834",
+    "sibling": "5a248aa4ea46a002819a3cce621a1dbe9003d36fadcfbedc080b7d470ab10cac"
+}
+
 
 class Clock(datetime):
     @classmethod
@@ -84,7 +102,7 @@ def _replay(ctx, tmp_path, monkeypatch, engine):
 
     def call(case, name="script_run", **args):
         obs = REGISTRY.call(name, ctx, args)
-        answer = prepare_delivery(obs, ctx.workspace, loop.RESULT_BUDGET)
+        answer = prepare_delivery(obs, ctx, loop.RESULT_BUDGET)
         if ref := answer.get("detail"):
             data = (tmp_path / ref["path"]).read_bytes()
             assert ref["sha256"] == sha256(data).hexdigest()
@@ -135,7 +153,10 @@ def test_typed_calls(tmp_path):
                              str(tmp_path)], cwd=EXPECTED.parents[2], check=True,
                             stdout=subprocess.PIPE)
     actual = json.loads(result.stdout)
-    assert actual == json.loads(EXPECTED.read_text()) | {"limits": ALLOWED_OPENING}
+    expected = json.loads(EXPECTED.read_text()) | {"limits": ALLOWED_OPENING}
+    for case, delivered in ALLOWED_DELIVERIES.items():
+        expected[case][2] = delivered
+    assert actual == expected
 
 
 if __name__ == "__main__":

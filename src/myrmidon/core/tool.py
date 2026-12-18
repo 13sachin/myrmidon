@@ -27,6 +27,7 @@ import typing
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from difflib import get_close_matches
 from pathlib import Path
 
 from pydantic import BaseModel, ValidationError
@@ -45,7 +46,7 @@ from myrmidon.core.provenance import (
     ProvenanceEvent,
     new_event_id,
 )
-from myrmidon.core.validation import Finding, Precondition, decide
+from myrmidon.core.validation import Finding, Precondition, decide, received_value
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
 ToolFn = Callable[["ToolContext", BaseModel], Observation]
@@ -689,12 +690,13 @@ class ToolRegistry:
         try:
             params = spec.params_model.model_validate(lenient(spec.params_model, raw_params))
         except ValidationError as exc:
-            missing = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()
+            issues = exc.errors(include_url=False, include_context=False)
+            missing = sorted({".".join(str(p) for p in e["loc"]) for e in issues
                               if e["type"] == "missing"})
             # an object given a key it does not take: the keys it takes
             taken = {".".join(str(p) for p in e["loc"][:-1]): keys_at(
                 spec.params_model, e["loc"][:-1])
-                for e in exc.errors() if e["type"] == "extra_forbidden"}
+                for e in issues if e["type"] == "extra_forbidden"}
             obs = Observation(
                 ok=False, summary=f"invalid parameters for {name}: {exc}",
                 error=ToolError(code="INVALID_PARAMS", message=str(exc),
@@ -703,8 +705,11 @@ class ToolRegistry:
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
                 failure="invalid_params")
+            obs._issues = spec.params_model, issues
         else:
             obs = run_step(step, ctx, params, body)
+            if not obs.ok:
+                obs._request = params
         if finish is not None:
             try:
                 shown = obs.model_copy(deep=True)
@@ -771,11 +776,15 @@ def _collected(fn: Callable, ctx: ToolContext, params: BaseModel) -> list[Findin
     raise MyrmidonError("a tool that books must call precheck before it acts")
 
 
+def refusal_summary(name: str, stopping: list[Finding]) -> str:
+    return f"{name} refused: " + " ".join(f.message for f in stopping)
+
+
 def _refusal(name: str, stopping: list[Finding],
              rest: list[Finding]) -> Observation:
     """A call that did not run: the stopping finding as the error, and every finding."""
     obs = refused([*stopping, *rest], failure="gate_refused",
-                  summary=f"{name} refused: " + " ".join(f.message for f in stopping))
+                  summary=refusal_summary(name, stopping))
     if stopping[0].severity == "warn" and not stopping[0].suggestion:
         obs.error.hint = ("the researcher's to accept: say what it is and what it costs, "
                           "and end the turn")
@@ -954,9 +963,9 @@ def _models_in(annotation) -> list[type[BaseModel]]:
     return [m for arg in typing.get_args(annotation) for m in _models_in(arg)]
 
 
-def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
-    """The keys the object at ``loc`` of a call's parameters takes, as a validation error
-    states the path: the fields of the model it leads to, [] where it leads to none or to
+def _owner(model: type[BaseModel], loc: tuple) -> type[BaseModel] | None:
+    """The model at ``loc`` of a call's parameters, as a validation error
+    states the path: None where it leads to none or to
     more than one. A list position is passed over; a part that is no field chooses, among
     the models a union admits, the one a field of which takes it as a literal value (the
     tag of a discriminated union)."""
@@ -968,7 +977,43 @@ def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
         models = ([m for f in fields for m in _models_in(f.annotation)] if fields else
                   [m for m in models if any(part in typing.get_args(f.annotation)
                                             for f in m.model_fields.values())])
-    return list(models[0].model_fields) if len(models) == 1 else []
+    return models[0] if len(models) == 1 else None
+
+
+def keys_at(model: type[BaseModel], loc: tuple) -> list[str]:
+    owner = _owner(model, loc)
+    return list(owner.model_fields) if owner else []
+
+
+def argument_repairs(model: type[BaseModel], issues: list[dict]) -> list[dict]:
+    """Pair each original issue with the field that read it, including nested objects
+    whose published form is only a string. A missing field's input is its parent."""
+    repairs = []
+    for issue in issues:
+        loc, kind = issue["loc"], issue["type"]
+        field = ".".join(map(str, loc)) or "$"
+        value = "missing" if kind == "missing" else received_value(issue["input"], loc)
+        reason = issue["msg"]
+        item = {"field": field, "received": value, "expected": reason}
+        if kind == "extra_forbidden":
+            keys = keys_at(model, loc[:-1])
+            near = get_close_matches(str(loc[-1]), keys, n=1, cutoff=0)
+            if near:
+                item["nearest"] = near[0]
+            item["repair"] = f"remove {field}"
+        else:
+            owner = _owner(model, loc[:-1]) if loc else None
+            if owner and (info := owner.model_fields.get(loc[-1])):
+                schema = owner.model_json_schema().get("properties", {}).get(loc[-1], {})
+                form = {k: v for k, v in schema.items() if k not in ("title", "default")}
+                item["expected"] = form or info.description or reason
+            required = item["expected"]
+            if isinstance(required, dict):
+                required = json.dumps({k: v for k, v in required.items() if k != "description"}
+                                      or required, ensure_ascii=False)
+            item["repair"] = f"set {field} ({required})"
+        repairs.append(item)
+    return repairs
 
 
 def contract_of(tool: str) -> Contract | None:

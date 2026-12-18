@@ -11,9 +11,10 @@ import uuid
 from pathlib import Path
 
 from myrmidon.analysis.viz.composite import INLINE_BYTE_CAP
-from myrmidon.core.access import SessionPolicy, require_unsealed
+from myrmidon.core.access import READ_HINT, SessionPolicy, require_unsealed
 from myrmidon.core.observation import DeliveryBudget, Observation, delivery_view, model_view
-from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.tool import Refused, ToolContext, argument_repairs, refusal_summary
+from myrmidon.execution.scripts import ScriptRequest, script_repairs
 
 #: the largest image file a result carries inline; a larger one is named by its path alone
 INLINE_IMAGE_MAX_BYTES = INLINE_BYTE_CAP
@@ -73,13 +74,73 @@ def inline_images(obs: Observation, ctx: ToolContext, text_len: int,
                   "images_sent": len(sent), "images_omitted": omitted}
 
 
-def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None) -> dict:
+def explain_refusal(obs: Observation, ctx: ToolContext) -> Observation:
+    """Project the original validation evidence only for the recipient. The ledger
+    and the immutable detail file retain the observation returned by the tool."""
+    if obs.ok or not obs.error:
+        return obs
+
+    def withheld(**updates):
+        shown = obs.model_copy(update=updates)
+        shown._withhold_detail = True
+        return shown
+
+    if obs._issues:
+        model, issues = obs._issues
+        repairs = argument_repairs(model, issues)
+        # Pydantic's full text includes input reprs, including the parent of a missing key.
+        message = " ".join(f"{r['field']}: {issue['msg']}" for r, issue in
+                           zip(repairs, issues, strict=True))
+        error = obs.error.model_copy(update={"message": message})
+        return withheld(summary=message, error=error, repairs=repairs)
+    blocked = {"FILE_SEALED", "ACCESS_OUTSIDE_SESSION", "FILE_OUTSIDE_STUDY"}
+    if obs.error.code in blocked or any(f.id in blocked for f in obs.findings):
+        message = "This request names a path the session cannot use."
+
+        def hide(item, code, hint):
+            if code not in blocked:
+                return item
+            updates = {"message": message}
+            if code == "ACCESS_OUTSIDE_SESSION":
+                updates[hint] = READ_HINT
+            return item.model_copy(update=updates)
+
+        findings = [hide(f, f.id, "suggestion") for f in obs.findings]
+        error = hide(obs.error, obs.error.code, "hint")
+        return withheld(summary=error.message, error=error, findings=findings)
+    if not isinstance(obs._request, ScriptRequest) or not obs.findings or not ctx.workspace:
+        return obs
+    visible, repairs, private = script_repairs(ctx, obs._request, obs.findings)
+    updates = {"repairs": repairs} if repairs else {}
+    if visible != obs.findings:
+        # The primary code is the gate's even if its supporting paths are withheld.
+        error = obs.error
+        primary = next((f for f in visible if f.id == error.code), None)
+        if primary:
+            error = error.model_copy(update={"message": primary.message})
+        else:
+            rule = ScriptRequest.model_fields["inputs"].description
+            error = error.model_copy(update={"message": rule, "hint": rule})
+            updates["repairs"] = [{"field": "inputs", "received": "withheld",
+                                   "expected": rule, "repair": "set inputs"}, *repairs]
+        stopping = [f for f in visible if f.kind != "info"]
+        summary = refusal_summary("script_run", stopping) if stopping else error.message
+        updates.update(summary=summary, error=error, findings=visible)
+    if private:
+        return withheld(**updates)
+    return obs.model_copy(update=updates) if updates else obs
+
+
+def prepare_delivery(obs: Observation, ctx: ToolContext, budget: DeliveryBudget | None) -> dict:
     """Keep complete visible evidence in the study; never claim an unwritten reference.
 
     Ledger events omit many observation extras. The immutable artifact therefore stores
     the complete unabridged model view, excluding the observation's private fields.
     Delivery identifiers are distinct from scientific ledger event identifiers.
     """
+    workspace = ctx.workspace
+    original = obs
+    obs = explain_refusal(original, ctx)
     full = model_view(obs)
     fits = budget is None or budget.size(full) <= budget.limit
     retain = workspace is not None and bool(obs.findings or obs.error)
@@ -88,7 +149,11 @@ def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None)
     try:
         if workspace is None:
             return delivery_view(obs, budget=budget, unkept=UNKEPT)
-        reference = _persist(full, workspace, obs.provenance_id)
+        reference = _persist(full if original is obs else model_view(original), workspace,
+                             obs.provenance_id)
+        if obs._withhold_detail:
+            # A path or digest of the unfiltered evidence would undo the withholding.
+            return delivery_view(obs, budget=budget, unkept="Private detail withheld.")
     except ValueError as exc:
         return {**full, 'delivery_error': {
             'code': 'DELIVERY_BUDGET_TOO_SMALL', 'message': str(exc),

@@ -71,3 +71,17 @@ def test_a_gate_refusal_exits_one_and_an_advisory_is_printed_with_the_call(
     assert (planted.root / "01_input" / "mini.mdp").is_file()
     kinds = [ev.kind for ev in planted.ledger.events() if ev.tool == "inputset_apply"]
     assert kinds == ["gate_refused", "call"]
+
+
+def test_terminal_and_model_receive_the_same_argument_repair(runner, cli_env, ws_ctx):
+    import asyncio
+    import json
+
+    from myrmidon.server.mcp_server import build_server
+
+    out = runner.invoke(app, ["call", "file_read", "--study", str(ws_ctx.workspace.root),
+                              "--json", "path=notes", "offset=-1"])
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool(
+        "file_read", {"path": "notes", "offset": -1}))
+    person, model = json.loads(out.output), json.loads(result.content[0].text)
+    assert (person["error"], person["repairs"]) == (model["error"], model["data"]["repairs"])

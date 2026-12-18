@@ -14,7 +14,15 @@ from collections import Counter
 from enum import StrEnum
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SerializeAsAny, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    FiniteFloat,
+    PrivateAttr,
+    SerializeAsAny,
+    field_validator,
+)
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Finding
@@ -139,6 +147,11 @@ class Observation(BaseModel):
     # a tool's own data rides in ``result``, or as extra fields; an extra field it did not
     # state reads as None
     model_config = ConfigDict(extra="allow")
+
+    # Validation evidence and disclosure decision for delivery only.
+    _issues: tuple[type[BaseModel], list[dict]] | None = PrivateAttr(default=None)
+    _request: BaseModel | None = PrivateAttr(default=None)
+    _withhold_detail: bool = PrivateAttr(default=False)
 
     ok: bool
     summary: str  # 1-3 lines, model-facing

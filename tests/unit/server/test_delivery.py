@@ -17,7 +17,7 @@ def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_c
 
     obs = Observation(ok=True, summary='read input', provenance_id='ev-source',
                       rows=['unique last evidence'] * 2000)
-    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    payload = prepare_delivery(obs, ws_ctx, DeliveryBudget(limit=4000, unit='bytes'))
     ref = payload['detail']
     # named under the study, without the machine's directories
     assert ref['path'].startswith(f"{ws_ctx.workspace.root.name}/observations/")
@@ -36,12 +36,12 @@ def test_shortened_result_is_retrievable_with_all_extras_in_a_fresh_context(ws_c
     assert str(path.parent.parent.parent) not in read.summary
 
 
-def test_without_a_study_an_oversized_result_is_shortened_and_names_no_file():
+def test_without_a_study_an_oversized_result_is_shortened_and_names_no_file(ctx):
     from myrmidon.server.delivery import UNKEPT, prepare_delivery
 
     budget = DeliveryBudget(limit=4000, unit='characters')
     obs = Observation(ok=True, summary='catalog', rows=['x' * 1000] * 20)
-    payload = prepare_delivery(obs, None, budget)
+    payload = prepare_delivery(obs, ctx, budget)
     assert budget.size(payload) <= budget.limit
     assert payload['delivery_notice'] == UNKEPT and 'detail' not in payload
     assert payload['omitted_fields'] == ['data']
@@ -53,9 +53,9 @@ def test_unrecorded_deliveries_get_unique_ids_without_fabricating_events(ws_ctx)
     obs = Observation(ok=True, summary='unchanged poll', record=False, rows=['x' * 1000] * 20)
     before = list(ws_ctx.workspace.ledger.events())
     budget = DeliveryBudget(limit=4000, unit='bytes')
-    first = prepare_delivery(obs, ws_ctx.workspace, budget)['detail']
+    first = prepare_delivery(obs, ws_ctx, budget)['detail']
     original = ws_ctx.workspace.resolve(first['path']).read_bytes()
-    second = prepare_delivery(obs, ws_ctx.workspace, budget)['detail']
+    second = prepare_delivery(obs, ws_ctx, budget)['detail']
     assert first['delivery_id'] != second['delivery_id']
     assert first['path'] != second['path']
     assert not first.get('source_event') and not second.get('source_event')
@@ -70,7 +70,7 @@ def test_detail_write_failure_keeps_result_and_makes_no_retrieval_claim(ws_ctx, 
         raise OSError('storage unavailable')
     monkeypatch.setattr(delivery.os, 'link', fail)
     obs = Observation(ok=False, summary='input unreadable', rows=['x' * 1000] * 20)
-    payload = delivery.prepare_delivery(obs, ws_ctx.workspace,
+    payload = delivery.prepare_delivery(obs, ws_ctx,
                                        DeliveryBudget(limit=4000, unit='bytes'))
     assert payload['ok'] is False and payload['data']['rows'] == obs.rows
     assert 'detail' not in payload
@@ -84,9 +84,9 @@ def test_unbounded_delivery_writes_nothing_and_quiet_fields_do_not_spill(ws_ctx)
 
     obs = Observation(ok=True, summary='read', rows=['x' * 1000] * 20,
                       private_value='not for delivery', quiet={'private_value'})
-    assert prepare_delivery(obs, ws_ctx.workspace, None) == model_view(obs)
+    assert prepare_delivery(obs, ws_ctx, None) == model_view(obs)
     assert not (ws_ctx.workspace.root / 'observations').exists()
-    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    payload = prepare_delivery(obs, ws_ctx, DeliveryBudget(limit=4000, unit='bytes'))
     assert 'not for delivery' not in ws_ctx.workspace.resolve(payload['detail']['path']).read_text()
 
 
@@ -95,7 +95,7 @@ def test_large_detail_can_be_recalled_in_bounded_pages(ws_ctx):
     from myrmidon.server.delivery import prepare_delivery
 
     obs = Observation(ok=True, summary='read', rows=['氧' * 1000] * 150)
-    payload = prepare_delivery(obs, ws_ctx.workspace, DeliveryBudget(limit=4000, unit='bytes'))
+    payload = prepare_delivery(obs, ws_ctx, DeliveryBudget(limit=4000, unit='bytes'))
     offset = 0
     pieces = []
     while True:
@@ -141,7 +141,7 @@ def test_inline_finding_has_a_durable_reference_for_later_compaction(ws_ctx):
     obs = Observation(ok=True, summary='read part of input', record=False,
                       findings=[Finding(id='READER_DATA_UNREAD', message='row unavailable',
                                         details={'file': 'system.itp', 'first_row': 'bad row'})])
-    payload = prepare_delivery(obs, ws_ctx.workspace, None)
+    payload = prepare_delivery(obs, ws_ctx, None)
     assert payload['findings'] == model_view(obs)['findings']
     reference = payload['detail']
     assert reference['omitted_fields'] == []
@@ -159,7 +159,7 @@ def test_adding_inline_reference_still_respects_a_supplied_budget(ws_ctx):
                       findings=[Finding(id='UNREAD', message='row unavailable')])
     budget = DeliveryBudget(limit=DeliveryBudget(limit=1, unit='bytes').size(model_view(obs)),
                             unit='bytes')
-    payload = prepare_delivery(obs, ws_ctx.workspace, budget)
+    payload = prepare_delivery(obs, ws_ctx, budget)
     assert 'detail' in payload
     assert budget.size(payload) <= budget.limit
 
@@ -275,3 +275,125 @@ def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named, takes):
             False, "INVALID_PARAMS", True)
         assert [key in error["hint"] for key in takes] == [True] * len(takes)
         assert "Input should be a valid string" not in error["message"]
+
+
+@pytest.mark.parametrize("name,args,field,received,nearest", [
+    ("file_read", {"offset": -1}, "offset", -1, None),
+    ("file_read", {}, "path", "missing", None),
+    ("decision_record", {**_DECISION, "basis": {"sayz": "abc"}}, "basis.sayz", "abc", "says"),
+    ("decision_record", {**_DECISION, "basis": "x", "api_key": "private-value"},
+     "api_key", {"type": "str", "length": 13}, "category"),
+    ("script_run", {"env": {"VAR": ["private-value"]}}, "env.VAR",
+     {"type": "list", "length": 1}, None),
+    ("script_run", {"ntasks": ""}, "ntasks", {"type": "str", "length": 0}, None),
+    ("script_run", {"ntasks": "x" * 2048}, "ntasks",
+     {"type": "str", "length": 2048}, None),
+])
+def test_invalid_arguments_reach_the_model_as_bounded_field_repairs(
+        ws_ctx, name, args, field, received, nearest):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool(name, args))
+    text = result.content[0].text
+    assert "private-value" not in text and "x" * 513 not in text
+    sent = json.loads(text)
+    assert sent["error"]["code"] == "INVALID_PARAMS"
+    item = next(r for r in sent["data"]["repairs"] if r["field"] == field)
+    assert (item["received"], item.get("nearest")) == (received, nearest)
+    assert item["expected"] and item["repair"]
+
+
+def test_a_script_refusal_keeps_the_findings_and_names_the_declaration(ws_ctx):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    (ws_ctx.workspace.root / "read.py").write_text("print(1)")
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool("script_run", {"script": "read.py"}))
+    sent = json.loads(result.content[0].text)
+    event = ws_ctx.workspace.ledger.get(sent["provenance_id"])
+    assert [f["id"] for f in sent["findings"]] == [f.id for f in event.findings]
+    assert event.error.code == sent["error"]["code"] == "SCRIPT_ANALYSIS_NO_RESULTS"
+    repair, = sent["data"]["repairs"]
+    assert repair == {"field": "results", "received": "missing",
+                      "expected": event.findings[0].suggestion, "repair": event.error.hint}
+
+
+@pytest.mark.parametrize("tool,args", [
+    ("file_read", {"path": "alias"}),
+    ("script_run", {"code": "pass", "inputs": ["alias"]}),
+    ("script_run", {"script": "../unreachable"}),
+    ("script_run", {"code": "pass", "studies": ["../unreachable"]}),
+    ("file_write", {"path": "../unreachable", "content": "text"}),
+])
+def test_access_refusals_do_not_disclose_the_target(ws_ctx, tool, args):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server
+
+    ws = ws_ctx.workspace
+    (ws.root / "reserved").write_text("withheld bytes")
+    (ws.root / "alias").symlink_to("reserved")
+    ws.restrict_access(("reserved",), blinded=False)
+    result = asyncio.run(build_server(ctx=ws_ctx).call_tool(tool, args))
+    text = result.content[0].text
+    sent = json.loads(text)
+    assert sent["error"]["code"] in {
+        "FILE_SEALED", "ACCESS_OUTSIDE_SESSION", "FILE_OUTSIDE_STUDY", "SCRIPT_STUDY_UNKNOWN"}
+    assert all(value not in text for value in ("reserved", "unreachable", "withheld bytes"))
+    assert "detail" not in sent
+
+
+def test_a_hidden_alternative_does_not_change_the_delivered_declaration(ws_ctx):
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.delivery import explain_refusal, prepare_delivery
+
+    ws = ws_ctx.workspace
+    (ws.root / "work").mkdir()
+    (ws.root / "work/data").write_text("public")
+    hidden = ws.root / "data"
+    ws.restrict_access(("data",), blinded=False)
+    ws_ctx.config.sandbox.mode = "off"
+    (ws.root / "run.py").write_text("pass")
+    args = {"script": "run.py", "cwd": "work", "inputs": ["data"]}
+    visible = []
+    for value in ("one", "two", None):
+        if value is None:
+            hidden.unlink()
+        else:
+            hidden.write_text(value)
+        obs = REGISTRY.call("script_run", ws_ctx, args)
+        shown = explain_refusal(obs, ws_ctx)
+        assert shown.error.code == obs.error.code == "SCRIPT_ANALYSIS_NO_RESULTS"
+        assert "detail" not in prepare_delivery(obs, ws_ctx, None)
+        visible.append((shown.summary, shown.repairs, [f.id for f in shown.findings
+                                                       if f.id != "STOPPED_AGAIN"]))
+    assert visible[0] == visible[1] == visible[2]
+
+
+def test_an_invalid_nested_value_retains_its_index_and_rule(ws_ctx):
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.delivery import explain_refusal
+
+    args = {"args": ["x", 5], "ntasks": 0}
+    obs = REGISTRY.call("script_run", ws_ctx, args)
+    shown = explain_refusal(obs, ws_ctx)
+    repairs = {r["field"]: r for r in shown.repairs}
+    assert repairs["args.1"]["received"] == 5
+    assert repairs["ntasks"]["expected"]["minimum"] == 1
+    assert obs.repairs is None
+
+
+def test_denied_harness_path_is_also_withheld_from_the_hint(ws_ctx):
+    from pathlib import Path
+
+    import myrmidon
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.delivery import prepare_delivery
+
+    path = Path(myrmidon.__file__).parent / "knowledge/skills/_topics/unreachable.md"
+    obs = REGISTRY.call("file_read", ws_ctx, {"path": str(path)})
+    assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
+    assert "unreachable" not in json.dumps(prepare_delivery(obs, ws_ctx, None))
