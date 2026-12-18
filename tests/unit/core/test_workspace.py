@@ -99,3 +99,34 @@ def test_a_miss_shows_the_search_in_order_and_only_accessible_matches(ctx, tmp_p
     assert finding.details["matches"] == ["project/heat.mdp", f"{stage.name}/heats.mdp"]
     event = ws.ledger.get(obs.provenance_id)
     assert event.error == obs.error and event.findings == event.knowledge_refs == []
+
+
+@pytest.mark.parametrize("reopen", [False, True])
+def test_overlapping_proposals(ws_ctx, reopen):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from myrmidon.core.workspace import PROTOCOL_FILE
+
+    ws = ws_ctx.workspace
+    other = Workspace.open(ws.root) if reopen else ws
+    protocol = ws.root / PROTOCOL_FILE
+    protocol.write_text("original")
+    started, finished = Event(), Event()
+
+    def commit():
+        started.set()
+        with other.proposal() as changes:
+            seen = protocol.read_text()
+            other.proposal_file(protocol).write_text(seen + " committed")
+            changes.pop_all()
+        finished.set()
+
+    with ThreadPoolExecutor(1) as pool:
+        with ws.proposal():
+            ws.proposal_file(protocol).write_text("uncommitted")
+            second = pool.submit(commit)
+            assert started.wait(5)
+            finished.wait(0.1)
+        second.result(timeout=5)
+    assert protocol.read_text() == "original committed"

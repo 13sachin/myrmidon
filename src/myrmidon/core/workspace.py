@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import re
@@ -104,7 +105,12 @@ class Workspace:
     @contextmanager
     def proposal(self):
         """Keep proposal records together. Ledger events and step outputs remain evidence."""
-        with ExitStack() as changes:
+        # Lock the directory itself. A proposal can replace every record in it,
+        # and a second workspace handle must wait for rollback as well as writes.
+        with ExitStack() as lock, ExitStack() as changes:
+            directory = os.open(self.root, os.O_RDONLY | os.O_DIRECTORY)
+            lock.callback(os.close, directory)
+            fcntl.flock(directory, fcntl.LOCK_EX)
             self._proposal = changes
             try:
                 yield changes
