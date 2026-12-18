@@ -87,6 +87,16 @@ class SessionPolicy:
         """The study's ``workspace/``, the one part of it a session writes."""
         return self.study / WORKSPACE_DIRNAME
 
+    def display(self, path: Path) -> str | None:
+        """A study or project name, preserving the spelling of links."""
+        if not path.is_absolute():
+            return str(path)
+        for root, prefix in ((self.study, "."), (self.project, "project"),
+                             (self.home, "."), (self.studies, "studies")):
+            if root and path.is_relative_to(root):
+                return str(Path(prefix) / path.relative_to(root))
+        return None
+
     def beside(self, scratch: Path) -> SessionPolicy:
         """The policy of a scratch study made within this session (a protocol's trial): it
         writes its own directory and reads what this session reads."""
@@ -158,9 +168,9 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
     if any(target == path.resolve() or (identity and _record_stamp(path)[:2] == identity)
            for path in policy.logins):
         raise Refused([Explanation.of(Precondition(
-            id="FILE_SEALED", message=f"{target.name} is a login file",
+            id="FILE_SEALED", message="the requested file is a login file",
             suggestion="name a study input"), "Login files are inaccessible to the session.",
-            received=target.name, expected="a study input")])
+            received=None, expected="a study input")])
     parents = tuple(target.parents)
     required = {policy.study, policy.home, *parents}
     roots = dict.fromkeys((policy.study, policy.home, *policy.siblings(), *parents))
@@ -176,9 +186,9 @@ def require_unsealed(policy: SessionPolicy, target: Path) -> None:
         if target in sealed or (identity and any(
                 _record_stamp(path)[:2] == identity for path in sealed)):
             raise Refused([Explanation.of(Precondition(
-                id="FILE_SEALED", message=f"{target.name} is sealed by a study's workflow",
+                id="FILE_SEALED", message="the requested file is sealed by a study's workflow",
                 suggestion="read it after the workflow opens it"),
-                "This study has not released the file.", received=target.name,
+                "This study has not released the file.", received=None,
                 expected="a file outside the workflow's seal")])
 
 
@@ -249,42 +259,54 @@ def authorize(policy: SessionPolicy, path: Path | str, operation: Operation,
     target = Path(path).expanduser().resolve()
     if _inside(policy, target, operation):
         return target
-    roots = ", ".join(str(r) for r in policy.roots(operation))
+    given = Path(named or path)
+    shown = str(given) if not given.is_absolute() else None
+    roots = [policy.display(r) for r in policy.roots(operation) if r in (
+        policy.study, policy.workspace, policy.project, policy.home)]
     raise Refused([Explanation.of(Precondition(
         id="ACCESS_OUTSIDE_SESSION",
-        message=f"{named or path} is outside what this session may {operation.replace('_', ' ')}"
-        f" ({roots}), or hidden",
-        suggestion=harness_hint(target) or "name a file in the study or the project directory; "
+        message=f"{shown or 'the path'} is outside what this session may "
+        f"{operation.replace('_', ' ')} ({', '.join(roots)}), or hidden",
+        suggestion=harness_hint(given) or "name a file in the study or the project directory; "
         "the researcher lists other directories to read under [sandbox] read in the machine "
         "config",
-        needs=[param]), "The session cannot access this path.", received=str(named or path),
-        expected=dict(operation=operation, roots=list(map(str, policy.roots(operation)))))])
+        needs=[param]), "The session cannot access this path.", received=shown,
+        expected=dict(operation=operation, roots=roots))])
 
+
+def visible(policy: SessionPolicy, path: Path, operation: Operation = "read") -> bool:
+    """Apply the read and seal checks before a name participates in a search."""
+    try:
+        target = authorize(policy, path, "read")
+        require_unsealed(policy, target)
+        if operation != "read":
+            authorize(policy, path, operation)
+        return True
+    except (OSError, Refused, RuntimeError, WorkspaceError):
+        return False
 
 
 def file_search(policy: SessionPolicy, name: str, target: Path, directories: list[Path],
                 operation: Operation = "read") -> dict:
-    """The actual lookup and nearby files the same caller can reach, in search order."""
+    """Report lexical paths only. Hidden entries never compete for a match."""
     from difflib import get_close_matches
 
     searched, matches = [], []
     for directory in dict.fromkeys(directories):
-        try:
-            root = authorize(policy, directory, operation)
-            searched.append(str(root))
-            names = sorted(p.name for p in root.iterdir())
-        except (OSError, Refused, RuntimeError):
+        shown = policy.display(directory)
+        if shown is None or not visible(policy, directory, operation):
             continue
-        for match in get_close_matches(Path(name).name, names):
-            try:
-                candidate = authorize(policy, root / match, operation)
-                require_unsealed(policy, candidate)
-                if candidate.is_file():
-                    matches.append(str(root / match))
-            except (OSError, Refused, RuntimeError, WorkspaceError):
-                continue
-    return dict(received=name, expected="an existing file", resolved=str(target),
-                searched=searched, matches=matches)
+        searched.append(shown)
+        try:
+            names = [p.name for p in directory.iterdir()
+                     if visible(policy, p, operation) and p.is_file()]
+        except OSError:
+            continue
+        matches.extend(str(Path(shown) / match)
+                       for match in get_close_matches(Path(name).name, names))
+    resolved = policy.display(target) if visible(policy, target, operation) else None
+    return dict(received=policy.display(Path(name)) if resolved is not None else None,
+                expected="an existing file", resolved=resolved, searched=searched, matches=matches)
 
 
 def missing_file(policy, name: str, target: Path, searched: list[Path], message: str, **fields):

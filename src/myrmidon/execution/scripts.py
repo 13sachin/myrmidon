@@ -42,7 +42,14 @@ from typing import Any, ClassVar, Literal
 import numpy as np
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import Operation, SessionPolicy, authorize, file_search, require_unsealed
+from myrmidon.core.access import (
+    Operation,
+    SessionPolicy,
+    authorize,
+    file_search,
+    require_unsealed,
+    visible,
+)
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
@@ -235,14 +242,15 @@ def collect_outputs(cwd: Path, patterns: list[str], stdout: str, stderr: str,
         if link.is_symlink():
             link.unlink()
     out = ScriptCollection(declared_results=results)
-    out.looked_in = [where(cwd, root)]
+    out.looked_in = [policy.display(cwd) or "cwd"] if visible(policy, cwd) else []
     for pattern in dict.fromkeys(patterns):
         matches = _matches(str(declared_path(cwd, pattern)), cwd, policy)
         if not matches:
             out.missing.append(pattern)
         out.artifacts += [ArtifactRef.from_path(p, "output", root=root) for p in matches]
     if out.missing:
-        held = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*") if p.is_file())
+        held = sorted(str(p.relative_to(cwd)) for p in cwd.rglob("*")
+                      if visible(policy, p) and p.is_file())
         out.wrote, out.wrote_total = held[:WROTE_LISTED], len(held)
     if results:
         _read_results(cwd, results, out, policy)
@@ -941,10 +949,11 @@ def _program(ctx, params, warnings, *, syntax):
     script = _resolve(ctx, params.script, "execute")
     require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
+        candidate = ctx.workspace.root / Path(params.script).expanduser()
         warnings.append(Explanation.of(Precondition(
             id="SCRIPT_MISSING", message=f"script not found: {params.script}", needs=["script"]),
             "There is no program to execute.", **file_search(
-                SessionPolicy.of(ctx), params.script, script, [script.parent], "execute")))
+                SessionPolicy.of(ctx), params.script, candidate, [candidate.parent], "execute")))
     interp = script_interpreter(params, script)
     if interp is not None and shutil.which(interp) is None and not Path(interp).is_file():
         warnings.append(Explanation.of(Precondition(
@@ -963,7 +972,7 @@ def _program(ctx, params, warnings, *, syntax):
             expected=ScriptRequest.model_fields["interpreter"].description,
             convention="interpreter", example=RESULT_EXAMPLE))
     if syntax and script.is_file() and interp == sys.executable:
-        warnings.extend(_syntax(script.read_bytes(), str(script)))
+        warnings.extend(_syntax(script.read_bytes(), Path(params.script).name))
 
 
 def _syntax(source, name):
@@ -980,20 +989,23 @@ def _syntax(source, name):
 
 
 def _input(ctx, params, i, path, warnings):
-    at_root = _resolve(ctx, path)
-    at_cwd = _resolve(ctx, str(_resolve(ctx, params.cwd) / path)) if params.cwd else None
-    if (at_cwd is not None and at_cwd.is_file() and at_root.is_file()
+    policy = SessionPolicy.of(ctx)
+    at_root = policy.study / Path(path).expanduser()
+    at_cwd = policy.study / params.cwd / path if params.cwd else None
+    target = _resolve_input(ctx, path, params.cwd)
+    require_unsealed(policy, target)
+    if (at_cwd is not None and visible(policy, at_root) and visible(policy, at_cwd)
+            and at_cwd.is_file() and at_root.is_file()
             and not at_cwd.samefile(at_root)):
         warnings.append(Explanation.of(Precondition(
             id=f"SCRIPT_INPUT_NAME_TAKEN_{i}",
-            message=f"input {path} names two files: {ctx.workspace.relpath(at_cwd)} under "
-            f"cwd and {ctx.workspace.relpath(at_root)} at the study root",
+            message=f"input {path} names two files: {policy.display(at_cwd)} under "
+            f"cwd and {policy.display(at_root)} at the study root",
             suggestion="name the input by a path that reaches one of them alone",
-            needs=["inputs"]), "The input is ambiguous.", received=[str(at_cwd), str(at_root)],
+            needs=["inputs"]), "The input is ambiguous.",
+            received=[policy.display(at_cwd), policy.display(at_root)],
             expected="a path identifying one input", example=RESULT_EXAMPLE,
             convention="inputs"))
-    target = _resolve_input(ctx, path, params.cwd)
-    require_unsealed(SessionPolicy.of(ctx), target)
     if not target.exists():
         looked = " and ".join(dict.fromkeys(
             ([params.cwd] if params.cwd else []) + ["the study root"]))
@@ -1002,7 +1014,7 @@ def _input(ctx, params, i, path, warnings):
             id=f"INPUT_MISSING_{i}",
             message=f"input not found: {path}, looked for under {looked}", needs=["inputs"]),
             "The script cannot be given this input.", **file_search(
-                SessionPolicy.of(ctx), path, target, directories)))
+                policy, path, at_root, directories)))
 
 
 def _dependencies(ctx, params, warnings, *, read_only):

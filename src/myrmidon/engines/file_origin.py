@@ -372,10 +372,10 @@ def check_file(ctx, params: FileCheckRequest, *, rules: Sequence = ()) -> Observ
     # what the session may not read is refused whether or not it exists
     directories = []
     policy = SessionPolicy.of(ctx)
-    target = authorize(policy, ctx.workspace.resolve(path, searched=directories), "read",
-                       named=path)
+    candidate = ctx.workspace.resolve(path, searched=directories)
+    target = authorize(policy, candidate, "read", named=path)
     if not target.is_file():
-        return missing_file(policy, path, target, directories,
+        return missing_file(policy, path, candidate, directories,
                             f"no file at {path} in {searched(ctx)}", path=path)
     real = resolve_in_ws(ctx, path)
     # the engine whose input it is says what it makes of it

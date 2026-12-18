@@ -1000,3 +1000,30 @@ def test_declaration_repairs_leave_the_record_intact(ws_ctx, params):
     assert problem.means and problem.suggestion and problem.details["expected"]
     assert len(problem.details["example"].splitlines()) == 3
     assert not event.findings[0].details
+
+
+def test_missing_output_counts_only_readable_files(ws_ctx, tmp_path):
+    from myrmidon.execution.scripts import collect_outputs
+
+    ws = ws_ctx.workspace
+    cwd = ws.workspace_dir
+    (cwd / "visible").touch()
+    (cwd / "held").touch()
+    ws.restrict_access(("workspace/held",), blinded=False)
+    (tmp_path / "outside").touch()
+    (cwd / "link").symlink_to(tmp_path / "outside")
+    collected = collect_outputs(cwd, ["absent"], "out", "err", 0, SessionPolicy.of(ws_ctx))
+    assert (collected.wrote, collected.wrote_total) == (["visible"], 1)
+
+
+def test_input_ambiguity_hides_sealed_target(ws_ctx):
+    ws = ws_ctx.workspace
+    (ws.workspace_dir / "input").touch()
+    held = ws.root / "reserved.dat"
+    held.touch()
+    (ws.root / "input").symlink_to(held)
+    ws.restrict_access((held.name,), blinded=False)
+    problems, _ = script_gate(ws_ctx, ScriptRequest(code="pass", cwd="workspace",
+                                                    inputs=["input"]), complete=True)
+    assert held.name not in "".join(f.model_dump_json() for f in problems)
+    assert not any(f.id.startswith("SCRIPT_INPUT_NAME_TAKEN") for f in problems)

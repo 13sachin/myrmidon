@@ -56,12 +56,11 @@ def write_file(ctx: ToolContext, params: FileWriteRequest) -> Observation:
         require_unsealed(SessionPolicy.of(ctx), target)
     link = symlink_component(root, path)
     if link is not None:
-        real = link.resolve()
         if not materialize:
             return failed(
                 "FILE_THROUGH_SYMLINK",
-                f"'{path}' goes through the symlink {ctx.workspace.relpath(link)} -> "
-                f"{real}; writing would change the shared target for everything that links it "
+                f"'{path}' goes through the symlink {link.relative_to(root)}; "
+                "writing would change the shared target for everything that links it "
                 "(a force-field itp zeroed this way invalidates every fit that links it)",
                 "materialize=true replaces the link with a private copy first")
         materialized = materialize_symlink(SessionPolicy.of(ctx), link)
@@ -110,8 +109,8 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
     # the session's policy decides what it may read
     policy = SessionPolicy.of(ctx)
     directories = []
-    target = authorize(policy, ctx.workspace.resolve(path, searched=directories), "read",
-                       named=path)
+    candidate = ctx.workspace.resolve(path, searched=directories)
+    target = authorize(policy, candidate, "read", named=path)
     where = _where(ctx, target)
     if target.is_dir():
         # A directory is the question "what is in here"; an agent with no listing guesses
@@ -129,7 +128,7 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
             + ("".join(f"\n{line}" for line in parsers) if parsers else ""),
         )
     if not target.is_file():
-        return missing_file(policy, path, target, directories,
+        return missing_file(policy, path, candidate, directories,
                             f"file not found: {path} (looked in {searched(ctx)})")
     require_unsealed(policy, target)
     text = target.read_text(errors="replace")

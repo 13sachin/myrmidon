@@ -94,8 +94,8 @@ def test_a_miss_shows_the_search_in_order_and_only_accessible_matches(ctx, tmp_p
     obs = REGISTRY.call(tool, ctx, {"path": "het.mdp"})
     finding, = obs.findings
     assert finding.id == obs.error.code == "FILE_NOT_FOUND"
-    assert finding.details["resolved"] == str(ws.root / "het.mdp")
-    assert finding.details["searched"] == list(map(str, (ws.root, project, stage)))
-    assert finding.details["matches"] == [str(project / "heat.mdp"), str(stage / "heats.mdp")]
+    assert finding.details["resolved"] == "het.mdp"
+    assert finding.details["searched"] == [".", "project", stage.name]
+    assert finding.details["matches"] == ["project/heat.mdp", f"{stage.name}/heats.mdp"]
     event = ws.ledger.get(obs.provenance_id)
     assert event.error == obs.error and event.findings == event.knowledge_refs == []

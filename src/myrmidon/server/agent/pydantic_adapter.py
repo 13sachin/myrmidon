@@ -73,12 +73,13 @@ def read_attachment(ctx, part: dict) -> bytes:
                          searched=[], matches=[]),
             suggestion="open the study the figure belongs to")])
     policy = SessionPolicy.of(ctx)
-    target = authorize(policy, ctx.workspace.root / path, "read", named=path)
+    candidate = ctx.workspace.root / path
+    target = authorize(policy, candidate, "read", named=path)
     if not target.is_file():
         raise Refused([Explanation(
             id="FILE_NOT_FOUND", message=f"{path}: the study holds no such file",
             means="The image cannot be attached.",
-            details=file_search(policy, path, target, [target.parent]),
+            details=file_search(policy, path, candidate, [candidate.parent]),
             suggestion="attach a figure the study's report lists")])
     require_unsealed(policy, target)
     size = target.stat().st_size

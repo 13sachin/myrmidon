@@ -311,7 +311,7 @@ def resolves(reference: Reference, workspace: Workspace, *,
             policy = SessionPolicy(workspace.root,
                                    project=Path(workspace.origin) if workspace.origin else None,
                                    studies=workspace.root.parent)
-            details.update(file_search(policy, reference.ref, found.resolve(), searched))
+            details.update(file_search(policy, reference.ref, found, searched))
             details["expected"] = "a file of this study, its project or a sibling study"
         return held
     return None
@@ -329,9 +329,10 @@ def unresolved(basis: Basis | None, workspace: Workspace, *,
                        expected=Reference.model_fields["ref"].description)
         if resolves(r, workspace, knowledge_exists=knowledge_exists, details=details) is not False:
             continue
+        cited = f" {details['received']!r}" if details["received"] is not None else ""
         reason = Precondition(
             id="BASIS_REFERENCE_UNRESOLVED",
-            message=f"the basis cites the {r.kind} {r.ref!r}, which this study does not hold",
+            message=f"the basis cites the {r.kind}{cited}, which this study does not hold",
             suggestion=("cite method:<id>@v<version>, protocol:<id>@v<version>, or "
                         "template:<id>@v<version> (or inputset:<id>@v<version>); append "
                         "#<parameter> "

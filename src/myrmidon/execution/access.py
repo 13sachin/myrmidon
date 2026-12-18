@@ -87,17 +87,19 @@ def script_writes(policy: SessionPolicy, paths: list[Path], stage: Path, *,
     for path in paths:
         target = path.expanduser().resolve()
         if not (target.is_relative_to(stage) or _inside(policy, target, "write_workspace")):
+            shown = policy.display(path)
+            roots = [name for root in (stage, *policy.roots("write_workspace"))
+                     if (name := policy.display(root)) is not None]
             reason = Precondition(
                 id="ACCESS_OUTSIDE_SESSION",
-                message=f"{path} is outside what a script of this call may write: its own "
-                f"stage {stage}, or {', '.join(str(r) for r in policy.roots('write_workspace'))}",
+                message=f"{shown or 'the path'} is outside the script's writable directories "
+                f"({', '.join(roots)})",
                 suggestion="leave cwd unset (the call's stage) or name workspace/, and declare "
                 "outputs there; the researcher lists other directories under [sandbox] write",
                 needs=["cwd", "outputs"])
             finding = Explanation.of(
                 reason, "This directory cannot be granted to the script.",
-                received=str(path),
-                expected=[str(stage), *map(str, policy.roots("write_workspace"))])
+                received=shown, expected=roots)
             if problems is None:
                 raise Refused([finding])
             problems.append(finding)

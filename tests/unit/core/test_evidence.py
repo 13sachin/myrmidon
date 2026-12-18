@@ -176,3 +176,15 @@ def test_a_ligand_basis_spelled_as_no_value_is_none(spelled):
     from myrmidon.execution.jobs import LigandRequest
 
     assert lenient(LigandRequest, {"basis": spelled})["basis"] is None
+
+
+def test_citation_hides_link_destination(study, tmp_path):
+    target = tmp_path / "other" / "data.txt"
+    target.parent.mkdir()
+    target.touch()
+    (study.root / "sample").symlink_to(target)
+    basis = Basis(says="data", references=[Reference(kind="file", ref="sample", claim="x")])
+    problem, = unresolved(basis, study)
+    assert target.name not in problem.model_dump_json()
+    assert str(tmp_path) not in problem.model_dump_json()
+    assert problem.details["resolved"] is None

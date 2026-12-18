@@ -172,3 +172,22 @@ def test_a_held_policy_is_used_only_for_the_study_it_was_made_for(session):
     assert SessionPolicy.of(ctx).study == other.resolve()
 
 
+
+
+def test_hidden_files_cannot_displace_matches(ws_ctx, tmp_path):
+    from myrmidon.core.access import file_search
+
+    ws = ws_ctx.workspace
+    cwd = ws.workspace_dir
+    for i in range(1, 4):
+        (cwd / f"file{i}.txt").touch()
+    policy = SessionPolicy.of(ws_ctx)
+    target = cwd / "file0.txt"
+    before = file_search(policy, target.name, target, [cwd])
+    assert len(before["matches"]) == 3
+    (cwd / "file9.txt").touch()
+    ws.restrict_access(("workspace/file9.txt",), blinded=False)
+    assert file_search(policy, target.name, target, [cwd]) == before
+    (tmp_path / "outside").touch()
+    (cwd / "file8.txt").symlink_to(tmp_path / "outside")
+    assert file_search(policy, target.name, target, [cwd]) == before

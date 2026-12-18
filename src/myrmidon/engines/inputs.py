@@ -11,7 +11,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 
-from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed, visible
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.errors import MyrmidonError
@@ -43,15 +43,20 @@ def same_name(ctx: ToolContext, path: str, limit: int = 3) -> list[str]:
     as the ledger records them, then any other under the study."""
     name = Path(path).name
     ws = ctx.workspace
+    policy = SessionPolicy.of(ctx)
     found: list[str] = []
     for event in ws.ledger.events():
         for art in event.outputs:
-            if Path(art.path).name == name and art.path not in found \
-                    and ws.resolve(art.path).exists():
-                found.append(art.path)
+            if Path(art.path).name != name:
+                continue
+            candidate = ws.resolve(art.path)
+            shown = policy.display(candidate)
+            if shown and shown not in found and visible(policy, candidate) and candidate.is_file():
+                found.append(shown)
     if not found:  # the name exactly, not as a pattern
-        found = sorted(ws.relpath(Path(top) / name) for top, _, files in os.walk(ws.root)
-                       if name in files)
+        found = sorted(str((Path(top) / name).relative_to(ws.root))
+                       for top, _, files in os.walk(ws.root)
+                       if name in files and visible(policy, Path(top) / name))
     return found[:limit]
 
 
@@ -136,6 +141,4 @@ def system_file(ctx: ToolContext, spec, kind: str, stage: str | None = None) -> 
 def searched(ctx: ToolContext) -> str:
     """Where a relative path the study is given is looked for, as a missing file's message
     names it."""
-    origin = ctx.workspace.origin
-    return (f"the study {ctx.workspace.root} and the project directory {origin}"
-            if origin else f"the study {ctx.workspace.root}")
+    return "the study and project directory" if ctx.workspace.origin else "the study"
