@@ -44,7 +44,7 @@ from myrmidon.orchestration.continuation import (
     claim_operator_turn,
 )
 from myrmidon.orchestration.spec import pinned_spec
-from myrmidon.server.agent.prompts import default_system_prompt
+from myrmidon.server.agent.prompts import LOOP_PREAMBLE, default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
 from myrmidon.server.console import session_tools
@@ -483,6 +483,11 @@ class AgentLoop:
         self.start(system_prompt)
         return self.ask(task_prompt, attachments)
 
+    def _system(self, prompt):
+        if self.ctx.config.session.console and (not prompt or prompt.startswith(LOOP_PREAMBLE)):
+            return default_system_prompt(self._all_tools())
+        return prompt or default_system_prompt()
+
     def start(self, system_prompt: str | None = None, transcript: Transcript | None = None,
               messages: list[dict] | None = None) -> None:
         """Begin a session, or — given the transcript and messages of one — resume it."""
@@ -491,6 +496,9 @@ class AgentLoop:
         self._schemas = self._offered = None
         if messages is not None:
             self.messages = list(messages)
+            if self.ctx.config.session.console:
+                self.messages = [{**m, "content": self._system(m["content"])}
+                                 if m["role"] == "system" else m for m in self.messages]
             events = self.transcript.events()
             self._schema_hashes = {e["sha256"] for e in events
                                    if e.get("kind") == "tool_schemas"}
@@ -511,7 +519,7 @@ class AgentLoop:
         self._sent, self._schema_hashes, self._calls, self._briefs = 0, set(), 0, {}
         self._held, self._replies = {}, 0
         self._emit_trace(resumed=False)
-        system = system_prompt or default_system_prompt()
+        system = self._system(system_prompt)
         self.messages = [{"role": "system", "content": system}]
         self.transcript.emit("system", content=system)
         self._opening_due = self.opening is not None

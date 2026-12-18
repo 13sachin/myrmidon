@@ -127,4 +127,4 @@ def script(ctx: ToolContext, **counters) -> Thing:
         "explain": "Describe lists the declarations. Preview explains placement and price.",
         "try": "Executing a script can write files or book a job. Check it without running.",
     }, state={}, ctx=ctx, read_state=lambda: _state(ctx), read_cost=cost,
-        details=lambda: script_conventions(ctx))
+        details=lambda: script_conventions(ctx), step=run_script.step)

@@ -59,7 +59,8 @@ def test_console_is_local_to_the_session_and_reads_relay_usage(ws_ctx, tmp_path)
     result = _call(server, "command", thing="session", action="show")
     data = result["data"]
     assert set(data) == {"did", "out", "state", "cost", "next"}
-    assert data["state"]["route"] == "client" and data["next"]["show"] is None
+    assert data["state"]["route"] == "client"
+    assert {"thing": "session", "action": "show"} in data["next"]["command"]
     assert data["out"]["values"]["ceilings"]["billed"]["unspent"] == 42
     event = ws_ctx.workspace.ledger.get(result["provenance_id"])
     assert event.tool == "command" and event.params == {
@@ -77,7 +78,8 @@ def test_the_model_cannot_act_as_the_researcher(ws_ctx, action):
     assert description["actions"][action]["who"] == "researcher"
     result = _call(server, "command", thing="session", action=action,
                    arguments={"person": "researcher"})
-    assert not result["ok"] and result["data"]["next"][action]
+    assert not result["ok"]
+    assert action not in {step["action"] for step in result["data"]["next"]["command"]}
     assert result["findings"][0]["details"]["who"] == "researcher"
     assert ws_ctx.workspace.ledger.get(result["provenance_id"]).kind == "gate_refused"
 
@@ -87,7 +89,9 @@ def test_the_command_cannot_reach_a_script_outside_its_profile(ws_ctx, profile):
     ws_ctx.config.session.console = True
     ws_ctx.config.tool_profile = profile
     server = build_server(ctx=ws_ctx)
-    assert _call(server, "describe")["data"]["out"]["values"]["things"] == ["session"]
+    data = _call(server, "describe")["data"]
+    assert data["out"]["values"]["things"] == ["session"]
+    assert {step["thing"] for step in data["next"]["command"]} == {"session"}
     refusal = _call(server, "command", thing="script", action="do", arguments={"code": "pass"})
     assert not refusal["ok"] and refusal["error"]["code"] == "THING_UNAVAILABLE"
     assert not ws_ctx.process.calls
@@ -128,6 +132,7 @@ def test_script_description_fits_without_losing_arguments(ws_ctx):
     result = _call(server, "describe", thing="script")
     assert RESULT_BUDGET.size(result) <= RESULT_BUDGET.limit
     assert "delivery_notice" not in result
+    assert not _unavailable(json.dumps(result), {s.name for s in asyncio.run(server.list_tools())})
     actions = result["data"]["out"]["values"]["actions"]
     for name in ("check", "preview", "do"):
         schema = actions[name]["arguments"]
@@ -136,14 +141,21 @@ def test_script_description_fits_without_losing_arguments(ws_ctx):
             for key in schema["$ref"].split("/")[1:]:
                 target = target[key]
             schema = target
-        assert schema == script(ws_ctx).actions[name].describe()["arguments"]
+        expected = script(ws_ctx).actions[name].describe()["arguments"]
+        for field, prop in expected["properties"].items():
+            if _unavailable(prop["description"] or "", set()):
+                shown = schema["properties"][field]["description"]
+                assert shown and shown in prop["description"]
+                prop["description"] = shown
+        assert schema == expected
 
 
 def test_researcher_authority_is_explicit_even_for_an_unavailable_thing(ws_ctx):
     ws_ctx.config.session.console = True
     result = _call(build_server(ctx=ws_ctx), "command", thing="mandate", action="approve")
     assert result["findings"][0]["details"]["who"] == "researcher"
-    assert not result["ok"] and result["data"]["next"]["approve"]
+    assert not result["ok"]
+    assert "approve" not in {s["action"] for s in result["data"]["next"]["command"]}
 
 
 @pytest.mark.parametrize("code,exit_code,failure", [
@@ -176,7 +188,7 @@ def test_action_exception(ws_ctx, inputs):
                    arguments={"code": "pass", "inputs": inputs})
     assert not result["ok"] and "log_tail" not in result
     assert result["data"]["out"]["findings"][0]["id"] == result["error"]["code"]
-    assert result["data"]["next"]["describe"] is None
+    assert {"thing": "script", "action": "describe"} in result["data"]["next"]["command"]
     assert __file__ not in json.dumps(result)
     assert "log_tail" not in result["data"]["out"]["values"]
 
@@ -223,3 +235,52 @@ def test_command_record_bounds(ws_ctx):
     event = ws_ctx.workspace.ledger.get(result["provenance_id"])
     assert event.params["arguments"]["env"] == {"type": "dict", "length": 1}
     assert "hidden-value" not in render_report(ws_ctx.workspace)
+
+
+@pytest.mark.parametrize("profile,booking", [("study", {"command"}), ("critic", set())])
+def test_command_booking(ctx, profile, booking):
+    from myrmidon.server.console import session_tools
+
+    ctx.config.session.console = True
+    _, specs = session_tools(ctx, profile=profile, counters={})
+    assert {s.name for s in specs if tool.books(s)} == booking
+    assert {s.name for s in specs if s.expensive} == booking
+
+
+def _unavailable(text, names):
+    import re
+
+    return {s.name for s in REGISTRY.specs()}.difference(names) & set(re.findall(r"\w+", text))
+
+
+@pytest.mark.parametrize("fixture,error", [("ctx", "NO_STUDY"), ("nvt_system", None)])
+def test_command_guidance(ctx, request, fixture, error):
+    request.getfixturevalue(fixture)
+    ctx.config.session.console = True
+    server = build_server(ctx=ctx)
+    names = {s.name for s in asyncio.run(server.list_tools())}
+    result = _call(server, "command", thing="script", action="do",
+                   arguments={"code": "pass", "walltime_min": ctx.config.session.max_minutes + 1})
+    assert result.get("error", {}).get("code") == error
+    assert bool(result["data"]["out"]["values"].get("job_id")) == (error is None)
+    assert not _unavailable(json.dumps(result), names)
+    assert result["data"]["next"].keys() <= names
+    for step in result["data"]["next"]["command"]:
+        description = _call(server, "describe", thing=step["thing"])["data"]["out"]["values"]
+        assert "arguments" in description["actions"][step["action"]]
+
+
+@pytest.mark.parametrize("phase", [None, "analysis"])
+def test_console_system(ws_ctx, tmp_path, phase):
+    from myrmidon.server.agent.prompts import workflow_system_prompt
+
+    ws_ctx.config.session.console = True
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path)
+    loop.phase = phase
+    loop.start(workflow_system_prompt() if phase else None)
+    names = {s["function"]["name"] for s in loop._all_tools()}
+    system = loop.messages[0]["content"]
+    assert not _unavailable(system, names)
+    assert names <= set(system.split())
+    loop.start(messages=[{"role": "system", "content": workflow_system_prompt()}])
+    assert not _unavailable(loop.messages[0]["content"], names)

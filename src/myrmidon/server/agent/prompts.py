@@ -44,7 +44,7 @@ The rules below are the same ones a session with a person is given.
 
 
 #: The same driver with a researcher at the terminal (bare `myrmidon`).
-def default_system_prompt() -> str:
+def default_system_prompt(tools: list[dict] | None = None) -> str:
     """The loop's prompt: its own preamble, then the guidance both drivers share.
 
     Read at call time rather than at import, so editing `guidance.md` changes what the next
@@ -53,7 +53,12 @@ def default_system_prompt() -> str:
     """
     from myrmidon.server.install import guidance_text
 
-    return f"{LOOP_PREAMBLE}\n{guidance_text().strip()}\n"
+    if tools is not None:
+        functions = (schema["function"] for schema in tools)
+        guidance = "\n".join(f"{fn['name']} — {fn['description']}" for fn in functions)
+    else:
+        guidance = guidance_text().strip()
+    return f"{LOOP_PREAMBLE}\n{guidance}\n"
 
 
 def workflow_system_prompt() -> str:

@@ -159,12 +159,10 @@ A kernel that cannot enforce the sandbox is a refusal to start that names what i
 `mode = "off"` is then your explicit choice.
 
 The default interface offers the typed tools in the session's profile. With
-`console = true`, use `describe` to list available things and their actions,
-`command` to request an action, and `skill_lookup` for guidance. For example,
-`command` accepts `{"thing":"session","action":"show","arguments":{}}`.
-The console currently covers session accounting and, where the profile allows
-`script_run`, scripts. Only the researcher can approve a mandate, grant an
-allowance or answer a parked question.
+`console = true`, call `describe` to see what the current session offers.
+Its action forms list the arguments and identify actions reserved for the
+researcher. Use a `thing` and `action` from `next` with `command`, adding
+the arguments shown for that action.
 
 ## Next
 

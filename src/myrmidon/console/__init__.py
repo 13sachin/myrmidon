@@ -19,14 +19,14 @@ def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,
         accounting = session(ctx, **counters)
         details = dict(received=thing, expected=names)
         steps = {f"{name} describe": None for name in names}
+        suggestion = next(iter(steps), None)
         if action in RESEARCHER_ONLY:
             details["who"] = "researcher"
             steps[action] = RESEARCHER_ONLY[action]
         finding = Precondition(
             id="THING_UNAVAILABLE",
             message=RESEARCHER_ONLY.get(action, f"This session does not offer {thing!r}."),
-            means="Only the listed things can be used in this session.",
-            details=details, suggestion="session describe")
+            details=details, suggestion=suggestion)
         out = Out(findings=(finding,))
         return Answer.present(ctx, Did(thing, action, arguments), out, accounting.state,
                               accounting.read_cost(action, out), steps)

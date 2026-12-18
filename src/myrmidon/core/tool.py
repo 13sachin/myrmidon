@@ -254,6 +254,8 @@ class ToolSpec:
     # what the tool consumes and produces, by artifact kind (core/contracts.py): the call
     # is checked against it after it runs, and the ledger's edges follow it
     contract: Contract | None = None
+    # A dispatcher may offer a booking made and gated by a recorded step.
+    delegates_booking: bool = False
 
 
 def _books(model) -> bool:
@@ -262,8 +264,8 @@ def _books(model) -> bool:
 
 
 def books(spec: ToolSpec) -> bool:
-    """Whether a call of this tool books resources: its params state ``resources()``."""
-    return _books(spec.params_model)
+    """Whether this tool can book resources directly or through a recorded step."""
+    return spec.delegates_booking or _books(spec.params_model)
 
 
 def walks(params: BaseModel) -> bool:

@@ -1,15 +1,16 @@
 """Select the tools for one model session and deliver console answers through the registry."""
 
 import json
+import re
 from dataclasses import replace
 
 from pydantic import BaseModel, Field, field_serializer
 from pydantic_core import to_jsonable_python
 
-from myrmidon.console import ask
+from myrmidon.console import THINGS, ask
 from myrmidon.console.contract import shown_arguments
 from myrmidon.core.observation import Observation, refused
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec
+from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec, books
 from myrmidon.core.validation import decide
 from myrmidon.tools.profiles import exposed
 
@@ -21,13 +22,13 @@ class _Request(BaseModel, extra="forbid"):
 
 
 class Describe(_Request):
-    thing: str = Field(default="session", description="The thing whose actions to list.")
+    thing: str = "session"
 
 
 class Command(_Request):
-    thing: str = Field(description="A name listed by describe.")
-    action: str = Field(description="An action listed for this thing.")
-    arguments: dict = Field(default_factory=dict, description="Fields for this action.")
+    thing: str
+    action: str
+    arguments: dict = Field(default_factory=dict)
 
     @field_serializer("arguments")
     def record_arguments(self, arguments):
@@ -46,6 +47,30 @@ def _share_schemas(actions):
                 references[key] = f"#/data/out/values/actions/{name}/arguments"
 
 
+def _guide(out, unavailable, thing):
+    """Keep instructions only for tools offered here. Leave the observed data alone."""
+    form = f'command(thing="{thing}", action="describe")' if thing else "describe()"
+
+    def guidance(text, fallback=None):
+        if not text:
+            return text
+        sentences = re.split(r"(?<=\.)\s+", text)
+        offered = (s for s in sentences if unavailable.isdisjoint(re.findall(r"\w+", s)))
+        return " ".join(offered) or fallback
+
+    out.findings = tuple(f.model_copy(update={
+        "message": guidance(f.message, f.means or f.id),
+        "suggestion": guidance(f.suggestion, form),
+    }) for f in out.findings)
+    if error := out.values.get("error"):
+        error["message"] = guidance(error["message"], out.findings[0].message)
+        error["hint"] = guidance(error.get("hint"), form)
+    out.messages = tuple(guidance(m, error["message"] if error else form) for m in out.messages)
+    for action in out.values.get("actions", {}).values():
+        for prop in action.get("arguments", {}).get("properties", {}).values():
+            prop["description"] = guidance(prop.get("description"))
+
+
 def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
                   profile: str | None = None, phase_tools: set[str] | None = None,
                   counters: dict, operator_dispatch: bool = False,
@@ -59,14 +84,20 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
         return registry, specs
 
     names = {s.name for s in specs}
-    available = {"session"}
-    if "script_run" in names:
-        available.add("script")
+    tools = registry.select(names & {"skill_lookup"})
+    subjects = (build(ctx) for build in THINGS.values())
+    available = {t.name: t for t in subjects if t.step is None or t.step.name in names}
+    booking = [t.name for t in available.values()
+               if t.step and "do" in t.opened and books(registry.get(t.step.name))]
+    forms = [dict(thing=t.name, action=action)
+             for t in available.values() for action in t.opened]
 
     def command(context, request):
         answer = ask(replace(context, person=None), request.thing, request.action,
                      request.arguments, available=available, **counters)
+        _guide(answer.out, unavailable, request.thing if request.thing in available else None)
         data = to_jsonable_python(answer, fallback=dict)
+        data["next"] = {"command": forms}
         if request.action == "describe":
             _share_schemas(data["out"]["values"].get("actions", {}))
         event = answer.out.values.get("provenance_id")
@@ -86,12 +117,15 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
     def describe(context, request):
         return command(context, Command(thing=request.thing, action="describe"))
 
-    tools = registry.select(names & {"skill_lookup"})
+    actions = ". ".join(f"thing={t.name} action={'|'.join(t.opened)}"
+                        for t in available.values())
+    spend = f" The do action can book a job for {', '.join(booking)}." if booking else ""
     tools.register(ToolSpec(
-        "command", "Ask a thing to perform an action. Use describe for its arguments, "
-        "open actions and reasons other actions are closed.", Command, needs_workspace=False,
+        "command", f"Request an action with its arguments. {actions}.{spend}", Command,
+        needs_workspace=False, expensive=bool(booking), delegates_booking=bool(booking),
         counts_as_work=False), command)
     tools.register(ToolSpec(
-        "describe", "List available things and describe one's actions and arguments.",
+        "describe", f"List actions and arguments for thing={'|'.join(available)}.",
         Describe, needs_workspace=False, navigation=True), describe)
+    unavailable = {s.name for s in registry.specs()} - {s.name for s in tools.specs()}
     return tools, tools.specs()

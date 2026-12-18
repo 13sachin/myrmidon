@@ -11,16 +11,13 @@ from types import MappingProxyType
 from pydantic import BaseModel, ValidationError
 
 from myrmidon.core.access import SessionPolicy
-from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.tool import Refused, Step, ToolContext
 from myrmidon.core.validation import Finding, Precondition, invalid_fields, received_value
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
 
-RESEARCHER_ONLY = {
-    "approve": "Only the researcher can approve a mandate.",
-    "allowance": "Only the researcher can grant an allowance.",
-    "answer": "Only the researcher can answer a parked question.",
-}
+RESEARCHER_ONLY = dict.fromkeys(("approve", "allowance", "answer"),
+                                "Only the researcher can perform this action.")
 
 
 @dataclass
@@ -177,6 +174,11 @@ class Thing:
     read_cost: Callable[[str, Out], Cost] | None = None
     details: dict | Callable[[], dict] = field(default_factory=dict)
     read_state: Callable[[], dict] | None = None
+    step: Step | None = None
+
+    @property
+    def opened(self):
+        return sorted(k for k, v in self.actions.items() if isinstance(v, Action))
 
     def __post_init__(self):
         self.actions["describe"] = Action(
@@ -195,7 +197,7 @@ class Thing:
         did = Did(self.name, verb, arguments)
         try:
             if isinstance(action, str):
-                opened = sorted(k for k, v in self.actions.items() if isinstance(v, Action))
+                opened = self.opened
                 near = get_close_matches(verb, opened, n=1, cutoff=0)
                 raise Refused([Precondition(
                     id="ACTION_CLOSED", message=action,
