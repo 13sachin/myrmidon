@@ -93,10 +93,12 @@ class Endpoint(BaseModel):
 
     def key(self) -> str:
         value = os.environ.get(self.key_env)
+        if value is None:
+            value = load_secrets().get(self.key_env)
         if not value:
             raise EndpointError(
-                f"endpoint {self.name!r}: ${self.key_env} is not set in this environment — "
-                "source your secrets file (`export` on each line)")
+                f"endpoint {self.name!r}: ${self.key_env} is missing or empty — "
+                "set it in the environment or Myrmidon's secrets file")
         return value
 
     def call_kwargs(self) -> dict:
