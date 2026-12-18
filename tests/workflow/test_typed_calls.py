@@ -1,6 +1,8 @@
 """Replay a fixed study through the public tool registry and the lead's first request."""
 
 import json
+import subprocess
+import sys
 import uuid
 from datetime import datetime
 from hashlib import sha256
@@ -126,6 +128,22 @@ def _replay(ctx, tmp_path, monkeypatch, engine):
     return trace
 
 
-def test_typed_calls(ctx, tmp_path, monkeypatch, engine):
-    actual = _replay(ctx, tmp_path, monkeypatch, engine)
+def test_typed_calls(tmp_path):
+    # Tool modules register on import. Collection of unrelated tests must not
+    # select the order in which the registry presents them to the lead.
+    result = subprocess.run([sys.executable, "-m", "tests.workflow.test_typed_calls",
+                             str(tmp_path)], cwd=EXPECTED.parents[2], check=True,
+                            stdout=subprocess.PIPE)
+    actual = json.loads(result.stdout)
     assert actual == json.loads(EXPECTED.read_text()) | {"limits": ALLOWED_OPENING}
+
+
+if __name__ == "__main__":
+    import pytest
+    from tests.conftest import EngineStub, ctx
+
+    root, process = Path(sys.argv[1]), EngineStub()
+    with pytest.MonkeyPatch.context() as patch:
+        patch.chdir(root)
+        context = ctx.__wrapped__(root, process, None)
+        print(json.dumps(_replay(context, root, patch, process)))
