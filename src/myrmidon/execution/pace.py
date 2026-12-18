@@ -318,11 +318,16 @@ def price_protocol(protocol: Protocol, compute, paces: list) -> dict[str, Price]
     unmeasured floor."""
     spec = SimulationSpec(protocol=protocol.ref, hamiltonian=protocol.hamiltonian
                           or Hamiltonian(), stages=protocol.stages)
+    return price_stages(spec, compute, paces)
+
+
+def price_stages(spec: SimulationSpec, compute, paces: list, rules=()) -> dict[str, Price]:
+    """Price a stage graph before its system is built, including stated time steps."""
     methods = methods_for(spec, MethodStore.default(), None)
     out = {stage.name: price_stage(spec, stage, templates=TemplateStore.default(),
                                    methods=methods, atoms=None, paces=paces,
-                                   compute=compute) for stage in protocol.stages}
-    for stage in protocol.stages:  # a classical step is the force field's, which a system names
+                                   compute=compute, rules=rules) for stage in spec.stages}
+    for stage in spec.stages:  # a classical step is the force field's, which a system names
         if out[stage.name].core_h is None and methods.step_ps(stage.regime) is None:
             out[stage.name].basis = ("unpriced: its time step is its force field's, which "
                                      "the built system names (protocol_preview prices it)")

@@ -334,7 +334,7 @@ def _classical_production(spec: QMMMSpec) -> Stage:
                         else None) or 1.0})
 
 
-def _sequence(spec: QMMMSpec, published, systems: dict[str, _System]
+def _sequence(spec: QMMMSpec, published, systems: dict[str, _System | None]
               ) -> tuple[list[Stage], dict[str, list[str]], dict[tuple[str, str], str]]:
     """The stages the design runs, the stages each spec word stands for, and the stage each
     arm of each start is read on: the published sequence with the spec's lengths and
@@ -400,9 +400,9 @@ def _sequence(spec: QMMMSpec, published, systems: dict[str, _System]
                     continue
                 copy = stage.model_copy(deep=True, update={
                     "name": renamed(stage.name), "starts_from": renamed(stage.starts_from)})
-                if system != first:
+                if held is not None and system != first:
                     copy.parameters_from = held.files["topology"]
-                if copy.qm_region is not None:
+                if held is not None and copy.qm_region is not None:
                     copy.qm_region = QMRegion.model_validate(held.region)
                 stages.append(copy)
                 named.setdefault(stage.name, []).append(copy.name)
@@ -430,18 +430,38 @@ def build(ctx: ToolContext, spec: QMMMSpec, deposit: str | None, step
     return systems
 
 
+def _hamiltonian(spec, published):
+    method = spec.method
+    hamiltonian = published.hamiltonian.model_dump(mode="json", exclude_defaults=True)
+    if spec.system.model is not None:  # the MM method is the one covering the force field
+        hamiltonian["mm"] = spec.system.model.force_field
+    hamiltonian["qm"] = {"method": method.preset,
+                         **({"cutoff_ry": method.cutoff_ry} if method.cutoff_ry else {}),
+                         **({"pseudopotential_species": {
+                             el: pp.file for el, pp in method.pseudopotentials.items()},
+                             "pseudopotential_lmax": {
+                             el: pp.lmax for el, pp in method.pseudopotentials.items()}}
+                            if method.pseudopotentials else {})}
+    return hamiltonian
+
+
+def preview_spec(spec: QMMMSpec) -> CompiledSpec:
+    """Expand every arm and start before binding the region to particular atoms."""
+    from myrmidon.knowledge.methods import ProtocolStore
+
+    published = ProtocolStore.default().get(sampled_protocol(spec))
+    stages, named, _ = _sequence(spec, published, dict.fromkeys(_systems_of(spec)))
+    return CompiledSpec(protocol={"stages": stages, "protocol": published.ref,
+                                  "hamiltonian": _hamiltonian(spec, published)},
+                        mandate={"locks": _locks(spec, stages, named)})
+
+
 def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, str]],
                  archived: str) -> CompiledSpec:
     """The published sequence with the spec's lengths, conditions and region; a
     comparison's arms and starts; the measurements; the design; the locks and the recovery
     allowed; and the archived revision pinned."""
-    from myrmidon.knowledge.methods import (
-        PS_PER,
-        ProtocolStore,
-        TemplateStore,
-        templates_for,
-        timestep_key,
-    )
+    from myrmidon.knowledge.methods import ProtocolStore
 
     out = CompiledSpec()
     published = ProtocolStore.default().get(sampled_protocol(spec))
@@ -486,24 +506,14 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
     if out.problems:
         return out
 
-    method = spec.method
-    hamiltonian = published.hamiltonian.model_dump(mode="json", exclude_defaults=True)
-    if spec.system.model is not None:  # the MM method is the one covering the force field
-        hamiltonian["mm"] = spec.system.model.force_field
-    hamiltonian["qm"] = {"method": method.preset,
-                         **({"cutoff_ry": method.cutoff_ry} if method.cutoff_ry else {}),
-                         **({"pseudopotential_species": {
-                             el: pp.file for el, pp in method.pseudopotentials.items()},
-                             "pseudopotential_lmax": {
-                             el: pp.lmax for el, pp in method.pseudopotentials.items()}}
-                            if method.pseudopotentials else {})}
     system_files = [{"path": path, "kind": kind} for kind, path in first.files.items()] + [
         {"path": held.files["topology"], "kind": "topology"}
         for held in list(bound.values())[1:]]
     out.protocol.update({
         "system_description": f"{spec.system.source.pdb or 'supplied system'}: "
                               f"{design.kind} {design.state or design.mode}",
-        "system_files": system_files, "hamiltonian": hamiltonian, "protocol": published.ref,
+        "system_files": system_files, "hamiltonian": _hamiltonian(spec, published),
+        "protocol": published.ref,
         "stages": [s.model_dump(mode="json", exclude_defaults=True) for s in stages],
         "observables": observables, **({"selections": selections} if selections else {})})
     roles = (_roles(design.roles, first) if design.roles is not None else None)
@@ -564,6 +574,20 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
             **({"roles": roles} if roles else {})}
     out.protocol["workflow"] = {"kind": "qmmm", "design": stated}
 
+    locks = _locks(spec, stages, named)
+    budget = spec.budget
+    out.mandate = {"question": spec.aim or f"{design.kind} {design.state or design.mode}",
+                   "ceiling_core_h": budget.ceiling_core_h, "reruns": budget.reruns,
+                   "model_fixes": budget.model_fixes,
+                   "locks": [lock.model_dump(mode="json", exclude_defaults=True)
+                             for lock in locks],
+                   "system_files": [archived, *arm_files(systems)]}
+    return out
+
+
+def _locks(spec, stages, named):
+    from myrmidon.knowledge.methods import PS_PER, TemplateStore, templates_for, timestep_key
+
     locks: list[LockRule] = []
     said = {lock.field: lock.said for lock in spec.locks}
     for path, word in LENGTHS.items():
@@ -609,14 +633,7 @@ def compile_spec(ctx: ToolContext, spec: QMMMSpec, systems: dict[str, dict[str, 
     for name, keys in spec.overrides.items():
         locks += [LockRule(said=said.get(f"overrides.{name}", f"overrides.{name}"),
                            target=stage, keys=keys) for stage in named.get(name, [name])]
-    budget = spec.budget
-    out.mandate = {"question": spec.aim or f"{design.kind} {design.state or design.mode}",
-                   "ceiling_core_h": budget.ceiling_core_h, "reruns": budget.reruns,
-                   "model_fixes": budget.model_fixes,
-                   "locks": [lock.model_dump(mode="json", exclude_defaults=True)
-                             for lock in locks],
-                   "system_files": [archived, *arm_files(systems)]}
-    return out
+    return locks
 
 
 def _roles(roles, system: _System) -> dict | None:

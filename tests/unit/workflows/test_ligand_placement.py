@@ -90,7 +90,7 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     from myrmidon.core.artifacts import ArtifactRef
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.core.study_spec import spec_model, undecided
-    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, preview_spec, spec_problems
     from myrmidon.workflows import ligand_placement
     from myrmidon.workflows.ligand_placement.measures import BINDINGS
 
@@ -127,6 +127,11 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
 
     artifacts = {role: a for role, a in artifacts.items() if moved.get(role) != "absent"}
     out = compile_spec(ws_ctx, spec, systems, archived, artifacts)
+
+    plan = preview_spec(ws_ctx, spec)
+    sequence = [*PREPARED, *(f"release_{i + 1}" for i in range(releases))]
+    assert [row["stage"] for row in plan] == [f"{c}_{s}" for c in systems for s in sequence]
+    assert all(row["core_h"] is None and row["basis"] for row in plan if row["gpus"])
     protocol = SimulationSpec.model_validate({
         "system": {"files": out.protocol.get("system_files", [])},
         "stages": out.protocol.get("stages", [])})

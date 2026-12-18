@@ -294,12 +294,16 @@ def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
     from tests.conftest import planted_system
 
     from myrmidon.core.study_spec import spec_errors, spec_model
-    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, preview_spec, spec_problems
 
     spec = spec_model(SOLUTE).model_validate(SOLUTE)
     out = compile_spec(ws_ctx, spec, {"": planted_system(ws_ctx)},
                        archive_spec(ws_ctx.workspace, "spec"))
     assert (spec_errors(SOLUTE), spec_problems(spec, ws_ctx), out.problems) == ([], [], [])
+
+    plan = preview_spec(ws_ctx, spec)
+    assert [row["stage"] for row in plan] == [s["name"] for s in out.protocol["stages"]]
+    assert all(row["core_h"] and row["walltime_min"] and row["cores"] for row in plan)
     regions = [stage["qm_region"] for stage in out.protocol["stages"] if "qm_region" in stage]
     assert out.protocol["workflow"]["design"]["kind"] == "single_state" and regions
     assert all((r["components"], r["charge"], r.get("boundaries", [])) == (

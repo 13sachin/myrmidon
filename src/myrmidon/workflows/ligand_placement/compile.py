@@ -105,7 +105,7 @@ def _release(candidate: str, n: int) -> str:
     return f"{candidate}_release_{n}"
 
 
-def placement_stages(spec: LigandPlacementSpec, systems: dict[str, dict[str, str]]
+def placement_stages(spec: LigandPlacementSpec, systems: dict[str, dict[str, str] | None]
                      ) -> list[Stage]:
     """Each candidate's stages in turn, every candidate but the first on its own built
     system: the published minimisation and restrained equilibration at the spec's
@@ -119,7 +119,7 @@ def placement_stages(spec: LigandPlacementSpec, systems: dict[str, dict[str, str
     first = next(iter(systems))
     stages = []
     for candidate, files in systems.items():
-        own = {} if candidate == first else {"parameters_from": files["topology"]}
+        own = {} if candidate == first or files is None else {"parameters_from": files["topology"]}
         before = ""
         for stage in _prepared():
             data = stage.model_dump(mode="json", exclude_defaults=True)
@@ -310,6 +310,16 @@ def build(ctx: ToolContext, spec: LigandPlacementSpec, deposit: str, step):
     return WorkflowBuild(systems=systems, artifacts=artifacts)
 
 
+def preview_spec(spec: LigandPlacementSpec) -> CompiledSpec:
+    """Expand the candidate stages without reading maps or binding atoms."""
+    systems = dict.fromkeys(spec.design.candidates)
+    stages = [] if stops_at_assessment(spec) else placement_stages(spec, systems)
+    locks = _locks(spec, stages, _named(spec), systems, {}) if stages else []
+    return CompiledSpec(protocol={"stages": stages,
+                                  "hamiltonian": {"mm": spec.system.model.force_field}},
+                        mandate={"locks": locks})
+
+
 def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
                  systems: dict[str, dict[str, str]], archived: str,
                  artifacts: dict | None = None):
@@ -377,13 +387,27 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
                            for c in systems},
             "maps": "half_maps" if maps.reserved else "full_map", "work_map": maps.work,
             "reserved_map": maps.reserved or ""}}})})
+    locks = _locks(spec, stages, named, systems, shifts)
+    budget = spec.budget
+    out.mandate = {
+        "question": spec.aim or f"ligand placement of {spec.ligand}",
+        "ceiling_core_h": budget.ceiling_core_h, "reruns": spec.evaluation.retry_allowance,
+        "model_fixes": budget.model_fixes, "questions": questions(spec, "approval"),
+        "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
+        "system_files": list(dict.fromkeys([
+            archived, *(arm_files(systems) if systems else []), *candidates.values(),
+            *filter(None, (maps.work, maps.reserved)), *pinned.values(), *bound]))}
+    return out
+
+
+def _locks(spec, stages, named, systems, shifts):
     said = {lock.field: lock.said for lock in spec.locks}
 
     def held(path: str) -> str | None:
         return next((said[f] for f in said if path == f or path.startswith(f + ".")), None)
 
     locks = []
-    if not stopped:
+    if stages:
         count = spec.releases.count
         locks += [LockRule(said=f"refinement of candidate {c} on maps.work, by its build's "
                            "shift vector", target=f"{c}_refine", keys=_refine_keys(spec, shift))
@@ -406,13 +430,4 @@ def compile_spec(ctx: ToolContext, spec: LigandPlacementSpec,
     for word, keys in spec.overrides.items():
         locks += [LockRule(said=said.get(f"overrides.{word}", f"overrides.{word}"),
                            target=stage, keys=keys) for stage in named[word]]
-    budget = spec.budget
-    out.mandate = {
-        "question": spec.aim or f"ligand placement of {spec.ligand}",
-        "ceiling_core_h": budget.ceiling_core_h, "reruns": spec.evaluation.retry_allowance,
-        "model_fixes": budget.model_fixes, "questions": questions(spec, "approval"),
-        "locks": [lock.model_dump(mode="json", exclude_defaults=True) for lock in locks],
-        "system_files": list(dict.fromkeys([
-            archived, *(arm_files(systems) if systems else []), *candidates.values(),
-            *filter(None, (maps.work, maps.reserved)), *pinned.values(), *bound]))}
-    return out
+    return locks

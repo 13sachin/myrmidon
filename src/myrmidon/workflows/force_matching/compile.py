@@ -90,8 +90,9 @@ def _fit(spec: ForceMatchingSpec, stage: FitStage, parent: str = "") -> FitCall:
                    lj_atoms=spec.design.lj_atoms if stage == "lj" else [])
 
 
-def _protocol(spec: ForceMatchingSpec, files: dict[str, str], fitted: str = "") -> dict:
-    """State the parent arms before assembly. Add their mates only on the frozen bundle."""
+def _protocol(spec: ForceMatchingSpec, files: dict[str, str], fitted: str = "", *,
+              paired: bool = True) -> dict:
+    """State both arms for pricing and the final protocol, only the parent before assembly."""
     design, sampling = spec.design, spec.sampling
     system = [{"kind": kind, "path": path} for kind, path in files.items()]
     if fitted:
@@ -103,11 +104,11 @@ def _protocol(spec: ForceMatchingSpec, files: dict[str, str], fitted: str = "") 
               for s in sampling.starts]
     observables = {}
     for start in sampling.starts:
-        for arm in (("parent", "fitted") if fitted else ("parent",)):
+        for arm in (("parent", "fitted") if paired else ("parent",)):
             stage = f"{arm}_{start}"
             stages.append({"name": stage, **md, "steps": sampling.arm_steps,
                            "starts_from": f"reserve_{start}",
-                           **({"parallel_group": f"pair_{start}"} if fitted else {}),
+                           **({"parallel_group": f"pair_{start}"} if paired else {}),
                            **({"parameters_from": fitted} if arm == "fitted" else {})})
             for name, observable in spec.measure.items():
                 key = name if stage == f"parent_{sampling.starts[0]}" else f"{name}_{stage}"
@@ -126,7 +127,7 @@ def build(ctx: ToolContext, spec: ForceMatchingSpec, deposit: str | None, step):
 
     files = spec.system.source.files
     held = resolved_criteria(spec, ctx.config.criteria_set)[0]
-    initial = ProtocolStatement(**_protocol(spec, files), criteria=held)
+    initial = ProtocolStatement(**_protocol(spec, files, paired=False), criteria=held)
     written = write_study_protocol(ctx, initial)
     if not written.ok:
         return f"design: {written.summary}"
@@ -150,6 +151,11 @@ def build(ctx: ToolContext, spec: ForceMatchingSpec, deposit: str | None, step):
     if bundle is None:
         return None
     return {"fitted": {"topology": next(a.path for a in bundle if a.role == "topology")}}
+
+
+def preview_spec(spec: ForceMatchingSpec) -> CompiledSpec:
+    """Include the paired arms, leaving the frozen topology unbound."""
+    return CompiledSpec(protocol=_protocol(spec, spec.system.source.files))
 
 
 def compile_spec(ctx: ToolContext, spec: ForceMatchingSpec, systems: dict[str, dict[str, str]],

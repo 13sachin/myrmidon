@@ -10,7 +10,7 @@ covers the design and the measurements the protocol does not hold."""
 from __future__ import annotations
 
 import hashlib
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import yaml
@@ -220,6 +220,49 @@ class SpecBuild:
     mandate: Observation | None = None
 
 
+def build_problems(ctx: ToolContext, spec: StudySpec) -> list[str]:
+    """Check under the same restrictions the build will apply, without changing the study."""
+    if getattr(spec.design, "blinded", False):
+        ctx = replace(ctx, session_blinded=True)
+    problems = spec_problems(spec, ctx)
+    if spec.system.source.pdb and ctx.blinded:
+        problems.append("system.source.structure: supply a local receptor file for a blinded study")
+    return problems
+
+
+def preview_spec(ctx: ToolContext, spec: StudySpec) -> list[dict]:
+    """Price a checked design before system preparation, without writing a protocol."""
+    from myrmidon.core.simulation import SimulationSpec
+    from myrmidon.execution.accounting import cores_booked
+    from myrmidon.execution.pace import price_stages, read_paces
+    from myrmidon.orchestration.mandate import MandateStatement
+
+    owner = workflow(spec.design.kind)
+    plan = (owner.preview_spec(spec) if owner.preview_spec else
+            compile_spec(ctx, spec, {"": spec.system.source.files}, ""))
+    if plan.problems:
+        raise ValueError("; ".join(plan.problems))
+    protocol = SimulationSpec(**{key: plan.protocol[key]
+                                for key in ("stages", "hamiltonian", "protocol")
+                                if key in plan.protocol})
+    locks = MandateStatement.model_validate(plan.mandate).locks or []
+    compute = ctx.config.compute
+    prices = price_stages(protocol, compute, read_paces(ctx.config.pace_file), locks)
+    rows = []
+    for stage in protocol.stages:
+        price = prices[stage.name]
+        row = price.model_dump(mode="json", exclude={"resources"})
+        row.update(kind=stage.kind, starts_from=stage.starts_from, gpus=stage.gpus)
+        if price.resources:
+            row.update(cores=cores_booked(price.resources, compute),
+                       partition=price.resources.partition)
+        elif price.core_h is not None:
+            partition, billing = compute.billing()
+            row.update(cores=billing.cores_per_node, partition=partition)
+        rows.append(row)
+    return rows
+
+
 def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     """The study a spec states, carried to its mandate through the recorded steps: the
     deposit fetched and the systems built by the workflow of the design's kind (each step
@@ -232,9 +275,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
 
     ctx.workspace.restrict_access(spec.reserved_files(),
                                   blinded=getattr(spec.design, "blinded", False))
-    problems = spec_problems(spec, ctx)
-    if spec.system.source.pdb and ctx.blinded:
-        problems.append("system.source.structure: supply a local receptor file for a blinded study")
+    problems = build_problems(ctx, spec)
     if problems:
         return SpecBuild(ok=False, step="check", problems=problems)
     ws = ctx.workspace

@@ -433,6 +433,8 @@ class Workflow:
     #: (ctx, spec, systems, the archived revision[, artifacts=a build's files by role]) ->
     #: the protocol and mandate calls over them
     compile_spec: Callable[..., CompiledSpec] | None = None
+    #: Stages and pricing inputs before any system is built or any file is pinned.
+    preview_spec: Callable[[StudySpec], CompiledSpec] | None = None
     #: (ws, spec, protocol, events, the digests reviewed, since) -> (its Results lines, its
     #: record): its own evidence check over the ledger
     report_rows: Callable[

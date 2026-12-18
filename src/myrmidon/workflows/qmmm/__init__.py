@@ -14,6 +14,7 @@ from myrmidon.workflows.qmmm.compile import (
     default_rows,
     design_frozen,
     length_origins,
+    preview_spec,
     problems,
 )
 from myrmidon.workflows.qmmm.evidence import (
@@ -47,7 +48,8 @@ _KNOWLEDGE = WorkflowKnowledge(Path(__file__).parent, aliases=dict.fromkeys((
 ), "qmmm-simulation"))
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
-                    compile_spec=compile_spec, design=DESIGN, design_lines=design_lines,
+                    compile_spec=compile_spec, preview_spec=preview_spec,
+                    design=DESIGN, design_lines=design_lines,
                     design_problems=design_problems, approval=approval,
                     design_frozen=design_frozen, figure_roles=figure_roles,
                     resolved=resolved, protocol_checks=protocol_checks,

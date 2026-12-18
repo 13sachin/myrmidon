@@ -109,7 +109,7 @@ def test_a_calibration_spec_compiles_to_its_stage_graph_and_mandate(ws_ctx, star
     from myrmidon.core.study_spec import spec_model
     from myrmidon.orchestration.mandate import MandateStatement, write_mandate
     from myrmidon.orchestration.protocol import ProtocolStatement, write_study_protocol
-    from myrmidon.orchestration.spec import archive_spec, compile_spec, spec_problems
+    from myrmidon.orchestration.spec import archive_spec, compile_spec, preview_spec, spec_problems
 
     stated = calibration_spec()
     stated["sampling"]["starts"] = starts
@@ -125,6 +125,10 @@ def test_a_calibration_spec_compiles_to_its_stage_graph_and_mandate(ws_ctx, star
     archived = archive_spec(ws, spec.model_dump_json(by_alias=True))
     out = compile_spec(ws_ctx, spec, {"": parent, "fitted": fitted}, archived)
     assert not out.problems
+
+    plan = preview_spec(ws_ctx, spec)
+    assert [row["stage"] for row in plan] == [s["name"] for s in out.protocol["stages"]]
+    assert all(row["core_h"] and row["walltime_min"] and row["cores"] for row in plan)
     written = write_study_protocol(ws_ctx, ProtocolStatement.model_validate(out.protocol))
     assert written.ok, written.summary
     protocol = read_protocol(ws)

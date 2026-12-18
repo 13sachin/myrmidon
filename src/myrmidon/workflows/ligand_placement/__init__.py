@@ -5,7 +5,7 @@ reserved half-map."""
 from pathlib import Path
 
 from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
-from myrmidon.workflows.ligand_placement.compile import build, compile_spec, problems
+from myrmidon.workflows.ligand_placement.compile import build, compile_spec, preview_spec, problems
 from myrmidon.workflows.ligand_placement.evidence import GUIDE, figure_roles, plots, report_rows
 from myrmidon.workflows.ligand_placement.scoring import evaluate, study_context
 from myrmidon.workflows.ligand_placement.spec import (
@@ -35,7 +35,7 @@ _PHASE_TOOLS = {
 }
 
 WORKFLOW = Workflow(spec=SPEC, undecided=undecided, problems=problems, build=build,
-                    compile_spec=compile_spec, report_rows=report_rows,
+                    compile_spec=compile_spec, preview_spec=preview_spec, report_rows=report_rows,
                     figure_roles=figure_roles, evaluate=evaluate, design=DESIGN,
                     design_problems=design_problems, design_lines=design_lines,
                     design_frozen=design_frozen, terminal=CryoEMPoseDesign.terminal,

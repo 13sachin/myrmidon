@@ -329,3 +329,16 @@ def test_a_late_project_input_stays_sealed_when_shadowed(ws_ctx):
     assert write_file(ws_ctx, FileWriteRequest(path=spec.maps.reserved, content="other")).ok
     read = read_file(ws_ctx, FileReadRequest(path=str(held)))
     assert not read.ok and read.error.code == "FILE_SEALED"
+
+
+def test_check_reads_the_prospective_blind_without_sealing_inputs(ws_ctx):
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.orchestration.spec import build_problems, build_spec
+
+    spec = _placement_spec(**{"system.source": {"pdb": "1abc"}, "design.blinded": True})
+    before = ws_ctx.workspace.meta
+    problems = build_problems(ws_ctx, spec)
+    assert ws_ctx.workspace.meta == before
+    assert {p.partition(":")[0] for p in problems} >= {"system.source.structure", "maps.work"}
+    assert problems == build_spec(ws_ctx, spec, "").problems

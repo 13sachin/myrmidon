@@ -8,7 +8,7 @@ from myrmidon.core.fitting import DatasetSummary, FitSummary
 from myrmidon.core.observable import Measurement
 from myrmidon.core.study_spec import Workflow, WorkflowKnowledge
 from myrmidon.workflows.force_matching import evidence
-from myrmidon.workflows.force_matching.compile import build, compile_spec, problems
+from myrmidon.workflows.force_matching.compile import build, compile_spec, preview_spec, problems
 from myrmidon.workflows.force_matching.evaluation import derived_files, finish_study
 from myrmidon.workflows.force_matching.spec import (
     ForceMatchingDesign,
@@ -40,7 +40,7 @@ _PHASE_TOOLS = {
 }
 
 WORKFLOW = Workflow(spec=ForceMatchingSpec, undecided=undecided, problems=problems,
-                    build=build, compile_spec=compile_spec,
+                    build=build, compile_spec=compile_spec, preview_spec=preview_spec,
                     design=TypeAdapter(ForceMatchingDesign), approval=approval,
                     derived_files=derived_files, protocol_checks=protocol_checks,
                     step_inputs=step_inputs,
