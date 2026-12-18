@@ -35,12 +35,13 @@ Severity = Literal["block", "warn", "info"]
 
 
 _PRIVATE = re.compile(
-    r"(?:^|_)env(?:ironment)?(?:_|$)|secret|token|pass(?:word|wd|phrase)|credential|auth|cookie|"
+    r"(?:^|_)env(?:ironment)?(?:_|$)|secret|token|pass(?:word|wd|phrase)|pwd|credential|"
+    r"auth|cookie|bearer|"
     r"(?:api|access|private|signing)[_. -]?key|^key$", re.I)
 _RECEIVED_LIMIT = 512
 
 
-def _received(value, key=""):
+def received_value(value, key=""):
     """Keep small values intact. Never sample a credential or an environment."""
     if _PRIVATE.search(key):
         length = len(value) if hasattr(value, "__len__") else len(str(value))
@@ -49,8 +50,8 @@ def _received(value, key=""):
         return {"length": len(value), "preview": value[:_RECEIVED_LIMIT]}
     if isinstance(value, (dict, list, tuple)):
         if len(value) <= _RECEIVED_LIMIT:
-            shown = ({k: _received(v, str(k)) for k, v in value.items()}
-                     if isinstance(value, dict) else [_received(v) for v in value])
+            shown = ({k: received_value(v, str(k)) for k, v in value.items()}
+                     if isinstance(value, dict) else [received_value(v) for v in value])
             if len(json.dumps(shown, default=str)) <= 2 * _RECEIVED_LIMIT:
                 return shown
         return {"type": type(value).__name__, "length": len(value)}
@@ -79,7 +80,7 @@ class Finding(BaseModel):
         if "received" in details:
             path = str(details.get("field", "")).split(".")
             private = next((p for p in path if _PRIVATE.search(p)), "")
-            details["received"] = _received(details["received"], private)
+            details["received"] = received_value(details["received"], private)
         return details
 
     @computed_field
@@ -336,8 +337,8 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
 
 def validation_message(error, findings) -> str:
     """The validator's text unless it would repeat a withheld input."""
-    if any(issue["input"] != finding.details["received"]
-           for issue, finding in zip(error.errors(), findings, strict=True)
-           if issue["type"] != "missing"):
+    if any(issue["input"] != (received_value(issue["input"]) if issue["type"] == "missing"
+                              else finding.details["received"])
+           for issue, finding in zip(error.errors(), findings, strict=True)):
         return "\n".join(f"{f.details['field']}: {f.message}" for f in findings)
     return str(error)

@@ -185,3 +185,11 @@ def test_preview_does_not_cache_approved_inputs(ws_ctx, nvt_system, monkeypatch)
                                          walltime_min=60)
     assert answer.out.values["booking"]
     assert _contents(ws) == before
+
+
+def test_refused_arguments_keep_credentials_out_of_the_answer(ws_ctx):
+    args = {"env": {"TOKEN": ["hidden"]}, "kind": "x" * 100_000}
+    answer = THINGS["script"](ws_ctx).ask("check", **args)
+    assert "hidden" not in repr(answer)
+    assert answer.did.arguments["kind"]["length"] == len(args["kind"])
+    assert answer.did.arguments["env"] == {"type": "dict", "length": 1}

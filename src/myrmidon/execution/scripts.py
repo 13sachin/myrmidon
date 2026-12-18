@@ -833,11 +833,11 @@ def _resolve_input(ctx: ToolContext, path: str, cwd: str | None) -> Path:
     """An input, looked for under the script's cwd and then under the study root — the two
     places a path in a study is written relative to, in the order its outputs are looked
     for (:func:`collect_outputs`): what the script reads is what sits where it runs."""
-    at_root = _resolve(ctx, path)
-    if cwd is None:
-        return at_root
-    at_cwd = _resolve(ctx, str(_resolve(ctx, cwd) / path))
-    return at_cwd if at_cwd.exists() else at_root
+    if cwd is not None:
+        local = authorize(SessionPolicy.of(ctx), _resolve(ctx, cwd) / path, "read", named=path)
+        if local.exists():
+            return local
+    return _resolve(ctx, path)
 
 
 def _placement(ctx: ToolContext, params) -> Placement:

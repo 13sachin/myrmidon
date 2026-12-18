@@ -1018,17 +1018,18 @@ def test_missing_output_counts_only_readable_files(ws_ctx, tmp_path):
     assert (collected.wrote, collected.wrote_total) == (["visible"], 1)
 
 
-def test_input_ambiguity_hides_sealed_target(ws_ctx):
+@pytest.mark.parametrize("directory", [".", "../.."])
+def test_input_ambiguity_hides_inaccessible_target(ws_ctx, directory):
     ws = ws_ctx.workspace
     (ws.workspace_dir / "input").touch()
-    held = ws.root / "reserved.dat"
+    held = ws.root / directory / "reserved.dat"
     held.touch()
     (ws.root / "input").symlink_to(held)
     ws.restrict_access((held.name,), blinded=False)
     problems, _ = script_gate(ws_ctx, ScriptRequest(code="pass", cwd="workspace",
                                                     inputs=["input"]), complete=True)
     assert held.name not in "".join(f.model_dump_json() for f in problems)
-    assert not any(f.id.startswith("SCRIPT_INPUT_NAME_TAKEN") for f in problems)
+    assert not problems
 
 
 def test_unknown_dependency_has_no_program_example(ws_ctx):

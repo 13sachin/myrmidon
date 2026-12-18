@@ -8,7 +8,7 @@ from types import MappingProxyType
 from pydantic import BaseModel, ValidationError
 
 from myrmidon.core.tool import Refused, ToolContext
-from myrmidon.core.validation import Finding, Precondition, invalid_fields
+from myrmidon.core.validation import Finding, Precondition, invalid_fields, received_value
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
 
@@ -149,6 +149,9 @@ class Thing:
             if action.partial:
                 problems += action.partial(arguments, issues)
             out = Out(findings=problems)
+        if any(f.kind != "info" for f in out.findings):
+            did.arguments = {key: received_value(value, key)
+                             for key, value in did.arguments.items()}
         if self.read_state:
             self.state = self.read_state()
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
