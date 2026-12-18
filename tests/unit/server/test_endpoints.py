@@ -2,6 +2,8 @@
 handed to the model call and to nothing else."""
 
 
+import os
+
 import pytest
 from typer.testing import CliRunner
 
@@ -29,6 +31,22 @@ def endpoints_file(tmp_path, monkeypatch):
     monkeypatch.setenv("MYRMIDON_ENDPOINTS", str(path))
     return path
 
+
+
+@pytest.mark.parametrize("env_value,expected", [(None, KEY), ("shell-key", "shell-key")])
+def test_named_endpoint_resolves_key_without_exporting_it(
+        endpoints_file, monkeypatch, env_value, expected):
+    from myrmidon.server import endpoints
+
+    monkeypatch.delenv("SITE_A_KEY", raising=False)
+    if env_value is not None:
+        monkeypatch.setenv("SITE_A_KEY", env_value)
+    monkeypatch.setattr(endpoints, "load_secrets", lambda: {"SITE_A_KEY": KEY})
+    endpoint = load_endpoints(endpoints_file)["site-a"]
+
+    assert endpoint.call_kwargs() == {"api_base": endpoint.api_base, "api_key": expected}
+    assert os.environ.get("SITE_A_KEY") == env_value
+    assert KEY not in str(endpoint.record())
 
 # (the endpoint name, the endpoint table, the refusal)
 BAD_ENDPOINTS = [
