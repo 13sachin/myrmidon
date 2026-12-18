@@ -326,6 +326,17 @@ def test_status_accounting(ws_ctx, tool_name, request_args, error, events):
         [result["provenance_id"]] if events else [])
 
 
+@pytest.mark.parametrize("path,action", [("", "show"), ("absent", "approve")])
+def test_status_record(ws_ctx, path, action):
+    from myrmidon.server.console import session_tools
+
+    typed = REGISTRY.call("study_status", ws_ctx, {"path": path})
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={})
+    console = registry.call("command", ws_ctx, {"thing": "status", "action": action})
+    assert (console.ok, console.record) == (typed.ok, typed.record)
+
+
 def test_invalid_command(ws_ctx):
     from myrmidon.server.console import session_tools
 

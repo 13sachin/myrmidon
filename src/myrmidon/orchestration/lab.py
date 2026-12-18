@@ -928,6 +928,11 @@ def list_attention(ctx, request: LabRequest) -> Observation:
                        console=[i.model_dump(mode="json") for i in items])
 
 
+def status_result(**fields) -> Observation:
+    """A successful status read leaves no call event."""
+    return Observation(ok=True, record=False, **fields)
+
+
 @recorded("study_status", navigation=True, needs_workspace=False)
 def show_study(ctx, request: StudyStatusRequest) -> Observation:
     """One study's board (``study_board``), as ``myrmidon status --json`` shows it: the
@@ -945,8 +950,7 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
         return failed("NO_STUDY", "no study is active and none was named",
                       hint="study_list names the studies; give one as path")
     board = study_board(replace(ctx, workspace=ws), root)
-    return Observation(ok=True, record=False, summary=render_board(board),
-                       console=board.model_dump(mode="json"))
+    return status_result(summary=render_board(board), console=board.model_dump(mode="json"))
 
 
 class LedgerQueryRequest(BaseModel):

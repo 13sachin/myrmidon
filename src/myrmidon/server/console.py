@@ -12,6 +12,7 @@ from myrmidon.console.contract import shown_arguments
 from myrmidon.core.observation import Observation, refused
 from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec, books
 from myrmidon.core.validation import decide
+from myrmidon.orchestration.lab import status_result
 from myrmidon.tools.profiles import exposed
 
 
@@ -106,8 +107,9 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
         if request.action == "describe":
             _share_schemas(data["out"]["values"].get("actions", {}))
         event = answer.out.values.get("provenance_id")
-        data.update(preserve_data=True, provenance_id=event,
-                    record=event is None and not request.supplies_study_view)
+        data.update(preserve_data=True, provenance_id=event)
+        if event is not None:
+            data["record"] = False
         values = data["out"]["values"]
         if values.get("ok") is False:
             return Observation(ok=False, failure=values["failure"], error=values["error"],
@@ -117,8 +119,11 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
         if not decision.allowed:
             return refused([*decision.blocking, *decision.unapproved, *decision.advisory],
                            failure="gate_refused", **data)
-        return Observation(ok=True, summary=f"{answer.did.thing} {answer.did.action}",
-                           findings=decision.advisory, kind="observe", **data)
+        data.update(summary=f"{answer.did.thing} {answer.did.action}",
+                    findings=decision.advisory, kind="observe")
+        if request.supplies_study_view:
+            return status_result(**data)
+        return Observation(ok=True, **data)
 
     def describe(context, request):
         return command(context, Command(thing=request.thing, action="describe"))
