@@ -46,8 +46,10 @@ from myrmidon.core.provenance import (
     new_event_id,
 )
 from myrmidon.core.validation import (
+    Explained,
     Explanation,
     Finding,
+    GateDecision,
     Precondition,
     decide,
     invalid_fields,
@@ -467,10 +469,15 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
             found = [*_collected(body, ctx, params), *step.gate(ctx, params, name)[0]]
         except Exception as exc:  # a gate bug is a refusal the model is told, never a
             # crash of the session it runs in (an OSError from a gate's stat, say)
-            obs = Observation(ok=False, failure="raised",
+            problem = Explanation(
+                id="GATE_RAISED", message=f"{name} could not check the booking.",
+                means="The submission has no authorization decision.",
+                suggestion="Inspect the failed check before resubmitting.",
+                details=dict(received=type(exc).__name__, expected=GateDecision.__name__))
+            obs = Observation(ok=False, failure="raised", findings=[problem],
                               summary=f"{name}'s gate raised {type(exc).__name__}: "
                               f"{exc}; the call was not made",
-                              error=ToolError(code="GATE_RAISED", message=str(exc)))
+                              error=ToolError(code=problem.id, message=str(exc)))
             _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=0.0,
                     kind="gate_refused")
             return obs
@@ -584,11 +591,11 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     # Repair examples describe the call to its reader. Only the original checks
     # contribute to the record and its knowledge references.
     record = obs
-    if any(isinstance(f, Explanation) for f in obs.findings):
-        checks = [f.original if isinstance(f, Explanation) else f for f in obs.findings]
+    if any(isinstance(f, Explained) for f in obs.findings):
+        checks = [f.original if isinstance(f, Explained) else f for f in obs.findings]
         record = obs.model_copy(update={"findings": [f for f in checks if f is not None]})
         first = obs.findings[0]
-        if (isinstance(first, Explanation) and first.original and obs.error
+        if (isinstance(first, Explained) and first.original and obs.error
                 and obs.error.code == first.id and obs.error.hint == first.suggestion):
             record.error = refused([first.original]).error
     event = ProvenanceEvent(
@@ -815,7 +822,7 @@ def _preview(name: str, decision, params) -> Observation:
     verdict = "would be submitted" if decision.allowed else "would not be submitted"
     stopping = [*decision.blocking, *decision.unapproved]
     first = stopping[0] if stopping else None
-    if isinstance(first, Explanation) and first.original:
+    if isinstance(first, Explained) and first.original:
         first = first.original
     booking = params.resources()  # a booking tool's, as the gate priced it
     return Observation(

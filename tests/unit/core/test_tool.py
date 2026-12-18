@@ -137,6 +137,10 @@ def _raises(ctx, params):
 def test_a_booking_tools_check_that_raises_is_a_refusal_never_a_crash(ws_ctx):
     obs = _registry(lambda ctx, params, name: ([], []), _raises).call("spend", ws_ctx, {})
     assert (obs.ok, obs.error.code) == (False, "GATE_RAISED")
+    problem, = obs.findings
+    assert problem.means and problem.suggestion
+    assert problem.details["received"] == OSError.__name__
+    assert not ws_ctx.workspace.ledger.get(obs.provenance_id).findings
 
 
 def test_a_check_that_raised_is_recorded_as_the_gate_refusing(ws_ctx):

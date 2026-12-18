@@ -635,7 +635,7 @@ def _supplied_identity(ws, stage, params: dict) -> list:
     """A compiled seed's submission: every supplied file at its approved bytes or the recorded
     splices a preparation of the stage wrote (``supplied_identity``)."""
     from myrmidon.core.supplied import supplied_identity
-    from myrmidon.core.validation import Precondition
+    from myrmidon.core.validation import Explanation, Precondition
 
     supplied = params.get("inputs", {})
     keys = {stage.seed.key(f): f for f in stage.seed.files}
@@ -643,10 +643,12 @@ def _supplied_identity(ws, stage, params: dict) -> list:
            and supplied_identity(ws, stage.name, ws.resolve(supplied[key]), file.pin)
            for key, file in keys.items()):
         return []
-    return [Precondition(id="SEED_INPUT_IDENTITY",
+    return [Explanation.of(Precondition(id="SEED_INPUT_IDENTITY",
         suggestion=f"stage_prepare stage={stage.name}",
         message="a compiled seed's submission holds every supplied file at its approved bytes "
-                "or the splices its preparation recorded")]
+                "or the splices its preparation recorded"),
+        "The supplied files cannot be traced to the approved seed.",
+        received=list(supplied), expected=list(keys))]
 
 
 def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: dict,
@@ -664,7 +666,7 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
     other value is the model's. The gate supplies the names of stages whose seed is a compiled
     system of its own. Empty when it may run."""
     from myrmidon.core.mandate import system_hashes
-    from myrmidon.core.validation import Finding, Precondition
+    from myrmidon.core.validation import Explanation, Finding, Precondition
 
     # A compiled seed supplies its own system for this stage alone.
     stage = spec.stage(params.get("stage")) if spec is not None else None
@@ -687,17 +689,21 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
         reached = reached or verdict.reached
         if not verdict.ok:
             chain = " ← ".join(f"{p} [{k}]" if k else p for p, k in verdict.chain)
-            findings.append(Precondition(
+            findings.append(Explanation.of(Precondition(
                 id="MANDATE_SYSTEM",
                 message=f"{chain}: not built from the approved system ({names})",
                 suggestion="build it from the approved system's files with the harness's "
-                "tools; for another system, " + REVISION))
+                "tools; for another system, " + REVISION),
+                "The input has a different origin.", received=ref.sha256,
+                expected={"system_hashes": sorted(system)}))
     if followed and not reached and not findings:
-        findings.append(Precondition(
+        findings.append(Explanation.of(Precondition(
             id="MANDATE_SYSTEM",
             message=f"{', '.join(followed)}: no recorded call built it from the approved "
             f"system ({names})", suggestion="build it from the approved system's files with the "
-            "harness's tools; for another system, " + REVISION))
+            "harness's tools; for another system, " + REVISION),
+            "No input reaches the pinned system.", received={"reached": reached},
+            expected={"system_hashes": sorted(system)}))
 
     files = lin.parameter_files(tool, inputs)
     if expect is not None:
@@ -713,21 +719,25 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
             carried = any(value is not None for _, value, problem in read if not problem)
             if of_stage and read and not carried and constraint not in ("", None, []) \
                     and not any(problem for *_, problem in read):
-                findings.append(Precondition(
+                findings.append(Explanation.of(Precondition(
                     id="MANDATE_DECISION",
                     message=f"no file written for stage {decision.target} sets {key}; the "
                     f"researcher decided {_said(constraint)} (\"{decision.said}\")",
                     suggestion=f"stage_prepare stage={decision.target} with the key set; to "
-                    "change the decision, " + REVISION))
+                    "change the decision, " + REVISION),
+                    "The stage omits a locked value.", received={key: None},
+                    expected={key: constraint}))
                 continue
             for where, value, problem in read:
                 if problem:
-                    findings.append(Precondition(
+                    findings.append(Explanation.of(Precondition(
                         id="MANDATE_DECISION",
                         message=f"{where} {problem}, and the researcher decided {key} "
                         f"there (\"{decision.said}\")",
                         suggestion=f"state {key} as decided; to change the decision, "
-                        + REVISION))
+                        + REVISION),
+                        "The locked value cannot be read.", received={key: None},
+                        expected={key: constraint}))
                     continue
                 if value is None:
                     # an empty decision ("no define") is what an unset key already is; of
@@ -740,11 +750,13 @@ def submission_findings(ws, spec, mandate, tool: str, params: dict, resources: d
                     continue
                 else:
                     message = f"{where} has {key} = {value}"
-                findings.append(Precondition(
+                findings.append(Explanation.of(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher decided {_said(constraint)} "
                     f"(\"{decision.said}\")",
-                    suggestion=f"set {key} back; to change the decision, " + REVISION))
+                    suggestion=f"set {key} back; to change the decision, " + REVISION),
+                    "The booking differs from the approved value.",
+                    received={key: value}, expected={key: constraint}))
     return findings
 
 
@@ -753,7 +765,7 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect) -> list
     it was written for."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.validation import Precondition
+    from myrmidon.core.validation import Explanation, Precondition
 
     findings = []
     for path, sha, kind in files:
@@ -761,20 +773,24 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect) -> list
         keys, unresolved = expect(kind, stage)
         what = f"{path} (stage {stage})" if stage else path
         for why in unresolved:
-            findings.append(Precondition(
+            findings.append(Explanation.of(Precondition(
                 id="MANDATE_DECISION",
                 message=f"{what}: the researcher's decision cannot be checked, {why}",
                 suggestion="stage_prepare the stage again, so its files are the mandate's; "
-                "to change the decision, " + REVISION))
+                "to change the decision, " + REVISION),
+                "The preparation cannot establish the locked value.",
+                received=why, expected={"stage": stage, "kind": kind}))
         if not keys:
             continue
         file = ws.resolve(path)
         try:
-            if sha256_cached(file) != sha:
-                findings.append(Precondition(
+            actual = sha256_cached(file)
+            if actual != sha:
+                findings.append(Explanation.of(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{path} changed since the run input was built from it",
-                    suggestion="stage_prepare the stage again"))
+                    suggestion="stage_prepare the stage again"),
+                    "The prepared input changed.", received=actual, expected=sha))
                 continue
             for key, (constraint, said, must_set) in keys.items():
                 value = contracts.lookup(kind, file, key)
@@ -791,16 +807,19 @@ def _locked(lin: Lineage, ws, files: list[tuple[str, str, str]], expect) -> list
                     continue
                 else:
                     message = f"{what} has {key} = {value}"
-                findings.append(Precondition(
+                findings.append(Explanation.of(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{message}; the researcher's \"{said}\" compiles to "
                     f"{_said(constraint)} there",
                     suggestion=f"stage_prepare stage={stage or '<name>'}; to change the "
-                    "decision, " + REVISION))
+                    "decision, " + REVISION),
+                    "The prepared input differs from the approved value.",
+                    received={key: value}, expected={key: constraint}))
         except (OSError, ValueError):
-            findings.append(Precondition(id="MANDATE_DECISION",
-                                         message=f"{path} cannot be read",
-                                         suggestion="stage_prepare the stage again"))
+            findings.append(Explanation.of(Precondition(
+                id="MANDATE_DECISION", message=f"{path} cannot be read",
+                suggestion="stage_prepare the stage again"),
+                "The prepared input cannot be verified.", received=None, expected=sha))
     return findings
 
 
@@ -868,7 +887,7 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
     is passed over."""
     from myrmidon.core import contracts
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.validation import Precondition
+    from myrmidon.core.validation import Explanation, Precondition
 
     aimed = [d for d in mandate.locks if d.target not in ("*", tool, backend)
              and d.target.partition("@")[0] not in (backend, *backend_choices())]
@@ -887,12 +906,14 @@ def _unattributed(lin: Lineage, ws, mandate, tool: str, backend: str,
                 if value is None or any(satisfies(value, d.keys[key]) for d in deciding):
                     continue
                 said = "; ".join(f"\"{d.said}\" ({_said(d.keys[key])})" for d in deciding)
-                findings.append(Precondition(
+                findings.append(Explanation.of(Precondition(
                     id="MANDATE_DECISION",
                     message=f"{path} has {key} = {value}, which none of the researcher's "
                     f"decisions on it allows: {said}",
                     suggestion=f"set {key} to a value decided; to change the decision, "
-                    + REVISION))
+                    + REVISION),
+                    "No approved value matches the input.", received={key: value},
+                    expected={key: [d.keys[key] for d in deciding]}))
         except (OSError, ValueError):
             continue
     return findings

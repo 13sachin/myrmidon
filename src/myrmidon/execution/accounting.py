@@ -13,7 +13,7 @@ from collections.abc import Iterable
 from decimal import Decimal
 
 from myrmidon.config import ComputeDefaults, backend_family
-from myrmidon.core.validation import Finding, Precondition
+from myrmidon.core.validation import Explanation, Finding, Precondition
 from myrmidon.execution.backend import JobSpec, Resources
 
 
@@ -143,7 +143,7 @@ def fit_warning(
 
 
 def budget_warnings(
-    res: Resources, compute: ComputeDefaults, backend: str = "slurm",
+    res: Resources, compute: ComputeDefaults, backend: str = "slurm", *, basis: str = "",
 ) -> tuple[float, list[Finding]]:
     """The core-hour gate every submission runs through: the estimate, and the
     finding it produces — a hard refusal above ``block_core_h``, else an info line so the
@@ -167,6 +167,12 @@ def budget_warnings(
         w = Finding(
             id="COMPUTE_ESTIMATE", message=f"estimated {est} core-h ({detail})",
         )
+    if basis:
+        w.message += f" ({basis})"
+        w.details = {"basis": basis}
+    if isinstance(w, Precondition):
+        w = Explanation.of(w, "The machine cannot accept this charge.",
+                           received={"core_h": est}, expected={"max_core_h": compute.block_core_h})
     fit = fit_warning(res, compute, backend)
     return est, [w, *([fit] if fit else []), *walltime_limit(res, compute)]
 
@@ -178,9 +184,11 @@ def walltime_limit(res: Resources, compute: ComputeDefaults) -> list[Finding]:
     limit = node.max_walltime_min
     if limit is None or res.walltime_min <= limit:
         return []
-    return [Precondition(
+    return [Explanation.of(Precondition(
         id="WALLTIME_EXCEEDS_PARTITION_LIMIT",
         message=f"{res.walltime_min} min is more than partition {name} grants a job "
         f"({limit} min)",
         suggestion="run the stage in segments that restart from each other, or name a "
-        "partition that grants the walltime")]
+        "partition that grants the walltime"),
+        "This partition cannot grant the requested time.", received=res.walltime_min,
+        expected={"partition": name, "max_walltime_min": limit})]

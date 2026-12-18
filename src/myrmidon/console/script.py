@@ -38,30 +38,7 @@ def _state(ctx):
                 job=job.state.value if job else None)
 
 
-def _findings(args, findings):
-    """Keep the gate's condition, including whose approval it requires."""
-    for finding in findings:
-        if finding.kind == "info" or (finding.means and finding.suggestion
-                                      and "expected" in finding.details):
-            yield finding
-            continue
-        needs = finding.needs or []
-        received = {key: getattr(args, key) for key in needs if hasattr(args, key)}
-        person = finding.kind == "warn"
-        suggestion = finding.suggestion or (
-            f"Correct {' or '.join(needs)} and check again." if needs else
-            "Inspect the recorded error and check the script before retrying.")
-        means = ("The researcher must authorize this booking." if person else
-                 "The requested script could not run as declared.")
-        details = dict(received=received or args.resources().model_dump(),
-                       expected="researcher approval" if person else
-                       finding.suggestion or finding.message)
-        yield finding.model_copy(update=dict(
-            means=finding.means or means, suggestion=suggestion,
-            details={**details, **finding.details}))
-
-
-def _out(args, observation):
+def _out(observation):
     values = observation.model_dump(mode="json", exclude_none=True,
                                     exclude={"summary", "findings", "artifacts"})
     findings = list(observation.findings)
@@ -72,7 +49,7 @@ def _out(args, observation):
     return Out(values=values, messages=(observation.summary,),
                units={"core_h_estimate": "core-h", "wall_s": "s"},
                files=tuple(a.path for a in observation.artifacts),
-               findings=tuple(_findings(args, findings)))
+               findings=tuple(findings))
 
 
 def script(ctx: ToolContext, **counters) -> Thing:
@@ -81,9 +58,9 @@ def script(ctx: ToolContext, **counters) -> Thing:
 
     def check(args, input_indices=None):
         if ctx.workspace is None:
-            return _out(args, no_study(run_script.step.name))
+            return _out(no_study(run_script.step.name))
         findings, checked = script_gate(ctx, args, complete=True, input_indices=input_indices)
-        return Out(values={"checked": checked}, findings=tuple(_findings(args, findings)))
+        return Out(values={"checked": checked}, findings=tuple(findings))
 
     def partial(arguments, issues):
         # Check independent declarations even when some fields could not be read.
@@ -107,7 +84,7 @@ def script(ctx: ToolContext, **counters) -> Thing:
 
     def preview(args):
         if ctx.workspace is None:
-            return _out(args, no_study(run_script.step.name))
+            return _out(no_study(run_script.step.name))
         try:
             values, findings = preview_script(ctx, ScriptRequest(**args.model_dump()))
         except Refused as exc:
@@ -116,10 +93,10 @@ def script(ctx: ToolContext, **counters) -> Thing:
         values.update(allowed=decision.allowed, accepted=decision.approved)
         shown = [*decision.blocking, *decision.unapproved, *decision.advisory]
         return Out(values=values, units={"core_h_estimate": "core-h", "walltime_min": "min"},
-                   findings=tuple(_findings(args, shown)))
+                   findings=tuple(shown))
 
     def run(args):
-        return _out(args, run_script(ctx, ScriptRequest(**args.model_dump())))
+        return _out(run_script(ctx, ScriptRequest(**args.model_dump())))
 
     def cost(verb, out):
         balance = accounting.read_cost(verb, out)

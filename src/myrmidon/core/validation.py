@@ -180,14 +180,24 @@ class Explanation(Precondition):
     original: Precondition | None = Field(default=None, exclude=True)
 
     @classmethod
-    def of(cls, original: Precondition, means: str, *, repair: str = "", **details):
+    def of(cls, original: Precondition | Theirs, means: str, *, repair: str = "", **details):
         fields = original.model_dump(exclude={"severity"})
         if repair:
             fields["suggestion"] = repair
         elif not original.suggestion and original.needs:
             fields["suggestion"] = f"set {' or '.join(original.needs)}"
-        return cls(**fields | dict(means=means, details={**original.details, **details}),
-                   original=original)
+        model = ApprovalExplanation if isinstance(original, Theirs) else cls
+        return model(**fields | dict(means=means, details={**original.details, **details}),
+                     original=original)
+
+
+class ApprovalExplanation(Theirs):
+    """The evidence for a decision that remains the researcher's."""
+
+    original: Theirs = Field(exclude=True)
+
+
+Explained = Explanation | ApprovalExplanation
 
 
 def _example(schema, definitions):

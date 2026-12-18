@@ -33,7 +33,7 @@ from myrmidon.core.provenance import (
 from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, restraint_key
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import Refused, ToolContext, request_inputs
-from myrmidon.core.validation import Finding, Precondition, Theirs
+from myrmidon.core.validation import Explanation, Finding, Precondition, Theirs
 from myrmidon.core.workspace import ALLOWANCE_FILE
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import compiled_seed
@@ -94,14 +94,19 @@ def booking_limit(ctx: ToolContext, *, gpus: int):
                 digests = {a.digest for a in mandates.allowances(ws)}
                 yield remaining_core_h(grant.ceiling_core_h, [others.total]), digests, grant.refusal
                 return
-    raise Refused([Theirs(id="MANDATE_ABSENT", message="no current approval for this booking",
-                         suggestion="ask the researcher to approve the current mandate")])
+    raise Refused([Explanation.of(Theirs(
+        id="MANDATE_ABSENT", message="no current approval for this booking",
+        suggestion="ask the researcher to approve the current mandate"),
+        "The approval changed before reservation.", received=digest,
+        expected=held.digest if held else None)])
 
 
 def _recovery_refusal(message: str, code: str = "RECOVERY_ASSIGNMENT") -> Refused:
-    return Refused([Precondition(
+    return Refused([Explanation.of(Precondition(
         id=code, message=message,
-        suggestion="verify the assigned submission and its inputs under the current approval")])
+        suggestion="verify the assigned submission and its inputs under the current approval"),
+        "The replacement cannot use this recovery assignment.", received=message,
+        expected="the assigned submission under its original approval")])
 
 
 def recovery_binding(ctx: ToolContext, stage: str | None, *, sizing: bool = False
@@ -174,8 +179,7 @@ def booking_recovery(ctx: ToolContext, tool: str, params: dict) -> JobRecord | N
     return parent
 
 
-def booking_resources(ctx: ToolContext, resources: Resources, backend: str) -> Resources:
-    """Resolve the Slurm route for pricing and reservation, rejecting partition lists."""
+def _route(ctx: ToolContext, resources: Resources, backend: str) -> Resources:
     if backend_family(backend) != "slurm":
         return resources
     defaults = ctx.config.slurm
@@ -184,12 +188,22 @@ def booking_resources(ctx: ToolContext, resources: Resources, backend: str) -> R
     partition = resources.partition or defaults.partition or ctx.config.compute.default_partition
     if not partition and resources.gpus:
         partition = ctx.config.compute.gpu_partition
-    if partition and "," in partition:
-        raise SubmissionRejected("A Slurm partition list cannot be priced. Choose one partition.")
     return resources.model_copy(update={
         "partition": partition,
         "account": resources.account or defaults.account,
     })
+
+
+_PARTITIONS_PER_JOB = 1
+
+
+def booking_resources(ctx: ToolContext, resources: Resources, backend: str) -> Resources:
+    """Resolve the Slurm route for pricing and reservation, rejecting partition lists."""
+    route = _route(ctx, resources, backend)
+    if (backend_family(backend) == "slurm" and route.partition
+            and len(route.partition.split(",")) > _PARTITIONS_PER_JOB):
+        raise SubmissionRejected("A Slurm partition list cannot be priced. Choose one partition.")
+    return route
 
 
 def _unknown_slurm_route(resources: Resources, backend: str, held: mandates.Mandate
@@ -197,14 +211,16 @@ def _unknown_slurm_route(resources: Resources, backend: str, held: mandates.Mand
     """A scheduler-chosen route cannot satisfy a routing lock we cannot verify."""
     if backend_family(backend) != "slurm":
         return []
-    locked = {key for rule in held.locks
+    locked = {key: rule.keys[key] for rule in held.locks
               if rule.target == "*" or rule.target.partition("@")[0] in ("slurm", backend)
               for key in rule.keys}
-    return [Precondition(
+    return [Explanation.of(Precondition(
         id="MANDATE_DECISION",
         message=f"the Slurm {key} for this booking is unknown and the mandate locks it",
         suggestion=f"name the approved {key} in the request or configure it for Slurm",
-    ) for key in ("partition", "account") if key in locked and not getattr(resources, key)]
+    ), "The scheduler could choose a route outside the approved lock.",
+        received={key: None}, expected={key: locked[key]})
+        for key in ("partition", "account") if key in locked and not getattr(resources, key)]
 
 
 def booking_terms(ctx: ToolContext, params, tool: str
@@ -214,7 +230,7 @@ def booking_terms(ctx: ToolContext, params, tool: str
     try:
         resources = booking_resources(ctx, resources, backend)
     except SubmissionRejected as exc:
-        return resources, None, [Precondition(
+        return resources, None, [Explanation.of(Precondition(
             id="SLURM_PARTITION_LIST", message=str(exc),
             suggestion=(
                 f"Retry {tool} with partition set to one approved Slurm partition."
@@ -222,13 +238,26 @@ def booking_terms(ctx: ToolContext, params, tool: str
                 "Ask the researcher to set [slurm] partition to one approved partition, "
                 f"then retry {tool}."
             ),
-        )]
+        ), "The booking has no single price.",
+            received=_route(ctx, resources, backend).partition,
+            expected={"partition": {"maxItems": _PARTITIONS_PER_JOB}})]
     try:
-        est, findings = budget_warnings(resources, ctx.config.compute, backend)
+        est, findings = budget_warnings(resources, ctx.config.compute, backend,
+                                        basis=getattr(params, "walltime_basis", ""))
     except ConfigError as exc:
-        return resources, None, [Precondition(
+        priced = []
+        for name in ctx.config.compute.partitions:
+            try:
+                ctx.config.compute.billing(name, gpus=resources.gpus)
+            except ConfigError:
+                continue
+            priced.append(name)
+        return resources, None, [Explanation.of(Precondition(
             id="STAGE_GPU_REQUEST", message=str(exc),
-            suggestion="configure the GPU partition and its tariff")]
+            suggestion="configure the GPU partition and its tariff"),
+            "The GPU allocation cannot be priced.",
+            received=resources.model_dump(include={"partition", "gpus"}),
+            expected={"partitions": priced})]
     return resources, est, findings
 
 
@@ -272,12 +301,13 @@ def submission_gate(ctx: ToolContext, params, tool: str, *, settle: bool = True
         if placement.in_session and callable(approval) and approval() \
                 and not CALL_MANDATE.get():
             # it books nothing, yet what it opens is the researcher's to approve first
-            return [Theirs(
+            return [Explanation.of(Theirs(
                 id="MANDATE_ABSENT", message="not run: the call runs in the session, yet "
                 f"only under an approved mandate, and {mandates.why_not_holding(ctx.workspace)}",
                 suggestion="mandate_write with the question and the ceiling; say its cost "
-                "and digest and end the turn: the researcher approves it")], [*checked,
-                                                                             "mandate"]
+                "and digest and end the turn: the researcher approves it"),
+                "Opening these inputs requires the researcher's approval.",
+                received=tool, expected="approved mandate")], [*checked, "mandate"]
         if placement.in_session and getattr(type(params), "SESSION_CHARGED", False):
             return _charged_in_session(ctx, params, tool, placement.reason), [
                 *checked, "session_charge"]
@@ -296,9 +326,6 @@ def submission_gate(ctx: ToolContext, params, tool: str, *, settle: bool = True
     resources, est, findings = booking_terms(ctx, params, tool)
     if est is None:
         return findings, checked
-    if basis := getattr(params, "walltime_basis", ""):
-        findings[0].message += f" ({basis})"
-        findings[0].details = {"basis": basis}
     ws = ctx.workspace
     if (old := mandates.schema_refusal(ws)) is not None:
         return [*findings, old], [*checked, "mandate_schema"]
@@ -337,13 +364,16 @@ def submission_gate(ctx: ToolContext, params, tool: str, *, settle: bool = True
     if ctx.operator_events is None:
         reason += "; or the researcher sets a project allowance with myrmidon allowance"
     return [*(w for w in findings if w.id != "COMPUTE_ESTIMATE"),
-            (Precondition if resources.gpus else Theirs)(
+            Explanation.of((Precondition if resources.gpus else Theirs)(
                 id="MANDATE_ABSENT",
                 message=f"not submitted: the job needs {est:g} core-h, and {reason}",
                 suggestion="protocol_write the stages, then mandate_write with the question "
                 "and the ceiling; say its cost and digest and end the turn: the researcher "
-                "approves it")
-            ], checked
+                "approves it"),
+                "No current approval covers the booking.",
+                received={"core_h": est, "gpus": resources.gpus},
+                expected="approved mandate" if ctx.operator_events is not None else
+                "approved mandate or project allowance")], checked
 
 
 def _charged_in_session(ctx: ToolContext, params, tool: str, reason: str) -> list[Finding]:
@@ -390,12 +420,14 @@ def _on_synthetic(ctx: ToolContext, params) -> list[Finding]:
     read = request_inputs(ctx, params, params.model_dump(mode="json", exclude_none=True))
     if not ws.ledger.synthetic(read):
         return []
-    return [Precondition(
+    return [Explanation.of(Precondition(
         id="BOOKING_ON_SYNTHETIC_INPUT",
         message="the job reads files a simulated run (--mock) wrote, whose numbers are "
         "invented: a real run on them computes nothing the study can use",
         suggestion="prepare the stage again from the system's own files, or keep "
-        "simulating with --mock")]
+        "simulating with --mock"),
+        "Simulated inputs cannot supply a real job.", received={"synthetic": True},
+        expected={"synthetic": False})]
 
 
 def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -> list:
@@ -404,14 +436,21 @@ def protocol_findings(ws, spec: SimulationSpec | None, held: mandates.Mandate) -
     seed's supplied file whose bytes it does not pin (``MANDATE_SYSTEM``). With no protocol
     to read, every lock on a named stage stops the job: nothing holds it."""
     spec = spec or SimulationSpec()
-    return [*(Precondition(id="MANDATE_DECISION", message=why,
-                           suggestion="protocol_write the stage as the researcher locked it; "
-                           "to change the lock, mandate_write with revise=true and the reason")
-              for why in mandates.lock_findings(spec, held.locks)),
-            *(Precondition(id="MANDATE_SYSTEM", message=f"{path}: not a file the approved "
-                           "mandate pins", suggestion="protocol_write over the pinned system; "
-                           "for another, mandate_write with revise=true and the reason")
-              for path in mandates.unpinned(ws, spec, held))]
+    problems = []
+    for why, received, expected in mandates.lock_conflicts(spec, held.locks):
+        problems.append(Explanation.of(Precondition(
+            id="MANDATE_DECISION", message=why,
+            suggestion="protocol_write the stage as the researcher locked it; "
+            "to change the lock, mandate_write with revise=true and the reason"),
+            "The protocol differs from an approved lock.", received=received, expected=expected))
+    for path in mandates.unpinned(ws, spec, held):
+        problems.append(Explanation.of(Precondition(
+            id="MANDATE_SYSTEM", message=f"{path}: not a file the approved mandate pins",
+            suggestion="protocol_write over the pinned system; "
+            "for another, mandate_write with revise=true and the reason"),
+            "The protocol uses an unpinned file.", received={"pinned": False},
+            expected={"mandate": held.digest, "pinned": True}))
+    return problems
 
 
 def extension_findings(ctx: ToolContext, spec: SimulationSpec | None,
@@ -434,10 +473,12 @@ def extension_findings(ctx: ToolContext, spec: SimulationSpec | None,
                           lin.parameter_files(tool, inputs),
                           engine.length_keys if engine else (),
                           load(engine.name).identity if engine else str)
-    return [Precondition(
+    return [Explanation.of(Precondition(
         id="MANDATE_DECISION", message=f"stage {params.stage}: \"{said}\" locks {what}, and "
         "an extension runs the stage past the length the researcher approved",
-        suggestion="to change the lock, mandate_write with revise=true and the reason")
+        suggestion="to change the lock, mandate_write with revise=true and the reason"),
+        "The approved length excludes this extension.",
+        received={"extend_ps": params.extend_ps}, expected={"locked": what})
         for what, said in locked]
 
 
@@ -619,9 +660,11 @@ def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: 
         if refusal := held.refusal(est, left):
             if not _reserved(ws):
                 if gpus:
-                    yield Precondition(**refusal.model_dump(exclude={"severity"}))
-                else:
-                    yield refusal
+                    refusal = Precondition(**refusal.model_dump(exclude={"severity"}))
+                yield Explanation.of(
+                    refusal, "The project allowance does not cover this job.",
+                    received={"core_h": est},
+                    expected={"max_core_h": min(left, held.max_job_core_h)})
             return
         yield Finding(id="ALLOWANCE_WITHIN",
                       message=f"{est:g} core-h under project allowance {held.digest[:12]} "
@@ -630,13 +673,15 @@ def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: 
     if est > left and _reserved(ws):
         return
     if est > left:
-        yield (Precondition if gpus else Theirs)(
+        yield Explanation.of((Precondition if gpus else Theirs)(
             id="MANDATE_CEILING",
             message=f"not submitted: the job needs {est:g} core-h and the mandate has "
             f"{left:g} of its {ceiling:g} core-h left ({spent.used:g} used, "
             f"{spent.in_flight:g} in flight)",
             suggestion="say so and end the turn: the researcher raises the ceiling "
-            "(mandate_write with revise=true, which they approve) or stops here")
+            "(mandate_write with revise=true, which they approve) or stops here"),
+            "The estimate exceeds the remaining approval.", received={"core_h": est},
+            expected={"max_core_h": left})
         return
     yield Finding(
         id="MANDATE_WITHIN",

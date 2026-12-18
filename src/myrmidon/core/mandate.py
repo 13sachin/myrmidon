@@ -59,7 +59,7 @@ from myrmidon.core.simulation import (
     stage_words,
 )
 from myrmidon.core.study_spec import workflow
-from myrmidon.core.validation import Finding, Locks, Precondition, Theirs
+from myrmidon.core.validation import Explanation, Finding, Locks, Precondition, Theirs
 from myrmidon.core.workspace import (
     ALLOWANCE_FILE,
     MANDATE_FILE,
@@ -342,8 +342,10 @@ def schema_refusal(ws) -> Precondition | None:
         return None
     if schema == SCHEMA:
         return None
-    return Precondition(id="MANDATE_SCHEMA_UNSUPPORTED", needs=["schema"],
-                        message=f"{MANDATE_FILE} states schema {schema!r}, expected {SCHEMA}")
+    return Explanation.of(Precondition(
+        id="MANDATE_SCHEMA_UNSUPPORTED", needs=["schema"],
+        message=f"{MANDATE_FILE} states schema {schema!r}, expected {SCHEMA}"),
+        "The approval cannot be read in this format.", received=schema, expected=SCHEMA)
 
 
 def write_mandate(ws, mandate: Mandate) -> Mandate:
@@ -548,31 +550,37 @@ def record_approval(ws, mandate: Mandate, *, approver: str, via: str, origin: st
 def lock_findings(spec: SimulationSpec, locks: list[LockRule]) -> list[str]:
     """What keeps the researcher's locks from binding the protocol as written: a stage it
     does not name, a field a stage does not have, a stage whose value breaks a lock on it."""
+    return [message for message, _, _ in lock_conflicts(spec, locks)]
+
+
+def lock_conflicts(spec: SimulationSpec, locks: list[LockRule]):
+    """The message, observed value and required value for each unbound lock."""
     stages = {s.name: s for s in spec.stages}
-    out = []
     for rule in locks:
         for path, constraint in rule.locks.items():
             on, field = lock_path(path)
             root = field.split(".")[0]
             if on != "*" and on not in stages:
-                out.append(f"\"{rule.said}\" locks {path}: no stage {on!r} in the "
-                           f"protocol (stages: {', '.join(stages) or 'none'})")
+                yield (f"\"{rule.said}\" locks {path}: no stage {on!r} in the "
+                       f"protocol (stages: {', '.join(stages) or 'none'})", list(stages), on)
                 continue
             if root not in simulation.LOCKABLE:
-                out.append(f"\"{rule.said}\" locks {path}: a stage has no field "
-                           f"{root!r} (fields: {', '.join(simulation.LOCKABLE)})")
+                yield (f"\"{rule.said}\" locks {path}: a stage has no field "
+                       f"{root!r} (fields: {', '.join(simulation.LOCKABLE)})",
+                       root, list(simulation.LOCKABLE))
                 continue
             for stage in ([stages[on]] if on != "*" else stages.values()):
                 value = field_value(stage, field)
                 if on == "*" and value is None:
                     continue  # every stage's lock binds the stages that have the field
                 if not holds(value, constraint):
+                    actual = value
                     if isinstance(value, list | dict):
                         value = json.dumps(simulation._canonical(value), sort_keys=True)
-                    out.append(f"\"{rule.said}\" locks {path} to "
-                               f"{constraint_words(constraint, field)}, and stage "
-                               f"{stage.name} has {value}: make them agree")
-    return out
+                    yield (f"\"{rule.said}\" locks {path} to "
+                           f"{constraint_words(constraint, field)}, and stage "
+                           f"{stage.name} has {value}: make them agree",
+                           {path: actual}, {path: constraint})
 
 
 def system_hashes(ws, mandate: Mandate) -> set[str]:

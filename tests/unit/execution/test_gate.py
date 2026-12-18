@@ -413,6 +413,8 @@ def test_the_gate_books_only_what_the_approved_mandate_carries(
         found, _ = submission_gate(ctx, params, tool)
     finally:
         CALL_MANDATE.reset(token)
+    assert all(f.means and {"received", "expected"} <= f.details.keys()
+               for f in found if f.kind != "info")
     stops = {f.id for f in found if f.severity != "info"}
     assert ({f.id: f.severity for f in found}.get(code), stops - {code}) == (severity, set())
     assert not any(event.tool == tool and event.ok for event in ws.ledger.events())
@@ -681,6 +683,8 @@ def test_backend_families_share_compute_limits(
             ws_ctx, ScriptRequest(ntasks=12, walltime_min=30), "script_run")
     finally:
         CALL_MANDATE.reset(token)
+    assert all(f.means and {"received", "expected"} <= f.details.keys()
+               for f in findings if f.kind != "info")
     assert ("machine_fit" in checks) is local
     assert {finding.id for finding in findings} == (
         {"LOCAL_OVERSUBSCRIBED", approval, *({"COMPUTE_ESTIMATE"} if allowance else set())}
@@ -770,6 +774,8 @@ def test_slurm_routing_is_checked_before_booking(
     if route is None:
         assert obs.failure == "gate_refused"
         assert [f.id for f in obs.findings if f.severity != "info"] == refusals
+        assert all(f.means and {"received", "expected"} <= f.details.keys()
+                   for f in obs.findings if f.kind != "info")
         assert not submitted and store is None
     else:
         (spec,) = submitted
@@ -888,3 +894,18 @@ def test_an_interactive_gpu_run_requires_room_in_its_project_approval(
         code is None, code is None, int(code is None))
     if code:
         assert preview.error.code == run.error.code == code
+
+
+@pytest.mark.parametrize("resources,code", [
+    (dict(gpus=1), "STAGE_GPU_REQUEST"),
+    (dict(walltime_min=60), "MANDATE_ABSENT"),
+])
+def test_booking_explains_its_own_condition(ws_ctx, resources, code):
+    ws_ctx.person = None
+    obs = REGISTRY.call("script_run", ws_ctx, {"code": "pass", **resources})
+    problem = next(f for f in obs.findings if f.id == code)
+    assert problem.means and problem.suggestion
+    assert problem.details["received"] and problem.details["expected"] != problem.suggestion
+    event = ws_ctx.workspace.ledger.get(obs.provenance_id)
+    original = next(f for f in event.findings if f.id == code)
+    assert original.kind == problem.kind and original.details == {} and original.means is None
