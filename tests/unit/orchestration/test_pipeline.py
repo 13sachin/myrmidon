@@ -75,19 +75,25 @@ def _running(monkeypatch, ctx):
 
 
 @pytest.mark.parametrize(
-    "detail,outcomes,fixes,status,continuations,reruns",
+    "detail,outcomes,reported_state,collection_code,fixes,status,continuations,reruns",
     [
-        ("sacct: NODE_FAIL|1:0", [Failed(CRASHED)] * 2, 0,
+        ("sacct: NODE_FAIL|1:0", [Failed(CRASHED)] * 2, JobState.FAILED, "GMX_MDRUN_FAILED", 0,
          "needs_researcher", [False, False], 1),
-        ("sacct: FAILED|1:0", [Failed(CRASHED)], 1,
+        ("sacct: FAILED|1:0", [Failed(CRASHED)], JobState.FAILED, "GMX_MDRUN_FAILED", 1,
          "needs_operator", [False], 0),
-        (None, [TimedOut(0.5), TimedOut(0), TimedOut(0)], 1,
+        (None, [TimedOut(0.5), TimedOut(0), TimedOut(0)],
+         JobState.TIMEOUT, "RUN_WALLTIME_REACHED", 1,
+         "needs_operator", [False, True, True], 0),
+        ("sacct: FAILED|1:0", [TimedOut(0.5), TimedOut(0), TimedOut(0)],
+         JobState.FAILED, "RUN_WALLTIME_REACHED", 1,
          "needs_operator", [False, True, True], 0),
     ],
-    ids=["persisted-node-failure-and-limit", "unknown-cause", "consecutive-stalls"],
+    ids=["persisted-node-failure-and-limit", "unknown-cause", "consecutive-stalls",
+         "walltime-in-log"],
 )
 def test_recovery_uses_the_recorded_cause_progress_and_limits(
-    ws_ctx, monkeypatch, detail, outcomes, fixes, status, continuations, reruns,
+    ws_ctx, monkeypatch, detail, outcomes, reported_state, collection_code,
+    fixes, status, continuations, reruns,
 ):
     files = planted_complex(ws_ctx)
     compiles(ws_ctx.process, GROMACS_FIXTURES / "grompp_pp_complex_none.top")
@@ -100,15 +106,16 @@ def test_recovery_uses_the_recorded_cause_progress_and_limits(
 
     def poll_with_cause(handle, spec, **kwargs):
         observed = poll(handle, spec, **kwargs)
-        if observed.state == JobState.FAILED:
-            return observed.model_copy(update={"detail": detail})
+        if observed.state in {JobState.FAILED, JobState.TIMEOUT}:
+            return observed.model_copy(update={"detail": detail, "state": reported_state})
         return observed
 
     monkeypatch.setattr(ws_ctx.backend, "poll", poll_with_cause)
     assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
     first = submit_stage(ws_ctx, StageRunRequest(stage="nvt"))
     assert first.ok and first.job_id
-    assert wait_for(ws_ctx, first.job_id).state in (JobState.FAILED, JobState.TIMEOUT)
+    observed = wait_for(ws_ctx, first.job_id)
+    assert (observed.state, observed.error.code) == (reported_state, collection_code)
     if detail is not None:
         recorded = open_jobstore(ws_ctx.workspace).get(first.job_id)
         assert recorded.meta["backend_detail"] == detail
@@ -138,10 +145,11 @@ def test_recovery_uses_the_recorded_cause_progress_and_limits(
 
     assert (result.status, result.stage, list(result.job_ids)) == (status, "nvt", [])
     assert result.blocker
-    calls = [ev.params for ev in ws_ctx.workspace.ledger.events()
+    calls = [ev for ev in ws_ctx.workspace.ledger.events()
              if ev.tool == "stage_run" and ev.kind == "call"]
-    assert [(p["stage"], p.get("continue_run", False)) for p in calls] == [
+    assert [(ev.params["stage"], ev.params.get("continue_run", False)) for ev in calls] == [
         ("nvt", flag) for flag in continuations]
+    assert all(ev.mandate == mandate.digest for ev in calls)
     saved = State(ws_ctx.workspace.state_dir / RECOVERY_FILE, mandate.digest)
     assert sum(saved.reruns.values()) == reruns
     assert saved.fixes == 0

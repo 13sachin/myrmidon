@@ -411,8 +411,10 @@ def _recover_stage(ctx, stage, run, state, held):
     if changed := continuation.changed_receipts(job):
         return Advance("needs_researcher", stage.name,
                        "submitted inputs changed: " + ", ".join(changed))
-    retry = continuation.transient_failure(job)
-    continuing = job.state == JobState.TIMEOUT
+    continuing = (job.state == JobState.TIMEOUT
+                  or (job.state == JobState.FAILED and run.error is not None
+                      and run.error.code == "RUN_WALLTIME_REACHED"))
+    retry = not continuing and continuation.transient_failure(job)
     collection = ws.ledger.get(run.source_event)
     authority = (state.fixes < held.recovery.model_fixes + state.granted)
     diagnosis = "needs_operator" if authority else "needs_researcher"
