@@ -166,13 +166,16 @@ def test_command_outcome(ws_ctx, code, exit_code, failure):
     from myrmidon.server.console import session_tools
 
     ws_ctx.config.session.console = True
-    ws_ctx.process.answer("script", returncode=exit_code)
+    ws_ctx.process.answer("script", returncode=exit_code, stderr="ValueError: hidden-value")
     registry, _ = session_tools(ws_ctx, counters={})
+    env = {"MODE": "hidden-value", "PREFIX": "ev", "STATUS": "SCRIPT_FAILED"}
     result = registry.call("command", ws_ctx, dict(
-        thing="script", action="do", arguments={"code": code, "label": "x" * 2048}))
+        thing="script", action="do", arguments={"code": code, "label": "x" * 2048, "env": env}))
+    assert "hidden-value" not in result.model_dump_json()
     event = ws_ctx.workspace.ledger.get(result.provenance_id)
     assert event.tool == "script_run" and not event.ok and not result.ok
     assert result.error.code == event.error.code == result.out["values"]["error"]["code"]
+    assert result.provenance_id == result.out["values"]["provenance_id"] == result.state["event"]
     assert result.failure == failure
     assert result.out["values"].get("exit_code") == event.exit_code == exit_code
 
@@ -197,10 +200,11 @@ def test_action_exception(ws_ctx, inputs):
 def test_answer_bounds(ws_ctx, action):
     ws_ctx.config.session.console = True
     value = "x" * 2048
-    ws_ctx.process.answer("script", stdout="hidden " + value)
+    ws_ctx.process.answer("script", stdout="hidden " + value,
+                          writes={"values.json": '{"sample": "hidden"}'})
     result = _call(build_server(ctx=ws_ctx), "command", thing="script", action=action,
                    arguments={"code": "pass", "env": {"API_KEY": "hidden", "MODE": "s"},
-                              "args": [value]})
+                              "args": [value], "results": "values.json"})
     assert result["ok"]
     assert "hidden" not in json.dumps(result) and value not in json.dumps(result)
     args = result["data"]["did"]["arguments"]

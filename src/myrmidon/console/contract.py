@@ -97,36 +97,39 @@ class Answer:
         env = did.arguments.get("env")
         hidden = ([v for v in env.values() if isinstance(v, str) and v]
                   if isinstance(env, dict) else [])
+        alternatives = "|".join(map(re.escape, sorted(hidden, key=len, reverse=True)))
+        echoes = re.compile(rf"(?<!\w)(?:{alternatives})(?!\w)") if hidden else None
 
-        def text(value):
-            bounded = received_value(_PATH.sub(relative, value))
+        def text(value, *, redact=False):
+            value = _PATH.sub(relative, value)
+            if redact and echoes:
+                value = echoes.sub(lambda m: f"<str length={len(m.group())}>", value)
+            bounded = received_value(value)
             return bounded if isinstance(bounded, str) else bounded["preview"] + "…"
 
-        def show(value):
+        def show(value, key=""):
             if isinstance(value, str):
-                return text(value)
+                # Record identifiers and outcome codes refer back to the recorded call.
+                return text(value, redact=key not in {
+                    "id", "code", "failure", "provenance_id", "event", "job_id", "type"})
             if isinstance(value, Mapping):
-                return {text(k): show(v) for k, v in value.items()}
+                return {text(k): show(v, k) for k, v in value.items()}
             if isinstance(value, (list, tuple)):
                 return type(value)(map(show, value))
             if isinstance(value, Finding):
-                fields = {k: show(v) for k, v in vars(value).items()}
-                fields["details"] = show(shown_arguments(value.details))
+                fields = {k: show(v, k) for k, v in vars(value).items()}
+                fields["details"] = shown_arguments(fields["details"])
                 return value.model_copy(update=fields)
             return value
 
         request = Did(text(did.thing), text(did.action), show(shown_arguments(did.arguments)),
                       show(did.defaults))
-        values = out.values.copy()
-        for key in ("stdout_tail", "log_tail"):
-            if values.get(key):
-                for secret in hidden:
-                    values[key] = values[key].replace(secret, f"<str length={len(secret)}>")
+        values = show(out.values)
         # Keep the structure of the published form, counters and typed error.
         for key, value in values.items():
             if key not in {"actions", "ceilings", "configured", "error"}:
                 values[key] = received_value(value, key)
-        result = Out(show(values), show(out.units), show(out.messages), show(out.files),
+        result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
         return cls(request, result, _snapshot(show(state)), cost, _snapshot(show(steps)))
 
