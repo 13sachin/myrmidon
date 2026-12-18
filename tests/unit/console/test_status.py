@@ -128,3 +128,17 @@ def test_first_run(ctx, tmp_path):
     write_protocol(ws, spec)
     answer = THINGS["status"](ctx).ask("show")
     assert answer.out.values["waits_for"] == {"extend": "sample"}
+
+
+@pytest.mark.parametrize("depth", ["brief", "full"])
+def test_long_protocol(ctx, tmp_path, depth):
+    names = [f"stage{i:02}_production" for i in range(50)]
+    ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path, stages=names)
+    values = THINGS["status"](ctx).ask("show", depth=depth).out.values
+    waits = dict(zip(names[1:], names[:-1], strict=True))
+    for key, expected in (("outstanding", names), ("waits_for", list(waits))):
+        shown = values[key]
+        assert 0 < len(shown) < len(expected)
+        assert list(shown) == expected[:len(shown)]
+        assert values["more"][key] == len(expected) - len(shown)
+    assert all(waits[k] == v for k, v in values["waits_for"].items())

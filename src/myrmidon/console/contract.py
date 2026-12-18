@@ -5,6 +5,7 @@ import sys
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from difflib import get_close_matches
+from itertools import islice
 from pathlib import Path
 from types import MappingProxyType
 
@@ -13,6 +14,8 @@ from pydantic import BaseModel, ValidationError
 from myrmidon.core.access import SessionPolicy
 from myrmidon.core.tool import Refused, Step, ToolContext
 from myrmidon.core.validation import Finding, Precondition, invalid_fields, received_value
+
+STATUS_ROWS = 16
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
 
@@ -140,12 +143,21 @@ class Answer:
         request = Did(show(did.thing, ("did", "thing")), show(did.action, ("did", "action")),
                       show(_bounded(did.arguments)), show(did.defaults))
         values = show(out.values, ("out",))
-        # Bound each study row separately so a longer table keeps its records.
-        for key, value in values.items():
-            if key in {"stages", "deliverables", "jobs", "attention"} and isinstance(value, list):
-                values[key] = [received_value(row) for row in value]
-            elif key not in {"actions", "ceilings", "configured", "error"}:
-                values[key] = received_value(value, key)
+        # Status tables hold identifiers, including the keys of dependency maps.
+        # Keep whole entries and count the ones beyond the displayed rows.
+        if did.thing == "status" and did.action == "show":
+            more = {}
+            for key, value in values.items():
+                if isinstance(value, (list, dict)) and len(value) > STATUS_ROWS:
+                    more[key] = len(value) - STATUS_ROWS
+                    values[key] = (value[:STATUS_ROWS] if isinstance(value, list)
+                                   else dict(islice(value.items(), STATUS_ROWS)))
+            if more:
+                values["more"] = more
+        else:
+            for key, value in values.items():
+                if key not in {"actions", "ceilings", "configured", "error"}:
+                    values[key] = received_value(value, key)
         result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
         return cls(request, result, _snapshot(show(state, ("state",))), cost,
