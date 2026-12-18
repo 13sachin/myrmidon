@@ -94,8 +94,13 @@ def _show(ctx, args, current):
                 id="FILE_NOT_FOUND", message=f"Missing {artifact.role} file {name}",
                 sources=[name], details=dict(role=artifact.role, path=name)))
             continue
-        study_file(sidecar_path(ws.root, name))
-        origin = file_origin(ctx, name, renders=renders)
+        side = sidecar_path(ws.root, name)
+        study_file(side)
+        writer = next(e for e in reversed(view.events) if e.ok and artifact in e.outputs)
+        side_name = str(side.relative_to(ws.root))
+        provenance = next((a for a in writer.outputs if a.path == side_name), None)
+        origin = file_origin(ctx, name, renders=renders, provenance=provenance)
+        findings.extend(f for f in origin.findings if f.details.get("section") == "provenance")
         files.append(name)
         processed = (engine.processed_parameters(event.command, path)
                      if engine.processed_parameters and event.command else None)

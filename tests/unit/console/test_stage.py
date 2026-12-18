@@ -186,3 +186,58 @@ def test_missing_input(ws_ctx, fixture, stage, role, engine_name, remaining, req
             if "role" in f.details} == {role: name}
     assert answer.out.values["sources"][engine_name]["missing"] == name
     assert {row["engine"] for row in answer.out.values["parameters"]} == remaining
+
+
+@pytest.mark.parametrize(("fixture", "stage", "role", "key", "changed"), [
+    pytest.param("prepared", "nvt", "mdp", "ref-t", "300 350", id="stage"),
+    pytest.param("coupled", "sample", "cpmd_input", "&SYSTEM/CELL", "99 98 97", id="system"),
+])
+def test_source_edit(ws_ctx, fixture, stage, role, key, changed, request):
+    from myrmidon.engines.file_origin import FileCheckRequest, check_file
+
+    name = request.getfixturevalue(fixture).files[role]
+    path = ws_ctx.workspace.resolve(name)
+    thing = THINGS["stage"](ws_ctx)
+    before, = thing.ask("show", stage=stage, parameter=key).out.values["parameters"]
+    original = before["requested"]
+    path.write_text(path.read_text().replace(original, changed))
+    checked = check_file(ws_ctx, FileCheckRequest(path=name))
+    assert key in checked.yours and checked.edited
+    record = next(k for k in checked.keys if k["key"] == key)
+    assert (record["origin"], record["status"], record["protocol_value"]) == (
+        "user", "changed", original)
+    row, = thing.ask("show", stage=stage, parameter=key).out.values["parameters"]
+    assert (row["origin"], row["edit"], row["requested"], row["protocol_value"]) == (
+        "user", "changed", changed, original)
+
+
+def test_changed_system_source(ws_ctx, coupled):
+    from myrmidon.core.lineage import system_file
+    from myrmidon.core.simulation import read_protocol
+
+    ws = ws_ctx.workspace
+    source = ws.resolve(system_file(ws, read_protocol(ws), "cpmd_input", "sample"))
+    source.write_text("")
+    deck = ws.resolve(coupled.files["cpmd_input"])
+    deck.write_text(deck.read_text().replace("20.5 1.1 0.9", "99 98 97"))
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="sample", parameter="&SYSTEM/CELL")
+    row, = answer.out.values["parameters"]
+    assert row["origin"] == "unknown" and "edit" not in row
+    assert any(f.details.get("section") == "provenance" for f in answer.out.findings)
+
+
+@pytest.mark.parametrize("replace", [
+    pytest.param(lambda text: text.replace('"nstlog": "user"', '"nstlog": "falseSource"'),
+                 id="mismatch"),
+    pytest.param(lambda _: '{"api_key":"withheld"', id="unreadable"),
+])
+def test_provenance(ws_ctx, prepared, replace):
+    name = prepared.files["mdp"] + ".myrmidon.json"
+    side = ws_ctx.workspace.resolve(name)
+    side.write_text(replace(side.read_text()))
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="nstlog")
+    row, = answer.out.values["parameters"]
+    assert row["requested"] == "25" and row["origin"] == "unknown"
+    assert [(f.id, f.details["file"]) for f in answer.out.findings
+            if f.details.get("section") == "provenance"] == [("READER_DATA_UNREAD", name)]
+    assert "falseSource" not in repr(answer) and "withheld" not in repr(answer)

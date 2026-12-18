@@ -19,13 +19,15 @@ from pathlib import Path
 
 from pydantic import BaseModel, Field
 
-from myrmidon.core.access import SessionPolicy, authorize, missing_file, require_unsealed
-from myrmidon.core.artifacts import Splice, apply_splices
+from myrmidon.core.access import SessionPolicy, authorize, missing_file, require_unsealed, visible
+from myrmidon.core.artifacts import ArtifactRef, Splice, apply_splices, sha256_cached
 from myrmidon.core.observation import Observation, refused
-from myrmidon.core.sourcing import ParameterSource, parameter_source
+from myrmidon.core.simulation import read_protocol
+from myrmidon.core.sourcing import parameter_source
 from myrmidon.core.tool import recorded
 from myrmidon.core.validation import Finding, decide
-from myrmidon.engines.inputs import resolve_in_ws, searched
+from myrmidon.core.workspace import PROTOCOL_FILE
+from myrmidon.engines.inputs import resolve_in_ws, searched, system_file
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import InputCheck, adapter_rendering, adapters, renderer_of
 
@@ -105,7 +107,9 @@ def read_sidecar(root: Path, relpath: str, *, include_supplied: bool = False
                 raise ValueError(f"{key} must be an object")
         read.value = data
     except (OSError, ValueError) as exc:
-        read.skip("provenance", text.splitlines()[0] if text else str(path), str(exc))
+        # A stage can show a parse error without quoting unverified file contents.
+        row = text.splitlines()[0] if text and not include_supplied else str(path)
+        read.skip("provenance", row, str(exc))
     return read
 
 
@@ -114,11 +118,15 @@ def _same(a, b) -> bool:
     left, right = str(a).strip(), str(b).strip()
     if left.lower() == right.lower():
         return True
-    try:
-        return float(left.split()[0]) == float(right.split()[0])
-    except (ValueError, IndexError):
-        # No data lost: Non-numeric comparison result, not a skipped scientific row.
-        return False
+
+    def token(word):
+        try:
+            return float(word)
+        except ValueError:
+            # No data lost: compare a nonnumeric token as text.
+            return word.lower()
+
+    return list(map(token, left.split())) == list(map(token, right.split()))
 
 
 def _kind(record: dict | None, path: Path) -> str | None:
@@ -231,21 +239,59 @@ def _spec_of(ctx, protocol_id: str, key: str):
         return None
 
 
-def file_origin(ctx, relpath: str, *, renders: str | None = None) -> FileOrigin:
+def record_status(path: Path, recorded: ArtifactRef | None) -> str | None:
+    """The gap between a file and its record, or None for the recorded bytes."""
+    if not path.is_file():
+        return "missing"
+    if not recorded or not recorded.sha256:
+        return "unattested"
+    if sha256_cached(path) != recorded.sha256:
+        return "mismatch"
+    return None
+
+
+def _system_values(ctx, data, kind, reading):
+    """Read the system deck through the renderer's stage selection."""
+    ws = ctx.workspace
+    policy = SessionPolicy.of(ctx)
+    spec = read_protocol(ws) if visible(policy, ws.root / PROTOCOL_FILE) else None
+    engine = adapter_rendering(kind)
+    role, _ = engine.renders[kind]
+    name = system_file(ctx, spec, role, data.get("stage")) if spec else None
+    if name and visible(policy, path := ws.resolve(name)):
+        status = record_status(path, ws.ledger.last_output(name))
+        if status is None:
+            return {_normalize(k, kind): v for k, v in engine.read_values(path).items()}
+    else:
+        status = "unavailable"
+    reading.skip("provenance", role, status)
+    return {}
+
+
+def file_origin(ctx, relpath: str, *, renders: str | None = None,
+                provenance: ArtifactRef | None = None) -> FileOrigin:
     """Trace edits. A recorded renderer also identifies supplied and system values."""
     workspace = ctx.workspace
     root = Path(workspace.root)
     sidecar = sidecar_path(root, relpath).resolve()
     if sidecar.is_file():
         require_unsealed(SessionPolicy.of(ctx), sidecar)
-    source: ParameterSource = parameter_source(workspace, relpath)
     reading = read_sidecar(root, relpath, include_supplied=renders is not None)
+    side_name = str(sidecar_path(Path(), relpath))
+    if renders and not reading.unread and (status := record_status(sidecar, provenance)):
+        reading.skip("provenance", side_name, status)
+        reading.value = None
     data = reading.value
-    origin = FileOrigin(
-        path=relpath, provenance=source.provenance, sourced=source.sourced,
-        detail=source.detail, inputset=source.inputset,
-        findings=reading.findings(str(sidecar_path(root, relpath))),
-    )
+    if renders and reading.unread:
+        origin = FileOrigin(path=relpath, provenance="unknown", sourced=False, detail="",
+                            findings=reading.findings(side_name))
+    else:
+        source = parameter_source(workspace, relpath)
+        origin = FileOrigin(
+            path=relpath, provenance=source.provenance, sourced=source.sourced,
+            detail=source.detail, inputset=source.inputset,
+            findings=reading.findings(str(sidecar_path(root, relpath))),
+        )
     if data is None or data["written_by"] == "supplied_input":
         if renders is not None:
             current = _current_values(root, relpath, renders)
@@ -264,20 +310,36 @@ def file_origin(ctx, relpath: str, *, renders: str | None = None) -> FileOrigin:
         return origin
     by_norm = {_normalize(k, kind): v for k, v in current.items()}
 
+    system = data.get("system_keys") or []
+    inherited = _system_values(ctx, data, kind, reading) if system else {}
     seen: set[str] = set()
-    for key, value in written.items():
-        seen.add(_normalize(key, kind))
-        now = by_norm.get(_normalize(key, kind))
-        spec = _spec_of(ctx, protocol_id, key)
+    for key in dict.fromkeys([*written, *system]):
+        name = _normalize(key, kind)
+        seen.add(name)
+        now = by_norm.get(name)
+        if key in written:
+            value = written[key]
+            source_name = origins.get(key, "unknown")
+        else:
+            value = inherited.get(name)
+            if value is None:
+                if renders and now is not None:
+                    origin.keys.append(KeyOrigin(key=key, value=now, origin="unknown"))
+                continue
+            source_name = "system"
+        same = now is not None and _same(now, value)
+        if same and key not in written and not renders:
+            continue
+        spec = _spec_of(ctx, protocol_id, key) if key in written else None
         rationale = getattr(spec, "rationale", None)
         if now is None:
             origin.keys.append(KeyOrigin(
-                key=key, origin=origins.get(key, "unknown"), status=REMOVED,
+                key=key, origin=source_name, status=REMOVED,
                 protocol_value=str(value), rationale=rationale,
             ))
-        elif _same(now, value):
+        elif same:
             origin.keys.append(KeyOrigin(
-                key=key, value=str(now), origin=origins.get(key, "unknown"),
+                key=key, value=str(now), origin=source_name,
                 status=UNCHANGED, rationale=rationale,
             ))
         else:
@@ -286,20 +348,14 @@ def file_origin(ctx, relpath: str, *, renders: str | None = None) -> FileOrigin:
                 status=CHANGED,
                 protocol_value=str(value), rationale=rationale,
             ))
-    # what the file takes from the system input it was merged onto is the system's
-    system = {_normalize(k, kind) for k in data.get("system_keys") or []}
     for key, value in current.items():
         name = _normalize(key, kind)
         if name in seen:
             continue
-        if name in system:
-            if renders is not None:
-                origin.keys.append(KeyOrigin(key=key, value=str(value), origin="system"))
-            continue
         origin.keys.append(KeyOrigin(
             key=key, value=str(value), origin="user", status=ADDED
         ))
-    origin.findings = findings_for(origin)
+    origin.findings = reading.findings(side_name) + findings_for(origin)
     return origin
 
 
