@@ -3,6 +3,7 @@
 import json
 import re
 from dataclasses import replace
+from typing import ClassVar
 
 from pydantic import BaseModel, Field, field_serializer
 from pydantic_core import to_jsonable_python
@@ -22,8 +23,12 @@ class _Request(BaseModel, extra="forbid"):
         """Machine reads, including refusals, leave no session, call or delivery record."""
         return arguments.get("thing") == "machine"
 
+    # The answer carries its own access-checked state. A second, unrestricted
+    # position read would verify the mandate again, even for a refusal.
+    supplies_study_view: ClassVar[bool] = True
+
     @property
-    def supplies_study_view(self):
+    def unrecorded(self):
         """These reads present their own study state without updating the study."""
         return self.thing in {"status", "stage", "machine"} or (
             self.thing == "design" and getattr(self, "action", "describe") != "do")
@@ -140,7 +145,7 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
                            failure="gate_refused", **data)
         data.update(summary=f"{answer.did.thing} {answer.did.action}",
                     findings=decision.advisory, kind="observe")
-        if request.supplies_study_view:
+        if request.unrecorded:
             return status_result(**data)
         return Observation(ok=True, **data)
 

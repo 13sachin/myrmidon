@@ -147,19 +147,43 @@ def test_long_protocol(ctx, tmp_path, depth):
     assert all(waits[k] == v for k, v in values["waits_for"].items())
 
 
-@pytest.mark.parametrize("action", ["show", "describe"])
-@pytest.mark.parametrize("change", [pytest.param(lambda p: p.write_text("changed"), id="changed"),
-                                    pytest.param(lambda p: p.unlink(), id="missing")])
-def test_sealed_pin(ctx, tmp_path, action, change):
-    from myrmidon.core.access import SessionPolicy, visible
+def test_sealed_answers(ctx, tmp_path, monkeypatch):
+    from pathlib import Path
 
+    from myrmidon.server.console import session_tools
+
+    ctx.config.session.console = True
     ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path)
     pin = ws.root / "conf.gro"
     ws.restrict_access((pin.name,), blinded=False)
-    change(pin)
-    assert not visible(SessionPolicy.of(ctx), pin)
-    answer = THINGS["status"](ctx).ask(action)
-    assert pin.name not in repr(answer)
+    read = Path.open
+    reads = []
+
+    def track(path, *args, **kwargs):
+        if path == pin and "r" in (args[0] if args else kwargs.get("mode", "r")):
+            reads.append(path)
+        return read(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", track)
+
+    def answers():
+        return [THINGS[name](ctx).ask(verb, **arguments) for name, verb, arguments in (
+            ("session", "show", {}), ("status", "show", {}), ("status", "show", {"depth": "full"}),
+            ("machine", "describe", {}), ("design", "describe", {}), ("stage", "describe", {}),
+            ("script", "preview", {"code": "pass", "walltime_min": 60}))]
+
+    before = answers()
+    pin.write_text("changed")
+    changed = answers()
+    pin.unlink()
+    assert before == changed == answers()
+    assert all(a.cost.core_h_left == "unknown" and pin.name not in repr(a) for a in before)
+    pin.write_text("restored")
+    registry, _ = session_tools(ctx, counters={})
+    result = registry.call("command", ctx, dict(thing="session", action="show"))
+    assert result.cost["core_h_left"] == "unknown"
+    assert not registry.call("command", ctx, dict(thing="session")).ok
+    assert not reads
 
 
 @pytest.mark.parametrize("depth", ["brief", "full"])

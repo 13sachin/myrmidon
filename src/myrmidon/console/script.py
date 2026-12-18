@@ -3,7 +3,7 @@
 from typing import ClassVar
 
 from myrmidon.console.contract import Action, Out, Thing
-from myrmidon.console.session import session
+from myrmidon.console.session import approval_visible, session
 from myrmidon.core.tool import Refused, ToolContext, no_study
 from myrmidon.core.validation import Precondition, decide
 from myrmidon.execution.jobs import existing_jobstore
@@ -60,11 +60,17 @@ def script(ctx: ToolContext, **counters) -> Thing:
     """Check and price a program against the current study and session."""
     accounting = session(ctx, **counters)
 
+    def request(args):
+        if not approval_visible(ctx):
+            raise Refused([Precondition(
+                id="FILE_SEALED", message="The session cannot verify the approval inputs.",
+                suggestion="Ask the researcher to review access to the pinned inputs.")])
+        return ScriptRequest(**args.model_dump())
+
     def check(args, input_indices=None, *, poll=True):
         if ctx.workspace is None:
             return _out(no_study(run_script.step.name))
-        findings, checked = check_script(ctx, ScriptRequest(**args.model_dump()),
-                                         input_indices, poll=poll)
+        findings, checked = check_script(ctx, request(args), input_indices, poll=poll)
         decision = decide(findings, person=bool(ctx.person))
         return Out(values={"checked": checked, "accepted": decision.approved},
                    findings=(*decision.blocking, *decision.unapproved))
@@ -93,7 +99,7 @@ def script(ctx: ToolContext, **counters) -> Thing:
         if ctx.workspace is None:
             return _out(no_study(run_script.step.name))
         try:
-            values, findings = preview_script(ctx, ScriptRequest(**args.model_dump()))
+            values, findings = preview_script(ctx, request(args))
         except Refused as exc:
             values, findings = {}, exc.findings
         decision = decide(findings, person=bool(ctx.person))
@@ -103,7 +109,7 @@ def script(ctx: ToolContext, **counters) -> Thing:
                    findings=tuple(shown))
 
     def run(args):
-        return _out(run_script(ctx, ScriptRequest(**args.model_dump())))
+        return _out(run_script(ctx, request(args)))
 
     valid = {"code": "print('done')"}
     refused = {"kind": "glue", "code": "pass"}

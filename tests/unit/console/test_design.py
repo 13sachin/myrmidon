@@ -359,3 +359,35 @@ def test_repair_examples_validate(kind):
             example, = invalid_fields(model, [missing], action="design check",
                                       describe="design describe")
             TypeAdapter(field.rebuild_annotation()).validate_python(example.details["example"])
+
+
+def test_project_design(ws_ctx):
+    from myrmidon.server.console import session_tools
+
+    ws_ctx.config.session.console = True
+    files = planted_system(ws_ctx, project=True)
+    data = _with("system.source", {"files": files}, SOLUTE)
+    data["sampling"]["protocol"] = "qmmm_solvated_solute"
+    registry, _ = session_tools(ws_ctx, counters={})
+    answer = registry.call("command", ws_ctx, dict(
+        thing="design", action="do", arguments={"spec": data}))
+    records = [e for e in ws_ctx.workspace.ledger.events()
+               if e.tool in ("protocol_write", "mandate_write")]
+    assert [ev.ok for ev in records] == [True, True]
+    assert answer.ok and answer.provenance_id == records[-1].event_id
+    assert answer.state["mandate"] == answer.out["values"]["status"]
+    assert answer.out["values"]["step"] == "ready"
+
+
+@pytest.mark.parametrize("view", ["read_state", "read_cost"])
+def test_committed_design_survives_view_failure(ws_ctx, view):
+    def broken(*_):
+        raise OSError
+
+    prepared(ws_ctx)
+    thing = THINGS["design"](ws_ctx)
+    setattr(thing, view, broken)
+    answer = thing.ask("do")
+    assert answer.out.values["step"] == "ready"
+    assert ws_ctx.workspace.ledger.get(answer.out.values["provenance_id"]).ok
+    assert ("STUDY_VIEW_FAILED", "info") in {(f.id, f.kind) for f in answer.out.findings}

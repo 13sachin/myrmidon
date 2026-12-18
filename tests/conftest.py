@@ -410,7 +410,7 @@ def planted_complex(ctx) -> dict[str, str]:
 
 def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
                    structure: str = FOUR_ATOMS_GRO, stage: str = "input",
-                   run_input: dict[str, str] | None = None) -> dict[str, str]:
+                   run_input: dict[str, str] | None = None, *, project=False) -> dict[str, str]:
     """A system in the study with no engine behind it: ``topology`` and ``structure`` written
     into ``stage``, and ``manifest`` (the four atoms' by default) sealed beside the topology as
     system_manifest writes one it read from them, so a tool reads the system without calling
@@ -422,7 +422,7 @@ def planted_system(ctx, manifest=None, topology: str = FOUR_ATOMS_TOP,
     from myrmidon.engines.gromacs.run import sha256_cached, write_sidecar
 
     ws = ctx.workspace
-    where = ws.stage(stage)
+    where = Path(ws.origin) if project else ws.stage(stage)
     files = {"topology": where / "topol.top", "structure": where / "conf.gro"}
     files["topology"].write_text(topology)
     files["structure"].write_text(structure)

@@ -6,9 +6,10 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from myrmidon.console.contract import Action, Out, Thing
-from myrmidon.console.session import session
+from myrmidon.console.session import approval_visible, session
 from myrmidon.core.access import SessionPolicy, authorize, visible
-from myrmidon.core.mandate import read_mandate
+from myrmidon.core.artifacts import memory_hashes
+from myrmidon.core.mandate import pinned_changes, read_mandate
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import studies_dir
 from myrmidon.core.tool import ToolContext, no_study
@@ -31,7 +32,7 @@ class StatusRequest(BaseModel, extra="forbid"):
         "brief", description=f"Full adds {', '.join(_FULL)}.")
 
 
-def _read(ctx: ToolContext, *, full=False) -> StudyCard | None:
+def _read(ctx: ToolContext, *, full=False, changed=None) -> StudyCard | None:
     """Confine records before checking seals, which themselves read the protocol.
     Retain the session's full policy for seals shared with other studies.
     """
@@ -44,14 +45,16 @@ def _read(ctx: ToolContext, *, full=False) -> StudyCard | None:
     policy = SessionPolicy.of(ctx)
     if not all(visible(policy, path) for path in records):
         return None
-    mandate = read_mandate(ws)
-    for pin in mandate.system_pins if mandate else ():
-        path = ws.resolve(pin.path)
-        if path.is_symlink() or path.exists():
-            authorize(own, path, "read")
 
     def show_file(path):
         return visible(own, path) and visible(policy, path)
+
+    if not approval_visible(ctx):
+        # A visible pin can still explain a change without verifying the approval.
+        if changed is not None and (mandate := read_mandate(ws)):
+            with memory_hashes():
+                changed.extend(pinned_changes(ws, mandate, show_file=show_file))
+        return None
 
     root = studies_dir(ctx)
     return (study_board(ctx, root, show_file=show_file) if full
@@ -92,20 +95,25 @@ def status(ctx: ToolContext, **counters) -> Thing:
             return {"study": None}
         # Describe and refusals read the same records as show.
         current, card = card, None
+        changed = []
         try:
-            current = current or _read(ctx)
+            current = current or _read(ctx, changed=changed)
             unread = (current is None or current.jobs_live is None or current.state == "unknown"
                       or current.stages_total is None and (ws.root / PROTOCOL_FILE).exists()
                       or (ws.root / MANDATE_FILE).exists() and read_mandate(ws) is None)
         except Exception:
             unread = True
         if unread:
+            if out.values.get("provenance_id"):
+                out.view_failed()
+                return dict(study=".", lifecycle="unknown")
             failure = Out.raised("status", "STUDY_VIEW_FAILED")
             out.values.update(failure.values)
             out.messages = failure.messages
             out.findings = (*failure.findings, *out.findings)
             lifecycle = "blocked" if current and current.state == "blocked" else "unknown"
-            return dict(study=".", lifecycle=lifecycle, wait=failure.messages[0])
+            wait = "Changed input: " + ", ".join(changed) if changed else failure.messages[0]
+            return dict(study=".", lifecycle=lifecycle, wait=wait)
         wait = current.attention[0].source if current.attention else current.wait
         return dict(study=".", lifecycle=current.state, wait=wait)
 

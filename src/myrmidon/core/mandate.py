@@ -305,9 +305,11 @@ def compute_digest(ws, mandate: Mandate) -> str:
     return h.hexdigest()
 
 
-def pinned_changes(ws, mandate: Mandate) -> list[str]:
+def pinned_changes(ws, mandate: Mandate, *, show_file=None) -> list[str]:
     """Each pinned file whose bytes are not the ones the mandate binds, or that is gone."""
-    return [pin.path for pin in mandate.system_pins if file_hash(ws, pin.path) != pin.sha256]
+    return [pin.path for pin in mandate.system_pins
+            if (show_file is None or show_file(ws.resolve(pin.path)))
+            and file_hash(ws, pin.path) != pin.sha256]
 
 
 def read_mandate(ws) -> Mandate | None:

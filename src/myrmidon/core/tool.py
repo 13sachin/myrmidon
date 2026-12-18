@@ -764,7 +764,7 @@ class ToolRegistry:
         view_error = None
         preview = preview_only(spec.params_model, raw_params)
         if (self.result_finalizer and not preview
-                and not getattr(params, "supplies_study_view", False)):
+                and not getattr(spec.params_model, "supplies_study_view", False)):
             try:
                 finish = self.result_finalizer(ctx)
             except Exception as exc:  # a view failure must not prevent the action

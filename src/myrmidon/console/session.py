@@ -6,8 +6,11 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from myrmidon.console.contract import Action, Cost, Out, Thing
+from myrmidon.core.access import SessionPolicy, visible
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.tool import CALL_RESTRICTED, ToolContext
 from myrmidon.core.validation import decide
+from myrmidon.core.workspace import MANDATE_FILE
 from myrmidon.execution.gate import bookable_core_h
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 from myrmidon.orchestration.study import summarize, summarize_session
@@ -78,10 +81,30 @@ def _view(route, key, counter):
     return MappingProxyType({k: v if v is not None else "unknown" for k, v in row.items()})
 
 
+def approval_visible(ctx: ToolContext) -> bool:
+    """Check every pin before entering a reader that verifies the entire digest."""
+    ws = ctx.workspace
+    if ws is None:
+        return True
+    policy = SessionPolicy.of(ctx)
+    own = SessionPolicy(study=ws.root)
+    record = ws.root / MANDATE_FILE
+    if not visible(own, record) or not visible(policy, record):
+        return False
+    mandate = read_mandate(ws)
+    for pin in mandate.system_pins if mandate else ():
+        path = ws.resolve(pin.path)
+        if not visible(policy, path):
+            return False
+        if path.is_relative_to(ws.root) and not visible(own, path):
+            return False
+    return True
+
+
 def _activity(ctx):
     if summarize_session.step.name in CALL_RESTRICTED.get():
         return {}
-    if ctx.workspace is None:
+    if ctx.workspace is None or not approval_visible(ctx):
         return dict.fromkeys(("calls", "refusals", "booked", "settled"), "unknown")
     summary = summarize(ctx.workspace, compute=ctx.config.compute, poll_usage=False)
     return {"calls": {tool.tool: tool.calls for tool in summary.tools},
@@ -144,7 +167,8 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         else:
             limits = dict.fromkeys(meanings, Limit())
         try:
-            core_h = ("unknown" if out and any(f.id == "STUDY_VIEW_FAILED" for f in out.findings)
+            unread = out and any(f.id == "STUDY_VIEW_FAILED" for f in out.findings)
+            core_h = ("unknown" if unread or not approval_visible(context)
                       else bookable_core_h(context))
         except sqlite3.DatabaseError:
             core_h = "unknown"

@@ -47,6 +47,11 @@ class Out:
     files: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
 
+    def view_failed(self):
+        self.findings += (Finding(
+            id="STUDY_VIEW_FAILED", message="The updated study view is unavailable.",
+            suggestion="Inspect the recorded operation before retrying."),)
+
     @classmethod
     def raised(cls, thing: str, code: str = "RAISED", **values):
         """Keep an unexpected failure inside the answer without exposing a traceback."""
@@ -288,16 +293,20 @@ class Thing:
 
     def ask(self, verb: str, /, **arguments) -> Answer:
         did = Did(self.name, verb, arguments)
+        with memory_hashes() if verb in ("check", "preview") else nullcontext():
+            out = self._dispatch(did)
         try:
-            with memory_hashes() if verb in ("check", "preview") else nullcontext():
-                out = self._dispatch(did)
             if self.read_state:
                 self.state = self.read_state(out)
             cost = self.read_cost(verb, out) if self.read_cost else Cost()
             return Answer.present(self.ctx, did, out, self.state, cost, self._next(),
                                   show_paths=self.show_paths)
         except Exception:
-            return Answer.present(None, did, Out.raised(self.name), {}, Cost(), self._next(),
+            if out.values.get("provenance_id"):
+                out.view_failed()
+            else:
+                out = Out.raised(self.name)
+            return Answer.present(None, did, out, {}, Cost(core_h_left="unknown"), self._next(),
                                   show_paths=False)
 
     def _next(self):
