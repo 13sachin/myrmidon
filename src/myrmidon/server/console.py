@@ -44,7 +44,7 @@ class Command(_Request):
 
     @classmethod
     def preview_only(cls, arguments):
-        return super().preview_only(arguments) or arguments.get("action") == "preview"
+        return super().preview_only(arguments) or arguments.get("action") in ("check", "preview")
 
     @field_serializer("arguments")
     def record_arguments(self, arguments):
@@ -122,7 +122,7 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
             CALL_RESTRICTED.reset(token)
         _guide(answer.out, unavailable, request.thing if request.thing in available else None)
         data = to_jsonable_python(answer, fallback=dict)
-        data["next"] = {"command": forms}
+        data["next"]["command"] = forms
         if request.action == "describe":
             _share_schemas(data["out"]["values"].get("actions", {}))
         event = answer.out.values.get("provenance_id")

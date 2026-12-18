@@ -260,5 +260,5 @@ def design(ctx: ToolContext, **counters) -> Thing:
         "explain": "Describe gives the written field meanings. Check identifies problems.",
         "try": "Preparation can write files or book a job. Preview estimates the stages.",
     }, state={}, ctx=ctx, read_state=state, read_cost=study.read_cost,
-        steps=(build_system.step, write_study_protocol.step, write_mandate.step),
+        steps=(*study.steps, build_system.step, write_study_protocol.step, write_mandate.step),
         delegates_booking=True)

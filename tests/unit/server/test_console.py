@@ -231,19 +231,27 @@ def test_answer_paths(ws_ctx, action):
     assert result["data"]["state"]["study"] == "."
 
 
-def test_command_record_bounds(ws_ctx):
-    from myrmidon.orchestration.report import render_report
+@pytest.mark.parametrize("thing,arguments,ok", [
+    ("script", {"code": "pass"}, True), ("design", {}, True),
+    ("script", {"code": "if :  # hidden-value", "env": {"API_KEY": "hidden-value"}}, False),
+    ("design", {"spec": {}}, False), ("script", [], False),
+])
+@pytest.mark.parametrize("action", ["check", "preview"])
+def test_rehearsal_leaves_no_records(ws_ctx, thing, arguments, ok, action):
+    from tests.unit.console.test_design import prepared
+    from tests.unit.console.test_script import _contents
 
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    prepared(ws_ctx)
     ws_ctx.config.session.console = True
-    result = _call(build_server(ctx=ws_ctx), "command", thing="script", action="check",
-                   arguments={"code": "if :  # hidden-value",
-                              "env": {"API_KEY": "hidden-value"}})
-    assert not result["ok"]
-    event = ws_ctx.workspace.ledger.get(result["provenance_id"])
-    assert "hidden-value" not in event.model_dump_json()
-    assert "hidden-value" not in json.dumps(result)
-    assert event.params["arguments"]["env"] == {"type": "dict", "length": 1}
-    assert "hidden-value" not in render_report(ws_ctx.workspace)
+    session = Session()
+    server = build_server(ctx=ws_ctx, session=session, delivery_budget=RESULT_BUDGET)
+    before = _contents(ws_ctx.workspace)
+    result = _call(server, "command", thing=thing, action=action, arguments=arguments)
+    session.close(None)
+    assert result["ok"] == ok and "hidden-value" not in json.dumps(result)
+    assert _contents(ws_ctx.workspace) == before
 
 
 @pytest.mark.parametrize("profile,booking", [("study", {"command"}), ("critic", set())])
@@ -264,6 +272,8 @@ def _unavailable(text, names):
 
 @pytest.mark.parametrize("fixture,error", [("ctx", "NO_STUDY"), ("nvt_system", None)])
 def test_command_guidance(ctx, request, fixture, error):
+    from myrmidon.console import THINGS
+
     request.getfixturevalue(fixture)
     ctx.config.session.console = True
     server = build_server(ctx=ctx)
@@ -273,7 +283,7 @@ def test_command_guidance(ctx, request, fixture, error):
     assert result.get("error", {}).get("code") == error
     assert bool(result["data"]["out"]["values"].get("job_id")) == (error is None)
     assert not _unavailable(json.dumps(result), names)
-    assert result["data"]["next"].keys() <= names
+    assert result["data"]["next"]["try"] == THINGS["script"](ctx).actions["try"]
     for step in result["data"]["next"]["command"]:
         description = _call(server, "describe", thing=step["thing"])["data"]["out"]["values"]
         assert "arguments" in description["actions"][step["action"]]
@@ -418,6 +428,26 @@ def test_design_reads_without_writing_then_returns_the_workflows_record(ws_ctx):
     assert result.provenance_id == calls[-1].event_id
 
 
+def test_status_requires_its_step(ctx, tmp_path):
+    from tests.conftest import planted_study
+
+    from myrmidon.server.console import session_tools
+
+    ctx.config.session.console = True
+    ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path,
+                                  stages=["sample"])
+    registry, _ = session_tools(ctx, counters={}, phase_tools=set())
+    result = registry.call("command", ctx, dict(thing="status", action="show"))
+    assert not result.ok and result.error.code == "THING_UNAVAILABLE"
+    assert "outstanding" not in result.out["values"]
+    assert all(step["thing"] != "status" for step in result.next["command"])
+    limited, _ = session_tools(ctx, counters={}, phase_tools={"file_check"})
+    answer = limited.call("command", ctx, dict(thing="stage", action="describe"))
+    assert "lifecycle" not in answer.state
+    session = registry.call("command", ctx, dict(thing="session", action="show"))
+    assert "calls" not in session.out["values"]
+
+
 def test_a_phase_without_preparation_cannot_build_a_design(ws_ctx):
     from myrmidon.server.console import session_tools
 
@@ -478,7 +508,7 @@ def _calibration(ctx, phase_tools=None, registry=REGISTRY):
 
 @pytest.mark.parametrize("subset", [False, True], ids=["phase", "registry"])
 def test_phase(ws_ctx, subset):
-    allowed = {"system_build", "protocol_write", "mandate_write"}
+    allowed = {"study_status", "system_build", "protocol_write", "mandate_write"}
     registry, call = _calibration(ws_ctx, allowed, REGISTRY.select(allowed) if subset else REGISTRY)
     answer = registry.call("command", ws_ctx, call)
     events = list(ws_ctx.workspace.ledger.events())

@@ -171,4 +171,5 @@ def stage(ctx: ToolContext, **counters) -> Thing:
     return Thing("stage", {
         "show": Action(__doc__, show, StageRequest,
                        valid=schema_example(StageRequest.model_json_schema(), {}), refused={}),
-    }, state={}, ctx=ctx, read_state=state, read_cost=study.read_cost, steps=(check_file.step,))
+    }, state={}, ctx=ctx, read_state=state, read_cost=study.read_cost,
+        steps=(*study.steps, check_file.step))

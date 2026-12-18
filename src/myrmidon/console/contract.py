@@ -3,6 +3,7 @@
 import re
 import sys
 from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from dataclasses import dataclass, field
 from difflib import get_close_matches
 from itertools import islice
@@ -12,6 +13,7 @@ from types import MappingProxyType
 from pydantic import BaseModel, ValidationError
 
 from myrmidon.core.access import SessionPolicy, visible
+from myrmidon.core.artifacts import memory_hashes
 from myrmidon.core.tool import Refused, Step, ToolContext
 from myrmidon.core.validation import (
     Finding,
@@ -287,7 +289,8 @@ class Thing:
     def ask(self, verb: str, /, **arguments) -> Answer:
         did = Did(self.name, verb, arguments)
         try:
-            out = self._dispatch(did)
+            with memory_hashes() if verb in ("check", "preview") else nullcontext():
+                out = self._dispatch(did)
             if self.read_state:
                 self.state = self.read_state(out)
             cost = self.read_cost(verb, out) if self.read_cost else Cost()

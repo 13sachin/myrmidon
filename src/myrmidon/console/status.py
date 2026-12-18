@@ -15,7 +15,7 @@ from myrmidon.core.tool import ToolContext, no_study
 from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE, STATE_DIRNAME, STUDY_RECORDS
 from myrmidon.execution.jobs import stage_start
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME
-from myrmidon.orchestration.lab import StudyBoard, StudyCard, study_board, study_card
+from myrmidon.orchestration.lab import StudyBoard, StudyCard, show_study, study_board, study_card
 
 _FULL = {
     "stages": {"__all__": {"name", "kind", "reached", "target", "source", "checks"}},
@@ -124,4 +124,5 @@ def status(ctx: ToolContext, **counters) -> Thing:
     return Thing("status", {
         "show": Action(__doc__, show, StatusRequest, valid=StatusRequest().model_dump(),
                        refused=dict.fromkeys(StatusRequest.model_fields)),
-    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost, show_paths=False)
+    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost,
+        steps=(show_study.step,), show_paths=False)

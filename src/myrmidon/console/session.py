@@ -6,11 +6,11 @@ from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from myrmidon.console.contract import Action, Cost, Out, Thing
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import CALL_RESTRICTED, ToolContext
 from myrmidon.core.validation import decide
 from myrmidon.execution.gate import bookable_core_h
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
-from myrmidon.orchestration.study import summarize
+from myrmidon.orchestration.study import summarize, summarize_session
 
 
 def opening(limits, total: int, stop_limit: int) -> str:
@@ -79,6 +79,8 @@ def _view(route, key, counter):
 
 
 def _activity(ctx):
+    if summarize_session.step.name in CALL_RESTRICTED.get():
+        return {}
     if ctx.workspace is None:
         return dict.fromkeys(("calls", "refusals", "booked", "settled"), "unknown")
     summary = summarize(ctx.workspace, compute=ctx.config.compute, poll_usage=False)
