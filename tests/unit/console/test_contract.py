@@ -242,3 +242,24 @@ def test_answer_fields_share_display_limits(ws_ctx):
     answer = thing.ask("show")
     assert "hidden" not in repr(answer) and long not in repr(answer)
     assert answer.out.values["sample"]["api_key"] == {"type": "str", "length": 6}
+
+
+def test_schema_descriptions_share_display_limits():
+    thing = example(None)
+    thing.name = "design"
+    description = "Authorization: Basic withheld"
+    thing.details = {"schema": {"properties": {"x": {"description": description}}}}
+    schema = thing.ask("describe").out.values["schema"]
+    assert schema["properties"]["x"]["description"] == {"type": "str", "length": len(description)}
+
+
+def test_cost_failure_is_a_finding(tmp_path):
+    def broken(*_):
+        raise RuntimeError(str(tmp_path))
+
+    thing = example(None)
+    thing.read_cost = broken
+    answer = thing.ask("show")
+    assert str(tmp_path) not in repr(answer)
+    assert answer.out.findings[0].id == "RAISED"
+    assert answer.next["describe"] is None

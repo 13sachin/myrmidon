@@ -90,3 +90,28 @@ def test_partial_gpu_tariff_is_not_a_gpu_price(ctx):
     assert shared["gpu_price_known"] is False
     assert shared["billing_rule"] is None and shared["gpu_weight"] == 2
     assert whole["gpu_price_known"] is True
+
+
+@pytest.mark.parametrize("note", [
+    "Account withheld. Authorization: Bearer withheld",
+    "Route via bEaReR withheld",
+    "Proxy-Authorization: Basic withheld",
+    "Account withheld. key=withheld",
+    "x" * 600 + " Authorization: withheld",
+], ids=["header", "bearer", "basic", "assignment", "long"])
+def test_private_note(ctx, note):
+    ctx.config = MyrmidonConfig(compute=dict(partitions={
+        "batch": dict(cores_per_node=4, billed_per_node_h=4, note=note)}))
+    answer = THINGS["machine"](ctx).ask("show")
+    row, = answer.out.values["partitions"]
+    assert row["note"] == {"type": "str", "length": len(note)}
+    assert "withheld" not in repr(answer)
+
+
+@pytest.mark.parametrize("verb", ["show", "describe"])
+def test_invalid_tariff(ctx, verb):
+    ctx.config = MyrmidonConfig(compute={"cores_per_node": 0})
+    answer = THINGS["machine"](ctx).ask(verb)
+    finding, = answer.out.findings
+    assert finding.id == "RAISED" and finding.suggestion == "machine describe"
+    assert answer.next["describe"] is None

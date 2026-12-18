@@ -79,14 +79,17 @@ def _snapshot(value):
 _PART = r"""[^\s'"()\[\]{},;`<>]"""
 _PATH = re.compile(rf"(?:(?<![\w./#*])|(?<=-[a-zA-Z]))/{_PART}+")
 _ANY_PATH = re.compile(rf"(?<!{_PART}){_PART}*/{_PART}+")
+_CREDENTIAL = re.compile(r"\b(?:authorization\s*:|bearer\s+|key\s*=)\s*\S", re.I)
 
 
 def display_value(value, key=""):
-    """Mask a compound value as a whole if any assignment carries a credential."""
+    """Withhold the entire value when free text or an assignment carries a credential."""
+    if isinstance(value, str) and _CREDENTIAL.search(value):
+        return received_value(value, "credential")
     if isinstance(value, str) and "=" in value:
         for part in value.split("=")[:-1]:
             if isinstance(shown_scalar(part + "="), dict):
-                return {"type": "str", "length": len(value)}
+                return received_value(value, "credential")
     return received_value(value, key)
 
 
@@ -108,10 +111,12 @@ def _display(arguments, ctx=None, *, show_paths=True):
             return policy.display(path)
         return "<path>"
 
-    def text(value, *, redact=False):
+    def text(value, *, redact=False, full=False):
         value = _PATH.sub(relative, value) if show_paths else _ANY_PATH.sub("<path>", value)
         if redact and echoes:
             value = echoes.sub(lambda m: f"<str length={len(m.group())}>", value)
+        if full:
+            return value
         bounded = received_value(value)
         return bounded if isinstance(bounded, str) else bounded["preview"] + "…"
 
@@ -125,7 +130,8 @@ def _display(arguments, ctx=None, *, show_paths=True):
                                 ("state", "event"), ("state", "job_id")}
             if not identity and isinstance(mask := display_value(value), dict) and "type" in mask:
                 return mask if path else f"<str length={len(value)}>"
-            return text(value, redact=not identity)
+            # Registered schemas keep complete field descriptions and patterns.
+            return text(value, redact=not identity, full=path[:2] == ("out", "schema"))
         if isinstance(value, Mapping):
             return {text(k): show(v, (*path, k)) for k, v in value.items()}
         if isinstance(value, (list, tuple)):
@@ -176,6 +182,8 @@ class Answer:
                 values["more"] = more
         else:
             for key, value in values.items():
+                if did.thing == "design" and did.action == "describe" and key == "schema":
+                    continue
                 if did.thing == "stage" and key == "parameters":
                     continue
                 if did.thing == "machine" and key == "partitions":
@@ -184,9 +192,6 @@ class Answer:
                     continue
                 if key not in {"actions", "ceilings", "configured", "error"}:
                     values[key] = received_value(value, key)
-        # A registered model's schema is public. Preserve long descriptions and patterns.
-        if did.thing == "design" and did.action == "describe" and "schema" in out.values:
-            values["schema"] = out.values["schema"]
         result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
         return cls(request, result, _snapshot(show(state, ("state",))), cost,
@@ -280,8 +285,25 @@ class Thing:
         }
 
     def ask(self, verb: str, /, **arguments) -> Answer:
-        action = self.actions.get(verb, f"Unknown action {verb!r}.")
         did = Did(self.name, verb, arguments)
+        try:
+            out = self._dispatch(did)
+            if self.read_state:
+                self.state = self.read_state(out)
+            cost = self.read_cost(verb, out) if self.read_cost else Cost()
+            return Answer.present(self.ctx, did, out, self.state, cost, self._next(),
+                                  show_paths=self.show_paths)
+        except Exception:
+            return Answer.present(None, did, Out.raised(self.name), {}, Cost(), self._next(),
+                                  show_paths=False)
+
+    def _next(self):
+        return {name: action if isinstance(action, str) else None
+                for name, action in self.actions.items()}
+
+    def _dispatch(self, did: Did) -> Out:
+        verb = did.action
+        action = self.actions.get(verb, f"Unknown action {verb!r}.")
         try:
             if isinstance(action, str):
                 opened = self.opened
@@ -292,7 +314,7 @@ class Thing:
                     details=dict(received=verb, expected=opened, nearest=near[0],
                                  **({"who": "researcher"} if verb in RESEARCHER_ONLY else {})),
                     suggestion=f"{self.name} describe")])
-            args = action.parse(self.name, verb, arguments)
+            args = action.parse(self.name, verb, did.arguments)
             defaults = dict(_defaults(args))
             sized = getattr(args, "sized", None)
             resolved = args.model_dump(mode="json")
@@ -302,18 +324,12 @@ class Thing:
                 defaults.update(_defaults(args))
                 defaults.update({key: sized.__qualname__ for key, value in resolved.items()
                                  if key not in before or before[key] != value})
-            did = Did(self.name, verb, resolved, defaults)
+            did.arguments, did.defaults = resolved, defaults
             out = action.run(args)
             if verb == "describe":
                 out.values["actions"] = self._actions()
+            return out
         except Refused as error:
-            out = Out(findings=tuple(error.findings))
+            return Out(findings=tuple(error.findings))
         except Exception:
-            out = Out.raised(self.name)
-        if self.read_state:
-            self.state = self.read_state(out)
-        cost = self.read_cost(verb, out) if self.read_cost else Cost()
-        steps = {name: action if isinstance(action, str) else None
-                 for name, action in self.actions.items()}
-        return Answer.present(self.ctx, did, out, self.state, cost, steps,
-                              show_paths=self.show_paths)
+            return Out.raised(self.name)
