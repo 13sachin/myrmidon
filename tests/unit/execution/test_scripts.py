@@ -587,7 +587,8 @@ def test_a_declared_output_missing_fails_the_script_even_on_exit_zero(
     obs = script_observation("script:s", JobState.COMPLETED, 0, collected, "")
     problem, = obs.findings
     assert problem.details["received"]["missing"] == missing
-    assert len(problem.details["example"].splitlines()) == 3
+    example = ScriptRequest.model_validate_json(problem.details["example"])
+    assert example.declared_files() and example.code
     # the refusal names the files the run did leave, where the declared one is not, and
     # states what the script printed once, with the file that holds it
     assert (obs.ok, obs.error.code, obs.outputs_missing, obs.wrote, obs.wrote_total) == (
@@ -998,7 +999,8 @@ def test_declaration_repairs_leave_the_record_intact(ws_ctx, params):
     assert [f.id for f in obs.findings] == [f.id for f in event.findings]
     problem = obs.findings[0]
     assert problem.means and problem.suggestion and problem.details["expected"]
-    assert len(problem.details["example"].splitlines()) == 3
+    example = ScriptRequest.model_validate_json(problem.details["example"])
+    assert example.declared_files() and example.code
     assert not event.findings[0].details
 
 
@@ -1027,3 +1029,25 @@ def test_input_ambiguity_hides_sealed_target(ws_ctx):
                                                     inputs=["input"]), complete=True)
     assert held.name not in "".join(f.model_dump_json() for f in problems)
     assert not any(f.id.startswith("SCRIPT_INPUT_NAME_TAKEN") for f in problems)
+
+
+def test_unknown_dependency_has_no_program_example(ws_ctx):
+    problems, _ = script_gate(ws_ctx, ScriptRequest(code="pass", after=["404"]))
+    problem, = problems
+    assert problem.id == "AFTER_UNKNOWN_JOB"
+    assert "example" not in problem.details
+    assert problem.suggestion and problem.original.suggestion is None
+    assert problem.details["expected"] == ScriptRequest.model_fields["after"].description
+
+
+@pytest.mark.parametrize("call,field", [
+    ({"kind": "glue", "code": "pass"}, "outputs"),
+    ({"code": "if :"}, "code"),
+    ({"script": "run.py", "interpreter": "absent-interpreter", "results": "data.json"},
+     "interpreter"),
+])
+def test_declaration_uses_field_schema(ws_ctx, call, field):
+    (ws_ctx.workspace.root / "run.py").touch()
+    problems, _ = script_gate(ws_ctx, ScriptRequest(**call), complete=True)
+    problem, = problems
+    assert problem.details["expected"] == ScriptRequest.model_fields[field].description

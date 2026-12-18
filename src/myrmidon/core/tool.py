@@ -587,6 +587,10 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     if any(isinstance(f, Explanation) for f in obs.findings):
         checks = [f.original if isinstance(f, Explanation) else f for f in obs.findings]
         record = obs.model_copy(update={"findings": [f for f in checks if f is not None]})
+        first = obs.findings[0]
+        if (isinstance(first, Explanation) and first.original and obs.error
+                and obs.error.code == first.id and obs.error.hint == first.suggestion):
+            record.error = refused([first.original]).error
     event = ProvenanceEvent(
         event_id=CALL_EVENT.get() or new_event_id(),
         tool=step.name,
@@ -598,7 +602,7 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         outputs=obs.artifacts,
         warnings_acknowledged=approved,
         ok=obs.ok,
-        error=obs.error,
+        error=record.error,
         findings=record.findings,
         duration_s=round(duration_s, 3),
         exit_code=getattr(obs, "exit_code", None),

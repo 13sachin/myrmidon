@@ -593,16 +593,17 @@ def script_observation(label: str, state: JobState, exit_code: int | None,
         code, hint = "SCRIPT_FAILED", collected.hint
     message = f"{label} {why}" + (f" — {collected.diagnosis}" if collected.diagnosis else "")
     if state == JobState.COMPLETED:
-        results = collected.declared_results in collected.missing
+        kind = "analysis" if collected.declared_results in collected.missing else "glue"
+        field = _WRITES[kind]
         problem = Explanation(
             id=code, message=message, means="The declared files could not all be collected.",
             suggestion="Write the missing files under cwd or correct the declarations.",
-            details=dict(convention="results" if results else "outputs",
+            details=dict(convention=field,
                          received=dict(missing=collected.missing, wrote=collected.wrote,
                                        diagnosis=collected.diagnosis),
-                         expected=RESULT_FORM if results else OUTPUT_FORM,
+                         expected=ScriptRequest.model_fields[field].description,
                          searches=collected.searches,
-                         example=RESULT_EXAMPLE if results else OUTPUT_EXAMPLE))
+                         example=_example(kind)))
     else:
         problem = Explanation(
             id=code, message=message, means="The script did not complete successfully.",
@@ -875,16 +876,23 @@ def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str)
     return str(path)
 
 
-# The declarations a caller can use as they stand.
-OUTPUT_EXAMPLE = """{"kind": "glue",
- "code": "open('out.txt', 'w').write('done')",
- "outputs": ["out.txt"]}"""
-RESULT_EXAMPLE = """{"kind": "analysis",
- "code": "open('values.json', 'w').write('{}')",
- "results": "values.json"}"""
-OUTPUT_FORM = ScriptRequest.model_fields["outputs"].description
-RESULT_FORM = ScriptRequest.model_fields["results"].description
-SOURCE_FORM = "Supply exactly one program, Python in code or a file path in script."
+_SOURCES = ("script", "code")
+_WRITES = {"glue": "outputs", "analysis": "results"}
+SOURCE_FORM = "Exactly one of " + " or ".join(
+    f"{key} ({ScriptRequest.model_fields[key].description})" for key in _SOURCES)
+
+
+def _example(kind):
+    """Build the program and declaration from the same output name."""
+    field = _WRITES[kind]
+    name = f"{field}.json"
+    code = f"open({name!r}, 'w').write('{{}}')"
+    default = ScriptRequest.model_fields[field].get_default(call_default_factory=True)
+    declaration = [name] if isinstance(default, list) else name
+    request = ScriptRequest(kind=kind, code=code, **{field: declaration})
+    return json.dumps(request.model_dump(exclude_unset=True), separators=(",\n ", ": "))
+
+
 CONFINED_TASKS = 1
 PATH_LIMIT = 4096
 PART_LIMIT = 255
@@ -892,27 +900,32 @@ PATH_FORM = (f"A path without newlines, at most {PATH_LIMIT} characters and at m
              f"{PART_LIMIT} characters per component.")
 
 
-def _declaration(reason, params, convention, expected, example=RESULT_EXAMPLE):
+def _declaration(reason, params, convention, expected=None):
     received = {key: getattr(params, key) for key in reason.needs}
     if convention == "script":
         received = {"script": params.script}
+    details = {}
+    if convention in {*_WRITES.values(), "source", "script"} and params.kind in _WRITES:
+        details["example"] = _example(params.kind)
+    if expected is None:
+        expected = ScriptRequest.model_fields[convention].description
     return Explanation.of(reason, "The program cannot run with this declaration.",
-                          convention=convention, received=received, expected=expected,
-                          example=example)
+                          convention=convention, received=received, expected=expected, **details)
 
 
 def _source_problems(params):
     """The runner stops at the first unreadable source. A check can continue."""
-    if not params.script and not params.code:
+    supplied = [key for key in _SOURCES if getattr(params, key)]
+    if not supplied:
         yield _declaration(Precondition(
             id="SCRIPT_SOURCE_MISSING", message="name the script to run, or give its code",
             suggestion="set script to a file in the study, or code to the program",
-            needs=["script", "code"]), params, "source", SOURCE_FORM)
-    if params.script and params.code:
+            needs=list(_SOURCES)), params, "source", SOURCE_FORM)
+    if len(supplied) > 1:
         yield _declaration(Precondition(
             id="SCRIPT_SOURCE_CONFLICT", message="a call runs one program: it names a "
             "script and gives code", suggestion="keep script or code, not both",
-            needs=["script", "code"]), params, "source", SOURCE_FORM)
+            needs=list(_SOURCES)), params, "source", SOURCE_FORM)
     if "\n" in params.script or len(params.script) > PATH_LIMIT or \
             any(len(part) > PART_LIMIT for part in Path(params.script).parts):
         # a whole program passed as the path: stat() on it raises "File name too long",
@@ -928,21 +941,23 @@ def _source_problems(params):
 
 def _kind_findings(params):
     warnings = []
-    if params.kind == "glue" and not params.outputs:
+    field = _WRITES.get(params.kind)
+    missing = field and not getattr(params, field)
+    if params.kind == "glue" and missing:
         warnings.append(_declaration(Precondition(
             id="SCRIPT_GLUE_NO_OUTPUT",
             message="a glue script turns files into files, and this one declares none",
             suggestion="what it writes, in `outputs`",
-            needs=["outputs"],
-        ), params, "outputs", "Declare at least one output file or glob.", OUTPUT_EXAMPLE))
-    if params.kind == "analysis" and params.script and not params.results and not params.code:
+            needs=[field],
+        ), params, field))
+    if params.kind == "analysis" and missing and params.script and not params.code:
         warnings.append(_declaration(Precondition(
             id="SCRIPT_ANALYSIS_NO_RESULTS",
             message="an analysis script's numbers exist only in its `results` file, and "
             "this one names none: whatever it prints is not read",
             suggestion="a JSON file of name → value, named in `results`",
-            needs=["results"],
-        ), params, "results", RESULT_FORM))
+            needs=[field],
+        ), params, field))
     if params.kind == "physics":
         warnings.append(Finding(
             id="SCRIPT_IS_PHYSICS",
@@ -968,8 +983,8 @@ def _program(ctx, params, warnings):
             message=f"interpreter '{interp}' not found anywhere on this machine",
             needs=["interpreter"]),
             "The program cannot be started.", received=interp,
-            expected="an interpreter on PATH or an existing file",
-            convention="interpreter", example=RESULT_EXAMPLE))
+            expected=ScriptRequest.model_fields["interpreter"].description,
+            convention="interpreter"))
     elif interp is None and script.is_file() and not (script.stat().st_mode & 0o111):
         warnings.append(Explanation.of(Precondition(
             id="SCRIPT_NOT_EXECUTABLE",
@@ -977,7 +992,7 @@ def _program(ctx, params, warnings):
             needs=["interpreter"]),
             "There is no interpreter or execute permission.", received=params.script,
             expected=ScriptRequest.model_fields["interpreter"].description,
-            convention="interpreter", example=RESULT_EXAMPLE))
+            convention="interpreter"))
     if script.is_file() and interp == sys.executable:
         warnings.extend(_syntax(script.read_bytes(), Path(params.script).name))
 
@@ -990,9 +1005,9 @@ def _syntax(source, name):
         yield Precondition(
             id="SCRIPT_SYNTAX", message=str(exc), means="Python cannot compile this program.",
             suggestion="Correct the indicated line and check the program again.",
-            details=dict(convention="Python syntax", expected="a Python program",
-                         received=dict(line=exc.lineno, column=exc.offset, text=exc.text),
-                         example=RESULT_EXAMPLE))
+            details=dict(convention="Python syntax",
+                         expected=ScriptRequest.model_fields["code"].description,
+                         received=dict(line=exc.lineno, column=exc.offset, text=exc.text)))
 
 
 def _input(ctx, params, i, path, warnings):
@@ -1011,7 +1026,7 @@ def _input(ctx, params, i, path, warnings):
             suggestion="name the input by a path that reaches one of them alone",
             needs=["inputs"]), "The input is ambiguous.",
             received=[policy.display(at_cwd), policy.display(at_root)],
-            expected="a path identifying one input", example=RESULT_EXAMPLE,
+            expected=ScriptRequest.model_fields["inputs"].description,
             convention="inputs"))
     if not target.is_file():
         looked = " and ".join(dict.fromkeys(
@@ -1032,7 +1047,7 @@ def _dependencies(ctx, params, warnings):
             message=f"{backend} cannot submit scripts with scheduler dependencies",
             suggestion="verify the predecessors' completion with job_status, then submit "
             "the script without after",
-            needs=["after"]), params, "after", []))
+            needs=["after"]), params, "after", ScriptRequest().after))
     store = existing_jobstore(ctx.workspace)
     for job_id in params.after:
         try:
@@ -1044,8 +1059,9 @@ def _dependencies(ctx, params, warnings):
                 id="AFTER_UNKNOWN_JOB",
                 message=f"dependency job '{job_id}' is not tracked in this workspace",
                 needs=["after"]), "The scheduler cannot be given this dependency.",
-                received=job_id, expected="a tracked job id in this workspace",
-                convention="after", example=RESULT_EXAMPLE))
+                received=job_id, expected=ScriptRequest.model_fields["after"].description,
+                repair="Use the job id recorded when the predecessor was submitted.",
+                convention="after"))
 
 
 def _confinement(ctx, params):
@@ -1246,15 +1262,16 @@ def script_conventions(ctx: ToolContext) -> dict:
             access.update(read=list(map(str, grants.read)), write=list(map(str, grants.write)))
     kinds = ScriptRequest.model_json_schema()["properties"]["kind"]["enum"]
     declarations = {
-        source: {kind: [field for f in _kind_findings(ScriptRequest(kind=kind, **{source: value}))
+        source: {kind: [field for f in _kind_findings(ScriptRequest(kind=kind, **{source: "x"}))
                         for field in f.needs or ()] for kind in kinds}
-        for source, value in (("script", "program.py"), ("code", "pass"))}
+        for source in _SOURCES}
     limits["placement"] = {
         "gpus": place(Resources(gpus=1), ctx.config.session).where,
         "after": place(Resources(), ctx.config.session, after=True).where}
     return dict(limits=limits, access=access, interpreters=dict(_INTERPRETERS),
-                examples=[OUTPUT_EXAMPLE, RESULT_EXAMPLE],
-                source=SOURCE_FORM, script=PATH_FORM, outputs=OUTPUT_FORM, results=RESULT_FORM,
+                examples=[_example(kind) for kind in _WRITES], source=SOURCE_FORM, script=PATH_FORM,
+                **{field: ScriptRequest.model_fields[field].description
+                   for field in _WRITES.values()},
                 declarations=declarations)
 
 

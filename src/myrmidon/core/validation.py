@@ -180,9 +180,11 @@ class Explanation(Precondition):
     original: Precondition | None = Field(default=None, exclude=True)
 
     @classmethod
-    def of(cls, original: Precondition, means: str, **details):
+    def of(cls, original: Precondition, means: str, *, repair: str = "", **details):
         fields = original.model_dump(exclude={"severity"})
-        if not original.suggestion and original.needs:
+        if repair:
+            fields["suggestion"] = repair
+        elif not original.suggestion and original.needs:
             fields["suggestion"] = f"set {' or '.join(original.needs)}"
         return cls(**fields | dict(means=means, details={**original.details, **details}),
                    original=original)
