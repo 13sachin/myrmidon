@@ -1,5 +1,7 @@
 """Inspect a workflow's spec and carry it through preparation to a proposal."""
 
+from copy import deepcopy
+
 import yaml
 from pydantic import BaseModel, Field, ValidationError
 
@@ -51,7 +53,7 @@ def _problem(problem, step="check"):
                         details={"field": field, "step": step}, suggestion="design describe")
 
 
-def _parse(data):
+def _parse(data, findings=None):
     try:
         return parse_spec(data)
     except ValidationError as exc:
@@ -62,8 +64,29 @@ def _parse(data):
                 problem = str(issue.get("ctx", {}).get("error", ""))
                 field, sep, _ = problem.partition(": ")
                 issue["loc"] = tuple(field.split(".")) if sep else ("spec",)
-        raise Refused(list(invalid_fields(spec_model(data), issues, action="design check",
-                                          describe="design describe"))) from exc
+        errors = list(invalid_fields(spec_model(data), issues, action="design check",
+                                     describe="design describe"))
+        if findings is not None and isinstance(data, dict):
+            # Keep the original refusal. Check independent declarations only if the
+            # registered schema can read them without the rejected fields.
+            remaining = deepcopy(data)
+            for issue in issues:
+                *path, key = issue["loc"]
+                section = remaining
+                for part in path:
+                    if not isinstance(section, dict):
+                        break
+                    section = section.get(part)
+                if isinstance(section, dict):
+                    section.pop(key, None)
+            try:
+                draft = parse_spec(remaining)
+            except (ValidationError, MyrmidonError):
+                pass
+            else:
+                findings.extend(errors)
+                return draft
+        raise Refused(errors) from exc
     except MyrmidonError as exc:
         raise Refused([_problem(str(exc))]) from exc
 
@@ -111,12 +134,13 @@ def _read(ctx, given):
     else:
         data = given
         text = yaml.safe_dump(data, sort_keys=False)
-    spec = _parse(data)
+    findings = []
+    spec = _parse(data, findings)
     for name in spec.input_files():
         require_unsealed(policy, path(name))
     for name in spec.reserved_files():
         path(name)
-    return spec, text
+    return spec, text, findings
 
 
 def _build(ctx, spec, text):
@@ -187,21 +211,23 @@ def design(ctx: ToolContext, **counters) -> Thing:
         current = position(view)
         if view.findings:
             return view
-        spec, text = _read(ctx, args.spec)
+        spec, text, findings = _read(ctx, args.spec)
         problems = build_problems(ctx, spec)
         if current["protocol"] and current["spec"] is None:
             problems.append("protocol: the study already has a protocol without a pinned spec")
+        try:
+            stages, issues = preview_spec(ctx, spec, price=preview and not (findings or problems))
+            problems.extend(issues)
+        except ValidationError as exc:
+            problems.extend(f"{'.'.join(map(str, e['loc'])) or 'stages'}: {e['msg']}"
+                            for e in exc.errors())
+        if findings:
+            return Out(findings=(*findings, *map(_problem, problems)))
         rows = spec_rows(ctx, spec)
         values = {"kind": spec.design.kind,
                   "undecided": [r["field"] for r in rows if r["origin"] == "undecided"],
                   "defaults": {r["field"]: r["value"] for r in rows if r["origin"] == "default"},
                   "origins": {r["field"]: r["basis"] for r in rows if r["origin"] == "default"}}
-        try:
-            stages, issues = preview_spec(ctx, spec, price=preview and not problems)
-            problems.extend(issues)
-        except ValidationError as exc:
-            problems.extend(f"{'.'.join(map(str, e['loc'])) or 'stages'}: {e['msg']}"
-                            for e in exc.errors())
         if problems:
             return Out(values=values, findings=tuple(map(_problem, problems)))
         if build:

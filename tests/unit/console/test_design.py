@@ -280,8 +280,10 @@ _BAD_FIELDS = {"aim": "  ", "system.model.force_field": "unknown",
                "measure.bond.over": "classical_equilibration"}
 
 
-@pytest.mark.parametrize("changes", [{k: v} for k, v in _BAD_FIELDS.items()] + [_BAD_FIELDS],
-                         ids=[*_BAD_FIELDS, "together"])
+@pytest.mark.parametrize("changes", [
+    *({k: v} for k, v in _BAD_FIELDS.items()), _BAD_FIELDS,
+    {**_BAD_FIELDS, "sampling.coupled.timestep_fs": "fast", "misspelled": True},
+], ids=[*_BAD_FIELDS, "together", "mixed"])
 def test_form(ws_ctx, changes):
     data = yaml.safe_load(prepared(ws_ctx))
     for path, value in changes.items():
@@ -320,24 +322,22 @@ def test_independent_stage_problem(ws_ctx):
         assert {k for f in answer.out.findings for k in f.needs} == {"aim", "sampling_ps"}
 
 
-@pytest.mark.parametrize("stage", ["refine", "unknown"])
-def test_unread_locks(ws_ctx, stage):
+@pytest.mark.parametrize("stage,field", [("refine", "locks"), ("unknown", "overrides.unknown")])
+def test_unread_locks(ws_ctx, stage, field):
     from tests.unit.workflows.test_ligand_placement import _placement_spec
 
     spec = _placement_spec(overrides={stage: {"absent_setting": 1}})
     data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
     for verb in ("check", "preview", "do"):
         answer = THINGS["design"](ws_ctx).ask(verb, spec=data)
-        field = "absent_setting" if stage == "refine" else "overrides.unknown"
-        assert any(field in f.message for f in answer.out.findings)
+        assert any(f.needs == [field] for f in answer.out.findings)
 
 
 def test_step_lock(ws_ctx):
     data = _with("sampling.coupled.timestep_fs", 1e-10, yaml.safe_load(prepared(ws_ctx)))
     answers = [THINGS["design"](ws_ctx).ask(verb, spec=data)
                for verb in ("check", "preview", "do")]
-    assert all(any("integration step" in f.message for f in a.out.findings)
-               for a in answers), [a.out.findings for a in answers]
+    assert all(any(f.needs == ["locks"] for f in a.out.findings) for a in answers)
 
 
 @pytest.mark.parametrize("kind", workflow_entries())
