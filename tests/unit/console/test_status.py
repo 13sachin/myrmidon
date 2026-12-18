@@ -146,13 +146,15 @@ def test_long_protocol(ctx, tmp_path, depth):
 
 
 @pytest.mark.parametrize("action", ["show", "describe"])
-def test_sealed_pin(ctx, tmp_path, action):
+@pytest.mark.parametrize("change", [pytest.param(lambda p: p.write_text("changed"), id="changed"),
+                                    pytest.param(lambda p: p.unlink(), id="missing")])
+def test_sealed_pin(ctx, tmp_path, action, change):
     from myrmidon.core.access import SessionPolicy, visible
 
     ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path)
     pin = ws.root / "conf.gro"
     ws.restrict_access((pin.name,), blinded=False)
-    pin.write_text("changed")
+    change(pin)
     assert not visible(SessionPolicy.of(ctx), pin)
     answer = THINGS["status"](ctx).ask(action)
     assert pin.name not in repr(answer)
@@ -183,3 +185,33 @@ def test_sealed_record(ctx, tmp_path, record):
     assert question.entry_id not in repr(answer)
     assert answer.out.values.get("stages_total") is None
     assert answer.out.findings[0].suggestion
+
+
+def test_linked_pin(ctx, tmp_path):
+    root = ctx.config.studies_root
+    other = planted_study(root, "sibling", origin=tmp_path)
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
+    pin = ws.root / "conf.gro"
+    pin.unlink()
+    pin.symlink_to(other.root / pin.name)
+    answer = THINGS["status"](ctx).ask("show")
+    assert answer.cost.core_h_left == "unknown"
+    assert answer.out.findings[0].suggestion
+
+
+def test_visible_changes(ctx, tmp_path):
+    from myrmidon.core.mandate import read_mandate, write_mandate
+    from myrmidon.core.simulation import Pin
+
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path)
+    other = ws.root / "other.gro"
+    other.write_text("structure")
+    mandate = read_mandate(ws)
+    mandate.system_pins.append(Pin(path=other.name, sha256=""))
+    write_mandate(ws, mandate)
+    ws.restrict_access((other.name,), blinded=False)
+    other.write_text("changed")
+    (ws.root / "conf.gro").unlink()
+    answer = THINGS["status"](ctx).ask("show")
+    assert "conf.gro" in answer.state["wait"]
+    assert other.name not in repr(answer)

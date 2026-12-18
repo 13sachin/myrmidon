@@ -428,7 +428,7 @@ def approved_watch(ws, *, booking_digest: str) -> WatchTerms | None:
     return watch_terms(held) if held is not None and held.digest == booking_digest else None
 
 
-def why_not_holding(ws) -> str:
+def why_not_holding(ws, *, show_pin=None) -> str:
     """Why no mandate holds, in one sentence; "" when one does."""
     if (old := schema_refusal(ws)) is not None:
         return old.message
@@ -445,6 +445,10 @@ def why_not_holding(ws) -> str:
                "approves" if mandate.digest in approved_digests(ws) else "mandate_write")
     moved = pinned_changes(ws, mandate)
     if moved:
+        if show_pin:
+            moved = [name for name in moved if show_pin(name)]
+            if not moved:
+                return MANDATE_FILE
         return (f"the pinned file(s) {', '.join(moved)} are gone or changed since the mandate "
                 f"was written: write it again over the system as it is ({rewrite})")
     if compute_digest(ws, mandate) != mandate.digest:

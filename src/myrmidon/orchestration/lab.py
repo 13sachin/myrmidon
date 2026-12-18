@@ -139,16 +139,17 @@ def _stored_jobs(ws: Workspace) -> list | None:
         return None
 
 
-def study_card(root: Path, studies_root: Path, *, active: Path | None = None) -> StudyCard:
+def study_card(root: Path, studies_root: Path, *, active: Path | None = None,
+               show_pin=None) -> StudyCard:
     """The study at ``root`` as one card, from cheap reads of its records: no full digest,
     no review, no scheduler. ``active`` is the study the active pointer names for the
     caller's project. A study whose records cannot be read is a card in state ``unknown``
     whose ``wait`` says why."""
     with memory_hashes():
-        return _card(root, studies_root, active)
+        return _card(root, studies_root, active, show_pin)
 
 
-def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
+def _card(root: Path, studies_root: Path, active: Path | None, show_pin) -> StudyCard:
     from myrmidon.core.mandate import approvals, holding, read_mandate
     from myrmidon.core.simulation import read_protocol
     from myrmidon.execution.jobs import collection_recorded, spent_under_mandates
@@ -210,7 +211,7 @@ def _card(root: Path, studies_root: Path, active: Path | None) -> StudyCard:
         card.deliverables_owed = len(card.evidence.owed)
     try:
         card.attention = _attention(ws, card)
-        blocker = _blocker(ws, view, spec, latest, approval_owed=any(
+        blocker = _blocker(ws, view, spec, latest, show_pin=show_pin, approval_owed=any(
             i.kind == "approval" for i in card.attention))
     except (OSError, ValueError, ValidationError) as exc:
         card.wait = f"the study's records cannot be read: {exc}"
@@ -260,7 +261,7 @@ def _attention(ws: Workspace, card: StudyCard) -> list[AttentionItem]:
 
 
 def _blocker(ws: Workspace, view: LedgerView, spec, latest: dict, *,
-             approval_owed: bool) -> str:
+             approval_owed: bool, show_pin) -> str:
     """Why the study cannot go on without a repair, "" where nothing recorded says so: a
     mandate that does not hold for a reason other than an owed signature (a draft, a pinned
     file changed, a hand edit), a stage whose latest run's collection failed, or the
@@ -270,7 +271,7 @@ def _blocker(ws: Workspace, view: LedgerView, spec, latest: dict, *,
 
     held = holding(ws)
     if held is None and (ws.root / MANDATE_FILE).is_file() and not approval_owed:
-        return why_not_holding(ws)
+        return why_not_holding(ws, show_pin=show_pin)
     for stage in spec.stages if spec is not None else []:
         run = latest.get(stage.name)
         if run is not None and run.state == "collected, failed":
@@ -463,7 +464,7 @@ class StudyBoard(_BoardEvidence):
     links: dict[str, str] = Field(default_factory=dict)
 
 
-def study_board(ctx, studies_root: Path) -> StudyBoard:
+def study_board(ctx, studies_root: Path, *, show_pin=None) -> StudyBoard:
     """The board of the study ``ctx`` is in: its card, and the measured evidence, report
     status and spend as the report's own readers state them (``execution_digest``,
     ``review_snapshot``), read once with no backend to ask, so nothing is polled."""
@@ -477,7 +478,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
     ws = ctx.workspace
     look = replace(ctx, backend=None)
     with memory_hashes():
-        card = _card(ws.root, studies_root, None)
+        card = _card(ws.root, studies_root, None, show_pin)
         board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""),
                            sandbox=getattr(getattr(ctx.config, "sandbox", None), "mode", ""))
         try:
