@@ -18,15 +18,20 @@ def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,
     names = sorted(THINGS.keys() & available)
     if thing not in names:
         accounting = session(ctx, **counters)
+        details = dict(received=thing, expected=names)
+        steps = {f"{name} describe": None for name in names}
+        if action in RESEARCHER_ONLY:
+            details["who"] = "researcher"
+            steps[action] = RESEARCHER_ONLY[action]
         finding = Precondition(
-            id="THING_UNAVAILABLE", message=f"This session does not offer {thing!r}.",
+            id="THING_UNAVAILABLE",
+            message=RESEARCHER_ONLY.get(action, f"This session does not offer {thing!r}."),
             means="Only the listed things can be used in this session.",
-            details=dict(received=thing, expected=names), suggestion="session describe")
+            details=details, suggestion="session describe")
         out = Out(findings=(finding,))
         did = Did(thing, action, {k: received_value(v, k) for k, v in arguments.items()})
         return Answer(did, out, MappingProxyType(accounting.state),
-                      accounting.read_cost(action, out),
-                      MappingProxyType({f"{name} describe": None for name in names}))
+                      accounting.read_cost(action, out), MappingProxyType(steps))
 
     subject = THINGS[thing](ctx, **counters)
     subject.actions.update(RESEARCHER_ONLY)

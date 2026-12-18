@@ -27,11 +27,11 @@ from pydantic import Field
 from myrmidon.config import MyrmidonConfig, backend_kind, validate_backend
 from myrmidon.core.observation import DeliveryBudget, delivered_text
 from myrmidon.core.provenance import new_event_id, session_end, session_start
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
+from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec
 from myrmidon.engines.discovery import discover
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
-from myrmidon.tools.profiles import exposed
+from myrmidon.server.console import session_tools
 
 
 def build_backend(config: MyrmidonConfig):
@@ -102,12 +102,13 @@ def deliverable_images(obs, ctx: ToolContext, text_len: int, budget: DeliveryBud
 
 
 def delivered_call(spec: ToolSpec, ctx: ToolContext, arguments: dict,
-                   delivery_budget: DeliveryBudget | None, session: Session
+                   delivery_budget: DeliveryBudget | None, session: Session,
+                   registry: ToolRegistry = REGISTRY
                    ) -> list[TextContent | ImageContent]:
     """One call through the registry, as the model receives it: the observation's text
     within the delivery budget, and the images it delivers."""
     session.mark(ctx)  # the study the call is made in, or one it opens or makes
-    obs = REGISTRY.call(spec.name, ctx, arguments)
+    obs = registry.call(spec.name, ctx, arguments)
     session.mark(ctx)
     from myrmidon.server.delivery import prepare_delivery
 
@@ -136,9 +137,10 @@ class _RegistryServer(MCPServer):
     not take is refused rather than dropped. The published schemas stay the handlers'."""
 
     def __init__(self, name: str, ctx: ToolContext, delivery_budget: DeliveryBudget | None,
-                 session: Session):
+                 session: Session, registry: ToolRegistry = REGISTRY):
         super().__init__(name)
         self._ctx, self._budget, self._session = ctx, delivery_budget, session
+        self._registry = registry
         self._specs: dict[str, ToolSpec] = {}
 
     def register(self, spec: ToolSpec) -> None:
@@ -154,7 +156,7 @@ class _RegistryServer(MCPServer):
 
         blocks = await anyio.to_thread.run_sync(
             delivered_call, self._specs[name], self._ctx, dict(arguments or {}), self._budget,
-            self._session)
+            self._session, self._registry)
         return CallToolResult(content=blocks, is_error=False)
 
 
@@ -187,7 +189,7 @@ def exposed_tools(ctx: ToolContext) -> list[ToolSpec]:
     """What this server shows the model: the config's `tool_profile`, narrowed to the tools
     whose engines are present on this machine. A tool outside it is not reachable by the
     model."""
-    return exposed(REGISTRY, ctx.engines, ctx.config.tool_profile, blinded=ctx.blinded)
+    return session_tools(ctx, counters={})[1]
 
 
 def approx_tokens(spec: ToolSpec) -> int:
@@ -199,15 +201,16 @@ def approx_tokens(spec: ToolSpec) -> int:
 def build_server(config: MyrmidonConfig | None = None, ctx: ToolContext | None = None,
                  workspace: Path | None = None,
                  delivery_budget: DeliveryBudget | None = None,
-                 session: Session | None = None) -> MCPServer:
+                 session: Session | None = None, usage: Path | None = None) -> MCPServer:
     ctx = ctx or build_context(config)
     session = session or Session()
     if workspace is not None:
         from myrmidon.core.workspace import Workspace
 
         ctx.activate(Workspace.open(Path(workspace)))
-    mcp = _RegistryServer("myrmidon", ctx, delivery_budget, session)
-    for spec in exposed_tools(ctx):
+    registry, specs = session_tools(ctx, counters={"usage": usage})
+    mcp = _RegistryServer("myrmidon", ctx, delivery_budget, session, registry)
+    for spec in specs:
         mcp.register(spec)
     return mcp
 

@@ -151,11 +151,20 @@ write = ["/data/my-notes"]             # more it may write
 mode = "enforce"                       # "off" runs unconfined: said at start, recorded in the ledger
 
 [session]
+console = false                        # true selects the console for native and MCP sessions
 max_tokens = 20000000                  # the session's model tokens; /tokens N raises it
 ```
 
 A kernel that cannot enforce the sandbox is a refusal to start that names what it lacks;
 `mode = "off"` is then your explicit choice.
+
+The default interface offers the typed tools in the session's profile. With
+`console = true`, use `describe` to list available things and their actions,
+`command` to request an action, and `skill_lookup` for guidance. For example,
+`command` accepts `{"thing":"session","action":"show","arguments":{}}`.
+The console currently covers session accounting and, where the profile allows
+`script_run`, scripts. Only the researcher can approve a mandate, grant an
+allowance or answer a parked question.
 
 ## Next
 

@@ -127,7 +127,7 @@ def test_a_tool_sent_by_name_is_read_by_its_parameters_and_sent_whole_after_its_
     loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
     loop.phase = "analysis"
     events = _events(loop.run("What went through the harness?"))
-    full = {s["function"]["name"]: s for s in tool_schemas(loop.registry, ctx.engines, "study")}
+    full = {s["function"]["name"]: s for s in tool_schemas(loop.registry.specs(), "study")}
     names = [[s["function"]["name"] for s in tools] for tools in sent]
     assert names[0] == names[1] == names[2]
     assert [tools[names[0].index(tool)] == full[tool] for tools in sent] == [
@@ -820,3 +820,19 @@ def test_a_reply_to_a_watch_event_is_recorded_in_any_form(answer, reason, notes)
     decision = watch_reply(answer, ["a", "b"])
     assert decision == {"action": "wait", "reason": reason, "observations": ["a", "b"],
                         **({"notes": notes} if notes else {})}
+
+
+def test_console_uses_the_current_episode_and_phase(ws_ctx, tmp_path):
+    ws_ctx.config.session.console = True
+    request = FakeToolCall("command", {"thing": "session", "action": "show"})
+    fn = scripted(FakeMessage(tool_calls=[request]), FakeMessage(content="done"))
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path, completion_fn=fn)
+    loop.phase = "analysis"
+    events = _events(loop.run("Read the remaining allowance."))
+    schemas = next(e["schemas"] for e in events if e["kind"] == "tool_schemas")
+    assert {s["function"]["name"] for s in schemas} == {"command", "describe", "skill_lookup"}
+    shown = next(json.loads(e["result_text"]) for e in events if e["kind"] == "tool_result")
+    data = shown["data"]
+    assert data["out"]["values"]["ceilings"]["turns"]["used"] == 1
+    assert data["cost"]["tokens_left"]["once"] == loop.token_budget - 150
+    assert data["state"]["route"] == "workflow"

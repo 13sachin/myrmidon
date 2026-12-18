@@ -50,6 +50,7 @@ def _params(ctx, source, **over) -> LigandParams:
 def test_parametrize_ligand_builds_bonded_mol2_and_checks_gate_oracle(ligand, engine):
     ctx, source = ligand
     made = parametrize_ligand(ctx, _params(ctx, source))
+    assert made.session_envelope == ctx.config.session.model_dump(exclude={"console"})
     (argv,) = [argv for e, argv, _ in engine.calls if e == "acpype"]
     assert (made.ok, argv[argv.index("-i") + 1], made.n_atoms,
             [f.id for f in made.findings if f.id == "LIGAND_GRAPH_NOT_CHECKED"]) == (

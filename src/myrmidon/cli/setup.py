@@ -121,13 +121,14 @@ def serve(
             ctx.engines)]))
         found.with_suffix('.tmp').replace(found)
     record = Session(session, sandbox, client)
+    usage = where / "relay-usage.json" if where else None
     server = build_server(ctx=ctx, workspace=Path(workspace) if workspace else None,
-                          delivery_budget=delivery_budget, session=record)
+                          delivery_budget=delivery_budget, session=record, usage=usage)
     if listener is None:
         server.run()
         return
     serve_socket(server, listener, parent, token, remove=Path(port_file or socket))
-    record.close(where / "relay-usage.json")  # beside it, the relay's count
+    record.close(usage)
 
 
 def _serve_context(**kwargs):

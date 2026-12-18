@@ -264,6 +264,8 @@ class SessionEnvelope(BaseModel):
     gated as one. The site's login-node policy, in two numbers; and the session's model
     tokens and study progress circuit breakers, held by the relay (server/relay.py)."""
 
+    #: Offer the console command and help in place of the typed tool list.
+    console: bool = Field(default=False, exclude_if=lambda enabled: not enabled)
     max_cores: int = Field(default=1, ge=1)
     max_minutes: int = Field(default=5, ge=1)
     #: the model tokens (input and output together) a session may spend through the relay,

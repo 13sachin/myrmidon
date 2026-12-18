@@ -158,8 +158,10 @@ class Observation(BaseModel):
     provenance_id: str | None = None
     command: list[str] | None = None  # exact argv when a binary ran
     log_tail: str | None = None  # truncated, only on failure
+    # A form can use an empty collection or a null value to state what is available.
+    preserve_data: bool = Field(default=False, exclude=True)
     # Harness-only hint, never model-visible: False = do not write a ledger
-    # event for this call (unchanged job polls). Failures are always recorded.
+    # event for this call (unchanged job polls). A failure must have a record.
     record: bool = Field(default=True, exclude=True)
     # Harness-only: the ledger event kind this call writes. "call" is an action;
     # "observe" is a look at something already running, which a summary counts
@@ -284,6 +286,8 @@ def model_view(obs: Observation) -> dict:
     if data:
         dump["data"] = data
     view = _strip_empty(dump)
+    if obs.preserve_data:
+        view["data"] = data
     # An empty list, null or an empty string can be precisely the rejected value
     # or the smallest valid example.
     for finding, shown in zip(obs.findings, view.get("findings", ()), strict=False):

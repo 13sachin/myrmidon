@@ -47,12 +47,12 @@ from myrmidon.orchestration.spec import pinned_spec
 from myrmidon.server.agent.prompts import default_system_prompt
 from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import TRANSCRIPT_FORMAT, Transcript, digest, trace_history
+from myrmidon.server.console import session_tools
 from myrmidon.server.delivery import prepare_delivery
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
     by_name,
-    exposed,
     lead_phases,
     phases_showing,
     shown,
@@ -248,11 +248,8 @@ class Episode(BaseModel):
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
 
 
-def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
-                 blinded: bool = False) -> list[dict]:
-    """OpenAI-style tool definitions from the same specs the MCP server shows: the
-    profile's tools whose engines are present on this machine."""
-    specs = exposed(registry, engines, profile, operator_dispatch=True, blinded=blinded)
+def tool_schemas(specs, profile: str) -> list[dict]:
+    """OpenAI-style definitions from the session's tool specifications."""
     schemas = [
         {
             "type": "function",
@@ -430,7 +427,8 @@ class AgentLoop:
         ctx.unattended = unattended
         # a file is read a page at a time, each page whole within ``RESULT_BUDGET``
         ctx.page_chars = PAGE_CHARS
-        self.registry = registry
+        self._registry = self.registry = registry
+        self._counters = {}
         self.max_turns = max_turns
         # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
@@ -568,6 +566,11 @@ class AgentLoop:
             sampling=self.sampling,
             endpoint=self.endpoint,
         )
+        self._counters.update(loop=self, episode=episode, started=started)
+        if self.phase is not None or self.spend_limit is not None:
+            from myrmidon.server.agent import workflow as accounting
+
+            self._counters["workflow"] = accounting
         self._waiting_on = None
         self._waiting_watch = None
         self._watch_event = watch_event
@@ -629,14 +632,17 @@ class AgentLoop:
         which runs nothing; the set then changes once, to
         that tool's whole definition in the same place (``_send_whole``)."""
         if self._offered is None:
-            offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile,
-                                   blinded=self.ctx.blinded)
+            names = None
             self._whole, self._asked = {}, set()
             if self.phase is not None:
                 pinned = pinned_spec(self.ctx.workspace)
                 self._workflow = workflow(pinned[1].design.kind) if pinned else None
                 names = shown(LEAD_PHASE + self.phase, self._workflow)
-                offered = [s for s in offered if s["function"]["name"] in names]
+            self.registry, specs = session_tools(
+                self.ctx, registry=self._registry, profile=self.tool_profile, phase_tools=names,
+                counters=self._counters, operator_dispatch=True)
+            offered = tool_schemas(specs, self.tool_profile)
+            if self.phase is not None:
                 called = {call["function"]["name"] for m in self.messages
                           for call in m.get("tool_calls") or ()}
                 brief_names = by_name(LEAD_PHASE + self.phase) - called

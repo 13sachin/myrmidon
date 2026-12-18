@@ -568,8 +568,8 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     workspace = getattr(ctx, "workspace", None)
     if workspace is None:
         return
-    if not obs.record and obs.ok:
-        return  # e.g. an unchanged job poll: nothing happened worth a ledger line
+    if not obs.record and (obs.ok or obs.provenance_id):
+        return  # an unchanged poll, or the delegated step already recorded its outcome
     if kind in STOPS and stop_reason(step.name, obs) == _last_stop(workspace):
         obs.findings = [*obs.findings, Finding(
             id="STOPPED_AGAIN",
@@ -658,6 +658,13 @@ class ToolRegistry:
                                 f"request, {step.request_model.__name__}")
         _held_to(spec.name, spec.params_model, step.contract, step.fn, step.expensive)
         self._tools[spec.name] = (spec, fn, step)
+
+    def select(self, names: set[str]) -> ToolRegistry:
+        """A session's own registry with the selected tools in registration order."""
+        tools = ToolRegistry()
+        tools.result_finalizer = self.result_finalizer
+        tools._tools = {k: v for k, v in self._tools.items() if k in names}
+        return tools
 
     def specs(self) -> list[ToolSpec]:
         return [spec for spec, _, _ in self._tools.values()]
