@@ -48,10 +48,12 @@ SPEC_FILE = "spec.yaml"
 
 #: a residue as the deposit labels it: its chain, its name and number, an insertion code
 #: kept (``A:ASP57``, ``A:MG130``, ``B:HIS184A``)
-Label = Annotated[str, Field(pattern=r"^[A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?$")]
+Label = Annotated[str, Field(examples=["A:ASP57"],
+                             pattern=r"^[A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?$")]
 #: one atom: of a residue by its label (``A:ASP189:OD1``), or of a component by its residue
 #: name (``BEN:N2``)
-Atom = Annotated[str, Field(pattern=r"^([A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?"
+Atom = Annotated[str, Field(examples=["A:ASP57:OD1"],
+                            pattern=r"^([A-Za-z0-9]{1,4}:[A-Za-z0-9]{1,4}?-?\d+[A-Za-z]?"
                                     r"|[A-Za-z0-9]{1,4}):[A-Za-z0-9'*]{1,4}$")]
 #: what a chemical state is stated for: a residue by its label, or a ligand by its residue
 #: name (``BTN``)
@@ -68,7 +70,7 @@ class Source(_Spec):
     (PDB or mmCIF) built like a deposit, or a prepared system's files by their kind
     (``structure``, ``topology``)."""
 
-    pdb: str | None = Field(default=None, pattern=r"^[0-9][A-Za-z0-9]{3}$")
+    pdb: str | None = Field(default=None, examples=["1ABC"], pattern=r"^[0-9][A-Za-z0-9]{3}$")
     structure: str | None = Field(default=None, min_length=1)
     files: dict[str, str] = Field(default_factory=dict)
 
@@ -109,10 +111,10 @@ class State(_Spec):
     ``gro`` where the deposit's coordinates are not used). The spin of what the QM region
     holds is the region's (``method.region.multiplicity``)."""
 
-    form: str | None = Field(default=None, pattern=r"^[A-Z0-9]{2,4}$")
+    form: str | None = Field(default=None, examples=["ASP"], pattern=r"^[A-Z0-9]{2,4}$")
     #: the heavy atom that carries the proton of a neutral acid's form (``OD1`` of ``ASH``),
     #: by the atom's name in the deposit; unstated, the force field's own place
-    proton_on: str | None = Field(default=None, pattern=r"^[A-Z0-9']{1,4}$")
+    proton_on: str | None = Field(default=None, examples=["OD1"], pattern=r"^[A-Z0-9']{1,4}$")
     charge: int | None = None
     multiplicity: int | None = Field(default=None, ge=1)
     smiles: str | None = Field(default=None, min_length=1)
@@ -175,7 +177,7 @@ class Conditions(_Spec):
 
 
 class SystemPart(_Spec):
-    source: Source
+    source: Source = Field(examples=[{"pdb": "1ABC"}])
     keep: Keep | None = None
     states: dict[Stated, State] = Field(default_factory=dict)
     model: Model | None = None
@@ -196,7 +198,7 @@ class Design(_Spec):
 
 
 class Candidates(_Spec):
-    element: str | None = Field(default=None, pattern=r"^[A-Z][a-z]?$")
+    element: str | None = Field(default=None, examples=["C"], pattern=r"^[A-Z][a-z]?$")
     groups: list[str] = Field(min_length=1)
 
 
@@ -297,7 +299,8 @@ class Criteria(_Spec):
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
-    set_: str | None = Field(default=None, alias="set", pattern=r"^[a-z][a-z0-9-]*@\d+$")
+    set_: str | None = Field(default=None, alias="set", examples=["example@1"],
+                             pattern=r"^[a-z][a-z0-9-]*@\d+$")
     overrides: dict[str, Any] = Field(default_factory=dict)
 
 

@@ -13,7 +13,13 @@ from pydantic import BaseModel, ValidationError
 
 from myrmidon.core.access import SessionPolicy
 from myrmidon.core.tool import Refused, Step, ToolContext
-from myrmidon.core.validation import Finding, Precondition, invalid_fields, received_value
+from myrmidon.core.validation import (
+    Finding,
+    Precondition,
+    invalid_fields,
+    received_value,
+    shown_scalar,
+)
 
 STATUS_ROWS = 16
 
@@ -105,6 +111,8 @@ def _display(arguments, ctx=None, *, show_paths=True):
                                 ("out", "error", "code"), ("out", "failure"),
                                 ("out", "provenance_id"), ("out", "job_id"),
                                 ("state", "event"), ("state", "job_id")}
+            if not identity and isinstance(mask := shown_scalar(value), dict):
+                return mask if path else f"<str length={len(value)}>"
             return text(value, redact=not identity)
         if isinstance(value, Mapping):
             return {text(k): show(v, (*path, k)) for k, v in value.items()}

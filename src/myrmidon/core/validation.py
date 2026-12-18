@@ -58,6 +58,15 @@ def received_value(value, key=""):
     return value
 
 
+def shown_scalar(value):
+    """Apply the same credential rule to a scalar assignment as to a mapping entry."""
+    if isinstance(value, str) and "=" in value:
+        key = value.partition("=")[0].strip()
+        if _PRIVATE.search(key):
+            return received_value(value, key)
+    return value
+
+
 class Finding(BaseModel):
     # a field it does not define — a `severity` among them — is an error, not dropped
     model_config = ConfigDict(extra="forbid")
@@ -203,14 +212,14 @@ Explained = Explanation | ApprovalExplanation
 
 def _example(schema, definitions):
     """A small instance of the field's JSON schema, including required children."""
-    if "$ref" in schema:
-        return _example(definitions[schema["$ref"].split("/")[-1]], definitions)
     for key in ("const", "default"):
         if schema.get(key) is not None:
             return schema[key]
     for key in ("examples", "enum"):
         if schema.get(key):
             return schema[key][0]
+    if "$ref" in schema:
+        return _example(definitions[schema["$ref"].split("/")[-1]], definitions)
     choices = schema.get("anyOf") or schema.get("oneOf")
     if choices:
         return _example(choices[0], definitions)
@@ -271,7 +280,10 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
     schema = request if isinstance(request, dict) else request.model_json_schema()
 
     def expand(node):
-        return definitions[node["$ref"].split("/")[-1]] if "$ref" in node else node
+        if "$ref" not in node:
+            return node
+        target = definitions[node["$ref"].split("/")[-1]]
+        return {**target, "examples": node["examples"]} if "examples" in node else target
 
     for issue in issues:
         loc = issue["loc"]
@@ -305,6 +317,9 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
                 node = props[nearest] if nearest else parent
             elif part in props:
                 node = props[part]
+            elif parent.get("patternProperties"):
+                node = next((child for pattern, child in parent["patternProperties"].items()
+                             if re.search(pattern, part)), parent)
             elif isinstance(parent.get("additionalProperties"), dict):
                 node = parent["additionalProperties"]
             else:  # a branch label in a union's validation path
@@ -317,6 +332,8 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
         details = dict(field=field or "$", expected=expected,
                        received="missing" if issue["type"] == "missing" else issue["input"],
                        example=_example(expected, definitions))
+        if describe:
+            details["received"] = shown_scalar(details["received"])
         suggestion = describe or f"Correct {field or 'the request'} and retry {action}."
         if nearest:
             details["nearest"] = nearest

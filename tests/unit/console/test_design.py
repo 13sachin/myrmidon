@@ -166,3 +166,42 @@ def test_a_protocol_without_a_spec_is_never_replaced(ctx, tmp_path):
         assert answer.state["protocol"] and answer.state["spec"] is None
         assert answer.out.findings[0].needs == ["protocol"]
     assert _contents(ws) == before
+
+
+@pytest.mark.parametrize("size", [1, 100])
+def test_scalar_credential(ws_ctx, size):
+    value = "API_KEY=" + "FAKE_SENTINEL" * size
+    (ws_ctx.workspace.root / SPEC_FILE).write_text(value)
+    answer = THINGS["design"](ws_ctx).ask("check")
+    finding, = answer.out.findings
+    assert finding.details["received"] == {"type": "str", "length": len(value)}
+    assert value not in repr(answer)
+
+
+def test_pdb_example(ws_ctx):
+    data = _with("system.source", {"pdb": "abc"})
+    thing = THINGS["design"](ws_ctx)
+    problem, = thing.ask("check", spec=data).out.findings
+    assert problem.needs == ["system.source.pdb"]
+    data["system"]["source"]["pdb"] = problem.details["example"]
+    assert not thing.ask("describe", spec=data).out.findings
+
+
+@pytest.mark.parametrize("path,value", [
+    ("system.keep.waters", ["bad"]),
+    ("system.states", {"LIG": {"form": "?"}}),
+    ("method.region", {}),
+    ("criteria.set", "bad"),
+])
+def test_field_examples(ws_ctx, path, value):
+    from myrmidon.core.study_spec import parse_spec
+
+    data = _with(path, value, {**SITE, "criteria": {}})
+    problem, = THINGS["design"](ws_ctx).ask("check", spec=data).out.findings
+    parts = problem.details["field"].split(".")
+    node = data
+    for part in parts[:-1]:
+        node = node[part]
+    last = parts[-1]
+    node[int(last) if last.isdigit() else last] = problem.details["example"]
+    parse_spec(data)

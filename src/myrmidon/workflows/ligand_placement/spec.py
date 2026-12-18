@@ -42,7 +42,8 @@ class PlacementDesign(_Section):
 
     kind: Literal["ligand_placement"]
     blinded: bool = Field(default=False, exclude_if=lambda value: not value)
-    candidates: dict[CandidateName, FilePath] = Field(min_length=2)
+    candidates: dict[CandidateName, FilePath] = Field(
+        min_length=2, examples=[{"a": "a.pdb", "b": "b.pdb"}])
     regime: Literal["R1", "R2", "R3", "R4"] | None
 
     @model_validator(mode="after")
@@ -142,7 +143,8 @@ class Figures(_Section):
     """The overlay's contour: in map units, or in standard deviations of the map
     (``"1.5 sigma"``)."""
 
-    contour: float | Annotated[str, Field(pattern=r"^[0-9]*\.?[0-9]+ ?sigma$")] | None
+    contour: float | Annotated[str, Field(examples=["1 sigma"],
+                                          pattern=r"^[0-9]*\.?[0-9]+ ?sigma$")] | None
 
 
 class LigandPlacementSpec(StudySpec):

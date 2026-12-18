@@ -58,7 +58,7 @@ class Method(_Spec):
     preset: str = Field(min_length=1)
     cutoff_ry: float | None = Field(default=None, gt=0)
     pseudopotentials: dict[str, Pseudopotential] = Field(default_factory=dict)
-    region: Region
+    region: Region = Field(examples=[{"ligands": ["A:LIG1"]}])
 
 
 class Classical(_Spec):
@@ -134,7 +134,7 @@ class Roles(_Spec):
 class Arm(_Spec):
     """One chemical state of a comparison: the states it sets over the system's."""
 
-    states: dict[Stated, State] = Field(min_length=1)
+    states: dict[Stated, State] = Field(min_length=1, examples=[{"A:ASP57": {"form": "ASP"}}])
 
 
 class Contrast(_Spec):
