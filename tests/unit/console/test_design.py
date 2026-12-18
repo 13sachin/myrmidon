@@ -222,3 +222,40 @@ def test_fit_cost(ws_ctx):
         return values["estimate_core_h"]
 
     assert estimate(["charges", "bonded"]) > estimate(["charges"])
+
+
+def test_retry(ws_ctx):
+    data = yaml.safe_load(prepared(ws_ctx))
+    thing = THINGS["design"](ws_ctx)
+    assert thing.ask("do", spec={**data, "aim": " "}).out.findings
+    assert thing.ask("do", spec=data).out.values["step"] == "ready"
+
+
+def test_failed_revision(ws_ctx):
+    from myrmidon.core.workspace import MANDATE_FILE, META_FILENAME, PROTOCOL_FILE
+
+    data = yaml.safe_load(prepared(ws_ctx))
+    thing = THINGS["design"](ws_ctx)
+    assert thing.ask("do", spec=data).out.values["step"] == "ready"
+    ws = ws_ctx.workspace
+    records = [ws.root / name for name in (PROTOCOL_FILE, MANDATE_FILE, META_FILENAME)]
+    def proposal():
+        return {p: p.read_bytes() for p in [*records, *ws.root.rglob("*.yaml")]}
+
+    before = proposal()
+    revised = _with("budget.ceiling_core_h", 0.0001, data)
+    answer = thing.ask("do", spec={**revised, "aim": "Another question"})
+    assert answer.out.findings
+    assert proposal() == before
+
+
+def test_failed_setup(ws_ctx):
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    ws = ws_ctx.workspace
+    ws.restrict_access(("held",), blinded=False)
+    before = ws.meta
+    spec = _placement_spec()
+    data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    answer = THINGS["design"](ws_ctx).ask("do", spec=data)
+    assert answer.out.findings and ws.meta == before

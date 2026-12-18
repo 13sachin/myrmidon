@@ -357,10 +357,11 @@ def write_mandate(ws, mandate: Mandate) -> Mandate:
     mandate = mandate.model_copy(update={"digest": compute_digest(ws, mandate)})
     text = yaml.safe_dump({**mandate.body(), "digest": mandate.digest}, sort_keys=False,
                           allow_unicode=True)
-    (ws.root / MANDATE_FILE).write_text(text)
+    ws.proposal_file(ws.root / MANDATE_FILE).write_text(text)
     archive = ws.state_dir / ARCHIVE_DIR
     archive.mkdir(exist_ok=True)
-    (archive / f"r{mandate.revision}-{mandate.digest[:12]}.yaml").write_text(text)
+    path = archive / f"r{mandate.revision}-{mandate.digest[:12]}.yaml"
+    ws.proposal_file(path).write_text(text)
     return mandate
 
 

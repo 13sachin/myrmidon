@@ -120,11 +120,14 @@ def _read(ctx, given):
 
 
 def _build(ctx, spec, text):
-    built = build_spec(ctx, spec, text)
+    with ctx.workspace.proposal() as changes:
+        built = build_spec(ctx, spec, text)
+        if built.ok:
+            changes.pop_all()
     last = built.last
     values = {"step": built.step, "reused": built.reused}
     files = ()
-    if last:
+    if last and (built.ok or not last.ok or last.job_id):
         values["provenance_id"] = last.provenance_id
         if last.job_id:
             values["job_id"] = last.job_id
@@ -141,7 +144,7 @@ def _build(ctx, spec, text):
                     suggestion=error.hint or "design check"))
             values.update(ok=False, failure=last.failure, error=error.model_dump(mode="json"))
             return Out(values=values, messages=(last.summary,), findings=tuple(findings))
-    if built.mandate and built.mandate.ok:
+    if built.ok:
         proposal = built.mandate
         values.update(status=proposal.status, approved=proposal.approved,
                       estimate_core_h=proposal.estimate_core_h, unpriced=proposal.unpriced,

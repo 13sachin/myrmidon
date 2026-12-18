@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from contextlib import ExitStack, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal
@@ -47,6 +48,7 @@ STAGE_RE = re.compile(r"^(\d{2,})_(.+)$")
 class Workspace:
     def __init__(self, root: Path):
         self.root = root.resolve()
+        self._proposal: ExitStack | None = None
         if not (self.root / META_FILENAME).is_file():
             raise WorkspaceError(f"{self.root} is not a myrmidon workspace")
         found = self.meta.get("format")
@@ -99,6 +101,25 @@ class Workspace:
         """Whether the researcher has disabled outside lookup for this study."""
         return self.meta.get("blinded", False)
 
+    @contextmanager
+    def proposal(self):
+        """Keep proposal records together. Ledger events and step outputs remain evidence."""
+        with ExitStack() as changes:
+            self._proposal = changes
+            try:
+                yield changes
+            finally:
+                self._proposal = None
+
+    def proposal_file(self, path: Path) -> Path:
+        """Restore a record on a failed proposal, in reverse order of writes."""
+        if self._proposal is not None:
+            if path.is_file():
+                self._proposal.callback(path.write_bytes, path.read_bytes())
+            else:
+                self._proposal.callback(path.unlink, missing_ok=True)
+        return path
+
     def restrict_access(self, paths: tuple[str, ...], *, blinded: bool) -> None:
         """Register a spec's inputs in the protected manifest before any build step.
         Keep earlier reservations across a revision or a protocol replacement."""
@@ -118,7 +139,7 @@ class Workspace:
         meta["reserved_files"] = sorted(held)
         tmp = self.state_dir / f"{META_FILENAME}.{os.getpid()}.tmp"
         tmp.write_text(json.dumps(meta, indent=2) + "\n")
-        tmp.replace(self.root / META_FILENAME)
+        tmp.replace(self.proposal_file(self.root / META_FILENAME))
 
     @property
     def origin(self) -> str:

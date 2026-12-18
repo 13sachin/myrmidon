@@ -458,3 +458,55 @@ def test_large_preview(ws_ctx):
     before = _contents(ws_ctx.workspace)
     result = _call(server, "command", thing="design", action="preview", arguments={"spec": spec})
     assert result["ok"] and _contents(ws_ctx.workspace) == before
+
+
+def _calibration(ctx, phase_tools=None, registry=REGISTRY):
+    import shutil
+
+    from tests.conftest import GROMACS_FIXTURES, compiles
+    from tests.unit.execution.test_fitting import FM
+    from tests.unit.workflows.test_force_matching import calibration_spec
+
+    from myrmidon.server.console import session_tools
+
+    ctx.config.session.console = True
+    shutil.copytree(FM, ctx.workspace.root / "inputs")
+    compiles(ctx.process, GROMACS_FIXTURES / "grompp_pp_acetone_equilibrated.top")
+    registry, _ = session_tools(ctx, counters={}, phase_tools=phase_tools, registry=registry)
+    return registry, dict(thing="design", action="do", arguments={"spec": calibration_spec()})
+
+
+@pytest.mark.parametrize("subset", [False, True], ids=["phase", "registry"])
+def test_phase(ws_ctx, subset):
+    allowed = {"system_build", "protocol_write", "mandate_write"}
+    registry, call = _calibration(ws_ctx, allowed, REGISTRY.select(allowed) if subset else REGISTRY)
+    answer = registry.call("command", ws_ctx, call)
+    events = list(ws_ctx.workspace.ledger.events())
+    assert not [e.tool for e in events if e.tool == "force_matching_dataset"]
+    assert not answer.ok and answer.error.code == "THING_UNAVAILABLE"
+
+
+def test_dataset_retry(ws_ctx):
+    from tests.unit.console.test_design import prepared
+
+    registry, call = _calibration(ws_ctx)
+    result = registry.call("command", ws_ctx, call)
+    assert not result.ok
+    assert ws_ctx.workspace.ledger.get(result.provenance_id).tool == "force_matching_dataset"
+    prepared(ws_ctx)
+    assert registry.call("command", ws_ctx, dict(thing="design", action="do")).ok
+
+
+def test_provenance(ws_ctx):
+    from tests.unit.workflows.test_force_matching import calibration_spec
+
+    from myrmidon.server.console import session_tools
+
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={})
+    result = registry.call("command", ws_ctx, dict(
+        thing="design", action="do", arguments={"spec": calibration_spec()}))
+    failures = [e for e in ws_ctx.workspace.ledger.events() if not e.ok]
+    event, = failures
+    assert event.tool == "protocol_write" and result.provenance_id == event.event_id
+    assert result.error.code == event.error.code == "MANDATE_SYSTEM_FILE_MISSING"

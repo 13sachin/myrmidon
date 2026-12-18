@@ -10,7 +10,7 @@ from pydantic_core import to_jsonable_python
 from myrmidon.console import THINGS, ask
 from myrmidon.console.contract import shown_arguments
 from myrmidon.core.observation import Observation, refused
-from myrmidon.core.tool import REGISTRY, ToolContext, ToolRegistry, ToolSpec, books
+from myrmidon.core.tool import CALL_RESTRICTED, REGISTRY, ToolContext, ToolRegistry, ToolSpec, books
 from myrmidon.core.validation import decide
 from myrmidon.orchestration.lab import status_result
 from myrmidon.tools.profiles import exposed
@@ -104,9 +104,16 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
     forms = [dict(thing=t.name, action=action)
              for t in available.values() for action in t.opened]
 
+    # The supplied registry may itself be a selection of the typed tools.
+    restricted = frozenset(s.name for r in (REGISTRY, registry) for s in r.specs()) - names
+
     def command(context, request):
-        answer = ask(replace(context, person=None), request.thing, request.action,
-                     request.arguments, available=available, **counters)
+        token = CALL_RESTRICTED.set(restricted)
+        try:
+            answer = ask(replace(context, person=None), request.thing, request.action,
+                         request.arguments, available=available, **counters)
+        finally:
+            CALL_RESTRICTED.reset(token)
         _guide(answer.out, unavailable, request.thing if request.thing in available else None)
         data = to_jsonable_python(answer, fallback=dict)
         data["next"] = {"command": forms}

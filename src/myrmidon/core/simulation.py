@@ -1048,5 +1048,5 @@ def write_protocol(ws, spec: SimulationSpec) -> SimulationSpec:
     text = yaml.safe_dump(_protocol_body(spec), sort_keys=False, allow_unicode=True)
     tmp = ws.root / f".{PROTOCOL_FILE}.{os.getpid()}.tmp"
     tmp.write_text(text)
-    tmp.replace(ws.root / PROTOCOL_FILE)
+    tmp.replace(ws.proposal_file(ws.root / PROTOCOL_FILE))
     return spec

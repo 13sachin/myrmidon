@@ -29,7 +29,7 @@ from myrmidon.core.study_spec import (
     workflow_data,
     workflow_root,
 )
-from myrmidon.core.tool import ToolContext
+from myrmidon.core.tool import ToolContext, require_step
 
 STATED = "stated in the spec"
 #: where a workflow package keeps its own criteria sets, and the framework its shared ones,
@@ -183,7 +183,7 @@ def archive_spec(ws, text: str) -> str:
     path = ws.root / SPEC_PINS / f"{digest[:12]}.yaml"
     if not path.is_file():
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text)
+        ws.proposal_file(path).write_text(text)
     return ws.relpath(path)
 
 
@@ -299,22 +299,24 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
     ws = ctx.workspace
     result = SpecBuild(ok=False, step="build")
 
-    def step(run, request, field: str) -> list | None:
+    def step(run, request, field: str, *, reuse=True) -> list | None:
         """The files one recorded step wrote: a recorded call of it with the same values,
         its files unchanged, else the step run now; None where it failed or left a job to
         collect first (a ligand's charges too large to compute in the session)."""
         name = run.step.name
-        # matched as its event records it: sized as run_step sizes a call (as given where
-        # sizing fails), None left out
-        try:
-            recorded = request.sized(ctx) if hasattr(request, "sized") else request
-        except Exception:  # noqa: BLE001 — run_step runs such a call as given
-            recorded = request
-        held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True),
-                       auto_walltime=getattr(request, "walltime_min", 0) is None)
-        if held is not None:
-            result.reused.append(name)
-            return held
+        require_step(name)
+        if reuse:
+            # matched as its event records it: sized as run_step sizes a call (as given where
+            # sizing fails), None left out
+            try:
+                recorded = request.sized(ctx) if hasattr(request, "sized") else request
+            except Exception:  # noqa: BLE001 — run_step runs such a call as given
+                recorded = request
+            held = _reused(ws, name, recorded.model_dump(mode="json", exclude_none=True),
+                           auto_walltime=getattr(request, "walltime_min", 0) is None)
+            if held is not None:
+                result.reused.append(name)
+                return held
         obs = result.last = run(ctx, request)
         if not obs.ok or obs.job_id:
             result.step = name

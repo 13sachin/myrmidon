@@ -128,9 +128,8 @@ def build(ctx: ToolContext, spec: ForceMatchingSpec, deposit: str | None, step):
     files = spec.system.source.files
     held = resolved_criteria(spec, ctx.config.criteria_set)[0]
     initial = ProtocolStatement(**_protocol(spec, files, paired=False), criteria=held)
-    written = write_study_protocol(ctx, initial)
-    if not written.ok:
-        return f"design: {written.summary}"
+    if step(write_study_protocol, initial, "design", reuse=False) is None:
+        return None
     dataset = DatasetCall(name=spec.design.dataset, sources=spec.design.sources,
                           topology=files["topology"], coords=files["structure"],
                           index=files["index"], target=spec.design.targets)

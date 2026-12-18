@@ -285,6 +285,17 @@ def walks(params: BaseModel) -> bool:
 #: every recorded step, by the name the ledger records it under
 STEPS: dict[str, Step] = {}
 
+#: A dispatcher can delegate only the typed actions offered to this session.
+CALL_RESTRICTED: ContextVar[frozenset[str]] = ContextVar("CALL_RESTRICTED", default=frozenset())
+
+
+def require_step(name: str) -> None:
+    if name in CALL_RESTRICTED.get():
+        raise Refused([Precondition(
+            id="THING_UNAVAILABLE", message="This session does not offer a required action.",
+            suggestion="Inspect the actions available in this phase.")])
+
+
 #: the step a tool is calling on behalf of its registry call, and the request it was handed:
 #: that step's own entry runs its body without recording again; any other step, or this one
 #: with another request (a walk's next stage), records its own event
@@ -392,6 +403,7 @@ def run_step(step: Step, ctx: ToolContext | None, request: BaseModel,
     """One call of a step, judged and recorded: what it leaves unset sized, its inputs hashed,
     a booking held to the step's gate with its own checks, its findings and contract checked
     after it runs, and its event appended to the study's ledger (none without a study)."""
+    require_step(step.name)
     event = CALL_EVENT.set(new_event_id())
     bound = CALL_MANDATE.set("")
     active = _ACTIVE_STEP.set(None)
