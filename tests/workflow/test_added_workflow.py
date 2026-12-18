@@ -130,3 +130,35 @@ def test_a_workflow_added_as_a_package_is_discovered_compiled_run_and_reported(
         result, = claim_results(ws, [unbound], {})
         assert ([f.id for f in refused], result["reason"], result["estimate"]) == (
             ["TOY_RELAXATION_REQUIRED"], "missing_relaxation", None)
+
+
+def test_design_uses_an_installed_workflows_form_and_compiler(ws_ctx):
+    from myrmidon.console import THINGS
+    from myrmidon.orchestration.spec import starting_specs
+
+    thing = THINGS["design"](ws_ctx)
+    form = thing.ask("describe", kind="toy").out.values
+    assert form["templates"]["toy"] == ["relaxation.steps"]
+    assert form["schema"]["$defs"]["Relaxation"]["required"] == ["steps"]
+    draft = yaml.safe_load(starting_specs()["toy"].read_text())
+    assert thing.ask("check", spec=draft).out.findings[0].needs == ["relaxation.steps"]
+    draft["relaxation"]["steps"] = 100
+    preview = thing.ask("preview", spec=draft)
+    assert [s["stage"] for s in preview.out.values["stages"]] == ["minimise", "relax"]
+    assert preview.out.values["stages"][1]["steps"] == 100
+
+
+def test_design_reports_each_problem_from_the_installed_compiler(ws_ctx, monkeypatch):
+    from myrmidon.console import THINGS
+    from myrmidon.core.study_spec import CompiledSpec
+    from myrmidon.orchestration.spec import starting_specs
+
+    def incomplete(ctx, spec, systems, archived):
+        return CompiledSpec(problems=["relaxation.steps: missing", "aim: missing"])
+
+    monkeypatch.setattr("myrmidon.orchestration.spec.compile_spec", incomplete)
+    draft = yaml.safe_load(starting_specs()["toy"].read_text())
+    draft["relaxation"]["steps"] = 100
+    for action in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(action, spec=draft)
+        assert [f.needs for f in answer.out.findings] == [["relaxation.steps"], ["aim"]]

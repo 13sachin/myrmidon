@@ -175,6 +175,11 @@ class LigandPlacementSpec(StudySpec):
                              "residue name (smiles or itp)")
         return self
 
+    def input_files(self):
+        yield from super().input_files()
+        yield from self.design.candidates.values()
+        yield self.maps.work
+
     def reserved_files(self) -> tuple[str, ...]:
         return (self.maps.reserved,) if self.maps.reserved else ()
 

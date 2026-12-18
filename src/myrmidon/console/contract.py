@@ -156,8 +156,13 @@ class Answer:
                 values["more"] = more
         else:
             for key, value in values.items():
+                if did.thing == "design" and key in {"stages", "defaults", "origins"}:
+                    continue
                 if key not in {"actions", "ceilings", "configured", "error"}:
                     values[key] = received_value(value, key)
+        # A registered model's schema is public. Preserve long descriptions and patterns.
+        if did.thing == "design" and did.action == "describe" and "schema" in out.values:
+            values["schema"] = out.values["schema"]
         result = Out(values, show(out.units), show(out.messages), show(out.files),
                      show(out.findings))
         return cls(request, result, _snapshot(show(state, ("state",))), cost,
@@ -191,11 +196,17 @@ class Action:
             raise Refused(problems) from error
 
     def describe(self) -> dict:
-        schema = self.arguments.model_json_schema()
-        for model in (schema, *schema.get("$defs", {}).values()):
-            for prop in model.get("properties", {}).values():
-                prop.setdefault("description", None)
-        return {"description": self.description, "arguments": schema, "rules": self.rules}
+        return {"description": self.description, "arguments": form(self.arguments),
+                "rules": self.rules}
+
+
+def form(model: type[BaseModel]) -> dict:
+    """Preserve the model's schema and mark every unwritten field description."""
+    schema = model.model_json_schema()
+    for section in (schema, *schema.get("$defs", {}).values()):
+        for prop in section.get("properties", {}).values():
+            prop.setdefault("description", None)
+    return schema
 
 
 def _defaults(value, path=""):
@@ -219,7 +230,8 @@ class Thing:
     read_cost: Callable[[str, Out], Cost] | None = None
     details: dict | Callable[[], dict] = field(default_factory=dict)
     read_state: Callable[[Out], dict] | None = None
-    step: Step | None = None
+    steps: tuple[Step, ...] = ()
+    delegates_booking: bool = False
     show_paths: bool = True
 
     @property
@@ -227,18 +239,21 @@ class Thing:
         return sorted(k for k, v in self.actions.items() if isinstance(v, Action))
 
     def __post_init__(self):
-        self.actions["describe"] = Action(
-            "List actions and their arguments.", self._describe, valid={}, refused={"verb": ""})
+        self.actions.setdefault("describe", Action(
+            "List actions and their arguments.", self._describe, valid={}, refused={"verb": ""}))
         closed = f"{self.name} offers only {', '.join(self.opened)}."
         self.actions.update(dict.fromkeys(VERBS - self.actions.keys(), closed))
 
     def _describe(self, _) -> Out:
         details = self.details() if callable(self.details) else self.details
-        return Out(values={**details, "actions": {
+        return Out(values=dict(details))
+
+    def _actions(self):
+        return {
             name: ({"closed": action, "who": "researcher"} if name in RESEARCHER_ONLY
                    else {"closed": action} if isinstance(action, str) else action.describe())
             for name, action in self.actions.items()
-        }})
+        }
 
     def ask(self, verb: str, /, **arguments) -> Answer:
         action = self.actions.get(verb, f"Unknown action {verb!r}.")
@@ -265,6 +280,8 @@ class Thing:
                                  if key not in before or before[key] != value})
             did = Did(self.name, verb, resolved, defaults)
             out = action.run(args)
+            if verb == "describe":
+                out.values["actions"] = self._actions()
         except Refused as error:
             out = Out(findings=tuple(error.findings))
         except Exception:

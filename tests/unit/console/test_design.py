@@ -1,0 +1,141 @@
+"""One form from the registered spec to the proposal on the study's ledger."""
+
+import pytest
+import yaml
+from tests.conftest import planted_system
+from tests.unit.console.test_script import _contents
+from tests.unit.workflows.test_qmmm import SITE, SOLUTE, _with
+
+from myrmidon.console import THINGS
+from myrmidon.core.study_spec import SPEC_FILE, workflow, workflow_entries
+
+
+def prepared(ctx):
+    data = _with("system.source", {"files": planted_system(ctx)}, SOLUTE)
+    data["sampling"]["protocol"] = "qmmm_solvated_solute"
+    text = yaml.safe_dump(data, sort_keys=False)
+    (ctx.workspace.root / SPEC_FILE).write_text(text)
+    return text
+
+
+@pytest.mark.parametrize("kind", workflow_entries())
+def test_form_keeps_every_schema_constraint_and_only_written_meanings(ws_ctx, kind):
+    thing = THINGS["design"](ws_ctx)
+    assert kind in thing.ask("describe").out.values["workflows"]
+    expected = workflow(kind).spec.model_json_schema()
+    for model in (expected, *expected["$defs"].values()):
+        for field in model.get("properties", {}).values():
+            field.setdefault("description", None)
+    answer = thing.ask("describe", kind=kind)
+    assert answer.out.values["sections"] == ["root", *expected["$defs"]]
+    assert answer.out.values["schema"] == expected
+    for name, section in expected["$defs"].items():
+        assert thing.ask("describe", kind=kind, section=name).out.values["schema"] == section
+
+
+@pytest.mark.parametrize("data,fields", [
+    ({"schema": 1, "design": {"kind": "qmmm"}}, {"schema", "system", "design.primary"}),
+    ({"design": {"kind": "absent"}}, {"design.kind"}),
+    (_with("design.primary", "missing"), {"design.primary"}),
+    ({**SITE, "method": None, "budget": None, "sampling": None},
+     {"method", "budget.ceiling_core_h", "sampling.classical", "sampling.coupled"}),
+    (_with("overrides", {"missing": {"nsteps": 2}}),
+     {"overrides.missing", "overrides.missing.nsteps"}),
+])
+def test_every_verb_returns_the_same_field_problems_before_building(ws_ctx, data, fields):
+    before = _contents(ws_ctx.workspace)
+    thing = THINGS["design"](ws_ctx)
+    for action in ("check", "preview", "do"):
+        answer = thing.ask(action, spec=data)
+        assert answer.next and all(f.means and f.suggestion for f in answer.out.findings)
+        assert {field for f in answer.out.findings for field in f.needs} == fields
+    assert _contents(ws_ctx.workspace) == before and not ws_ctx.process.calls
+
+
+def test_preview_preserves_the_graph_and_build_pins_the_checked_bytes(ws_ctx):
+    from myrmidon.core.mandate import holding
+    from myrmidon.core.simulation import read_protocol
+    from myrmidon.orchestration.spec import pinned_spec, spec_rows
+
+    ws = ws_ctx.workspace
+    text = prepared(ws_ctx)
+    before = _contents(ws)
+    thing = THINGS["design"](ws_ctx)
+    checked = thing.ask("check")
+    preview = thing.ask("preview")
+    assert not checked.out.findings and not preview.out.findings
+    assert _contents(ws) == before and not ws_ctx.process.calls
+    assert checked.did.arguments["spec"] == SPEC_FILE
+    assert checked.did.defaults["spec"]
+    assert preview.cost.core_h_spent == 0
+    built = thing.ask("do")
+    assert built.out.values["step"] == "ready", built.out.findings
+    assert built.out.values["defaults"] == checked.out.values["defaults"]
+    path, spec = pinned_spec(ws)
+    assert ws.resolve(path).read_text() == text and holding(ws) is None
+    assert checked.out.values["defaults"] == {
+        r["field"]: r["value"] for r in spec_rows(ws_ctx, spec) if r["origin"] == "default"}
+    assert [r["stage"] for r in preview.out.values["stages"]] == [
+        s.name for s in read_protocol(ws).stages]
+    assert ws.ledger.get(built.out.values["provenance_id"]).tool == "mandate_write"
+
+
+def test_an_undecided_value_can_wait_beyond_preparation(ws_ctx):
+    from tests.unit.workflows.test_ligand_placement import _placement_spec
+
+    from myrmidon.core.study_spec import undecided
+
+    spec = _placement_spec(**{"design.regime": None})
+    data = spec.model_dump(mode="json", by_alias=True, exclude_unset=True)
+    before = _contents(ws_ctx.workspace)
+    thing = THINGS["design"](ws_ctx)
+    for action in ("describe", "check", "preview"):
+        answer = thing.ask(action, spec=data)
+        assert not answer.out.findings
+        assert answer.out.values["undecided"] == undecided(spec)
+    assert answer.out.values["stages"] == []
+    assert _contents(ws_ctx.workspace) == before
+
+
+@pytest.mark.parametrize("field", ["spec", "system.source.structure"])
+def test_a_sealed_file_is_never_an_input_to_a_design(ws_ctx, field):
+    ws = ws_ctx.workspace
+    (ws.root / "sealed").write_text("withheld")
+    ws.restrict_access(("sealed",), blinded=False)
+    given = "sealed" if field == "spec" else _with("system.source", {"structure": "sealed"})
+    before = _contents(ws)
+    for verb in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(verb, spec=given)
+        assert answer.out.findings[0].id == "FILE_SEALED"
+        assert "withheld" not in repr(answer)
+    assert _contents(ws) == before
+
+
+def test_a_protocol_refusal_keeps_the_recorded_failure(ws_ctx):
+    prepared(ws_ctx)
+    data = yaml.safe_load((ws_ctx.workspace.root / SPEC_FILE).read_text())
+    del data["sampling"]["protocol"]
+    answer = THINGS["design"](ws_ctx).ask("do", spec=data)
+    event = ws_ctx.workspace.ledger.get(answer.out.values["provenance_id"])
+    assert not event.ok and event.tool == "protocol_write"
+    assert answer.out.findings[0].id == event.error.code
+    assert answer.out.findings[0].kind == "block" and answer.next
+
+
+def test_unrepresentable_stage_is_reported_before_preparation(ws_ctx):
+    data = _with("sampling.coupled", {"production_ps": 1e-10, "reference_frames": 2})
+    thing = THINGS["design"](ws_ctx)
+    before = _contents(ws_ctx.workspace)
+    for action in ("check", "preview", "do"):
+        answer = thing.ask(action, spec=data)
+        assert answer.out.findings and answer.out.findings[0].needs == ["sampling_ps"]
+    assert _contents(ws_ctx.workspace) == before
+
+
+def test_invalid_fields_retain_the_schema_and_the_nearest_spelling(ws_ctx):
+    data = _with("system.conditions.temprature_k", 300)
+    answer = THINGS["design"](ws_ctx).ask("check", spec=data)
+    problem, = answer.out.findings
+    assert problem.needs == ["system.conditions.temprature_k"]
+    assert problem.details["nearest"] == "temperature_k"
+    assert problem.details["expected"]["type"] == "number"

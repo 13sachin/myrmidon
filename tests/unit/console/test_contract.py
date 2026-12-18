@@ -31,6 +31,10 @@ def example(ctx):
 @pytest.mark.parametrize("build", [example, *THINGS.values()])
 @pytest.mark.parametrize("verb", sorted(VERBS))
 def test_every_action(ws_ctx, build, verb):
+    if build is THINGS["design"] and verb in {"check", "preview", "do"}:
+        from tests.unit.console.test_design import prepared
+
+        prepared(ws_ctx)
     ws_ctx.process.answer("script")
     _exercise(ws_ctx, build, verb)
 

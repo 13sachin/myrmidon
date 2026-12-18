@@ -7,9 +7,8 @@ from pathlib import Path
 
 import typer
 
-from myrmidon import knowledge
 from myrmidon.cli._app import PANEL_WORK, app, tool_context
-from myrmidon.core.study_spec import workflow_data
+from myrmidon.orchestration.spec import starting_specs
 
 spec_app = typer.Typer(help="A study spec (spec.yaml): start one, check it, show its fields.",
                        no_args_is_help=True)
@@ -17,11 +16,7 @@ app.add_typer(spec_app, name="spec", rich_help_panel=PANEL_WORK)
 
 SPEC_HELP = "the spec file (default: spec.yaml here)"
 
-#: a starting spec of each design by name, every value one to replace with the study's own:
-#: those the workflow packages ship (``<package>/specs/``), then the framework's
-STARTS = {path.stem: path for path in reversed(
-    workflow_data("specs", "*.yaml") + sorted((Path(knowledge.__file__).parent / "specs")
-                                              .glob("*.yaml")))}
+STARTS = starting_specs()
 TEMPLATES = sorted(STARTS)
 
 

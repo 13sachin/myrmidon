@@ -301,7 +301,8 @@ def test_a_qmmm_study_of_one_state_needs_no_site(ws_ctx):
                        archive_spec(ws_ctx.workspace, "spec"))
     assert (spec_errors(SOLUTE), spec_problems(spec, ws_ctx), out.problems) == ([], [], [])
 
-    plan = preview_spec(ws_ctx, spec)
+    plan, issues = preview_spec(ws_ctx, spec)
+    assert not issues
     assert [row["stage"] for row in plan] == [s["name"] for s in out.protocol["stages"]]
     assert all(row["core_h"] and row["walltime_min"] and row["cores"] for row in plan)
     regions = [stage["qm_region"] for stage in out.protocol["stages"] if "qm_region" in stage]

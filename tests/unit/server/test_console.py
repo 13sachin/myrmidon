@@ -387,3 +387,42 @@ def test_unreadable_job(ctx, tmp_path, depth):
     assert not result["ok"] and result["findings"][0]["suggestion"]
     assert result["data"]["cost"]["core_h_left"] == "unknown"
     assert not ws.ledger.get(result["provenance_id"]).ok
+
+
+def test_design_reads_without_writing_then_returns_the_workflows_record(ws_ctx):
+    from tests.unit.console.test_design import prepared
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+    from myrmidon.server.console import session_tools
+
+    prepared(ws_ctx)
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={})
+    ws = ws_ctx.workspace
+    before = _contents(ws)
+    for action in ("check", "preview"):
+        result = registry.call("command", ws_ctx, {"thing": "design", "action": action})
+        assert result.ok and result.next
+    assert _contents(ws) == before
+    server = build_server(ctx=ws_ctx, delivery_budget=RESULT_BUDGET)
+    form = _call(server, "command", thing="design", action="describe",
+                 arguments={"kind": "qmmm", "section": "QMMMDesign"})
+    assert "delivery_notice" not in form
+    section = form["data"]["out"]["values"]["schema"]
+    assert section["properties"]["contrasts"]["description"]
+    result = registry.call("command", ws_ctx, {"thing": "design", "action": "do"})
+    assert result.ok
+    calls = [e for e in ws.ledger.events() if e.kind == "call" and e.tool != "study_create"]
+    assert [e.tool for e in calls] == ["protocol_write", "mandate_write"]
+    assert result.provenance_id == calls[-1].event_id
+
+
+def test_a_phase_without_preparation_cannot_build_a_design(ws_ctx):
+    from myrmidon.server.console import session_tools
+
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={},
+                                phase_tools={"protocol_write", "mandate_write"})
+    answer = registry.call("command", ws_ctx, {"thing": "design", "action": "do"})
+    assert answer.error.code == "THING_UNAVAILABLE"

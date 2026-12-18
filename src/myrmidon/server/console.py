@@ -19,8 +19,9 @@ from myrmidon.tools.profiles import exposed
 class _Request(BaseModel, extra="forbid"):
     @property
     def supplies_study_view(self):
-        """Status already presents the records visible to this session."""
-        return self.thing == "status"
+        """These reads present their own study state without updating the study."""
+        return self.thing == "status" or (
+            self.thing == "design" and getattr(self, "action", "describe") != "do")
 
     def input_files_for_call(self, ctx):
         """Only the requested step resolves and records the files it consumes."""
@@ -92,9 +93,10 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
     names = {s.name for s in specs}
     tools = registry.select(names & {"skill_lookup"})
     subjects = (build(ctx) for build in THINGS.values())
-    available = {t.name: t for t in subjects if t.step is None or t.step.name in names}
+    available = {t.name: t for t in subjects if all(s.name in names for s in t.steps)}
     booking = [t.name for t in available.values()
-               if t.step and "do" in t.opened and books(registry.get(t.step.name))]
+               if "do" in t.opened and (t.delegates_booking or
+                                       any(books(registry.get(s.name)) for s in t.steps))]
     forms = [dict(thing=t.name, action=action)
              for t in available.values() for action in t.opened]
 

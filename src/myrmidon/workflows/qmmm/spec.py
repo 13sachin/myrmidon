@@ -311,6 +311,13 @@ class QMMMSpec(StudySpec):
                         "rename the measurement")
         return self
 
+    def input_files(self):
+        yield from super().input_files()
+        if isinstance(self.design.arms, dict):
+            for arm in self.design.arms.values():
+                for state in arm.states.values():
+                    yield from filter(None, (state.itp, state.gro))
+
     def _inferred_contrast(self) -> tuple[str, str] | None:
         """The arm pair of a comparison that states no contrast, minuend first: the first arm
         minus the second, in the order the arms are listed; None where a contrast is stated."""

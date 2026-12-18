@@ -346,6 +346,15 @@ class StudySpec(_Spec):
         body["locks"] = sorted(lock["field"] for lock in body["locks"])
         return body
 
+    def input_files(self):
+        """Files named by the spec for preparation, before a step resolves its inputs."""
+        source = self.system.source
+        if source.structure:
+            yield source.structure
+        yield from source.files.values()
+        for state in self.system.states.values():
+            yield from filter(None, (state.itp, state.gro))
+
     def reserved_files(self) -> tuple[str, ...]:
         """Inputs the study withholds from setup until its workflow releases them."""
         return ()
@@ -615,15 +624,22 @@ def undecided(spec: StudySpec) -> list[str]:
     return out + (held.undecided(spec) if held and held.undecided else [])
 
 
-def spec_errors(data: Any) -> list[str]:
-    """Each field the data states wrongly, by its dotted path, with the cause; none for a
-    valid spec."""
+def parse_spec(data: Any) -> StudySpec:
+    """Validate the draft with the registered model, retaining structured field errors."""
     kind = _design_kind(data)
     held = workflow(kind) if kind is not None else None
     if kind is not None and (held is None or held.spec is None):
-        return [f"design.kind: no workflow answers {kind}"]
+        raise MyrmidonError(f"design.kind: no workflow answers {kind}")
+    return spec_model(data).model_validate(data)
+
+
+def spec_errors(data: Any) -> list[str]:
+    """Each field the data states wrongly, by its dotted path, with the cause; none for a
+    valid spec."""
     try:
-        spec_model(data).model_validate(data)
+        parse_spec(data)
+    except MyrmidonError as exc:
+        return [str(exc)]
     except ValidationError as exc:
         return [f"{'.'.join(str(p) for p in e['loc']) or 'spec'}: {e['msg']}"
                 for e in exc.errors()]

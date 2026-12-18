@@ -26,6 +26,7 @@ from myrmidon.core.study_spec import (
     undecided,
     value_at,
     workflow,
+    workflow_data,
     workflow_root,
 )
 from myrmidon.core.tool import ToolContext
@@ -34,6 +35,22 @@ STATED = "stated in the spec"
 #: where a workflow package keeps its own criteria sets, and the framework its shared ones,
 #: each as ``<name>@<version>.yaml``
 CRITERIA = "criteria"
+
+
+def starting_specs() -> dict[str, Path]:
+    """Starting specs by name, with the workflow packages taking precedence."""
+    from myrmidon import knowledge
+
+    shared = Path(knowledge.__file__).parent / "specs"
+    paths = workflow_data("specs", "*.yaml") + sorted(shared.glob("*.yaml"))
+    return {path.stem: path for path in reversed(paths)}
+
+
+def unowned_protocol(ws) -> bool:
+    """A protocol without a pinned spec cannot be replaced by a spec build."""
+    from myrmidon.core.workspace import PROTOCOL_FILE
+
+    return ws is not None and (ws.root / PROTOCOL_FILE).is_file() and pinned_spec(ws) is None
 
 
 def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
@@ -218,6 +235,7 @@ class SpecBuild:
     problems: list[str] = field(default_factory=list)
     reused: list[str] = field(default_factory=list)
     mandate: Observation | None = None
+    last: Observation | None = None
 
 
 def build_problems(ctx: ToolContext, spec: StudySpec) -> list[str]:
@@ -230,8 +248,9 @@ def build_problems(ctx: ToolContext, spec: StudySpec) -> list[str]:
     return problems
 
 
-def preview_spec(ctx: ToolContext, spec: StudySpec) -> list[dict]:
-    """Price a checked design before system preparation, without writing a protocol."""
+def preview_spec(ctx: ToolContext, spec: StudySpec, *, price: bool = True
+                 ) -> tuple[list[dict], list[str]]:
+    """Stage bookings and compiler problems before preparation. Validate alone without pricing."""
     from myrmidon.core.simulation import SimulationSpec
     from myrmidon.execution.accounting import cores_booked
     from myrmidon.execution.pace import price_stages, read_paces
@@ -241,18 +260,22 @@ def preview_spec(ctx: ToolContext, spec: StudySpec) -> list[dict]:
     plan = (owner.preview_spec(spec) if owner.preview_spec else
             compile_spec(ctx, spec, {"": spec.system.source.files}, ""))
     if plan.problems:
-        raise ValueError("; ".join(plan.problems))
+        return [], plan.problems
     protocol = SimulationSpec(**{key: plan.protocol[key]
                                 for key in ("stages", "hamiltonian", "protocol")
                                 if key in plan.protocol})
     locks = MandateStatement.model_validate(plan.mandate).locks or []
+    if not price:
+        return [], []
     compute = ctx.config.compute
     prices = price_stages(protocol, compute, read_paces(ctx.config.pace_file), locks)
     rows = []
     for stage in protocol.stages:
         price = prices[stage.name]
         row = price.model_dump(mode="json", exclude={"resources"})
-        row.update(kind=stage.kind, starts_from=stage.starts_from, gpus=stage.gpus)
+        row.update(stage.model_dump(mode="json", exclude_none=True, include={
+            "kind", "regime", "steps", "duration_ps", "starts_from", "parallel_group"}))
+        row["gpus"] = stage.gpus
         if price.resources:
             row.update(cores=cores_booked(price.resources, compute),
                        partition=price.resources.partition)
@@ -260,7 +283,7 @@ def preview_spec(ctx: ToolContext, spec: StudySpec) -> list[dict]:
             partition, billing = compute.billing()
             row.update(cores=billing.cores_per_node, partition=partition)
         rows.append(row)
-    return rows
+    return rows, []
 
 
 def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
@@ -297,7 +320,7 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         if held is not None:
             result.reused.append(name)
             return held
-        obs = run(ctx, request)
+        obs = result.last = run(ctx, request)
         if not obs.ok or obs.job_id:
             result.step = name
             result.problems.append(f"{field}: {obs.summary}" if not obs.ok else
@@ -334,13 +357,14 @@ def build_spec(ctx: ToolContext, spec: StudySpec, text: str) -> SpecBuild:
         result.step, result.problems = "compile", compiled.problems
         return result
     written = write_study_protocol(ctx, ProtocolStatement.model_validate(compiled.protocol))
+    result.last = written
     if not written.ok:
         result.step, result.problems = "protocol", [f"protocol: {written.summary}"]
         return result
     mandate = write_mandate(ctx, MandateStatement.model_validate(
         {**compiled.mandate, **({"revise": True, "reason": "the spec was revised"}
                                 if _approved_before(ctx) else {})}))
-    result.mandate = mandate
+    result.mandate = result.last = mandate
     if not mandate.ok:
         result.step, result.problems = "mandate", [f"mandate: {mandate.summary}"]
         return result

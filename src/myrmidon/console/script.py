@@ -6,7 +6,7 @@ from myrmidon.console.contract import Action, Out, Thing
 from myrmidon.console.session import session
 from myrmidon.core.tool import Refused, ToolContext, no_study
 from myrmidon.core.validation import Precondition, decide
-from myrmidon.execution.jobs import billed_core_h, existing_jobstore
+from myrmidon.execution.jobs import existing_jobstore
 from myrmidon.execution.scripts import (
     ScriptRequest,
     check_script,
@@ -104,15 +104,6 @@ def script(ctx: ToolContext, **counters) -> Thing:
     def run(args):
         return _out(run_script(ctx, ScriptRequest(**args.model_dump())))
 
-    def cost(verb, out):
-        balance = accounting.read_cost(verb, out)
-        if verb == "do" and (job_id := out.values.get("job_id")):
-            store = existing_jobstore(ctx.workspace)
-            billed = billed_core_h(store, store.get(job_id), ctx.backend, ctx.config.compute,
-                                   settle=False)
-            balance.core_h_spent = billed if billed is not None else "unknown"
-        return balance
-
     valid = {"code": "print('done')"}
     refused = {"kind": "glue", "code": "pass"}
     return Thing("script", {
@@ -126,5 +117,5 @@ def script(ctx: ToolContext, **counters) -> Thing:
         "diff": "A call takes one program. Preview each version separately.",
         "explain": "Describe lists the declarations. Preview explains placement and price.",
         "try": "Executing a script can write files or book a job. Check it without running.",
-    }, state={}, ctx=ctx, read_state=lambda _: _state(ctx), read_cost=cost,
-        details=lambda: script_conventions(ctx), step=run_script.step)
+    }, state={}, ctx=ctx, read_state=lambda _: _state(ctx), read_cost=accounting.read_cost,
+        details=lambda: script_conventions(ctx), steps=(run_script.step,))

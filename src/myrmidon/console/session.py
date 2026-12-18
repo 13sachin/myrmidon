@@ -8,6 +8,7 @@ from types import MappingProxyType
 from myrmidon.console.contract import Action, Cost, Out, Thing
 from myrmidon.core.tool import ToolContext
 from myrmidon.execution.gate import bookable_core_h
+from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 from myrmidon.orchestration.study import summarize
 
 
@@ -163,7 +164,13 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")
         left = {key: limits[key]["left"] for key in keys if key in limits}
-        return Cost(core_h_spent=0, core_h_left=usage["bookable"], tokens_spent=0,
+        spent = 0
+        if verb == "do" and (job_id := out.values.get("job_id")):
+            store = existing_jobstore(ctx.workspace)
+            billed = billed_core_h(store, store.get(job_id), ctx.backend, ctx.config.compute,
+                                   settle=False)
+            spent = billed if billed is not None else "unknown"
+        return Cost(core_h_spent=spent, core_h_left=usage["bookable"], tokens_spent=0,
                     tokens_left=left)
 
     return Thing("session", {

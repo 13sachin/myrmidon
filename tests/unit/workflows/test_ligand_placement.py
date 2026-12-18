@@ -128,7 +128,8 @@ def test_a_ligand_placement_spec_compiles_to_its_stage_graph_and_mandate(
     artifacts = {role: a for role, a in artifacts.items() if moved.get(role) != "absent"}
     out = compile_spec(ws_ctx, spec, systems, archived, artifacts)
 
-    plan = preview_spec(ws_ctx, spec)
+    plan, issues = preview_spec(ws_ctx, spec)
+    assert not issues
     sequence = [*PREPARED, *(f"release_{i + 1}" for i in range(releases))]
     assert [row["stage"] for row in plan] == [f"{c}_{s}" for c in systems for s in sequence]
     assert all(row["core_h"] is None and row["basis"] for row in plan if row["gpus"])
