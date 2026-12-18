@@ -229,6 +229,8 @@ class Thing:
     def __post_init__(self):
         self.actions["describe"] = Action(
             "List actions and their arguments.", self._describe, valid={}, refused={"verb": ""})
+        closed = f"{self.name} offers only {', '.join(self.opened)}."
+        self.actions.update(dict.fromkeys(VERBS - self.actions.keys(), closed))
 
     def _describe(self, _) -> Out:
         details = self.details() if callable(self.details) else self.details

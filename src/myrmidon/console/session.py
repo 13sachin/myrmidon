@@ -5,7 +5,7 @@ import sqlite3
 from dataclasses import dataclass
 from types import MappingProxyType
 
-from myrmidon.console.contract import VERBS, Action, Cost, Out, Thing
+from myrmidon.console.contract import Action, Cost, Out, Thing
 from myrmidon.core.tool import ToolContext
 from myrmidon.execution.gate import bookable_core_h
 from myrmidon.orchestration.study import summarize
@@ -169,5 +169,4 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
     return Thing("session", {
         "show": Action("Show limits, usage and activity since the study opened.", show,
                        valid={}, refused={"limit": 1}),
-        **dict.fromkeys(VERBS - {"show", "describe"}, "Session accounting is read-only."),
     }, state={"route": route}, ctx=ctx, read_cost=cost, details={"ceilings": meanings})

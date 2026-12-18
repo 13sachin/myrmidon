@@ -49,6 +49,8 @@ def test_status_follows_the_study_without_polling_or_reviewing(ctx, tmp_path, mo
     assert full.out.values["jobs"] == [j.model_dump() for j in board.execution.jobs]
     assert full.out.values["last"] == board.execution.last.model_dump()
     assert [s["reached"] for s in full.out.values["stages"]] == [s.reached for s in board.stages]
+    assert full.out.values["review"] == board.review.status
+    assert full.out.values["synthetic"] == board.synthetic
     assert full.out.values["spend"] == board.spend.model_dump()
 
 

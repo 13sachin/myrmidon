@@ -5,7 +5,7 @@ from typing import Literal
 
 from pydantic import BaseModel, Field
 
-from myrmidon.console.contract import VERBS, Action, Out, Thing
+from myrmidon.console.contract import Action, Out, Thing
 from myrmidon.console.session import session
 from myrmidon.core.access import SessionPolicy, authorize, visible
 from myrmidon.core.mandate import read_mandate
@@ -17,10 +17,18 @@ from myrmidon.execution.jobs import stage_start
 from myrmidon.execution.jobstore import JOBSTORE_FILENAME
 from myrmidon.orchestration.lab import StudyBoard, StudyCard, study_board, study_card
 
+_FULL = {
+    "stages": {"__all__": {"name", "kind", "reached", "target", "source", "checks"}},
+    "deliverables": {"__all__": {"name", "stage", "measured", "source"}},
+    "review": {"status"},
+    "synthetic": True,
+    "spend": True,
+}
+
 
 class StatusRequest(BaseModel, extra="forbid"):
     depth: Literal["brief", "full"] = Field(
-        "brief", description="Full adds stage records, deliverables, report review and spend.")
+        "brief", description=f"Full adds {', '.join(_FULL)}.")
 
 
 def _read(ctx: ToolContext, *, full=False) -> StudyCard | None:
@@ -66,12 +74,9 @@ def _work(card: StudyCard, ctx: ToolContext) -> dict:
 
 
 def _details(board: StudyBoard) -> dict:
-    return dict(stages=[row.model_dump(include={"name", "kind", "reached", "target", "source",
-                                                "checks"}) for row in board.stages],
-                deliverables=[row.model_dump(include={"name", "stage", "measured", "source"})
-                              for row in board.deliverables],
-                review=board.review.status, synthetic=board.synthetic,
-                spend=board.spend.model_dump())
+    values = board.model_dump(include=_FULL)
+    values["review"] = values["review"]["status"]
+    return values
 
 
 def status(ctx: ToolContext, **counters) -> Thing:
@@ -117,7 +122,6 @@ def status(ctx: ToolContext, **counters) -> Thing:
         return Out(values=values)
 
     return Thing("status", {
-        "show": Action("Show the study's outstanding work, waits, jobs and latest milestone.",
-                       show, StatusRequest, valid={}, refused={"depth": "other"}),
-        **dict.fromkeys(VERBS - {"show", "describe"}, "Status only reads recorded study facts."),
+        "show": Action(__doc__, show, StatusRequest, valid=StatusRequest().model_dump(),
+                       refused=dict.fromkeys(StatusRequest.model_fields)),
     }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost, show_paths=False)
