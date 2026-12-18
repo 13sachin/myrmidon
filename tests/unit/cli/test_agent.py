@@ -202,6 +202,26 @@ def test_workflow_prints_how_it_ended_and_exits_by_it(monkeypatch, ws_ctx, tmp_p
             for v in printed["verdicts"]] == [(REVIEWED, "approve", 64)] * replies.count(APPROVES)
 
 
+def test_workflow_creates_a_study_for_a_fresh_project(monkeypatch, tmp_path):
+    import json
+    from pathlib import Path
+
+    from myrmidon.core.studies import active_workspace_path
+    from myrmidon.core.workspace import Workspace
+
+    question = "Which atoms hold the ion?"
+    out = _scripted_run(monkeypatch, tmp_path, ["--max-turns", "0"],
+                        command=("workflow", question))
+    assert out.exit_code == 1, out.output
+    printed = json.loads(out.output)
+    ws = Workspace.open(Path(printed["workspace"]))
+    assert ws.meta["description"] == question
+    assert Path(ws.origin) == tmp_path
+    assert active_workspace_path(tmp_path / "studies", tmp_path) == ws.root
+    created, = [e for e in ws.ledger.events() if e.tool == "study_create"]
+    assert (created.ok, created.params["description"]) == (True, question)
+
+
 @pytest.mark.parametrize("overrides,critic,operator", [
     pytest.param([], ("fake", "lead"), ("fake", "lead"), id="defaults"),
     pytest.param(["--critic-model", "referee", "--operator-endpoint", "alternate"],

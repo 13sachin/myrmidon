@@ -251,7 +251,8 @@ def _workflow_counts(ws):
 
 @app.command("workflow", hidden=True)
 def agent_workflow(
-    question: str = typer.Argument("", help="the study's question; with --spec, its aim"),
+    question: str = typer.Argument("", help="the study's question; with --spec, its aim; "
+                                   "a study is made when none is open"),
     spec: str = typer.Option("", "--spec", help="a study spec (spec.yaml): build the study "
                              "it states in the lead's place, review it, and stop for the "
                              "approval; a study is made when none is open"),
@@ -313,8 +314,8 @@ def agent_workflow(
     chosen = agent_endpoint(endpoint)
     model = agent_model(model, chosen)
     try:
-        ctx = _spec_context(spec, study, config, mock) if spec and not resume \
-            else loop_context(study, config, mock)
+        ctx = loop_context(study, config, mock) if resume \
+            else _workflow_context(question, spec, study, config, mock)
         if spec and not question:
             from myrmidon.core.study_spec import read_spec
 
@@ -355,20 +356,29 @@ def agent_workflow(
                      else WORKFLOW_EXIT_CODES[result.status])
 
 
-def _spec_context(spec: str, study: str, config: str, mock: bool):
-    """The context a spec is built in: the study named or open, else one made for the spec
-    (named by its source and design), its booked runs simulated when asked."""
+def _workflow_context(question: str, spec: str, study: str, config: str, mock: bool):
+    """The study named or open, else one made for the question or spec, with its booked
+    runs simulated when asked."""
+    from myrmidon.core.studies import free_name, studies_dir
     from myrmidon.core.study_spec import read_spec
     from myrmidon.execution.simulated import simulated_runs
     from myrmidon.orchestration.study import StudyCreateRequest, create_study
 
-    stated = read_spec(Path(spec))
+    stated = read_spec(Path(spec)) if spec else None
     ctx = agent_context(study, config=config_file(config))
     if ctx.workspace is None:
-        name = "-".join(filter(None, [(stated.system.source.pdb or "").lower(),
-                                      stated.design.kind,
-                                      getattr(stated.design, "state", None)]))
-        made = create_study(ctx, StudyCreateRequest(name=name, description=stated.aim))
+        if stated is not None:
+            name = "-".join(filter(None, [(stated.system.source.pdb or "").lower(),
+                                          stated.design.kind,
+                                          getattr(stated.design, "state", None)]))
+            description = stated.aim
+        else:
+            name = "workflow"
+            root = studies_dir(ctx)
+            if (root / name).exists():
+                name = free_name(root, name)
+            description = question
+        made = create_study(ctx, StudyCreateRequest(name=name, description=description))
         if not made.ok:
             typer.echo(f"error: {made.summary}")
             raise typer.Exit(2)
