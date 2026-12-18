@@ -2120,8 +2120,8 @@ def digest_summary(record: dict) -> dict:
     return brief
 
 
-def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_analysis"]
-                    ) -> dict:
+def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_analysis"],
+                    *, show_file=None) -> dict:
     """What an independent review of the study at ``checkpoint`` is a review of, read and
     never written:
 
@@ -2173,13 +2173,18 @@ def review_snapshot(ctx: ToolContext, checkpoint: Literal["pre_spend", "post_ana
     report = {"status": "absent", "path": "", "files": {}, "findings": []}
     if written is not None:
         wrote = {a.path: a.sha256 for a in written.outputs if a.role == "report"}
+        name = next((path for path in wrote if path.endswith(".md")), "")
+        data = (ws.root / name).with_suffix(".json")
+        if show_file and not all(map(show_file, [data, *(ws.root / p for p in wrote)])):
+            raise PermissionError("The session cannot read the report.")
         files = {path: sha256_file(ws.root / path) if (ws.root / path).is_file() else ""
                  for path in wrote}
-        name = next((path for path in wrote if path.endswith(".md")), "")
         report |= {"path": name, "files": files}
         try:
-            record = json.loads((ws.root / name).with_suffix(".json").read_text())
+            record = json.loads(data.read_text())
         except (OSError, ValueError):
+            if show_file:
+                raise
             record = {}
         later = view.events[view.order[written.event_id] + 1:]
         evidence_ids = ({ev.event_id for ev in measuring}

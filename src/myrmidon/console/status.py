@@ -47,15 +47,15 @@ def _read(ctx: ToolContext, *, full=False) -> StudyCard | None:
     mandate = read_mandate(ws)
     for pin in mandate.system_pins if mandate else ():
         path = ws.resolve(pin.path)
-        if path.exists():
+        if path.is_symlink() or path.exists():
             authorize(own, path, "read")
 
-    def show_pin(name):
-        return visible(policy, ws.resolve(name))
+    def show_file(path):
+        return visible(own, path) and visible(policy, path)
 
     root = studies_dir(ctx)
-    return (study_board(ctx, root, show_pin=show_pin) if full
-            else study_card(ws.root, root, show_pin=show_pin))
+    return (study_board(ctx, root, show_file=show_file) if full
+            else study_card(ws.root, root, show_file=show_file))
 
 
 def _work(card: StudyCard, ctx: ToolContext) -> dict:

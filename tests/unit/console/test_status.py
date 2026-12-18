@@ -189,14 +189,16 @@ def test_sealed_record(ctx, tmp_path, record):
     assert answer.out.findings[0].suggestion
 
 
-def test_linked_pin(ctx, tmp_path):
+@pytest.mark.parametrize("target", ["conf.gro", "missing.gro"])
+def test_linked_pin(ctx, tmp_path, target):
     root = ctx.config.studies_root
     other = planted_study(root, "sibling", origin=tmp_path)
     ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
     pin = ws.root / "conf.gro"
     pin.unlink()
-    pin.symlink_to(other.root / pin.name)
+    pin.symlink_to(other.root / target)
     answer = THINGS["status"](ctx).ask("show")
+    assert pin.name not in repr(answer)
     assert answer.cost.core_h_left == "unknown"
     assert answer.out.findings[0].suggestion
 
@@ -217,3 +219,23 @@ def test_visible_changes(ctx, tmp_path):
     answer = THINGS["status"](ctx).ask("show")
     assert "conf.gro" in answer.state["wait"]
     assert other.name not in repr(answer)
+
+
+@pytest.mark.parametrize("replace_record", [
+    pytest.param(lambda path, other: path.symlink_to(other), id="linked"),
+    pytest.param(lambda path, other: path.write_bytes(b"key=withheld"), id="malformed"),
+])
+def test_unreadable_report(ctx, tmp_path, replace_record):
+    from tests.unit.orchestration.test_lab import _report
+
+    root = ctx.config.studies_root
+    other = planted_study(root, "sibling", origin=tmp_path)
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
+    _report(ws)
+    _report(other)
+    report = ws.root / "report.json"
+    report.unlink()
+    replace_record(report, other.root / report.name)
+    answer = THINGS["status"](ctx).ask("show", depth="full")
+    assert "review" not in answer.out.values
+    assert answer.out.findings[0].suggestion
