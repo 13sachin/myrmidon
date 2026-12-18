@@ -17,10 +17,15 @@ from myrmidon.tools.profiles import exposed
 
 
 class _Request(BaseModel, extra="forbid"):
+    @staticmethod
+    def preview_only(arguments):
+        """Machine reads, including refusals, leave no session, call or delivery record."""
+        return arguments.get("thing") == "machine"
+
     @property
     def supplies_study_view(self):
         """These reads present their own study state without updating the study."""
-        return self.thing in {"status", "stage"} or (
+        return self.thing in {"status", "stage", "machine"} or (
             self.thing == "design" and getattr(self, "action", "describe") != "do")
 
     def input_files_for_call(self, ctx):
@@ -37,9 +42,9 @@ class Command(_Request):
     action: str
     arguments: dict = Field(default_factory=dict)
 
-    @staticmethod
-    def preview_only(arguments):
-        return arguments.get("action") == "preview"
+    @classmethod
+    def preview_only(cls, arguments):
+        return super().preview_only(arguments) or arguments.get("action") == "preview"
 
     @field_serializer("arguments")
     def record_arguments(self, arguments):
@@ -145,7 +150,7 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
                         for t in available.values())
     spend = f" The do action can book a job for {', '.join(booking)}." if booking else ""
     tools.register(ToolSpec(
-        "command", f"Request an action with its arguments. {actions}.{spend}", Command,
+        "command", f"{actions}.{spend}", Command,
         needs_workspace=False, expensive=bool(booking), delegates_booking=bool(booking),
         counts_as_work=False), command)
     tools.register(ToolSpec(

@@ -178,6 +178,8 @@ class Answer:
             for key, value in values.items():
                 if did.thing == "stage" and key == "parameters":
                     continue
+                if did.thing == "machine" and key == "partitions":
+                    continue
                 if did.thing == "design" and key in {"stages", "defaults", "origins"}:
                     continue
                 if key not in {"actions", "ceilings", "configured", "error"}:

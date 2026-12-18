@@ -91,8 +91,8 @@ def test_the_command_cannot_reach_a_script_outside_its_profile(ws_ctx, profile):
     ws_ctx.config.tool_profile = profile
     server = build_server(ctx=ws_ctx)
     data = _call(server, "describe")["data"]
-    assert data["out"]["values"]["things"] == ["session", "status"]
-    assert {step["thing"] for step in data["next"]["command"]} == {"session", "status"}
+    assert data["out"]["values"]["things"] == ["machine", "session", "status"]
+    assert {step["thing"] for step in data["next"]["command"]} == {"machine", "session", "status"}
     refusal = _call(server, "command", thing="script", action="do", arguments={"code": "pass"})
     assert not refusal["ok"] and refusal["error"]["code"] == "THING_UNAVAILABLE"
     assert not ws_ctx.process.calls
@@ -570,3 +570,39 @@ def test_stage_display(ws_ctx, nvt_system, key, value, expected):
     assert "withheld" not in json.dumps(result) and "/other/path" not in json.dumps(result)
     row, = result["data"]["out"]["values"]["parameters"]
     assert row["requested"] == expected
+
+
+def test_machine_reads_recorded_balances_without_writing(ws_ctx, nvt_system, monkeypatch):
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.core.mandate import holding
+    from myrmidon.execution.backend import JobSpec, JobState
+    from myrmidon.execution.jobstore import open_jobstore
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("A machine read must not contact the scheduler")
+
+    ws_ctx.config.session.console = True
+    ws = ws_ctx.workspace
+    approval = holding(ws)
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, "first", JobSpec(argv=[], cwd=ws.root),
+                    meta={"mandate": approval.digest, "core_h_estimate": 2})
+    store.update(job, JobState.COMPLETED)
+    monkeypatch.setattr("myrmidon.execution.billing.read_partitions", unexpected)
+    monkeypatch.setattr(ws_ctx.backend, "elapsed_s", unexpected)
+    ws_ctx.config.backend = "slurm"
+    before = _contents(ws)
+    session = Session()
+    server = build_server(ctx=ws_ctx, session=session, delivery_budget=RESULT_BUDGET)
+    for result in (_call(server, "describe", thing="machine"),
+                   _call(server, "command", thing="machine", action="show")):
+        assert result["ok"] and "delivery_notice" not in result
+        cost = result["data"]["cost"]
+        assert cost["core_h_spent"] == cost["tokens_spent"] == 0
+        assert cost["core_h_left"] == approval.ceiling_core_h - 2
+    refused = _call(server, "command", thing="machine", action="show", arguments={"offset": -1})
+    assert not refused["ok"] and refused["data"]["next"]["command"]
+    session.close(None)
+    assert _contents(ws) == before
