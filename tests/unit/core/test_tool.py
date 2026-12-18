@@ -745,3 +745,33 @@ def test_rejected_fields_inside_a_string_encoded_object_use_its_own_schema(ctx):
     assert extra["field"] == "basis.references.0.reff" and extra["nearest"] == "ref"
     assert extra["expected"] == missing["expected"]
     assert extra["expected"]["type"] == "string" and isinstance(extra["example"], str)
+
+
+@pytest.mark.parametrize("call,kind,length", [
+    ({"env": {"TOKEN": ["hidden"]}}, "list", 1),
+    ({"env": {"OPTION": ["hidden"]}}, "list", 1),
+    ({"kind": {"api_key": "hidden"}}, "str", 6),
+])
+def test_received_masks_credentials(ctx, call, kind, length):
+    obs = REGISTRY.call("script_run", ctx, call)
+    problem, = obs.findings
+    assert "hidden" not in obs.model_dump_json()
+    value = problem.details["received"]
+    assert value.get("api_key", value) == {"type": kind, "length": length}
+
+
+def test_received_limits_observation_details(ctx):
+    value = "a" * 100_000
+    obs = REGISTRY.call("script_run", ctx, {"kind": value})
+    details = json.loads(obs.model_dump_json())["findings"][0]["details"]
+    assert len(json.dumps(details)) < 2048
+    assert details["received"]["length"] == len(value)
+    assert value.startswith(details["received"]["preview"])
+
+
+def test_examples_follow_the_rejected_union_branch(ctx):
+    obs = REGISTRY.call("protocol_write", ctx, {"stages": [
+        {"name": "heat", "kind": "molecular_dynamics", "temperature_k": "bad"}]})
+    examples = {f.details["field"].split(".")[-1]: f.details["example"] for f in obs.findings}
+    assert isinstance(examples["float"], (int, float))
+    assert isinstance(examples["Ramp"], dict)

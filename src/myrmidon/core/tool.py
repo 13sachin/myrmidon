@@ -52,6 +52,7 @@ from myrmidon.core.validation import (
     decide,
     invalid_fields,
     keys_at,
+    validation_message,
 )
 from myrmidon.errors import MyrmidonError, UnknownToolError
 
@@ -713,14 +714,16 @@ class ToolRegistry:
             taken = {".".join(str(p) for p in e["loc"][:-1]): keys_at(
                 spec.params_model, e["loc"][:-1])
                 for e in exc.errors() if e["type"] == "extra_forbidden"}
+            problems = list(invalid_fields(spec.params_model, exc.errors(), action=name))
+            message = validation_message(exc, problems)
             obs = Observation(
-                ok=False, summary=f"invalid parameters for {name}: {exc}",
-                error=ToolError(code="INVALID_PARAMS", message=str(exc),
+                ok=False, summary=f"invalid parameters for {name}: {message}",
+                error=ToolError(code="INVALID_PARAMS", message=message,
                                 hint="correct the parameters the message names"
                                 + (f"; give {', '.join(missing)}" if missing else "")
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
-                findings=list(invalid_fields(spec.params_model, exc.errors(), action=name)),
+                findings=problems,
                 failure="invalid_params")
         else:
             obs = run_step(step, ctx, params, body)

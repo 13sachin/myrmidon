@@ -17,6 +17,8 @@ A finding is one of three kinds, by its class:
 
 from __future__ import annotations
 
+import json
+import re
 from difflib import get_close_matches
 from typing import Annotated, Any, ClassVar, Literal, get_args
 
@@ -26,9 +28,33 @@ from pydantic import (
     ConfigDict,
     Field,
     computed_field,
+    field_validator,
 )
 
 Severity = Literal["block", "warn", "info"]
+
+
+_PRIVATE = re.compile(
+    r"(?:^|_)env(?:ironment)?(?:_|$)|secret|token|pass(?:word|wd|phrase)|credential|auth|cookie|"
+    r"(?:api|access|private|signing)[_. -]?key|^key$", re.I)
+_RECEIVED_LIMIT = 512
+
+
+def _received(value, key=""):
+    """Keep small values intact. Never sample a credential or an environment."""
+    if _PRIVATE.search(key):
+        length = len(value) if hasattr(value, "__len__") else len(str(value))
+        return {"type": type(value).__name__, "length": length}
+    if isinstance(value, str) and len(value) > _RECEIVED_LIMIT:
+        return {"length": len(value), "preview": value[:_RECEIVED_LIMIT]}
+    if isinstance(value, (dict, list, tuple)):
+        if len(value) <= _RECEIVED_LIMIT:
+            shown = ({k: _received(v, str(k)) for k, v in value.items()}
+                     if isinstance(value, dict) else [_received(v) for v in value])
+            if len(json.dumps(shown, default=str)) <= 2 * _RECEIVED_LIMIT:
+                return shown
+        return {"type": type(value).__name__, "length": len(value)}
+    return value
 
 
 class Finding(BaseModel):
@@ -46,6 +72,15 @@ class Finding(BaseModel):
     # parameters any one of which, given, resolves the finding
     needs: list[str] | None = None
     details: dict = Field(default_factory=dict)  # structured evidence behind the finding
+
+    @field_validator("details")
+    @classmethod
+    def _bound_received(cls, details):
+        if "received" in details:
+            path = str(details.get("field", "")).split(".")
+            private = next((p for p in path if _PRIVATE.search(p)), "")
+            details["received"] = _received(details["received"], private)
+        return details
 
     @computed_field
     @property
@@ -233,7 +268,7 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
         # an object. Ask the owner of the rejected field for its own schema.
         if len(loc) > 1 and not isinstance(request, dict) and isinstance(loc[-1], str):
             owner = _model_at(request, loc[:-1])
-            if owner:
+            if owner and (loc[-1] in owner.model_fields or issue["type"] == "extra_forbidden"):
                 node, path = owner.model_json_schema(), loc[-1:]
         definitions = node.get("$defs", {})
         nearest = None
@@ -260,7 +295,11 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
             elif isinstance(parent.get("additionalProperties"), dict):
                 node = parent["additionalProperties"]
             else:  # a branch label in a union's validation path
-                node = next((o for o in options if o.get("title") == part), parent)
+                primitive = {"float": "number", "int": "integer", "str": "string",
+                             "bool": "boolean", "list": "array", "dict": "object"}
+                kind = primitive.get(part.split("[")[0], part)
+                node = next((o for o in options if o.get("title") == part
+                             or o.get("type") == kind), parent)
         expected = expand(node)
         details = dict(field=field or "$", expected=expected,
                        received="missing" if issue["type"] == "missing" else issue["input"],
@@ -270,7 +309,9 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
             details["nearest"] = nearest
             key = ".".join(map(str, (*loc[:-1], nearest)))
             suggestion = f"{action} {key}"
-        elif issue["type"] != "missing" and isinstance(details["received"], str):
+        elif (issue["type"] != "missing" and isinstance(details["received"], str)
+              and len(details["received"]) <= _RECEIVED_LIMIT
+              and not any(_PRIVATE.search(str(p)) for p in loc)):
             choices = [value for value in expected.get("enum", ()) if isinstance(value, str)]
             if choices:
                 details["nearest"], = get_close_matches(details["received"], choices,
@@ -279,3 +320,12 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
                           message=issue["msg"],
                           means=f"{action} cannot use {field or 'this request'}.",
                           needs=[field] if field else None, details=details, suggestion=suggestion)
+
+
+def validation_message(error, findings) -> str:
+    """The validator's text unless it would repeat a withheld input."""
+    if any(issue["input"] != finding.details["received"]
+           for issue, finding in zip(error.errors(), findings, strict=True)
+           if issue["type"] != "missing"):
+        return "\n".join(f"{f.details['field']}: {f.message}" for f in findings)
+    return str(error)
