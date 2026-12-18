@@ -1,23 +1,41 @@
 """Show configured partitions, prices, job limits and in-session limits without polling."""
 
 from dataclasses import replace
+from inspect import getdoc
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, TypeAdapter
 
-from myrmidon.config import ComputeDefaults, backend_family
-from myrmidon.console.contract import Action, Out, Thing
+from myrmidon.config import (
+    ComputeDefaults,
+    PartitionCompute,
+    SessionEnvelope,
+    SlurmDefaults,
+    backend_family,
+)
+from myrmidon.console.contract import Action, Out, Thing, form
 from myrmidon.console.session import session
 from myrmidon.core.tool import ToolContext
 from myrmidon.errors import ConfigError
+from myrmidon.execution.accounting import budget_warnings, walltime_limit
+from myrmidon.execution.billing import walltime_minutes
 from myrmidon.orchestration.study import check_doctor
 
 _PAGE = 12
+_COMPUTE = {"block_core_h", "default_partition", "gpu_partition"}
+_SESSION = {"max_cores", "max_minutes"}
+_SLURM = {"partition", "walltime_min"}
 _TARIFF = {"cores_per_node", "node_exclusive", "max_walltime_min", "billed_per_node_h",
            "gpus_per_node", "cpu_weight", "gpu_weight", "billing_rule", "note"}
 
 
 class MachineRequest(BaseModel, extra="forbid"):
     offset: int = Field(0, ge=0, description=f"First row of up to {_PAGE} partitions by name.")
+
+
+def _fields(model, names):
+    """Show the declared types without suggesting that defaults were recorded."""
+    return {name: {k: v for k, v in prop.items() if k not in {"title", "default"}}
+            for name, prop in form(model)["properties"].items() if name in names}
 
 
 def _partition(compute: ComputeDefaults, name: str) -> dict:
@@ -57,12 +75,12 @@ def machine(ctx: ToolContext, **counters) -> Thing:
         names = sorted(compute.partitions)
         end = args.offset + _PAGE
         rows = [_partition(compute, name) for name in names[args.offset:end]]
-        values = compute.model_dump(include={"block_core_h", "default_partition", "gpu_partition"})
-        values.update(session=config.session.model_dump(include={"max_cores", "max_minutes"}),
+        values = compute.model_dump(include=_COMPUTE)
+        values.update(session=config.session.model_dump(include=_SESSION),
                       partitions=rows, total=len(names),
                       next_offset=end if end < len(names) else None)
         if backend_family(config.backend) == "slurm":
-            values["slurm"] = config.slurm.model_dump(include={"partition", "walltime_min"})
+            values["slurm"] = config.slurm.model_dump(include=_SLURM)
             values["job_count_limit"] = "unknown"
         return Out(values=values, units={"block_core_h": "core-h", "max_minutes": "min",
                                          "walltime_min": "min", "max_walltime_min": "min",
@@ -70,17 +88,20 @@ def machine(ctx: ToolContext, **counters) -> Thing:
                                          "cpu_weight": "core-h per core-hour",
                                          "gpu_weight": "core-h per GPU-hour"})
 
+    def details():
+        return dict(
+            compute=_fields(ComputeDefaults, _COMPUTE | {"cores_per_node", "node_exclusive"}),
+            billing_partition=dict(TypeAdapter(str | None).json_schema(), description=None),
+            partitions=_fields(PartitionCompute, _TARIFF),
+            session=_fields(SessionEnvelope, _SESSION),
+            slurm=_fields(SlurmDefaults, _SLURM),
+        )
+
+    owners = (ComputeDefaults.billing, ComputeDefaults.recorded_cores, PartitionCompute,
+              budget_warnings, walltime_limit, walltime_minutes)
     return Thing("machine", {
-        "show": Action(__doc__, show, MachineRequest, valid={}, refused={"offset": -1},
-                       rules=("State shows CPU pricing when a request names no partition. "
-                              "A null billing_partition means machine-wide pricing.",
-                              "block_core_h limits a single job. max_walltime_min is the "
-                              "partition limit. Null means no limit is recorded.")),
-        "check": "Show reads the configuration without testing the scheduler.",
-        "preview": "Prices are listed by partition. A job estimate needs a specific request.",
-        "diff": "Only the current configuration is available.",
-        "explain": "Show includes the billing weights, rule and pricing notes.",
-        "try": "Inspecting the machine runs no trial job.",
-        "do": "The session can read the machine configuration but cannot change it.",
-    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost,
+        "show": Action(__doc__, show, MachineRequest, valid=MachineRequest().model_dump(),
+                       refused=dict.fromkeys(MachineRequest.model_fields),
+                       rules=tuple(doc for owner in owners if (doc := getdoc(owner)))),
+    }, state={}, ctx=ctx, read_state=state, read_cost=accounting.read_cost, details=details,
         steps=(check_doctor.step,), show_paths=False)

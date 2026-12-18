@@ -132,3 +132,32 @@ def test_recorded_capacity(ctx, tmp_path, backend, compute, cores, rate):
     ctx.config = MyrmidonConfig.from_file(path)
     state = THINGS["machine"](ctx).ask("show").state
     assert (state["cores_per_node"], state["billed_per_node_h"]) == (cores, rate)
+
+
+def test_machine_description(ctx, monkeypatch):
+    from myrmidon.config import ComputeDefaults, PartitionCompute
+    from myrmidon.console.contract import Thing, form
+    from myrmidon.console.machine import MachineRequest
+    from myrmidon.execution.accounting import budget_warnings, walltime_limit
+
+    owners = (ComputeDefaults.billing, budget_warnings, walltime_limit)
+    for owner in owners:
+        monkeypatch.setattr(owner, "__doc__", owner.__qualname__)
+    thing = THINGS["machine"](ctx)
+    show = thing.actions["show"]
+    values = thing.ask("describe").out.values
+    actions = values["actions"]
+    assert {owner.__qualname__ for owner in owners} <= set(actions["show"]["rules"])
+    for model, section, field in [(ComputeDefaults, "compute", "block_core_h"),
+                                  (PartitionCompute, "partitions", "max_walltime_min")]:
+        expected = form(model)["properties"][field]
+        assert values[section][field] == {k: v for k, v in expected.items()
+                                          if k not in {"title", "default"}}
+    partition = values["billing_partition"]
+    assert partition["description"] is None
+    assert {t["type"] for t in partition["anyOf"]} == {"string", "null"}
+    assert show.valid == MachineRequest().model_dump()
+    assert show.refused == dict.fromkeys(MachineRequest.model_fields)
+    shared = Thing(thing.name, {"show": show}, state={}, ctx=ctx)
+    for verb in actions.keys() - set(thing.opened):
+        assert actions[verb]["closed"] == shared.actions[verb]

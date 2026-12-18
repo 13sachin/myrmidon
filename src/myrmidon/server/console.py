@@ -84,7 +84,8 @@ def _guide(out, unavailable, thing):
     out.messages = tuple(guidance(m, error["message"] if error else form) for m in out.messages)
     for action in out.values.get("actions", {}).values():
         for prop in action.get("arguments", {}).get("properties", {}).values():
-            prop["description"] = guidance(prop.get("description"))
+            if isinstance(description := prop.get("description"), str):
+                prop["description"] = guidance(description)
 
 
 def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,

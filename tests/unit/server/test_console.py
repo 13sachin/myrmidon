@@ -640,3 +640,20 @@ def test_direct_refusal(ws_ctx, unsettled):
     answer = THINGS["script"](ws_ctx).ask("check", code="if :", walltime_min=60)
     assert "SCRIPT_SYNTAX" in {finding.id for finding in answer.out.findings}
     assert answer.cost.core_h_left == unsettled.ceiling_core_h - 2
+
+
+def test_private_field_description(ctx, monkeypatch):
+    from myrmidon.console.machine import MachineRequest
+    from myrmidon.server.console import session_tools
+
+    description = "Authorization: Basic withheld"
+    schema = MachineRequest.model_json_schema()
+    schema["properties"]["offset"]["description"] = description
+    monkeypatch.setattr(MachineRequest, "model_json_schema", lambda: schema)
+    ctx.config.session.console = True
+    registry, _ = session_tools(ctx, counters={})
+    result = registry.call("describe", ctx, {"thing": "machine"})
+    assert result.ok
+    show = result.out["values"]["actions"]["show"]
+    assert show["arguments"]["properties"]["offset"]["description"] == {
+        "type": "str", "length": len(description)}

@@ -217,12 +217,10 @@ class ComputeDefaults(BaseModel):
     # different system size. A minimisation whose steps × atoms needs more than the
     # booking can deliver is stopped at the time limit, not finished.
     plausible_em_atom_steps_per_s: float = 410_000.0
-    # per partition, read from the scheduler by `myrmidon init`; a partition not listed is
-    # priced from the machine-wide numbers above
+    # per partition, read from the scheduler by `myrmidon init`
     partitions: dict[str, PartitionCompute] = Field(default_factory=dict)
     gpu_partition: str | None = None
     default_partition: str | None = None  # the scheduler's own default, read by `init`
-    # where a submission that names no partition goes: [slurm] partition, else the default
     _submit_partition: str | None = PrivateAttr(default=None)
 
     def recorded_cores(self) -> int | None:
@@ -231,7 +229,11 @@ class ComputeDefaults(BaseModel):
 
     def billing(self, partition: str | None = None, *, gpus: int = 0
                 ) -> tuple[str, PartitionCompute]:
-        """Resolve the tariff. Only a CPU booking can use the machine-wide fallback."""
+        """Resolve the tariff. Only a CPU booking can use the machine-wide fallback.
+
+        A CPU submission naming no partition uses the [slurm] partition, else the
+        scheduler's default. A partition not listed is priced from the machine-wide numbers.
+        """
         if gpus:
             name = partition or self.gpu_partition
             node = self.partitions.get(name)
