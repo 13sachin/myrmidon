@@ -261,13 +261,13 @@ def booking_terms(ctx: ToolContext, params, tool: str
     return resources, est, findings
 
 
-def preview_submission(ctx: ToolContext, params, tool: str) -> list[Finding]:
+def preview_submission(ctx: ToolContext, params, tool: str) -> tuple[list[Finding], list[str]]:
     """Read the gate under the current approval, leaving charges and call bindings alone."""
     def inspect():
         held = mandates.holding(ctx.workspace)
         CALL_MANDATE.set(held.digest if held else "")
         CALL_EVENT.set(new_event_id())
-        return submission_gate(ctx, params, tool, settle=False)[0]
+        return submission_gate(ctx, params, tool, settle=False)
 
     return copy_context().run(inspect)
 

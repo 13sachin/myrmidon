@@ -73,7 +73,6 @@ from myrmidon.execution.backend import (
 from myrmidon.execution.collect import collector
 from myrmidon.execution.gate import (
     booking_resources,
-    booking_terms,
     preview_submission,
     submission_gate,
 )
@@ -1162,10 +1161,6 @@ def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = Fal
     if _enforced(ctx):
         warnings.extend(_confinement(ctx, params))
     if complete:
-        if not _placement(ctx, params).in_session:
-            checked.append("compute_budget")
-            _, _, terms = booking_terms(ctx, params, run_script.step.name)
-            warnings.extend(f for f in terms if f.kind != "info")
         # A refused working directory can be reached from several declarations.
         warnings = list({f.model_dump_json(): f for f in warnings}.values())
     return warnings, checked
@@ -1276,15 +1271,22 @@ def script_conventions(ctx: ToolContext) -> dict:
 
 
 @memory_hashes()
+def check_script(ctx: ToolContext, params: ScriptRequest, input_indices=None):
+    """Check a sized program and its submission under the current approval."""
+    findings, checked = script_gate(ctx, params, complete=True, input_indices=input_indices)
+    submission, checks = preview_submission(ctx, params, run_script.step.name)
+    return [*findings, *submission], [*checked, *checks]
+
+
+@memory_hashes()
 def preview_script(ctx: ToolContext, params: ScriptRequest) -> tuple[dict, list[Finding]]:
     """Price a sized request and check approval without making or reserving anything."""
-    findings, _ = script_gate(ctx, params, complete=True)
+    findings, _ = check_script(ctx, params)
     placement = _placement(ctx, params)
     values = dict(placement=placement.where, reason=placement.reason, booking=None,
                   core_h_estimate=0 if placement.in_session else "unknown")
     if any(f.kind == "block" for f in findings):
         return values, findings
-    findings.extend(preview_submission(ctx, params, run_script.step.name))
     _, stage, cwd, _, _, argv = _command(ctx, params, "TOKEN", create=False)
     resources = params.resources()
     values.update(command=argv, cwd=str(cwd), stage=str(stage), resources=resources.model_dump(),

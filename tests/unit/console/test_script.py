@@ -74,11 +74,11 @@ def test_preview_is_priced_and_do_has_one_record(ws_ctx, minutes, placement):
         assert record.meta["booking"] == values["booking"]
 
 
-def test_preview_and_do_respect_the_same_person_only_decision(ws_ctx):
+def test_script_approval(ws_ctx):
     ws_ctx.person = None
     thing = THINGS["script"](ws_ctx)
     call = dict(code="pass", walltime_min=ws_ctx.config.session.max_minutes + 1)
-    for verb in ("preview", "do"):
+    for verb in ("check", "preview", "do"):
         answer = thing.ask(verb, **call)
         stop = next(f for f in answer.out.findings if f.kind == "warn")
         assert stop.id == "MANDATE_ABSENT" and stop.means and stop.suggestion

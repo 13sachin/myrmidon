@@ -9,10 +9,10 @@ from myrmidon.core.validation import Precondition, decide
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 from myrmidon.execution.scripts import (
     ScriptRequest,
+    check_script,
     preview_script,
     run_script,
     script_conventions,
-    script_gate,
 )
 
 
@@ -59,8 +59,10 @@ def script(ctx: ToolContext, **counters) -> Thing:
     def check(args, input_indices=None):
         if ctx.workspace is None:
             return _out(no_study(run_script.step.name))
-        findings, checked = script_gate(ctx, args, complete=True, input_indices=input_indices)
-        return Out(values={"checked": checked}, findings=tuple(findings))
+        findings, checked = check_script(ctx, ScriptRequest(**args.model_dump()), input_indices)
+        decision = decide(findings, person=bool(ctx.person))
+        return Out(values={"checked": checked, "accepted": decision.approved},
+                   findings=(*decision.blocking, *decision.unapproved))
 
     def partial(arguments, issues):
         # Check independent declarations even when some fields could not be read.
