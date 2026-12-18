@@ -11,6 +11,7 @@ from myrmidon.core.mandate import schema_refusal
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import studies_dir
 from myrmidon.core.tool import ToolContext, no_study
+from myrmidon.execution.jobs import stage_start
 from myrmidon.orchestration.lab import StudyBoard, StudyCard, study_board, study_card
 
 
@@ -19,12 +20,12 @@ class StatusRequest(BaseModel, extra="forbid"):
         "brief", description="Full adds stage records, deliverables, report review and spend.")
 
 
-def _work(card: StudyCard, ws) -> dict:
+def _work(card: StudyCard, ctx: ToolContext) -> dict:
     """Show outstanding work and its recorded dependencies. No submission is tested."""
     pending = card.execution.outstanding
-    spec = read_protocol(ws) if pending else None
-    waits = {name: parent.name for name in pending
-             if (parent := spec.starts_from(name)) and parent.name in pending}
+    spec = read_protocol(ctx.workspace) if pending else None
+    waits = {name: parent for name in pending
+             if (parent := stage_start(ctx, spec, name).prerequisite) in pending}
     return dict(stages_done=card.stages_done, stages_total=card.stages_total,
                 outstanding=pending, waits_for=waits, owed=card.evidence.owed,
                 jobs_live=card.jobs_live, jobs=[job.model_dump() for job in card.execution.jobs],
@@ -73,7 +74,7 @@ def status(ctx: ToolContext, **counters) -> Thing:
             return Out(findings=tuple(no_study("status").findings))
         root = studies_dir(ctx)
         card = study_board(ctx, root) if args.depth == "full" else study_card(ws.root, root)
-        values = _work(card, ws)
+        values = _work(card, ctx)
         if isinstance(card, StudyBoard):
             return Out(values={**values, **_details(card)}, units={"spend": "core-h"})
         return Out(values=values)

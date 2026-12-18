@@ -116,3 +116,15 @@ def test_unreadable_jobs_leave_the_compute_balance_unknown(ctx, tmp_path):
     assert answer.out.values["jobs_live"] is None
     assert answer.cost.core_h_left == "unknown"
     assert answer.cost.tokens_left == {"billed": 120, "uncached": 80}
+
+
+def test_first_run(ctx, tmp_path):
+    from myrmidon.core.simulation import read_protocol, write_protocol
+
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path,
+                                       stages=["sample", "extend"])
+    spec = read_protocol(ws)
+    spec.stages[0].starts_from = "sample"
+    write_protocol(ws, spec)
+    answer = THINGS["status"](ctx).ask("show")
+    assert answer.out.values["waits_for"] == {"extend": "sample"}

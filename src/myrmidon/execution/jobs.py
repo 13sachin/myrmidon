@@ -930,6 +930,21 @@ def approval_spend(workspace, held, backend, compute, *, others_only=False, sett
                  round(sum(c.in_flight for c in charges), 3))
 
 
+class StageStart(NamedTuple):
+    prerequisite: str | None
+    continuing: bool
+
+
+def stage_start(ctx: ToolContext, spec, name: str) -> StageStart:
+    """A self-reference extends a recorded restart or starts fresh. Only another
+    stage can be a prerequisite.
+    """
+    begins = spec.starts_from(name)
+    if begins is not None and begins.name == name:
+        return StageStart(None, left_a_restart(ctx, name))
+    return StageStart(begins.name if begins else None, False)
+
+
 def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     """A stage_run call with what it leaves to the harness filled: the files the ledger says
     the stage reads (so the gate holds each to the mandate), its layout on these cores, and
@@ -956,13 +971,9 @@ def size_run(ctx: ToolContext, params: StageRunRequest) -> StageRunRequest:
     engine = _engine_of(stage)
     if engine is None or params.walks():
         return params
-    begins = spec.starts_from(stage)
-    # a stage that starts from itself extends a run that left something to extend; until one
-    # has, its run is a first run
     continuing = ctx.recovery is None and (
-        params.continue_run or "checkpoint" in params.inputs or (
-            begins is not None and begins.name == stage.name
-            and left_a_restart(ctx, stage.name)))
+        params.continue_run or "checkpoint" in params.inputs
+        or stage_start(ctx, spec, stage.name).continuing)
     prepared = stage_files(ctx.workspace, stage.name)
     inputs = {**prepared, **params.inputs}
     supplied, input_findings = engine.stage_inputs(ctx, spec, stage, inputs, continuing)
