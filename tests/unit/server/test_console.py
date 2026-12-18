@@ -572,16 +572,14 @@ def test_stage_display(ws_ctx, nvt_system, key, value, expected):
     assert row["requested"] == expected
 
 
-def test_machine_reads_recorded_balances_without_writing(ws_ctx, nvt_system, monkeypatch):
-    from tests.unit.console.test_script import _contents
-
+@pytest.fixture
+def unsettled(ws_ctx, nvt_system, monkeypatch):
     from myrmidon.core.mandate import holding
     from myrmidon.execution.backend import JobSpec, JobState
     from myrmidon.execution.jobstore import open_jobstore
-    from myrmidon.server.agent.loop import RESULT_BUDGET
 
     def unexpected(*args, **kwargs):
-        pytest.fail("A machine read must not contact the scheduler")
+        pytest.fail("A refusal or machine read must not contact the scheduler")
 
     ws_ctx.config.session.console = True
     ws = ws_ctx.workspace
@@ -593,6 +591,34 @@ def test_machine_reads_recorded_balances_without_writing(ws_ctx, nvt_system, mon
     monkeypatch.setattr("myrmidon.execution.billing.read_partitions", unexpected)
     monkeypatch.setattr(ws_ctx.backend, "elapsed_s", unexpected)
     ws_ctx.config.backend = "slurm"
+    return approval
+
+
+@pytest.mark.parametrize("phase,thing,action,arguments,code", [
+    (set(), "machine", "show", {}, "THING_UNAVAILABLE"),
+    (set(), "script", "do", {}, "THING_UNAVAILABLE"),
+    (set(), "session", "do", {}, "ACTION_CLOSED"),
+    (set(), "session", "show", {"extra": 1}, "INVALID_ARGUMENT"),
+    (None, "script", "do", {"code": "if :", "walltime_min": 60}, "SCRIPT_SYNTAX"),
+    (None, "script", "check", {"code": "pass", "extra": 1, "walltime_min": 60},
+     "INVALID_ARGUMENT"),
+], ids=["machine", "script", "closed", "invalid", "do", "partial"])
+def test_offline_refusal(ws_ctx, unsettled, phase, thing, action, arguments, code):
+    from myrmidon.server.console import session_tools
+
+    registry, _ = session_tools(ws_ctx, phase_tools=phase, counters={})
+    result = registry.call("command", ws_ctx, dict(thing=thing, action=action, arguments=arguments))
+    assert result.error.code == code
+    assert result.next["command"]
+
+
+def test_machine_reads_recorded_balances_without_writing(ws_ctx, unsettled):
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    ws = ws_ctx.workspace
+    approval = unsettled
     before = _contents(ws)
     session = Session()
     server = build_server(ctx=ws_ctx, session=session, delivery_budget=RESULT_BUDGET)
@@ -606,3 +632,11 @@ def test_machine_reads_recorded_balances_without_writing(ws_ctx, nvt_system, mon
     assert not refused["ok"] and refused["data"]["next"]["command"]
     session.close(None)
     assert _contents(ws) == before
+
+
+def test_direct_refusal(ws_ctx, unsettled):
+    from myrmidon.console import THINGS
+
+    answer = THINGS["script"](ws_ctx).ask("check", code="if :", walltime_min=60)
+    assert "SCRIPT_SYNTAX" in {finding.id for finding in answer.out.findings}
+    assert answer.cost.core_h_left == unsettled.ceiling_core_h - 2

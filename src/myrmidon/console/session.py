@@ -2,11 +2,12 @@
 
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from types import MappingProxyType
 
 from myrmidon.console.contract import Action, Cost, Out, Thing
 from myrmidon.core.tool import ToolContext
+from myrmidon.core.validation import decide
 from myrmidon.execution.gate import bookable_core_h
 from myrmidon.execution.jobs import billed_core_h, existing_jobstore
 from myrmidon.orchestration.study import summarize
@@ -131,7 +132,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
     else:
         route = "unknown"
 
-    def snapshot(out=None):
+    def snapshot(context, out=None):
         if route == "client":
             limits = relay.limits() if relay is not None else _published(config, usage)
         elif route == "workflow":
@@ -142,7 +143,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
             limits = dict.fromkeys(meanings, Limit())
         try:
             core_h = ("unknown" if out and any(f.id == "STUDY_VIEW_FAILED" for f in out.findings)
-                      else bookable_core_h(ctx))
+                      else bookable_core_h(context))
         except sqlite3.DatabaseError:
             core_h = "unknown"
         return MappingProxyType({
@@ -152,14 +153,16 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         })
 
     def show(_) -> Out:
-        values = {**snapshot(), "sandbox": ctx.config.sandbox.mode, **_activity(ctx)}
+        values = {**snapshot(ctx), "sandbox": ctx.config.sandbox.mode, **_activity(ctx)}
         if route == "unknown":
             values["configured"] = config.model_dump(exclude={"max_cores", "max_minutes"})
         return Out(values=values, units={"booked": "core-h", "settled": "core-h",
                                          "bookable": "core-h", "wall_s": "s"})
 
     def cost(verb, out):
-        usage = out.values if verb == "show" and "ceilings" in out.values else snapshot(out)
+        context = ctx if decide(list(out.findings)).allowed else replace(ctx, backend=None)
+        usage = (out.values if verb == "show" and "ceilings" in out.values
+                 else snapshot(context, out))
         limits = usage["ceilings"]
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")
@@ -167,7 +170,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         spent = 0
         if verb == "do" and (job_id := out.values.get("job_id")):
             store = existing_jobstore(ctx.workspace)
-            billed = billed_core_h(store, store.get(job_id), ctx.backend, ctx.config.compute,
+            billed = billed_core_h(store, store.get(job_id), context.backend, ctx.config.compute,
                                    settle=False)
             spent = billed if billed is not None else "unknown"
         return Cost(core_h_spent=spent, core_h_left=usage["bookable"], tokens_spent=0,

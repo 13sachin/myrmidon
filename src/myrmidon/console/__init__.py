@@ -2,7 +2,7 @@
 
 from collections.abc import Collection
 
-from myrmidon.console.contract import RESEARCHER_ONLY, Answer, Did, Out
+from myrmidon.console.contract import RESEARCHER_ONLY, Answer, Cost, Did, Out
 from myrmidon.console.design import design
 from myrmidon.console.machine import machine
 from myrmidon.console.script import script
@@ -21,7 +21,6 @@ def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,
     """Resolve a request within the things this session offers."""
     names = sorted(THINGS.keys() & available)
     if thing not in names:
-        accounting = session(ctx, **counters)
         details = dict(received=thing, expected=names)
         steps = {f"{name} describe": None for name in names}
         suggestion = next(iter(steps), None)
@@ -33,8 +32,7 @@ def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,
             message=RESEARCHER_ONLY.get(action, f"This session does not offer {thing!r}."),
             details=details, suggestion=suggestion)
         out = Out(findings=(finding,))
-        return Answer.present(ctx, Did(thing, action, arguments), out, accounting.state,
-                              accounting.read_cost(action, out), steps)
+        return Answer.present(ctx, Did(thing, action, arguments), out, {}, Cost(), steps)
 
     subject = THINGS[thing](ctx, **counters)
     subject.actions.update(RESEARCHER_ONLY)
