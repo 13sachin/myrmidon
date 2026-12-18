@@ -4,6 +4,7 @@ and the model endpoints."""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
 import typer
@@ -120,6 +121,7 @@ def agent_run(
         ctx = simulated_runs(ctx)
     loop = build_loop(ctx, model, endpoint=chosen,
                       call_timeout_s=call_timeout or None, max_turns=max_turns,
+                      on_event=show_limits,
                       transcript_dir=run_transcripts(ctx))
     episode = loop.run(prompt)
     typer.echo(f"episode {episode.episode_id}: {episode.stop_reason}")
@@ -131,6 +133,12 @@ def agent_run(
     typer.echo("")
     typer.echo(episode.final_answer or "(no final answer)")
     raise typer.Exit(run_exit_code(episode))
+
+
+def show_limits(event: dict) -> None:
+    """Show the live counters beside the request without changing command output."""
+    if event.get("limits") is not None:
+        typer.echo(event["limits"].line(), err=True)
 
 
 def run_exit_code(episode) -> int:
@@ -322,6 +330,7 @@ def agent_workflow(
         directory = run_transcripts(ctx)
         runner = WorkflowRunner(
             model, ctx, transcript_dir=directory, max_turns=max_turns, endpoint=chosen,
+            on_event=show_limits if sys.stderr.isatty() else None,
             critic_model=critic_model, operator_model=operator_model,
             critic_endpoint=agent_endpoint(critic_endpoint) if critic_endpoint else None,
             operator_endpoint=agent_endpoint(operator_endpoint) if operator_endpoint else None,

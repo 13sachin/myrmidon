@@ -908,11 +908,14 @@ def spent_under_mandates(workspace, digests: set[str], backend,
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
 
 
-def approval_spend(workspace, held, backend, compute, *, others_only=False) -> Spend:
+def approval_spend(workspace, held, backend, compute, *, others_only=False,
+                   check_store: Callable[[Path], None] | None = None) -> Spend:
     """Charge all revisions of the approval, across studies for a project allowance."""
     from myrmidon.core.workspace import Workspace
 
     if not isinstance(held, gate.mandates.Allowance):
+        if check_store:
+            check_store(workspace.root / STATE_DIRNAME / JOBSTORE_FILENAME)
         return spent_under_mandates(workspace, gate.mandates.approved_digests(workspace),
                                     backend, compute)
     grants = gate.mandates.allowances(workspace)
@@ -922,6 +925,9 @@ def approval_spend(workspace, held, backend, compute, *, others_only=False) -> S
         raise ValueError("the study is outside the project's recorded studies")
     if others_only:
         studies.remove(workspace.root)
+    if check_store:
+        for path in studies:
+            check_store(path / STATE_DIRNAME / JOBSTORE_FILENAME)
     charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute)
                for path in studies]
     return Spend(round(sum(c.used for c in charges), 3),

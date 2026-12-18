@@ -1428,7 +1428,7 @@ def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_ea
         check's values and the board's rows as they stood when it was made."""
         def reply(messages):
             reviewed = last_review(Transcript(eps, episode_id=LEAD_EPISODE).events())
-            asked.append((messages[-1]["content"], handoff(ctx, reviewed),
+            asked.append((messages[-1]["content"].partition("\n")[2], handoff(ctx, reviewed),
                           check_values(ctx, "nve_check"),
                           {row.name: row for row in study_board(ctx, studies_dir(ctx)).stages}))
             return step

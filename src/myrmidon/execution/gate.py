@@ -14,6 +14,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import sqlite3
 from collections.abc import Collection
 from contextlib import contextmanager
 from contextvars import ContextVar
@@ -21,6 +22,8 @@ from pathlib import Path
 
 from myrmidon.config import backend_family
 from myrmidon.core import mandate as mandates
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
+from myrmidon.core.artifacts import KEEP_HASHES
 from myrmidon.core.lineage import COLLECTS, named_stage, submission_findings
 from myrmidon.core.provenance import (
     CALL_EVENT,
@@ -32,7 +35,7 @@ from myrmidon.core.simulation import SimulationSpec, locks_on, read_protocol, re
 from myrmidon.core.stage_run import StageRun
 from myrmidon.core.tool import Refused, ToolContext, request_inputs
 from myrmidon.core.validation import Finding, Precondition, Theirs
-from myrmidon.core.workspace import ALLOWANCE_FILE
+from myrmidon.core.workspace import ALLOWANCE_FILE, LEDGER_FILENAME, MANDATE_FILE
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.registry import compiled_seed
 from myrmidon.errors import ConfigError
@@ -559,18 +562,53 @@ def _reserved(ws):
     return False
 
 
+def _balance(ctx, held, backend, *, check_store=None):
+    from myrmidon.execution.jobs import approval_spend
+
+    spent = approval_spend(ctx.workspace, held, backend, ctx.config.compute,
+                           check_store=check_store)
+    return spent, remaining_core_h(held.ceiling_core_h, [spent.total])
+
+
+def bookable_core_h(ctx: ToolContext) -> float | None:
+    """Room for a new job at recorded rates. No backend means unsettled jobs hold
+    their bookings. An approval whose pins cannot be read has no visible balance."""
+    ws = ctx.workspace
+    if ws is None:
+        return None
+    token = KEEP_HASHES.set(False)
+    try:
+        policy = SessionPolicy.of(ctx)
+
+        def check(path):
+            require_unsealed(policy, authorize(policy, path, "read"))
+
+        check(ws.root / MANDATE_FILE)
+        check(ws.root / LEDGER_FILENAME)
+        held = mandates.holding(ws, check_pin=check) or _allowance(ctx)
+        if held is None:
+            return None
+        _, left = _balance(ctx, held, None, check_store=check)
+        if isinstance(held, mandates.Allowance):
+            left = min(left, held.max_job_core_h)
+        if ctx.config.compute.block_core_h is not None:
+            left = min(left, ctx.config.compute.block_core_h)
+        return max(0.0, left)
+    except (Refused, sqlite3.DatabaseError):
+        return None
+    finally:
+        KEEP_HASHES.reset(token)
+
+
 def _within(ctx: ToolContext, held: mandates.Mandate | mandates.Allowance, est: float,
             findings: list[Finding], *, gpus: int):
     """The price against what the mandate has left: the ceiling less what ended jobs were
     billed and jobs in flight booked. Its ceiling is the researcher's approval of the
     spend, so the machine's approval threshold has no say under it; the machine's hard
     limit and the fit still do."""
-    from myrmidon.execution.jobs import approval_spend
-
     ws = ctx.workspace
-    spent = approval_spend(ws, held, ctx.backend, ctx.config.compute)
+    spent, left = _balance(ctx, held, ctx.backend)
     ceiling = held.ceiling_core_h
-    left = remaining_core_h(ceiling, [spent.total])
     yield from findings
     if isinstance(held, mandates.Allowance):
         if refusal := held.refusal(est, left):

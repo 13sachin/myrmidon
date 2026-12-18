@@ -678,7 +678,7 @@ def paging(path, pages, max_chars=100_000):
     """A completion_fn that reads ``path`` page by page from where each result's window says
     the next page starts, keeps each page as it was sent (``pages``), then answers."""
     def fn(model, messages, tools, **kw):
-        last = messages[-1] if messages[-1].get("role") == "tool" else None
+        last = next((m for m in reversed(messages) if m["role"] == "tool"), None)
         view = json.loads(last["content"]) if last else {}
         window = view["data"]["read_window"] if last else {"next_offset": 0, "complete": False}
         if last:
@@ -710,7 +710,7 @@ def test_shortened_results_keep_a_working_evidence_reference(ws_ctx, tmp_path):
                   FakeMessage(content="read"))
     loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
     episode = loop.run("List the frames.")
-    delivered = loop.messages[-2]["content"]
+    delivered = next(m["content"] for m in loop.messages if m["role"] == "tool")
     view = json.loads(delivered)
     assert len(delivered) <= RESULT_BUDGET.limit and view["provenance_id"]
     path = view["detail"]["path"]
@@ -820,3 +820,45 @@ def test_a_reply_to_a_watch_event_is_recorded_in_any_form(answer, reason, notes)
     decision = watch_reply(answer, ["a", "b"])
     assert decision == {"action": "wait", "reason": reason, "observations": ["a", "b"],
                         **({"notes": notes} if notes else {})}
+
+
+@pytest.mark.parametrize("usage,expected", [
+    (FakeUsage(), (350, 150, 150, 150)),
+    (None, (None, None, None, None)),
+    ({"prompt_tokens": 100}, (None, None, None, None)),
+])
+def test_turn_limits_match_the_stop_and_the_terminal(ctx, tmp_path, monkeypatch, capsys,
+                                                     usage, expected):
+    from types import SimpleNamespace
+
+    from myrmidon.cli.agent import show_limits
+    from myrmidon.server.agent import loop
+
+    ticks = [0]
+    monkeypatch.setattr(loop, "time", SimpleNamespace(monotonic=lambda: ticks[0]))
+    limits = []
+
+    def listen(event):
+        if event["kind"] == "thinking":
+            limits.append(event["limits"])
+            show_limits(event)
+
+    def reply(messages, **kwargs):
+        assert capsys.readouterr().err.strip() == messages[-1]["content"].splitlines()[0]
+        ticks[0] += 3
+        response = FakeResponse(FakeMessage(tool_calls=[
+            FakeToolCall("doctor", {}, "a"), FakeToolCall("doctor", {}, "b")]))
+        response.usage = SimpleNamespace(**usage) if isinstance(usage, dict) else usage
+        return response
+
+    agent = AgentLoop("fake", ctx, max_turns=6, wall_clock_s=6, token_budget=500,
+                      billed_budget=800, spend_limit=300, completion_fn=reply,
+                      on_event=listen, transcript_dir=tmp_path)
+    episode = agent.run("Read.")
+    assert (episode.stop_reason, episode.n_tool_calls) == (
+        StopReason.TOKEN_CEILING if isinstance(usage, FakeUsage) else StopReason.WALL_CLOCK, 4)
+    first, second = limits
+    assert (first.turns, first.seconds, first.once, first.billed, first.across,
+            first.last) == (6, 6, 500, 300, 300, None)
+    assert (second.seconds, second.once, second.billed, second.across, second.last) == (
+        3, *expected)

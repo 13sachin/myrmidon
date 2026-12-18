@@ -881,3 +881,77 @@ def test_an_interactive_gpu_run_requires_room_in_its_project_approval(
         code is None, code is None, int(code is None))
     if code:
         assert preview.error.code == run.error.code == code
+
+
+@pytest.mark.parametrize("bill,left", [(None, 0.75), (1.017, 0.983)])
+def test_bookable_hours_hold_unsettled_jobs_without_polling(project, ws_ctx, bill, left):
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobSpec
+    from myrmidon.execution.gate import bookable_core_h
+    from myrmidon.execution.jobstore import open_jobstore
+
+    ctx, ws = ws_ctx, ws_ctx.workspace
+    grant = _grant(ctx, ceiling=2)
+    ctx.person = None
+    assert bookable_core_h(ctx) == 1
+    store = open_jobstore(ws)
+    token = CALL_MANDATE.set(grant.digest)
+    try:
+        job = store.add("local", "handle", JobSpec(argv=["test"], cwd=ws.root), "script:test",
+                        {"core_h_estimate": 1.25, "core_h_billed": bill})
+    finally:
+        CALL_MANDATE.reset(token)
+    store.update(job, JobState.COMPLETED)
+    ctx.backend = None
+
+    def files():
+        return {p: p.read_bytes() for p in project.rglob("*") if p.is_file()}
+
+    before = files()
+    assert bookable_core_h(ctx) == left
+    assert files() == before
+    refused = REGISTRY.call("script_run", ctx, {"code": "pass", "walltime_min": 60})
+    assert refused.error.code == "ALLOWANCE_CEILING"
+
+
+def test_bookable_hours_withhold_a_sealed_pin_before_hashing(ws_ctx, monkeypatch):
+    import json
+
+    from myrmidon.core import simulation
+    from myrmidon.core.workspace import META_FILENAME
+    from myrmidon.execution.gate import bookable_core_h
+
+    ws = ws_ctx.workspace
+    path = ws.root / "held"
+    path.write_text("data")
+    held = mandates.write_mandate(ws, mandates.Mandate(
+        question="Run", status="ready", ceiling_core_h=3,
+        system_pins=[simulation.Pin(path=path.name, sha256="")]))
+    mandates.record_approval(ws, held, approver="researcher", via="terminal")
+    assert bookable_core_h(ws_ctx) == 3
+    (ws.root / META_FILENAME).write_text(json.dumps({**ws.meta, "reserved_files": [str(path)]}))
+    monkeypatch.setattr(simulation, "sha256_cached", lambda p: pytest.fail(str(p)))
+    assert bookable_core_h(ws_ctx) is None
+    path.unlink()
+    assert bookable_core_h(ws_ctx) is None
+
+
+def test_unreadable_charges_leave_the_compute_balance_unknown(project, ws_ctx):
+    from myrmidon.execution.gate import bookable_core_h
+    from myrmidon.execution.jobstore import JOBSTORE_FILENAME
+
+    _grant(ws_ctx)
+    store = ws_ctx.workspace.state_dir / JOBSTORE_FILENAME
+    store.write_bytes(b"partial")
+    assert bookable_core_h(ws_ctx) is None
+
+
+def test_a_balance_does_not_follow_a_store_link_out_of_scope(project, ws_ctx):
+    from myrmidon.execution.gate import bookable_core_h
+    from myrmidon.execution.jobstore import JOBSTORE_FILENAME, JobStore
+
+    _grant(ws_ctx)
+    other = project / ".private"
+    JobStore(other)
+    (ws_ctx.workspace.state_dir / JOBSTORE_FILENAME).symlink_to(other)
+    assert bookable_core_h(ws_ctx) is None

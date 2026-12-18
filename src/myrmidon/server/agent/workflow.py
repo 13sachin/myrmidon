@@ -497,18 +497,21 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
 def tokens_used(directory: Path) -> int:
     """The model tokens every session recorded in ``directory`` spent, as its transcripts
     state them: the lead's across every resume, each review, each diagnosis."""
-    return sum(_model_tokens(Transcript(path.parent, episode_id=path.stem))
-               for path in Path(directory).glob("*.jsonl"))
+    return _usage(directory)[0]
 
 
-def _model_tokens(transcript: Transcript) -> int:
-    total = 0
-    for event in transcript.events():
-        if event.get("kind") == "model_call":
-            reply = event.get("response") or event.get("held_response") or {}
-            usage = reply.get("usage") or {}
-            total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
-    return total
+def _usage(directory: Path) -> tuple[int, bool]:
+    """The count used for enforcement and whether every call supplied both counters."""
+    total, known = 0, True
+    for path in Path(directory).glob("*.jsonl"):
+        for event in Transcript(path.parent, episode_id=path.stem).events():
+            if event.get("kind") == "model_call":
+                reply = event.get("response") or event.get("held_response") or {}
+                usage = reply.get("usage") or {}
+                for key in ("prompt_tokens", "completion_tokens"):
+                    known &= usage.get(key) is not None
+                    total += usage.get(key) or 0
+    return total, known
 
 
 def _tokens_once(transcript: Transcript) -> int:
@@ -780,7 +783,8 @@ class WorkflowRunner:
                  lead_completion_fn=None, critic_completion_fn=None, max_turns: int = 40,
                  endpoint=None, images: bool | None = None, critic_model=None, critic_endpoint=None,
                  operator_model=None, operator_endpoint=None, operator_completion_fn=None,
-                 spec: Path | None = None):
+                 spec: Path | None = None, on_event=None):
+        self.on_event = on_event
         self.lead = RoleModel(model, endpoint)
         self.critic = self.lead.override(critic_model, critic_endpoint)
         self.operator = self.lead.override(operator_model, operator_endpoint)
@@ -798,15 +802,15 @@ class WorkflowRunner:
         # are the researcher's to answer in the spec
         self.spec = Path(spec) if spec else None
 
-    def _allowance(self) -> tuple[int, str]:
-        """(the tokens the study may still spend, what to say once none is left): the
+    def _allowance(self) -> tuple[int, str, bool]:
+        """(tokens left, stop message, usage complete): the
         session's ``max_tokens`` less what every role's recorded sessions have spent."""
         limit = self.ctx.config.session.max_tokens
-        used = tokens_used(self.transcript_dir)
+        used, known = _usage(self.transcript_dir)
         return max(0, limit - used), (
             f"the study's token ceiling is reached ({used} of {limit} model tokens, all roles "
             "and resumes): raise [session] max_tokens in the project config, then `myrmidon "
-            "workflow --resume` carries the study on from where it stopped")
+            "workflow --resume` carries the study on from where it stopped"), known
 
     def _episode_budget(self) -> int:
         """The tokens one episode may take, each counted once; what its calls are billed
@@ -828,7 +832,7 @@ class WorkflowRunner:
         researcher's."""
         result = WorkflowResult(status="stopped")
         lead = build_loop(self.ctx, self.lead.model, endpoint=self.lead.endpoint,
-                          completion_fn=self.lead_completion_fn,
+                          completion_fn=self.lead_completion_fn, on_event=self.on_event,
                           max_turns=self.max_turns, transcript_dir=self.transcript_dir)
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
         recorded = transcript.path.exists()
@@ -887,7 +891,7 @@ class WorkflowRunner:
             messages, which the new session does not carry. The handoff states the last
             review's issues unless the request is the ``revision`` that states them; a
             request at a ``check`` states its own previous request."""
-            left, reached = self._allowance()
+            left, reached, lead.spend_known = self._allowance()
             if not left:
                 blocked(reached)
                 return False
@@ -1201,7 +1205,7 @@ class WorkflowRunner:
                 if work.status != "needs_operator":
                     blocked(work.blocker)
                     return False
-                left, reached = self._allowance()
+                left, reached, _ = self._allowance()
                 if not left:
                     blocked(reached)
                     return False

@@ -13,7 +13,7 @@ import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from enum import StrEnum
 from pathlib import Path
 from threading import Event
@@ -33,6 +33,7 @@ from myrmidon.core.study_spec import Workflow, workflow
 from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.files import PAGE_CHARS
+from myrmidon.execution.gate import bookable_core_h
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
 from myrmidon.orchestration import pipeline
 from myrmidon.orchestration.continuation import (
@@ -205,6 +206,28 @@ class StopReason(StrEnum):
     # the tokens every call of the episode was billed reached what its caller may still
     # spend (``AgentLoop.spend_limit``): the caller's ceiling, not the episode's work
     TOKEN_CEILING = "TOKEN_CEILING"
+
+
+@dataclass(frozen=True)
+class Remaining:
+    """The lead's next request, including the closing reply."""
+
+    turns: int
+    seconds: int
+    once: int | None
+    billed: int | None
+    across: int | None
+    last: int | None
+    core_h: float | None
+
+    def line(self) -> str:
+        def show(value):
+            return "unknown" if value is None else str(value)
+
+        return (f"Left this request: {self.turns} turns, {self.seconds} s, "
+                f"{show(self.once)} tokens counted once, {show(self.billed)} billed. "
+                f"Billed left across roles/resumes={show(self.across)} "
+                f"| last turn billed={show(self.last)} | new job core-h={show(self.core_h)}")
 
 
 class Episode(BaseModel):
@@ -437,6 +460,7 @@ class AgentLoop:
         self.billed_budget = billed_budget
         # the spend its caller still allows: every call's prompt and completion summed
         self.spend_limit = spend_limit
+        self.spend_known = True
         self.wall_clock_s = wall_clock_s
         self.transcript_dir = transcript_dir
         if completion_fn is None:
@@ -762,6 +786,8 @@ class AgentLoop:
         # episode, what it was billed, and whether the allowance left has been stated
         last_call, last_new, last_billed, told = 0, 0, 0, False
 
+        lead = self.tool_profile not in ("operator", "critic")
+        last_known = False
         while True:
             if self.tool_profile == "operator" and self._acted:
                 episode.stop_reason = StopReason.COMPLETED
@@ -787,35 +813,54 @@ class AgentLoop:
                 break
 
             history_chars = len(json.dumps(messages, default=str))  # the whole history
-            self._notify("thinking", turn=episode.n_turns + 1)
             opening, self._opening_due = self._opening_due, False
             # the last call the episode allows, by its turns or by its tokens at what the
             # latest call added (known from the second call on: the first adds its whole
             # prompt), is the model's to answer on: a tool called on it would return to
             # nobody. So is the one call after the tokens are spent
-            used = episode.new_tokens
+            once, billed_left, across = self._remaining_tokens(episode)
             calls_left = self.max_turns - episode.n_turns
             if last_new:
-                calls_left = min(calls_left, -(-(self.token_budget - used) // last_new))
+                calls_left = min(calls_left, -(-once // last_new))
             # what the calls are billed grows by a whole prompt a call: the calls of the
             # latest one's size that still fit, the last of them the closing one
-            billed_left = None if self.billed_budget is None else self.billed_budget - (
-                episode.prompt_tokens + episode.completion_tokens)
             if billed_left is not None and last_billed:
                 calls_left = min(calls_left, billed_left // last_billed)
             closing = not opening and (calls_left <= 1 or spent is not None)
             closing_stop = (StopReason.MAX_TURNS if episode.n_turns == self.max_turns - 1
                             else StopReason.TOKEN_BUDGET)
+            limits = None
+            if lead:
+                core_h = bookable_core_h(self.ctx)
+                billed = min((n for n in (billed_left, across) if n is not None), default=None)
+                known = episode.tokens_known
+                limits = Remaining(
+                    max(1, calls_left),
+                    max(0, int(self.wall_clock_s - (time.monotonic() - started))),
+                    once if known else None, billed if known and self.spend_known else None,
+                    across if known and self.spend_known else None,
+                    last_billed if last_known else None, core_h)
+                line = limits.line()
+                if episode.n_turns:
+                    messages.append({"role": "user", "content": line})
+                else:
+                    content = messages[-1]["content"]
+                    if isinstance(content, list):
+                        content[0]["text"] = line + "\n" + content[0]["text"]
+                    else:
+                        messages[-1]["content"] = line + "\n" + content
+            self._notify("thinking", turn=episode.n_turns + 1, limits=limits)
             stated = None
             if closing:
                 messages.append({"role": "user", "content": CLOSING_NOTE})
             elif (episode.n_turns and not opening and not told
                   and calls_left <= ALLOWANCE_NOTE_CALLS):
-                told, stated = True, {"calls": calls_left, "tokens": self.token_budget - used}
+                told, stated = True, {"calls": calls_left, "tokens": once}
                 note = ALLOWANCE_NOTE
                 if billed_left is not None:
                     stated["billed"], note = billed_left, note + BILLED_NOTE
-                messages.append({"role": "user", "content": note.format(**stated)})
+                if not lead:
+                    messages.append({"role": "user", "content": note.format(**stated)})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
@@ -879,6 +924,9 @@ class AgentLoop:
             self._replies += 1
             turn = episode.n_turns
             usage = getattr(response, "usage", None)
+            last_known = (getattr(usage, "prompt_tokens", None) is not None
+                          and getattr(usage, "completion_tokens", None) is not None)
+            episode.tokens_known &= last_known
             call_prompt = call_completion = call_cached = None
             if usage is not None:
                 call_prompt = getattr(usage, "prompt_tokens", 0) or 0
@@ -1032,16 +1080,20 @@ class AgentLoop:
             episode.stop_reason = closing_stop if closing else StopReason.COMPLETED
             break
 
+    def _remaining_tokens(self, episode: Episode) -> tuple[int, int | None, int | None]:
+        billed = episode.prompt_tokens + episode.completion_tokens
+        return (max(0, self.token_budget - episode.new_tokens),
+                None if self.billed_budget is None else max(0, self.billed_budget - billed),
+                None if self.spend_limit is None else max(0, self.spend_limit - billed))
+
     def _tokens_spent(self, episode: Episode) -> StopReason | None:
         """How the episode ends on its tokens, None while every limit holds: its caller's
         spend (``spend_limit``, every call's prompt and completion) before its own work
         (``token_budget``, each token once; ``billed_budget``, what its calls are billed)."""
-        billed = episode.prompt_tokens + episode.completion_tokens
-        if self.spend_limit is not None and billed >= self.spend_limit:
+        once, billed, across = self._remaining_tokens(episode)
+        if across == 0:
             return StopReason.TOKEN_CEILING
-        if self.billed_budget is not None and billed >= self.billed_budget:
-            return StopReason.TOKEN_BUDGET
-        return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
+        return StopReason.TOKEN_BUDGET if once == 0 or billed == 0 else None
 
     def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
         if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):

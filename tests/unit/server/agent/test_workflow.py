@@ -1010,7 +1010,7 @@ def test_each_phase_and_each_wake_of_the_lead_starts_a_session_from_the_study_re
     assert (refused["error"], told["ok"]) == ("phase-scope", False)
     assert told["summary"].startswith("stage_run is offered in the running phase")
     assert "setup, running, analysis, report" in told["summary"]
-    analysis, revision = (opened[sessions.index(name)][1]["content"]
+    analysis, revision = (opened[sessions.index(name)][1]["content"].partition("\n")[2]
                           for name in ("analysis", "report"))
     assert analysis.startswith(handoff(ws_ctx)) and decided in analysis
     asked = next(e["issues"] for e in events if e["kind"] == "review_revision")
@@ -1070,7 +1070,7 @@ def test_an_analysis_that_ends_on_its_allowance_is_asked_again_in_a_new_session_
         ws_ctx.config.session.max_episode_billed = 500
     allowance, left, sent = WorkflowRunner._allowance, {"asks": 0}, []
     monkeypatch.setattr(WorkflowRunner, "_allowance", lambda self: allowance(self) if left[
-        "asks"] > 0 else (0, "the study's ceiling"))
+        "asks"] > 0 else (0, "the study's ceiling", True))
     answer = scripted(*[*reads, FakeMessage(content=account)] * MAX_ALLOWANCE_STOPS)
 
     def lead(model, messages, tools, **kwargs):
@@ -1316,3 +1316,29 @@ def test_a_decision_stated_from_another_check_names_its_event_whole(choice_chars
     line = _decided_line(made)
     assert len(line) <= HANDOFF_LINE // 2
     assert f"({made['by']}, {made['event']})" in line
+
+
+@pytest.mark.parametrize("prior,across", [(50, "150"), (None, "unknown")])
+def test_lead_sees_the_enclosing_ceiling_on_resume(ws_ctx, tmp_path, prior, across):
+    from myrmidon.server.agent.loop import StopReason
+
+    ctx = ws_ctx
+    _undesigned(ctx)
+    ctx.config.session.max_tokens = 300
+    for role, used in (("critic", 100), (LEAD_EPISODE, prior)):
+        transcript = Transcript(tmp_path, episode_id=role)
+        transcript.emit("model_call", response={"usage": {"prompt_tokens": used,
+                                                          "completion_tokens": 0}},
+                        append=[], tools="empty", model="fake", settings={})
+    sent = []
+
+    def answer(messages, **kw):
+        sent.append(messages[-1]["content"].splitlines()[0])
+        return scripted(FakeMessage(tool_calls=[FakeToolCall("doctor", {})]))(
+            messages=messages, **kw)
+
+    result = WorkflowRunner("fake", ctx, transcript_dir=tmp_path, lead_completion_fn=answer
+                            ).run(QUESTION, resume=True)
+    assert sent[0].split("across roles/resumes=")[-1].split()[0] == across
+    if prior is not None:
+        assert result.lead_episodes[0].stop_reason == StopReason.TOKEN_CEILING

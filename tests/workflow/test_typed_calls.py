@@ -19,7 +19,10 @@ from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.delivery import prepare_delivery
 
 EXPECTED = Path(__file__).parents[1] / "fixtures" / "typed_calls.json"
-ALLOWED = {}
+ALLOWED_OPENING = (
+    "Left this request: 8 turns, 3600 s, 900 tokens counted once, 1800 billed. "
+    "Billed left across roles/resumes=3000 | last turn billed=unknown | new job core-h=unknown"
+)
 
 
 class Clock(datetime):
@@ -62,7 +65,9 @@ def _replay(ctx, tmp_path, monkeypatch, engine):
         return sha256(data.replace(bytes(tmp_path), b"<root>")).hexdigest()
 
     def opening(messages, tools, **kwargs):
-        trace["opening"] = digest(messages)
+        limits, prompt = messages[-1]["content"].split("\n", 1)
+        trace["limits"] = limits
+        trace["opening"] = digest([*messages[:-1], {**messages[-1], "content": prompt}])
         trace["lead"] = [s["function"]["name"] for s in tools]
         trace["lead_schema"] = digest(tools)
         raise AssertionError("offline")
@@ -123,4 +128,4 @@ def _replay(ctx, tmp_path, monkeypatch, engine):
 
 def test_typed_calls(ctx, tmp_path, monkeypatch, engine):
     actual = _replay(ctx, tmp_path, monkeypatch, engine)
-    assert actual == json.loads(EXPECTED.read_text()) | ALLOWED
+    assert actual == json.loads(EXPECTED.read_text()) | {"limits": ALLOWED_OPENING}

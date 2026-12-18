@@ -391,12 +391,15 @@ def approved_digests(ws) -> set[str]:
     return {a.digest for a in approvals(ws)}
 
 
-def holding(ws) -> Mandate | None:
+def holding(ws, *, check_pin=None) -> Mandate | None:
     """The mandate on disk when an approval of exactly it holds: it is ready, its digest is
     the one computed now from the file and the pinned files, and that digest was approved."""
     mandate = read_mandate(ws)
     if mandate is None or mandate.status != "ready" or not mandate.digest:
         return None
+    if check_pin is not None:
+        for pin in mandate.system_pins:
+            check_pin(ws.resolve(pin.path))
     if compute_digest(ws, mandate) != mandate.digest:
         return None
     return mandate if mandate.digest in approved_digests(ws) else None
