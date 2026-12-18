@@ -124,3 +124,33 @@ def test_a_run_in_the_session_that_ignores_its_stop_is_killed(tmp_path, monkeypa
         time.sleep(0.05)
     assert (backend.poll(handle, spec).state.value, _alive(pid), os.path.exists(tmp_path)) == (
         "TIMEOUT", False, True)
+
+
+def test_a_finished_session_run_leaves_no_live_processes(tmp_path):
+    import os
+    import subprocess
+    from contextlib import suppress
+
+    from myrmidon.execution.local import SessionBackend
+
+    backend = SessionBackend()
+    spec = JobSpec(argv=["true"], cwd=tmp_path)
+    handle = backend.submit(spec)
+    pgid = int((tmp_path / f".run-{handle}" / ".pgid").read_text())
+    try:
+        for _ in range(100):
+            if backend.poll(handle, spec).state is JobState.COMPLETED:
+                break
+            time.sleep(0.02)
+        assert backend.poll(handle, spec).state is JobState.COMPLETED
+        for _ in range(100):
+            result = subprocess.run(["ps", "-s", str(pgid), "-o", "stat="],
+                                    capture_output=True, text=True)
+            live = [state for state in result.stdout.split() if not state.startswith("Z")]
+            if not live:
+                break
+            time.sleep(0.02)
+        assert not live
+    finally:
+        with suppress(ProcessLookupError):
+            os.killpg(pgid, signal.SIGKILL)

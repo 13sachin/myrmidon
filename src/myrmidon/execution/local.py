@@ -14,6 +14,7 @@ from __future__ import annotations
 import os
 import signal
 import subprocess
+import sys
 import uuid
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -127,9 +128,11 @@ class LocalBackend(ExecutionBackend):
         # exit sentinel already written wins over a late signal.
         on_term = f"wait; [ -s {exit_file} ] || {self._stopped(run_dir)} > {exit_file}; exit 143"
         start_file = shquote(str(run_dir / ".started"))
-        parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), f": > {start_file}",
-                 *scan_lines(spec, run), *([after] if after else []), f"echo $rc > {exit_file}"]
         limit = self._limit(spec, run_dir)
+        parts = [f"trap {shquote(on_term)} TERM", *([lead] if lead else []), f": > {start_file}",
+                 *scan_lines(spec, run),
+                 *(['kill -KILL "$watchdog" 2>/dev/null; wait "$watchdog"'] if limit else []),
+                 *([after] if after else []), f"echo $rc > {exit_file}"]
         if limit:
             parts.insert(1, limit)
         inner = "(" + "\n".join(parts) + "\n)"
@@ -244,9 +247,13 @@ class SessionBackend(LocalBackend):
     def _limit(self, spec: JobSpec, run_dir: Path) -> str:
         # the job's own group is signalled; the wrapper's trap writes the exit record once
         # every program has ended, reading the mark that the limit stopped it
-        exit_file, mark = (shquote(str(run_dir / name)) for name in (".exit", ".timeout"))
-        return (f"( sleep {self.limit_s(spec):g}; [ -s {exit_file} ] || "
-                f"{{ : > {mark}; kill -TERM 0; }} ) &")
+        # Sleep in the watchdog itself, so terminating it leaves no child sleep running.
+        timer = ("import os, signal, sys, time; from pathlib import Path\n"
+                 "time.sleep(float(sys.argv[1]))\n"
+                 "Path(sys.argv[2]).touch()\n"
+                 "os.killpg(0, signal.SIGTERM)")
+        return (f"{shquote(sys.executable)} -c {shquote(timer)} {self.limit_s(spec):g} "
+                f"{shquote(str(run_dir / '.timeout'))} & watchdog=$!")
 
     def _stopped(self, run_dir: Path) -> str:
         mark = shquote(str(run_dir / ".timeout"))
