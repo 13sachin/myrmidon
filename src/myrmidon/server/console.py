@@ -66,6 +66,11 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
             _share_schemas(data["out"]["values"].get("actions", {}))
         event = answer.out.values.get("provenance_id")
         data.update(preserve_data=True, provenance_id=event, record=event is None)
+        values = data["out"]["values"]
+        if values.get("ok") is False:
+            return Observation(ok=False, failure=values["failure"], error=values["error"],
+                               summary=answer.out.messages[0], findings=list(answer.out.findings),
+                               **data)
         decision = decide(list(answer.out.findings))
         if not decision.allowed:
             return refused([*decision.blocking, *decision.unapproved, *decision.advisory],

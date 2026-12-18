@@ -111,14 +111,12 @@ def test_action_examples_reach_the_handler(ctx):
     def broken(_):
         raise RuntimeError("handler reached")
 
-    def build(ctx):
-        thing = example(ctx)
-        thing.actions["do"] = Action("Run a stage", broken, StageRunRequest,
-                                     valid={"stage": "nvt"}, refused={})
-        return thing
-
-    with pytest.raises(RuntimeError, match="handler reached"):
-        _exercise(ctx, build, "do")
+    thing = example(ctx)
+    action = Action("Run a stage", broken, StageRunRequest, valid={"stage": "nvt"}, refused={})
+    thing.actions["do"] = action
+    answer = thing.ask("do", **action.valid)
+    assert answer.out.findings[0].id == "RAISED"
+    assert answer.out.findings[0].suggestion == "length describe"
 
 
 def test_refused_preserves_findings_and_recomputes_availability():

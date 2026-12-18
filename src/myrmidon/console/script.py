@@ -39,8 +39,12 @@ def _state(ctx):
 
 
 def _out(observation):
+    if observation.failure == "raised":
+        return Out.raised("script", observation.error.code, provenance_id=observation.provenance_id)
     values = observation.model_dump(mode="json", exclude_none=True,
                                     exclude={"summary", "findings", "artifacts"})
+    if not observation.ok:
+        values["failure"] = observation.failure
     findings = list(observation.findings)
     error = observation.error
     if error and not any(f.id == error.code for f in findings):

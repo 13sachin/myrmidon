@@ -144,3 +144,38 @@ def test_researcher_authority_is_explicit_even_for_an_unavailable_thing(ws_ctx):
     result = _call(build_server(ctx=ws_ctx), "command", thing="mandate", action="approve")
     assert result["findings"][0]["details"]["who"] == "researcher"
     assert not result["ok"] and result["data"]["next"]["approve"]
+
+
+@pytest.mark.parametrize("code,exit_code,failure", [
+    ("raise SystemExit(1)", 1, None),
+    ("if :", None, "gate_refused"),
+])
+def test_command_outcome(ws_ctx, code, exit_code, failure):
+    from myrmidon.server.console import session_tools
+
+    ws_ctx.config.session.console = True
+    ws_ctx.process.answer("script", returncode=exit_code)
+    registry, _ = session_tools(ws_ctx, counters={})
+    result = registry.call("command", ws_ctx, dict(
+        thing="script", action="do", arguments={"code": code}))
+    event = ws_ctx.workspace.ledger.get(result.provenance_id)
+    assert event.tool == "script_run" and not event.ok and not result.ok
+    assert result.error.code == event.error.code
+    assert result.failure == failure
+    assert result.out["values"].get("exit_code") == event.exit_code == exit_code
+
+
+@pytest.mark.parametrize("inputs", [["abc\0def"], []], ids=["inputs", "process"])
+def test_action_exception(ws_ctx, inputs):
+    def broken(*args, **kwargs):
+        raise RuntimeError(__file__)
+
+    ws_ctx.process = broken
+    ws_ctx.config.session.console = True
+    result = _call(build_server(ctx=ws_ctx), "command", thing="script", action="do",
+                   arguments={"code": "pass", "inputs": inputs})
+    assert not result["ok"] and "log_tail" not in result
+    assert result["data"]["out"]["findings"][0]["id"] == result["error"]["code"]
+    assert result["data"]["next"]["describe"] is None
+    assert __file__ not in json.dumps(result)
+    assert "log_tail" not in result["data"]["out"]["values"]

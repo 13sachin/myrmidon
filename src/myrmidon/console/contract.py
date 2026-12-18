@@ -35,6 +35,15 @@ class Out:
     files: tuple[str, ...] = ()
     findings: tuple[Finding, ...] = ()
 
+    @classmethod
+    def raised(cls, thing: str, code: str = "RAISED", **values):
+        """Keep an unexpected failure inside the answer without exposing a traceback."""
+        problem = Precondition(id=code, message=f"The {thing} action could not complete.",
+                               suggestion=f"{thing} describe")
+        error = dict(code=code, message=problem.message, hint=problem.suggestion)
+        return cls(values=dict(ok=False, failure="raised", error=error, **values),
+                   messages=(problem.message,), findings=(problem,))
+
 
 @dataclass
 class Cost:
@@ -157,6 +166,8 @@ class Thing:
             if action.partial:
                 problems += action.partial(arguments, issues)
             out = Out(findings=problems)
+        except Exception:
+            out = Out.raised(self.name)
         if any(f.kind != "info" for f in out.findings):
             did.arguments = {key: received_value(value, key)
                              for key, value in did.arguments.items()}
