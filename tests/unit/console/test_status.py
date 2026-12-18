@@ -113,6 +113,7 @@ def test_unreadable_jobs_leave_the_compute_balance_unknown(ctx, tmp_path):
     relay = Relay({}, {}, "", "", Ceiling(120, 80), usage=tmp_path / "usage")
     answer = THINGS["status"](ctx, relay=relay).ask("show")
     assert answer.state["lifecycle"] == "unknown"
+    assert answer.out.findings[0].suggestion
     assert answer.out.values["jobs_live"] is None
     assert answer.cost.core_h_left == "unknown"
     assert answer.cost.tokens_left == {"billed": 120, "uncached": 80}
@@ -142,3 +143,43 @@ def test_long_protocol(ctx, tmp_path, depth):
         assert list(shown) == expected[:len(shown)]
         assert values["more"][key] == len(expected) - len(shown)
     assert all(waits[k] == v for k, v in values["waits_for"].items())
+
+
+@pytest.mark.parametrize("action", ["show", "describe"])
+def test_sealed_pin(ctx, tmp_path, action):
+    from myrmidon.core.access import SessionPolicy, visible
+
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path)
+    pin = ws.root / "conf.gro"
+    ws.restrict_access((pin.name,), blinded=False)
+    pin.write_text("changed")
+    assert not visible(SessionPolicy.of(ctx), pin)
+    answer = THINGS["status"](ctx).ask(action)
+    assert pin.name not in repr(answer)
+
+
+@pytest.mark.parametrize("depth", ["brief", "full"])
+@pytest.mark.parametrize("same_project", [True, False])
+def test_linked_protocol(ctx, tmp_path, depth, same_project):
+    root = ctx.config.studies_root
+    other = planted_study(root, "sibling", origin=tmp_path if same_project else tmp_path / "other",
+                          stages=["elsewhere"])
+    ws = ctx.workspace = planted_study(root, "motion", origin=tmp_path)
+    (ws.root / "protocol.yaml").symlink_to(other.root / "protocol.yaml")
+    answer = THINGS["status"](ctx).ask("show", depth=depth)
+    assert "elsewhere" not in repr(answer)
+    assert answer.out.values.get("stages_total") is None
+    assert answer.out.findings[0].suggestion
+
+
+@pytest.mark.parametrize("record", ["protocol.yaml", "mandate.yaml", "inbox.jsonl"])
+def test_sealed_record(ctx, tmp_path, record):
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path,
+                                       stages=["sample"], mandate="ready")
+    question = Inbox(ws.root).ask("study", "continue?", [], [CONTINUE, STOP])
+    ws.restrict_access((record,), blinded=False)
+    answer = THINGS["status"](ctx).ask("show", depth="full")
+    assert record not in repr(answer)
+    assert question.entry_id not in repr(answer)
+    assert answer.out.values.get("stages_total") is None
+    assert answer.out.findings[0].suggestion

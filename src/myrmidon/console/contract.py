@@ -218,7 +218,7 @@ class Thing:
     ctx: ToolContext
     read_cost: Callable[[str, Out], Cost] | None = None
     details: dict | Callable[[], dict] = field(default_factory=dict)
-    read_state: Callable[[], dict] | None = None
+    read_state: Callable[[Out], dict] | None = None
     step: Step | None = None
     show_paths: bool = True
 
@@ -268,7 +268,7 @@ class Thing:
         except Exception:
             out = Out.raised(self.name)
         if self.read_state:
-            self.state = self.read_state()
+            self.state = self.read_state(out)
         cost = self.read_cost(verb, out) if self.read_cost else Cost()
         steps = {name: action if isinstance(action, str) else None
                  for name, action in self.actions.items()}

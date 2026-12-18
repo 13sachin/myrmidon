@@ -7,10 +7,11 @@ from pydantic import BaseModel, Field
 
 from myrmidon.console.contract import VERBS, Action, Out, Thing
 from myrmidon.console.session import session
-from myrmidon.core.mandate import schema_refusal
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.studies import studies_dir
 from myrmidon.core.tool import ToolContext, no_study
+from myrmidon.core.workspace import MANDATE_FILE, PROTOCOL_FILE
 from myrmidon.execution.jobs import stage_start
 from myrmidon.orchestration.lab import StudyBoard, StudyCard, study_board, study_card
 
@@ -51,21 +52,27 @@ def status(ctx: ToolContext, **counters) -> Thing:
     ws = ctx.workspace
     card = None
 
-    def state():
+    def state(out):
         nonlocal card
         if ws is None:
             return {"study": None}
-        # Use the same read as show. Describe and refusals take a fresh look.
-        current, card = card or study_card(ws.root, studies_dir(ctx)), None
-        # Inbox questions and diagnostics can quote arbitrary text.
-        wait = ""
-        if current.attention:
-            wait = current.attention[0].source
-        elif current.state == "blocked":
-            problem = schema_refusal(ws)
-            wait = problem.means if problem else current.wait
-        elif current.wait:
-            wait = "The study records could not be read."
+        # Describe and refusals read the same records as show.
+        current, card = card, None
+        try:
+            current = current or study_card(ws.root, studies_dir(ctx))
+            unread = (current.jobs_live is None or current.state == "unknown"
+                      or current.stages_total is None and (ws.root / PROTOCOL_FILE).exists()
+                      or (ws.root / MANDATE_FILE).exists() and read_mandate(ws) is None)
+        except Exception:
+            unread = True
+        if unread:
+            failure = Out.raised("status", "STUDY_VIEW_FAILED")
+            out.values.update(failure.values)
+            out.messages = failure.messages
+            out.findings = (*failure.findings, *out.findings)
+            lifecycle = "blocked" if current and current.state == "blocked" else "unknown"
+            return dict(study=".", lifecycle=lifecycle, wait=failure.messages[0])
+        wait = current.attention[0].source if current.attention else current.wait
         return dict(study=".", lifecycle=current.state, wait=wait)
 
     def show(args):

@@ -9,6 +9,7 @@ import pytest
 
 from myrmidon.core import provenance, tool
 from myrmidon.core.tool import REGISTRY
+from myrmidon.core.workspace import LEDGER_FILENAME
 from myrmidon.server.agent.loop import AgentLoop, tool_schemas
 from myrmidon.server.mcp_server import Session, _RegistryServer, build_server
 from myrmidon.tools.profiles import exposed
@@ -346,12 +347,43 @@ def test_invalid_command(ws_ctx):
     assert not result.ok and result.failure == "invalid_params"
 
 
-@pytest.mark.parametrize("record,state", [
-    ("protocol.yaml", "unknown"), ("mandate.yaml", "blocked"),
+@pytest.mark.parametrize("record,contents,state", [
+    ("protocol.yaml", b"schema: key=withheld", "unknown"),
+    ("protocol.yaml", b"key=withheld", "unknown"),
+    ("mandate.yaml", b"schema: key=withheld", "blocked"),
+    ("inbox.jsonl", b"key=withheld", "unknown"),
+    (LEDGER_FILENAME, b"key=withheld\xff\n", "unknown"),
 ])
-def test_status_withholds_invalid_record_contents(ws_ctx, record, state):
+@pytest.mark.parametrize("action", ["show", "describe"])
+def test_unreadable_record(ws_ctx, record, contents, state, action):
     ws_ctx.config.session.console = True
-    (ws_ctx.workspace.root / record).write_text("schema: key=withheld\n")
-    result = _call(build_server(ctx=ws_ctx), "command", thing="status", action="show")
+    (ws_ctx.workspace.root / record).write_bytes(contents)
+    result = _call(build_server(ctx=ws_ctx), "command", thing="status", action=action)
+    assert "withheld" not in json.dumps(result) and "log_tail" not in result
+    assert not result["ok"] and result["findings"][0]["suggestion"]
     assert result["data"]["state"]["lifecycle"] == state
-    assert "withheld" not in json.dumps(result)
+    assert result["provenance_id"]
+
+
+@pytest.mark.parametrize("depth", ["brief", "full"])
+def test_unreadable_job(ctx, tmp_path, depth):
+    import sqlite3
+
+    from tests.conftest import planted_run, planted_study
+
+    from myrmidon.execution.backend import JobState
+    from myrmidon.execution.jobstore import JOBSTORE_FILENAME
+
+    ctx.config.session.console = True
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path,
+                                       stages=["sample"])
+    planted_run(ws, "sample", job=JobState.RUNNING, collected=False)
+    with sqlite3.connect(ws.state_dir / JOBSTORE_FILENAME) as db:
+        db.execute("UPDATE jobs SET state = 'key=withheld'")
+    result = _call(build_server(ctx=ctx), "command", thing="status", action="show",
+                   arguments={"depth": depth})
+    assert "withheld" not in json.dumps(result) and "log_tail" not in result
+    assert str(tmp_path) not in json.dumps(result)
+    assert not result["ok"] and result["findings"][0]["suggestion"]
+    assert result["data"]["cost"]["core_h_left"] == "unknown"
+    assert not ws.ledger.get(result["provenance_id"]).ok

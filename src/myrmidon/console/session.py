@@ -130,7 +130,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
     else:
         route = "unknown"
 
-    def snapshot():
+    def snapshot(out=None):
         if route == "client":
             limits = relay.limits() if relay is not None else _published(config, usage)
         elif route == "workflow":
@@ -140,7 +140,8 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
         else:
             limits = dict.fromkeys(meanings, Limit())
         try:
-            core_h = bookable_core_h(ctx)
+            core_h = ("unknown" if out and any(f.id == "STUDY_VIEW_FAILED" for f in out.findings)
+                      else bookable_core_h(ctx))
         except sqlite3.DatabaseError:
             core_h = "unknown"
         return MappingProxyType({
@@ -157,7 +158,7 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
                                          "bookable": "core-h", "wall_s": "s"})
 
     def cost(verb, out):
-        usage = out.values if verb == "show" and "ceilings" in out.values else snapshot()
+        usage = out.values if verb == "show" and "ceilings" in out.values else snapshot(out)
         limits = usage["ceilings"]
         keys = ("billed", "uncached") if route == "client" else (
             "once", "billed", "workflow", "spend", "uncached")
