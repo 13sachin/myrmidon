@@ -6,11 +6,12 @@ from myrmidon.console.contract import RESEARCHER_ONLY, Answer, Did, Out
 from myrmidon.console.design import design
 from myrmidon.console.script import script
 from myrmidon.console.session import session
+from myrmidon.console.stage import stage
 from myrmidon.console.status import status
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Precondition
 
-THINGS = {"session": session, "script": script, "status": status, "design": design}
+THINGS = {"session": session, "script": script, "status": status, "design": design, "stage": stage}
 
 
 def ask(ctx: ToolContext, thing: str, action: str, arguments: dict, *,

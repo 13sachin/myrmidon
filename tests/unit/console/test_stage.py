@@ -1,0 +1,158 @@
+"""Read the parameters of a preparation without compiling it again."""
+
+import pytest
+from tests.unit.console.test_script import _contents
+
+from myrmidon.console import THINGS
+from myrmidon.engines.file_origin import file_origin
+from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+
+@pytest.fixture
+def prepared(ws_ctx, nvt_system):
+    result = prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt", overrides={"nstlog": 25}))
+    assert result.ok, result.summary
+    return result
+
+
+def test_stage_compares_the_rendered_input_with_the_engines_output(ws_ctx, prepared, monkeypatch):
+    from myrmidon.core import artifacts
+
+    monkeypatch.setattr(artifacts, "PERSISTED_BYTES", 0)
+    monkeypatch.setattr(artifacts, "SETTLED_NS", 0)
+    ws = ws_ctx.workspace
+    ws.state_dir.mkdir(exist_ok=True)
+    before = _contents(ws)
+    ws_ctx.process.calls.clear()
+    thing = THINGS["stage"](ws_ctx)
+    answer = thing.ask("show", stage="nvt")
+    assert not answer.out.findings
+    assert answer.state["event"] == prepared.provenance_id
+    assert answer.state["preparation"] == "prepared"
+    assert answer.cost.core_h_spent == 0
+    assert answer.cost.core_h_left == 5000
+    path = prepared.files["mdp"]
+    assert path in answer.out.files
+    assert str(ws.root) not in repr(answer)
+    rows = []
+    while True:
+        values = answer.out.values
+        rows.extend(values["parameters"])
+        if values["next_offset"] is None:
+            break
+        assert values["next_offset"] == len(rows)
+        answer = thing.ask("show", stage="nvt", offset=len(rows))
+    by_key = {row["key"]: row for row in rows}
+    assert len(by_key) == len(rows) == values["total"]
+    origins = file_origin(ws_ctx, path)
+    for key in origins.keys:
+        row = by_key[key.key]
+        assert (row["requested"], row["origin"]) == (key.value, key.origin)
+    assert by_key["nstlog"]["requested"] == "25"
+    assert by_key["nstlog"]["effective"] == "1000"
+    assert by_key["nstlog"]["difference"] == "changed"
+    assert by_key["integrator"]["difference"] == "same"
+    assert by_key["tinit"]["difference"] == "effective only"
+    assert by_key["tinit"]["requested"] is None
+    assert by_key["tinit"]["effective"] == "0"
+    assert not ws_ctx.process.calls and _contents(ws) == before
+
+
+def test_unprepared_stage_has_no_effective_values(ws_ctx, nvt_system):
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt")
+    finding, = answer.out.findings
+    assert finding.id == "STAGE_NOT_PREPARED" and finding.means and finding.suggestion
+    assert answer.state["preparation"] == "not started"
+    assert answer.next["describe"] is None
+
+
+@pytest.mark.parametrize("change", [
+    pytest.param(lambda p: p.unlink(), id="missing"),
+    pytest.param(lambda p: p.write_text(""), id="empty"),
+    pytest.param(lambda p: p.write_bytes(b"\xff"), id="unreadable"),
+])
+def test_unavailable_processed_output_keeps_the_request(ws_ctx, prepared, change):
+    command = prepared.command
+    change(ws_ctx.workspace.resolve(command[command.index("-po") + 1]))
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="NSTLOG")
+    row, = answer.out.values["parameters"]
+    assert row["requested"] == "25" and row["origin"] == "user"
+    assert row["effective"] is row["difference"] is None
+    assert answer.out.findings[0].kind == "info"
+
+
+@pytest.mark.parametrize("role", ["input", "sidecar", "processed"])
+@pytest.mark.parametrize("access", ["sealed", "outside"])
+def test_parameter_files_are_confined(ws_ctx, prepared, role, access, tmp_path):
+    ws = ws_ctx.workspace
+    path = prepared.files["mdp"]
+    output = prepared.command[prepared.command.index("-po") + 1]
+    target = ws.resolve({"input": path, "sidecar": path + ".myrmidon.json",
+                         "processed": output}[role])
+    name = ws.relpath(target)
+    if access == "sealed":
+        ws.restrict_access((name,), blinded=False)
+    else:
+        outside = tmp_path / "withheld"
+        target.rename(outside)
+        target.symlink_to(outside)
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt")
+    finding, = answer.out.findings
+    assert finding.id == {"sealed": "FILE_SEALED", "outside": "ACCESS_OUTSIDE_SESSION"}[access]
+    assert not answer.out.files and name not in repr(answer) and "withheld" not in repr(answer)
+
+
+def test_a_missing_trace_does_not_make_the_request_an_engine_default(ws_ctx, prepared):
+    ws_ctx.workspace.resolve(prepared.files["mdp"] + ".myrmidon.json").unlink()
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="nstlog")
+    row, = answer.out.values["parameters"]
+    assert row["requested"] == "25" and row["origin"] == "unknown"
+    assert row["difference"] == "changed"
+
+
+def test_an_edit_is_distinct_from_the_processed_value(ws_ctx, prepared):
+    path = ws_ctx.workspace.resolve(prepared.files["mdp"])
+    path.write_text(path.read_text() + "\nnstlog = 12\napi_key = withheld\n")
+    stage = THINGS["stage"](ws_ctx)
+    answer = stage.ask("show", stage="nvt", parameter="nstlog")
+    assert answer.state["preparation"] == "prepared, stale"
+    row, = answer.out.values["parameters"]
+    assert (row["edit"], row["protocol_value"], row["requested"], row["effective"]) == (
+        "changed", "25", "12", "1000")
+    assert "withheld" not in repr(stage.ask("show", stage="nvt", parameter="api_key"))
+
+
+def test_a_supplied_deck_has_no_processed_parameters(supplied_study):
+    answer = THINGS["stage"](supplied_study).ask("show", stage="supplied")
+    assert answer.out.values["total"] > 0
+    assert {r["origin"] for r in answer.out.values["parameters"]} == {"user"}
+    assert all(r["requested"] is not None and r["effective"] is None
+               for r in answer.out.values["parameters"])
+
+
+def test_each_engine_has_its_own_parameter_source(ws_ctx):
+    from tests.conftest import _qmmm, coupled_study
+
+    coupled_study(ws_ctx, [_qmmm("sample")])
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="sample"))
+    assert prepared.ok, prepared.summary
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="sample", parameter="&SYSTEM/CELL")
+    row, = answer.out.values["parameters"]
+    sources = answer.out.values["sources"]
+    assert row["requested"] and row["origin"] == "system"
+    assert row["effective"] is row["difference"] is None
+    assert sources[row["engine"]] == {"requested": prepared.files["cpmd_input"], "effective": None}
+    assert sources["gromacs"]["effective"] in answer.out.files
+
+
+def test_a_new_render_does_not_inherit_the_previous_compile(ws_ctx, prepared):
+    from myrmidon.execution.prepare import InputSetRequest, apply_inputset
+
+    rendered = apply_inputset(ws_ctx, InputSetRequest(
+        stage="nvt", output=prepared.files["mdp"], overrides={"nstlog": 50}))
+    assert rendered.ok, rendered.summary
+    answer = THINGS["stage"](ws_ctx).ask("show", stage="nvt", parameter="nstlog")
+    assert answer.state["event"] == rendered.provenance_id
+    row, = answer.out.values["parameters"]
+    assert row["requested"] == "50"
+    assert row["effective"] is row["difference"] is None

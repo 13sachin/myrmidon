@@ -20,7 +20,7 @@ class _Request(BaseModel, extra="forbid"):
     @property
     def supplies_study_view(self):
         """These reads present their own study state without updating the study."""
-        return self.thing == "status" or (
+        return self.thing in {"status", "stage"} or (
             self.thing == "design" and getattr(self, "action", "describe") != "do")
 
     def input_files_for_call(self, ctx):

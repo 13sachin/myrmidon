@@ -231,12 +231,14 @@ class PreparationPosition:
 
 def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord],
                          protocol_digest: str | None = None,
-                         runs: list[RunPosition] | None = None) -> PreparationPosition:
+                         runs: list[RunPosition] | None = None, *, check_read=None
+                         ) -> PreparationPosition:
     """The recorded stage inputs, retained as history when their identity changes.
 
     Reuse lineage's preparation boundary and latest-file-per-kind rule. Verify both the
     recorded files and the inputs of their writers, so a changed coordinate file cannot
     leave an old run input looking current merely because the latter still exists.
+    A session can require access to each file before its bytes are read.
     """
     from myrmidon.core.evidence import StagePreparation
 
@@ -261,6 +263,8 @@ def preparation_position(ws, stage: str, view: LedgerView, jobs: list[JobRecord]
         written = {a.path for a in event.outputs}
         for ref in [*(i for i in event.inputs if i.path not in written), artifact]:
             path = ws.resolve(ref.path)
+            if check_read:
+                check_read(path)
             if (not path.is_file() or sha256_cached(path) != ref.sha256) and ref.path not in stale:
                 stale.append(ref.path)
     writers = {event.event_id for _, event in held.values()}

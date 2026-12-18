@@ -347,6 +347,8 @@ class EngineAdapter:
     compile_run_input: Callable[
         [ToolContext, Path, dict[str, Path], Path, str, int, dict | None],
         Observation | None] | None = None
+    #: The processed parameters paired with a rendered input by the recorded compile command.
+    processed_parameters: Callable[[list[str], Path], Path | None] | None = None
     #: the fixed names its logs go by: a run that died before its banner says so nowhere else
     log_names: tuple[str, ...] = ()
     #: the files its log's reader takes from beside the log, by name

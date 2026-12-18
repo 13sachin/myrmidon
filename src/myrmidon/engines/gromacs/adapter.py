@@ -283,6 +283,7 @@ ADAPTER = EngineAdapter(
     key_form=canonical,
     reads_key=lambda key: not key.startswith("&"),
     compile_run_input=run.compile_stage_run_input,
+    processed_parameters=run.processed_parameters,
     is_log_text=parse.is_gromacs_text,
     is_log=parse.is_gromacs_log,
     run_facts=parse.run_facts,

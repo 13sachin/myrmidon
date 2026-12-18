@@ -81,8 +81,9 @@ def sidecar_path(root: Path, relpath: str) -> Path:
     return root / (relpath + ".myrmidon.json")
 
 
-def read_sidecar(root: Path, relpath: str) -> Reading[dict | None]:
-    """Input-set provenance, with unread evidence distinct from an absent sidecar."""
+def read_sidecar(root: Path, relpath: str, *, include_supplied: bool = False
+                 ) -> Reading[dict | None]:
+    """Input-set or supplied provenance, with unread evidence distinct from absence."""
     path = sidecar_path(root, relpath)
     read = Reading(None)
     if not path.is_file():
@@ -93,6 +94,8 @@ def read_sidecar(root: Path, relpath: str) -> Reading[dict | None]:
         data = json.loads(text)
         if not isinstance(data, dict):
             raise ValueError("provenance must be an object")
+        if include_supplied and data.get("written_by") == "supplied_input":
+            return Reading(data)
         if data.get("written_by") != "inputset_apply":
             return read  # Another writer's sidecar is not input-set provenance.
         if not isinstance(data.get("inputset"), str) or not data["inputset"]:
@@ -228,23 +231,28 @@ def _spec_of(ctx, protocol_id: str, key: str):
         return None
 
 
-def file_origin(ctx, relpath: str) -> FileOrigin:
-    """Every value in this engine file, with its origin and what was changed by hand."""
+def file_origin(ctx, relpath: str, *, all_values: bool = False) -> FileOrigin:
+    """Trace the rendered keys and edits, optionally including system and unrendered values."""
     workspace = ctx.workspace
     root = Path(workspace.root)
     sidecar = sidecar_path(root, relpath).resolve()
     if sidecar.is_file():
         require_unsealed(SessionPolicy.of(ctx), sidecar)
     source: ParameterSource = parameter_source(workspace, relpath)
-    reading = read_sidecar(root, relpath)
+    reading = read_sidecar(root, relpath, include_supplied=all_values)
     data = reading.value
     origin = FileOrigin(
         path=relpath, provenance=source.provenance, sourced=source.sourced,
         detail=source.detail, inputset=source.inputset,
         findings=reading.findings(str(sidecar_path(root, relpath))),
     )
-    if data is None:
-        return origin  # no inputset rendered it: parameter_source already said what it is
+    if data is None or data["written_by"] == "supplied_input":
+        if all_values:
+            current = _current_values(root, relpath, renderer_of(Path(relpath)))
+            source_name = data["origin"] if data else "unknown"
+            origin.keys = [KeyOrigin(key=k, value=v, origin=source_name)
+                           for k, v in (current or {}).items()]
+        return origin
 
     written = data.get("values") or {}
     origins = data.get("origin") or {}
@@ -279,9 +287,14 @@ def file_origin(ctx, relpath: str) -> FileOrigin:
                 protocol_value=str(value), rationale=rationale,
             ))
     # what the file takes from the system input it was merged onto is the system's
-    seen |= {_normalize(k, kind) for k in data.get("system_keys") or []}
+    system = {_normalize(k, kind) for k in data.get("system_keys") or []}
     for key, value in current.items():
-        if _normalize(key, kind) in seen:
+        name = _normalize(key, kind)
+        if name in seen:
+            continue
+        if name in system:
+            if all_values:
+                origin.keys.append(KeyOrigin(key=key, value=str(value), origin="system"))
             continue
         origin.keys.append(KeyOrigin(
             key=key, value=str(value), origin="user", status=ADDED

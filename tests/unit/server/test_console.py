@@ -528,3 +528,22 @@ def test_measurement_form(ws_ctx, given):
         answer = THINGS["design"](ws_ctx).ask(verb, spec=data)
         assert any(f.needs == ["measure.contact"] for f in answer.out.findings)
     assert _contents(ws_ctx.workspace) == before
+
+
+def test_prepared_parameters_reach_the_session_without_a_write(ws_ctx, nvt_system):
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+    from myrmidon.server.agent.loop import RESULT_BUDGET
+
+    assert prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt")).ok
+    ws_ctx.config.session.console = True
+    server = build_server(ctx=ws_ctx, delivery_budget=RESULT_BUDGET)
+    assert _call(server, "describe", thing="stage")["ok"]
+    before = _contents(ws_ctx.workspace)
+    result = _call(server, "command", thing="stage", action="show", arguments={"stage": "nvt"})
+    assert result["ok"] and "delivery_notice" not in result
+    assert RESULT_BUDGET.size(result) <= RESULT_BUDGET.limit
+    values = result["data"]["out"]["values"]
+    assert values["parameters"] and values["next_offset"] == len(values["parameters"])
+    assert _contents(ws_ctx.workspace) == before

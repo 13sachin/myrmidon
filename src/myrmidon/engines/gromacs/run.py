@@ -7,6 +7,7 @@ import json
 import math
 import re
 import shutil
+from itertools import pairwise
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
@@ -141,6 +142,13 @@ def posres_defines(mdp: Path) -> list[str]:
 
     return [d for d in parse_mdp_file(mdp).get("define", "").split()
             if d.startswith("-DPOSRES") or d == f"-D{GENERATED}"]
+
+
+def processed_parameters(command: list[str], mdp: Path) -> Path | None:
+    """The -po output of the grompp call that read this mdp."""
+    files = {flag: Path(value) for flag, value in pairwise(command)
+             if flag in {"-f", "-po"}}
+    return files.get("-po") if files.get("-f") == mdp else None
 
 
 def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: Path | None,
