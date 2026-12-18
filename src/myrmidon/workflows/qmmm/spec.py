@@ -279,7 +279,7 @@ class QMMMSpec(StudySpec):
 
     prose = {**StudySpec.prose, "design": {**ARGUED, "contrasts": {"__all__": ARGUED}}}
 
-    design: QMMMDesign
+    design: QMMMDesign = Field(examples=[{"kind": "qmmm", "primary": "bond", "state": "a"}])
     method: Method | None = None
     sampling: Sampling | None = None
 

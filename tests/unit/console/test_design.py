@@ -338,3 +338,24 @@ def test_step_lock(ws_ctx):
                for verb in ("check", "preview", "do")]
     assert all(any("integration step" in f.message for f in a.out.findings)
                for a in answers), [a.out.findings for a in answers]
+
+
+@pytest.mark.parametrize("kind", workflow_entries())
+def test_repair_examples_validate(kind):
+    from pydantic import TypeAdapter
+
+    from myrmidon.core.validation import _models_in, invalid_fields
+
+    seen = set()
+    pending = [workflow(kind).spec]
+    while pending:
+        model = pending.pop()
+        if model in seen:
+            continue
+        seen.add(model)
+        for name, field in model.model_fields.items():
+            pending.extend(_models_in(field.annotation))
+            missing = dict(loc=(field.alias or name,), type="missing", msg="Field required")
+            example, = invalid_fields(model, [missing], action="design check",
+                                      describe="design describe")
+            TypeAdapter(field.rebuild_annotation()).validate_python(example.details["example"])

@@ -152,7 +152,7 @@ class LigandPlacementSpec(StudySpec):
     stated by its residue name and built from the candidates, never kept from the deposit."""
 
     design: PlacementDesign
-    maps: Maps
+    maps: Maps = Field(examples=[{"work": "work.map", "reserved": "reserved.map"}])
     site: SiteMask
     decoys: Decoys
     #: needed once the regime simulates the candidates (``compile.problems``); left out of a

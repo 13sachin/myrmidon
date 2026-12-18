@@ -334,6 +334,10 @@ def invalid_fields(request: type[BaseModel] | dict, issues: list, *,
                        example=_example(expected, definitions))
         if describe:
             details["received"] = shown_scalar(details["received"])
+            # An optional section can require a choice once present, even with no
+            # individually required children. Prefer its declared default to an empty form.
+            if details["example"] == {} and "default" in expected:
+                details["example"] = expected["default"]
         suggestion = describe or f"Correct {field or 'the request'} and retry {action}."
         if nearest:
             details["nearest"] = nearest
