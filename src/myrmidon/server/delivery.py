@@ -11,9 +11,17 @@ import uuid
 from pathlib import Path
 
 from myrmidon.analysis.viz.composite import INLINE_BYTE_CAP
-from myrmidon.core.access import READ_HINT, SessionPolicy, require_unsealed
-from myrmidon.core.observation import DeliveryBudget, Observation, delivery_view, model_view
+from myrmidon.core.access import READ_HINT, SessionPolicy, authorize, require_unsealed
+from myrmidon.core.artifacts import KEEP_HASHES
+from myrmidon.core.observation import (
+    DeliveryBudget,
+    Observation,
+    delivery_view,
+    model_view,
+    refused,
+)
 from myrmidon.core.tool import Refused, ToolContext, argument_repairs, refusal_summary
+from myrmidon.execution.files import FileReadRequest, visible_listing
 from myrmidon.execution.scripts import ScriptRequest, script_repairs
 
 #: the largest image file a result carries inline; a larger one is named by its path alone
@@ -77,14 +85,30 @@ def inline_images(obs: Observation, ctx: ToolContext, text_len: int,
 def explain_refusal(obs: Observation, ctx: ToolContext) -> Observation:
     """Project the original validation evidence only for the recipient. The ledger
     and the immutable detail file retain the observation returned by the tool."""
-    if obs.ok or not obs.error:
-        return obs
-
     def withheld(**updates):
         shown = obs.model_copy(update=updates)
         shown._withhold_detail = True
         return shown
 
+    if obs._listing:
+        summary = visible_listing(ctx, *obs._listing)
+        return withheld(summary=summary) if summary is not None else obs
+    if obs.ok or not obs.error:
+        return obs
+    if isinstance(obs._request, FileReadRequest) and obs.error.code == "FILE_NOT_FOUND":
+        # A reservation also protects a name while the file is absent. Only the
+        # read decision can be disclosed, never the underlying existence test.
+        policy = SessionPolicy.of(ctx)
+        token = KEEP_HASHES.set(False)
+        try:
+            target = authorize(policy, ctx.workspace.resolve(obs._request.path), "read")
+            require_unsealed(policy, target)
+        except Refused as denied:
+            decision = refused(denied.findings)
+            obs = obs.model_copy(update={"error": decision.error,
+                                         "findings": [*denied.findings, *obs.findings]})
+        finally:
+            KEEP_HASHES.reset(token)
     if obs._issues:
         model, issues = obs._issues
         repairs = argument_repairs(model, issues)
@@ -142,15 +166,15 @@ def prepare_delivery(obs: Observation, ctx: ToolContext, budget: DeliveryBudget 
     original = obs
     obs = explain_refusal(original, ctx)
     full = model_view(obs)
-    fits = budget is None or budget.size(full) <= budget.limit
-    retain = workspace is not None and bool(obs.findings or obs.error)
+    record = full if original is obs else model_view(original)
+    fits = budget is None or budget.size(record) <= budget.limit
+    retain = workspace is not None and bool(original.findings or original.error)
     if fits and not retain:
         return full
     try:
         if workspace is None:
             return delivery_view(obs, budget=budget, unkept=UNKEPT)
-        reference = _persist(full if original is obs else model_view(original), workspace,
-                             obs.provenance_id)
+        reference = _persist(record, workspace, obs.provenance_id)
         if obs._withhold_detail:
             # A path or digest of the unfiltered evidence would undo the withholding.
             return delivery_view(obs, budget=budget, unkept="Private detail withheld.")

@@ -151,6 +151,7 @@ class Observation(BaseModel):
     # Validation evidence and disclosure decision for delivery only.
     _issues: tuple[type[BaseModel], list[dict]] | None = PrivateAttr(default=None)
     _request: BaseModel | None = PrivateAttr(default=None)
+    _listing: tuple[str, dict] | None = PrivateAttr(default=None)
     _withhold_detail: bool = PrivateAttr(default=False)
 
     ok: bool

@@ -397,3 +397,35 @@ def test_denied_harness_path_is_also_withheld_from_the_hint(ws_ctx):
     obs = REGISTRY.call("file_read", ws_ctx, {"path": str(path)})
     assert obs.error.code == "ACCESS_OUTSIDE_SESSION"
     assert "unreachable" not in json.dumps(prepare_delivery(obs, ws_ctx, None))
+
+
+def test_a_reserved_name_has_one_read_decision_and_no_directory_entry(ws_ctx):
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.delivery import prepare_delivery
+
+    ws = ws_ctx.workspace
+    directory = ws.root / "inputs"
+    directory.mkdir()
+    (directory / "public").write_text("open")
+    hidden = directory / "held.mdp"
+    ws.restrict_access(("inputs/held.mdp",), blinded=False)
+    answers = []
+    for value in (None, "one", "something longer"):
+        if value is not None:
+            hidden.write_text(value)
+        visible = []
+        for path in ("inputs", "inputs/held.mdp"):
+            obs = REGISTRY.call("file_read", ws_ctx, {"path": path})
+            stored = obs.model_dump_json()
+            sent = prepare_delivery(obs, ws_ctx, None)
+            assert obs.model_dump_json() == stored
+            if path == "inputs":
+                assert "public" in sent["summary"]
+            else:
+                assert obs.error.code == ("FILE_NOT_FOUND" if value is None else "FILE_SEALED")
+            for key in ("freshness", "provenance_id"):
+                sent.pop(key, None)
+            visible.append(sent)
+        answers.append(visible)
+    assert answers[0] == answers[1] == answers[2]
+    assert "held.mdp" not in json.dumps(answers)

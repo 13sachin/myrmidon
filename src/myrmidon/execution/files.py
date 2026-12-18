@@ -10,7 +10,7 @@ from pathlib import Path
 from pydantic import BaseModel, Field
 
 from myrmidon.core.access import SessionPolicy, authorize, is_record, require_unsealed
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import KEEP_HASHES, ArtifactRef
 from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.tool import Refused, ToolContext, recorded
@@ -119,13 +119,10 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         lines = [f"{q.name}/" if q.is_dir() else f"{q.name}  ({q.stat().st_size} bytes)"
                  for q in entries]
         rel = (path.rstrip("/") or ".") + where
-        parsers = _parsers_for(entries, policy, ctx.workspace.ledger)
-        return Observation(
-            ok=True, kind="observe",
-            summary=(f"{rel}/ holds {len(lines)} entr{'y' if len(lines) == 1 else 'ies'}:\n"
-                     + "\n".join(lines) if lines else f"{rel}/ is empty")
-            + ("".join(f"\n{line}" for line in parsers) if parsers else ""),
-        )
+        listing = dict(zip(entries, lines, strict=True))
+        obs = Observation(ok=True, kind="observe", summary=_listing(ctx, rel, listing))
+        obs._listing = rel, listing
+        return obs
     if not target.is_file():
         return failed("FILE_NOT_FOUND", f"file not found: {path} (looked in "
                       f"{searched(ctx)})", "file_read on the directory that should hold it "
@@ -151,6 +148,30 @@ def read_file(ctx: ToolContext, params: FileReadRequest) -> Observation:
         # so it is an observation and never a step of the study
         kind="observe",
     )
+
+
+def _listing(ctx, rel: str, entries: dict[Path, str]) -> str:
+    parsers = _parsers_for(list(entries), SessionPolicy.of(ctx), ctx.workspace.ledger)
+    return ((f"{rel}/ holds {len(entries)} entr{'y' if len(entries) == 1 else 'ies'}:\n"
+             + "\n".join(entries.values()) if entries else f"{rel}/ is empty")
+            + "".join(f"\n{line}" for line in parsers))
+
+
+def visible_listing(ctx: ToolContext, rel: str, entries: dict[Path, str]) -> str | None:
+    """Apply read permissions before counting entries or matching and limiting readers."""
+    policy = SessionPolicy.of(ctx)
+    allowed = {}
+    token = KEEP_HASHES.set(False)
+    try:
+        for path, line in entries.items():
+            try:
+                require_unsealed(policy, authorize(policy, path, "read"))
+            except Refused:
+                continue
+            allowed[path] = line
+        return _listing(ctx, rel, allowed) if len(allowed) != len(entries) else None
+    finally:
+        KEEP_HASHES.reset(token)
 
 
 def _where(ctx: ToolContext, target: Path) -> str:
