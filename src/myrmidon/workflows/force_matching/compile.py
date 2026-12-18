@@ -27,6 +27,8 @@ from myrmidon.workflows.force_matching.spec import ForceMatchingSpec, criteria, 
 
 def problems(spec: ForceMatchingSpec, ctx: ToolContext | None = None) -> list[str]:
     """Check what the sources, the paired arms and the criteria will read."""
+    from myrmidon.orchestration.protocol import observable_problems
+
     design = spec.design
     out = [f"{field}: undecided" for field in undecided(spec)]
     if question_problem(spec.aim):
@@ -56,6 +58,7 @@ def problems(spec: ForceMatchingSpec, ctx: ToolContext | None = None) -> list[st
     if design.primary not in spec.measure:
         out.append("design.primary: name a measurement of the paired arms")
     for name, observable in spec.measure.items():
+        out.extend(f"measure.{why}" for why in observable_problems(name, observable))
         if observable.over != "each_arm":
             out.append(f"measure.{name}.over: measure each_arm")
         if observable.reference_state:

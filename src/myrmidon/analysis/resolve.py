@@ -148,16 +148,12 @@ def kinds_of(manifest: Manifest, selection: ResolvedSelection) -> set[str]:
             if a <= c.end and c.start <= b}
 
 
-def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manifest | None,
-            sides: Sides, name: str = "", ws: Workspace | None = None,
-            ran: bool = True) -> Resolved:
-    """The extractor and the parameters that measure ``observable`` over the run of its
-    stage, each side the atoms it resolved to (``sides``) in ``manifest``. Only what the
-    Observable states is set: a side it leaves unnamed is the call's own selection. In the
-    study's workspace ``ws`` a reference state becomes the file it names (:func:`state_file`):
-    a structure file always, the end of a stage once the stages have ``ran``; before, as a
-    protocol is written, a stage's end is only read."""
-    o = observable
+def _named(o):
+    return {f: getattr(o, f) for f in ("pairs", "angles", "dihedrals") if getattr(o, f)}
+
+
+def _definition(o: Observable, spec: SimulationSpec | None, name: str) -> Resolved:
+    """Resolve the property and its arguments before binding atoms."""
     label = name or o.property
     out = Resolved(name=name, tool=MEASURE_TOOL, over=o.over, statistics=list(o.statistics),
                    window=o.window)
@@ -183,6 +179,32 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
     out.notes += [f"{label}: {o.property} takes no {field}; measured without it"
                   for field, value in stated.items() if value and field not in found.takes]
 
+    out.params = {"property": o.property}
+    named = _named(o)
+    if set(named) - {found.named_atoms}:
+        out.problems.append(f"{label}: {o.property} does not measure named "
+                            + " or ".join(named))
+    return out
+
+
+def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manifest | None,
+            sides: Sides, name: str = "", ws: Workspace | None = None,
+            ran: bool = True) -> Resolved:
+    """The extractor and the parameters that measure ``observable`` over the run of its
+    stage, each side the atoms it resolved to (``sides``) in ``manifest``. Only what the
+    Observable states is set: a side it leaves unnamed is the call's own selection. In the
+    study's workspace ``ws`` a reference state becomes the file it names (:func:`state_file`):
+    a structure file always, the end of a stage once the stages have ``ran``; before, as a
+    protocol is written, a stage's end is only read."""
+    o = observable
+    out = _definition(o, spec, name)
+    if out.problems or out.reads != "trajectory":
+        return out
+    label = name or o.property
+    found = OBSERVABLES[o.property]
+    state = o.reference_state
+    named = _named(o)
+
     def side(ref: str, role: str, atoms: str) -> tuple[str, set[str]] | None:
         held = sides.get(ref)
         if not isinstance(held, ResolvedSelection):
@@ -197,14 +219,6 @@ def resolve(observable: Observable, spec: SimulationSpec | None, manifest: Manif
             return None
         return index_selection(held.spans, atoms), kinds
 
-    out.params = {"property": o.property}
-    named = {f: getattr(o, f) for f in ("pairs", "angles", "dihedrals") if getattr(o, f)}
-    if set(named) - {found.named_atoms}:
-        out.problems.append(f"{label}: {o.property} does not measure named "
-                            + " or ".join(named))
-        return out
-    if out.reads != "trajectory":
-        return out  # of the stage's run as a whole
     out.params["metric"] = found.extractor
     if found.combines:
         out.params["combine"] = found.combines
@@ -378,6 +392,15 @@ def resolve_deliverable(spec: SimulationSpec, name: str, d: Observable, sides: S
         return Resolved(name=name, tool=d.tool, params=dict(d.params), over=d.over,
                         statistics=list(d.statistics))
     out = resolve(d, spec, manifest, sides, name=name, ws=ws, ran=ran)
+    return _required(out, name, d)
+
+
+def deliverable_problems(name: str, d: Observable) -> list[str]:
+    """What prevents the stated measurement from binding, before a system is available."""
+    return _required(_definition(d, None, name), name, d).problems if d.property else []
+
+
+def _required(out, name, d):
     found = OBSERVABLES.get(d.property)
     if found is None or found.stated_by != "extractor":
         return out

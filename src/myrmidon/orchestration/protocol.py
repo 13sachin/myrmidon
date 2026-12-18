@@ -275,6 +275,14 @@ def _as_stated(params: ProtocolStatement) -> ProtocolStatement:
     return ProtocolStatement.model_construct(_fields_set=set(params.model_fields_set), **values)
 
 
+def observable_problems(name, observable) -> list[str]:
+    """The call's parameters and the observable's form, before system preparation."""
+    from myrmidon.analysis.resolve import deliverable_problems
+
+    stated = observable.model_copy(update={"property": property_named(observable.property)})
+    return [*_unknown_params({name: dict(stated)}), *deliverable_problems(name, stated)]
+
+
 def _unknown_params(observables: dict[str, dict]) -> list[str]:
     """Each observable param its tool does not take, as "name: tool takes no key"."""
     out = []

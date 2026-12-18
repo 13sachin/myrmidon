@@ -510,3 +510,24 @@ def test_provenance(ws_ctx):
     event, = failures
     assert event.tool == "protocol_write" and result.provenance_id == event.event_id
     assert result.error.code == event.error.code == "MANDATE_SYSTEM_FILE_MISSING"
+
+
+@pytest.mark.parametrize("given,reason", [
+    ({"tool": "system_build", "params": {"bad": 1}}, "takes no 'bad'"),
+    ({"property": "absent"}, "no property 'absent'"),
+    ({"pairs": {}}, "must state in pairs"),
+])
+def test_measurement_form(ws_ctx, given, reason):
+    from tests.unit.console.test_script import _contents
+
+    from myrmidon.console import THINGS
+
+    _, call = _calibration(ws_ctx)
+    data = call["arguments"]["spec"]
+    data["measure"]["contact"].update(given)
+    before = _contents(ws_ctx.workspace)
+    for verb in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(verb, spec=data)
+        assert any(reason in f.message and f.needs == ["measure.contact"]
+                   for f in answer.out.findings)
+    assert _contents(ws_ctx.workspace) == before
