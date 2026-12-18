@@ -268,12 +268,6 @@ def books(spec: ToolSpec) -> bool:
     return spec.delegates_booking or _books(spec.params_model)
 
 
-def read_only(model: type[BaseModel], arguments: dict) -> bool:
-    """Whether this request leaves the ledger and derived study views untouched."""
-    check = getattr(model, "read_only", None)
-    return bool(check and check(arguments))
-
-
 def walks(params: BaseModel) -> bool:
     """Whether this call of a booking tool books nothing itself: it makes the tool's calls
     one after another through the registry (its params say so with ``walks()``), and each
@@ -549,8 +543,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         # a warn the step's own check let through is one the person calling accepted
         approved_ids = [*approved_ids, *(f.id for f in noticed if f.severity == "warn"
                                          and f.id not in approved_ids)]
-    reading = read_only(type(params), dumped)
-    if obs.ok and workspace is not None and not reading:
+    if obs.ok and workspace is not None and not getattr(params, "supplies_study_view", False):
         # a number the approved mandate names as a deliverable, measured otherwise; the
         # call has run, so a fault here is said and the call is still recorded
         try:
@@ -566,10 +559,6 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         obs.findings = [*obs.findings, *read_findings, *(
             Finding(id="CONTRACT_OUTPUT_MISSING", message=f"{name}: {note}")
             for note in missing)]
-    if reading:
-        obs.record = False
-        obs.read_only = True
-        return obs
     _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
             kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
     return obs
@@ -721,14 +710,6 @@ class ToolRegistry:
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
         spec, fn, step = self._tools[name]
-        finish = None
-        view_error = None
-        reading = read_only(spec.params_model, raw_params)
-        if self.result_finalizer is not None and not reading:
-            try:
-                finish = self.result_finalizer(ctx)
-            except Exception as exc:  # a view failure must not prevent the action
-                view_error = f"{type(exc).__name__}: {exc}"
 
         def body(c: ToolContext, p: BaseModel) -> Observation:
             token = _ACTIVE_STEP.set((step.name, id(p)))
@@ -740,6 +721,7 @@ class ToolRegistry:
         try:
             params = spec.params_model.model_validate(lenient(spec.params_model, raw_params))
         except ValidationError as exc:
+            params = None
             missing = sorted({".".join(str(p) for p in e["loc"]) for e in exc.errors()
                               if e["type"] == "missing"})
             # an object given a key it does not take: the keys it takes
@@ -756,8 +738,17 @@ class ToolRegistry:
                                 + "".join(f"; {at or name} takes the keys {', '.join(keys)}"
                                           for at, keys in taken.items() if keys)),
                 findings=problems,
-                failure="invalid_params", read_only=reading)
-        else:
+                failure="invalid_params")
+
+        finish = None
+        view_error = None
+        if self.result_finalizer and not getattr(params, "supplies_study_view", False):
+            try:
+                finish = self.result_finalizer(ctx)
+            except Exception as exc:  # a view failure must not prevent the action
+                view_error = f"{type(exc).__name__}: {exc}"
+
+        if params is not None:
             obs = run_step(step, ctx, params, body)
         if finish is not None:
             try:

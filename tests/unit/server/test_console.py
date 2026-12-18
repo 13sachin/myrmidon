@@ -303,25 +303,36 @@ def test_partial_exception(ws_ctx, nvt_system):
         "INVALID_ARGUMENT", "GATE_RAISED"}
 
 
-@pytest.mark.parametrize("tool_name,request_args,error", [
-    ("command", {"action": "show"}, None),
-    ("command", {"action": "show", "arguments": {"path": "another"}}, "INVALID_ARGUMENT"),
-    ("describe", {}, None),
-    ("command", {"action": "show", "arguments": []}, "INVALID_PARAMS"),
+@pytest.mark.parametrize("tool_name,request_args,error,events", [
+    ("command", {"action": "show"}, None, []),
+    ("describe", {}, None, []),
+    ("command", {"action": "approve"}, "ACTION_CLOSED", ["gate_refused"]),
+    ("command", {"action": "show", "arguments": {"path": "another"}},
+     "INVALID_ARGUMENT", ["gate_refused"]),
+    ("command", {"action": "show", "arguments": []}, "INVALID_PARAMS", []),
 ])
-def test_status_leaves_the_study_untouched(ws_ctx, tool_name, request_args, error):
+def test_status_accounting(ws_ctx, tool_name, request_args, error, events):
     ws_ctx.config.session.console = True
-    root = ws_ctx.workspace.root
-
-    def contents():
-        return {p: p.stat().st_mtime_ns for p in root.rglob("*")}
-
-    server = build_server(ctx=ws_ctx)
-    before = contents()
+    session = Session()
+    server = build_server(ctx=ws_ctx, session=session)
+    ledger = ws_ctx.workspace.ledger
+    before = len(list(ledger.events()))
     result = _call(server, tool_name, thing="status", **request_args)
-    assert contents() == before
+    session.close(None)
+    recorded = list(ledger.events())[before:]
     assert result.get("error", {}).get("code") == error
-    assert result.get("provenance_id") is None
+    assert [e.kind for e in recorded] == ["session_start", *events, "session_end"]
+    assert [e.event_id for e in recorded[1:-1]] == (
+        [result["provenance_id"]] if events else [])
+
+
+def test_invalid_command(ws_ctx):
+    from myrmidon.server.console import session_tools
+
+    ws_ctx.config.session.console = True
+    registry, _ = session_tools(ws_ctx, counters={})
+    result = registry.call("command", ws_ctx, [])
+    assert not result.ok and result.failure == "invalid_params"
 
 
 @pytest.mark.parametrize("record,state", [

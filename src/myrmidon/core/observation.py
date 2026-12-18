@@ -15,7 +15,6 @@ from enum import StrEnum
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, FiniteFloat, SerializeAsAny, field_validator
-from pydantic.json_schema import SkipJsonSchema
 
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Explained, Finding
@@ -161,8 +160,6 @@ class Observation(BaseModel):
     log_tail: str | None = None  # truncated, only on failure
     # A form can use an empty collection or a null value to state what is available.
     preserve_data: bool = Field(default=False, exclude=True)
-    # A read-only request also leaves no saved copy of the delivered result.
-    read_only: SkipJsonSchema[bool] = Field(default=False, exclude=True)
     # Harness-only hint, never model-visible: False = do not write a ledger
     # event for this call (unchanged job polls). A failure must have a record.
     record: bool = Field(default=True, exclude=True)

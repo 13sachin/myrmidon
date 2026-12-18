@@ -16,9 +16,10 @@ from myrmidon.tools.profiles import exposed
 
 
 class _Request(BaseModel, extra="forbid"):
-    @staticmethod
-    def read_only(arguments):
-        return arguments.get("thing") == "status"
+    @property
+    def supplies_study_view(self):
+        """Status already presents the records visible to this session."""
+        return self.thing == "status"
 
     def input_files_for_call(self, ctx):
         """Only the requested step resolves and records the files it consumes."""
@@ -105,7 +106,8 @@ def session_tools(ctx: ToolContext, *, registry: ToolRegistry = REGISTRY,
         if request.action == "describe":
             _share_schemas(data["out"]["values"].get("actions", {}))
         event = answer.out.values.get("provenance_id")
-        data.update(preserve_data=True, provenance_id=event, record=event is None)
+        data.update(preserve_data=True, provenance_id=event,
+                    record=event is None and not request.supplies_study_view)
         values = data["out"]["values"]
         if values.get("ok") is False:
             return Observation(ok=False, failure=values["failure"], error=values["error"],

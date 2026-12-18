@@ -82,13 +82,10 @@ def prepare_delivery(obs: Observation, workspace, budget: DeliveryBudget | None)
     """
     full = model_view(obs)
     fits = budget is None or budget.size(full) <= budget.limit
-    retain = workspace is not None and not obs.read_only and bool(obs.findings or obs.error)
+    retain = workspace is not None and bool(obs.findings or obs.error)
     if fits and not retain:
         return full
     try:
-        if obs.read_only:
-            return delivery_view(obs, budget=budget,
-                                 unkept="This read leaves no file. Request less detail.")
         if workspace is None:
             return delivery_view(obs, budget=budget, unkept=UNKEPT)
         reference = _persist(full, workspace, obs.provenance_id)
