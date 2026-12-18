@@ -11,7 +11,7 @@ from types import MappingProxyType
 
 from pydantic import BaseModel, ValidationError
 
-from myrmidon.core.access import SessionPolicy
+from myrmidon.core.access import SessionPolicy, visible
 from myrmidon.core.tool import Refused, Step, ToolContext
 from myrmidon.core.validation import (
     Finding,
@@ -77,8 +77,17 @@ def _snapshot(value):
 
 
 _PART = r"""[^\s'"()\[\]{},;`<>]"""
-_PATH = re.compile(rf"(?<![\w./#*])/{_PART}+")
+_PATH = re.compile(rf"(?:(?<![\w./#*])|(?<=-[a-zA-Z]))/{_PART}+")
 _ANY_PATH = re.compile(rf"(?<!{_PART}){_PART}*/{_PART}+")
+
+
+def display_value(value, key=""):
+    """Mask a compound value as a whole if any assignment carries a credential."""
+    if isinstance(value, str) and "=" in value:
+        for part in value.split("=")[:-1]:
+            if isinstance(shown_scalar(part + "="), dict):
+                return {"type": "str", "length": len(value)}
+    return received_value(value, key)
 
 
 def _display(arguments, ctx=None, *, show_paths=True):
@@ -94,7 +103,10 @@ def _display(arguments, ctx=None, *, show_paths=True):
         path = Path(match.group())
         if path == Path(sys.executable):
             return path.name
-        return (policy.display(path) if policy else None) or "<path>"
+        if policy and any(root and path.is_relative_to(root)
+                          for root in (policy.study, policy.project)) and visible(policy, path):
+            return policy.display(path)
+        return "<path>"
 
     def text(value, *, redact=False):
         value = _PATH.sub(relative, value) if show_paths else _ANY_PATH.sub("<path>", value)
@@ -111,7 +123,7 @@ def _display(arguments, ctx=None, *, show_paths=True):
                                 ("out", "error", "code"), ("out", "failure"),
                                 ("out", "provenance_id"), ("out", "job_id"),
                                 ("state", "event"), ("state", "job_id")}
-            if not identity and isinstance(mask := shown_scalar(value), dict):
+            if not identity and isinstance(mask := display_value(value), dict) and "type" in mask:
                 return mask if path else f"<str length={len(value)}>"
             return text(value, redact=not identity)
         if isinstance(value, Mapping):
@@ -128,7 +140,7 @@ def _display(arguments, ctx=None, *, show_paths=True):
 
 
 def _bounded(fields):
-    return {key: received_value(value, key) for key, value in fields.items()}
+    return {key: display_value(value, key) for key, value in fields.items()}
 
 
 def shown_arguments(arguments):

@@ -547,3 +547,24 @@ def test_prepared_parameters_reach_the_session_without_a_write(ws_ctx, nvt_syste
     values = result["data"]["out"]["values"]
     assert values["parameters"] and values["next_offset"] == len(values["parameters"])
     assert _contents(ws_ctx.workspace) == before
+
+
+@pytest.mark.parametrize(("key", "value", "expected"), [
+    pytest.param("define", "-DFOO=1 -DAPI_KEY=withheld", {"type": "str", "length": 26},
+                 id="credential"),
+    pytest.param("define", "-DFOO=1 -DAPI_KEY=" + "x" * 600, {"type": "str", "length": 618},
+                 id="long"),
+    pytest.param("include", "-I/other/path/inc", "-I<path>", id="path"),
+])
+def test_stage_display(ws_ctx, nvt_system, key, value, expected):
+    from myrmidon.execution.prepare import StagePrepareRequest, prepare_stage
+
+    prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="nvt"))
+    path = ws_ctx.workspace.resolve(prepared.files["mdp"])
+    path.write_text(path.read_text() + f"\n{key} = {value}\n")
+    ws_ctx.config.session.console = True
+    result = _call(build_server(ctx=ws_ctx), "command", thing="stage", action="show",
+                   arguments={"stage": "nvt", "parameter": key})
+    assert "withheld" not in json.dumps(result) and "/other/path" not in json.dumps(result)
+    row, = result["data"]["out"]["values"]["parameters"]
+    assert row["requested"] == expected

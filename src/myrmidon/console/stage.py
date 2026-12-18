@@ -2,14 +2,14 @@
 
 from pydantic import BaseModel, Field
 
-from myrmidon.console.contract import Action, Out, Thing
+from myrmidon.console.contract import Action, Out, Thing, display_value
 from myrmidon.console.status import status
 from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
 from myrmidon.core.artifacts import memory_hashes
 from myrmidon.core.contracts import canonical
 from myrmidon.core.simulation import protocol_digest
 from myrmidon.core.tool import ToolContext, no_study
-from myrmidon.core.validation import Finding, Precondition, received_value
+from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.file_origin import UNCHANGED, check_file, file_origin, sidecar_path
 from myrmidon.engines.registry import adapters
 from myrmidon.execution.jobs import existing_jobstore
@@ -44,12 +44,12 @@ def _parameters(engine, keys, effective, parameter):
             else:
                 difference = "same" if value == actual else "changed"
         row = dict(engine=engine.name, key=key.key if key else name,
-                   requested=received_value(value, name) if value is not None else None,
+                   requested=display_value(value, name) if value is not None else None,
                    origin=key.origin if key else engine.name,
-                   effective=received_value(actual, name) if actual is not None else None,
+                   effective=display_value(actual, name) if actual is not None else None,
                    difference=difference)
         if key and key.status != UNCHANGED:
-            row.update(edit=key.status, protocol_value=received_value(key.protocol_value, name))
+            row.update(edit=key.status, protocol_value=display_value(key.protocol_value, name))
         yield row
 
 
