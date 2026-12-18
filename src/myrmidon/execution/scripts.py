@@ -1096,6 +1096,22 @@ def _confinement(ctx, params):
             received=abi, expected={"minimum": sandbox.NEEDED_ABI})
 
 
+@contextmanager
+def _independent(warnings, complete):
+    try:
+        yield
+    except Refused as exc:
+        if not complete:
+            raise
+        warnings.extend(exc.findings)
+    except (OSError, ValueError, RuntimeError) as exc:
+        warnings.append(Precondition(
+            id="GATE_RAISED", message=type(exc).__name__,
+            means="A declaration could not be checked.",
+            details=dict(received=type(exc).__name__, expected="readable script paths"),
+            suggestion="Check the named paths and their permissions."))
+
+
 @memory_hashes()
 def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = False,
                 input_indices: list[int] | None = None
@@ -1111,44 +1127,29 @@ def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = Fal
         return sources[:1], checked
     warnings = [*sources, *_kind_findings(params)]
 
-    @contextmanager
-    def independent():
-        try:
-            yield
-        except Refused as exc:
-            if not complete:
-                raise
-            warnings.extend(exc.findings)
-        except (OSError, ValueError, RuntimeError) as exc:
-            warnings.append(Precondition(
-                id="GATE_RAISED", message=type(exc).__name__,
-                means="A declaration could not be checked.",
-                details=dict(received=type(exc).__name__, expected="readable script paths"),
-                suggestion="Check the named paths and their permissions."))
-
     if params.script and not any(f.id == "SCRIPT_NOT_A_PATH" for f in sources):
-        with independent():
+        with _independent(warnings, complete):
             _program(ctx, params, warnings)
     if params.code:
         warnings.extend(_syntax(params.code, INLINE))
     for name in params.studies:
-        with independent():
+        with _independent(warnings, complete):
             _siblings(ctx, [name])
     for i, path in enumerate(params.inputs):
-        with independent():
+        with _independent(warnings, complete):
             _input(ctx, params, i if input_indices is None else input_indices[i], path, warnings)
     if params.after:
         _dependencies(ctx, params, warnings)
-    with independent():
+    with _independent(warnings, complete):
         _, stage, cwd = _directories(ctx, params, "TOKEN", create=False)
         policy = SessionPolicy.of(ctx)
         if params.code:
-            with independent():
+            with _independent(warnings, complete):
                 require_unsealed(policy, cwd / INLINE)
         if _enforced(ctx):
             _script_writes(ctx, params, cwd, stage, "TOKEN", problems=warnings)
         for name in params.declared_files():
-            with independent():
+            with _independent(warnings, complete):
                 path = declared_path(cwd, name)
                 if visible(policy, path.parent):
                     _matches(str(path), cwd, policy)
@@ -1160,9 +1161,6 @@ def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = Fal
             ))
     if _enforced(ctx):
         warnings.extend(_confinement(ctx, params))
-    if complete:
-        # A refused working directory can be reached from several declarations.
-        warnings = list({f.model_dump_json(): f for f in warnings}.values())
     return warnings, checked
 
 
@@ -1274,8 +1272,12 @@ def script_conventions(ctx: ToolContext) -> dict:
 def check_script(ctx: ToolContext, params: ScriptRequest, input_indices=None):
     """Check a sized program and its submission under the current approval."""
     findings, checked = script_gate(ctx, params, complete=True, input_indices=input_indices)
-    submission, checks = preview_submission(ctx, params, run_script.step.name)
-    return [*findings, *submission], [*checked, *checks]
+    with _independent(findings, complete=True):
+        submission, checks = preview_submission(ctx, params, run_script.step.name)
+        findings.extend(submission)
+        checked.extend(checks)
+    # A path can be reached by several declarations and again by the submission gate.
+    return list({f.model_dump_json(): f for f in findings}.values()), checked
 
 
 @memory_hashes()

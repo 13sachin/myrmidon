@@ -284,3 +284,12 @@ def test_console_system(ws_ctx, tmp_path, phase):
     assert names <= set(system.split())
     loop.start(messages=[{"role": "system", "content": workflow_system_prompt()}])
     assert not _unavailable(loop.messages[0]["content"], names)
+
+
+def test_partial_exception(ws_ctx, nvt_system):
+    ws_ctx.config.session.console = True
+    result = _call(build_server(ctx=ws_ctx), "command", thing="script", action="check",
+                   arguments={"code": "pass", "inputs": ["a\0b"], "walltime_min": 10, "bad": 1})
+    assert "log_tail" not in result
+    assert {f["id"] for f in result["data"]["out"]["findings"]} >= {
+        "INVALID_ARGUMENT", "GATE_RAISED"}

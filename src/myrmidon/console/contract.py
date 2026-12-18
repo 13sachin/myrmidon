@@ -145,6 +145,18 @@ class Action:
     refused: dict = field(kw_only=True)
     partial: Callable[[dict, list], tuple[Finding, ...]] | None = None
 
+    def parse(self, thing, verb, arguments):
+        try:
+            return self.arguments.model_validate(arguments, strict=True, extra="forbid")
+        except ValidationError as error:
+            issues = error.errors()
+            problems = list(invalid_fields(
+                self.arguments, issues, action=f"{thing} {verb}",
+                describe=f"{thing} describe"))
+            if self.partial:
+                problems.extend(self.partial(arguments, issues))
+            raise Refused(problems) from error
+
     def describe(self) -> dict:
         schema = self.arguments.model_json_schema()
         for model in (schema, *schema.get("$defs", {}).values()):
@@ -205,7 +217,7 @@ class Thing:
                     details=dict(received=verb, expected=opened, nearest=near[0],
                                  **({"who": "researcher"} if verb in RESEARCHER_ONLY else {})),
                     suggestion=f"{self.name} describe")])
-            args = action.arguments.model_validate(arguments, strict=True, extra="forbid")
+            args = action.parse(self.name, verb, arguments)
             defaults = dict(_defaults(args))
             sized = getattr(args, "sized", None)
             resolved = args.model_dump(mode="json")
@@ -219,14 +231,6 @@ class Thing:
             out = action.run(args)
         except Refused as error:
             out = Out(findings=tuple(error.findings))
-        except ValidationError as error:
-            issues = error.errors()
-            problems = tuple(invalid_fields(
-                action.arguments, issues, action=f"{self.name} {verb}",
-                describe=f"{self.name} describe"))
-            if action.partial:
-                problems += action.partial(arguments, issues)
-            out = Out(findings=problems)
         except Exception:
             out = Out.raised(self.name)
         if self.read_state:
