@@ -46,13 +46,6 @@ def starting_specs() -> dict[str, Path]:
     return {path.stem: path for path in reversed(paths)}
 
 
-def unowned_protocol(ws) -> bool:
-    """A protocol without a pinned spec cannot be replaced by a spec build."""
-    from myrmidon.core.workspace import PROTOCOL_FILE
-
-    return ws is not None and (ws.root / PROTOCOL_FILE).is_file() and pinned_spec(ws) is None
-
-
 def spec_problems(spec: StudySpec, ctx: ToolContext | None = None) -> list[str]:
     """What keeps the spec from compiling, each as ``field: cause``: a framework value nobody
     decided, what the workflow of the design's kind finds (``problems``), and what keeps the
@@ -544,17 +537,22 @@ def render_rows(rows: list[dict], detail: bool = False) -> str:
                      for a, b, c, d in lines)
 
 
+def pinned_path(ws, mandate) -> str | None:
+    """The archived spec named by the mandate, if its file still exists."""
+    for pin in mandate.system_pins if mandate else ():
+        if pin.path.startswith(SPEC_PINS) and ws.resolve(pin.path).is_file():
+            return pin.path
+    return None
+
+
 def pinned_spec(ws) -> tuple[str, StudySpec] | None:
     """The spec revision the study's mandate pins, (its path, the spec); None for a study
     started without one."""
     from myrmidon.core import mandate as mandates
     from myrmidon.core.study_spec import read_spec
 
-    mandate = mandates.read_mandate(ws)
-    for pin in mandate.system_pins if mandate is not None else []:
-        if pin.path.startswith(SPEC_PINS) and ws.resolve(pin.path).is_file():
-            return pin.path, read_spec(ws.resolve(pin.path))
-    return None
+    path = pinned_path(ws, mandates.read_mandate(ws))
+    return (path, read_spec(ws.resolve(path))) if path else None
 
 
 def spec_view(ctx: ToolContext, detail: bool = False) -> str:

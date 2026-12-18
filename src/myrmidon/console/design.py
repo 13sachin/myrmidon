@@ -5,7 +5,8 @@ from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.console.contract import Action, Out, Thing, form
 from myrmidon.console.status import status
-from myrmidon.core.access import SessionPolicy, authorize, require_unsealed
+from myrmidon.core.access import SessionPolicy, authorize, require_unsealed, visible
+from myrmidon.core.mandate import read_mandate
 from myrmidon.core.study_spec import (
     SPEC_FILE,
     parse_spec,
@@ -25,11 +26,10 @@ from myrmidon.orchestration.protocol import write_study_protocol
 from myrmidon.orchestration.spec import (
     build_problems,
     build_spec,
-    pinned_spec,
+    pinned_path,
     preview_spec,
     spec_rows,
     starting_specs,
-    unowned_protocol,
 )
 from myrmidon.text import YAML_LOADER
 
@@ -146,7 +146,8 @@ def _build(ctx, spec, text):
         values.update(status=proposal.status, approved=proposal.approved,
                       estimate_core_h=proposal.estimate_core_h, unpriced=proposal.unpriced,
                       ceiling_core_h=proposal.ceiling_core_h, questions=proposal.questions)
-        files = (pinned_spec(ctx.workspace)[0], PROTOCOL_FILE, MANDATE_FILE)
+        path = pinned_path(ctx.workspace, read_mandate(ctx.workspace))
+        files = (path, PROTOCOL_FILE, MANDATE_FILE)
     return Out(values=values, files=files,
                units={"estimate_core_h": "core-h", "ceiling_core_h": "core-h"},
                findings=tuple(_problem(p, built.step) for p in built.problems))
@@ -155,13 +156,37 @@ def _build(ctx, spec, text):
 def design(ctx: ToolContext, **counters) -> Thing:
     """Read the study's current position and the balances that apply to this session."""
     study = status(ctx, **counters)
+    current = None
+
+    def position(out):
+        held = study.read_state(out)
+        ws = ctx.workspace
+        if ws and not any(f.id == "STUDY_VIEW_FAILED" for f in out.findings):
+            mandate = read_mandate(ws)
+            path = pinned_path(ws, mandate)
+            held.update(protocol=(ws.root / PROTOCOL_FILE).is_file(),
+                        mandate=mandate.status if mandate else None,
+                        spec=path if path and visible(SessionPolicy.of(ctx), ws.resolve(path))
+                        else None)
+        return held
+
+    def state(out):
+        nonlocal current
+        checked, current = current, None
+        return checked if checked is not None else position(out)
 
     def inspect(args, *, preview=False, build=False):
+        nonlocal current
         if ctx.workspace is None:
             return Out(findings=tuple(no_study("design").findings))
+        # Verify the records before consulting pins or preparing a revision.
+        view = Out()
+        current = position(view)
+        if view.findings:
+            return view
         spec, text = _read(ctx, args.spec)
         problems = build_problems(ctx, spec)
-        if unowned_protocol(ctx.workspace):
+        if current["protocol"] and current["spec"] is None:
             problems.append("protocol: the study already has a protocol without a pinned spec")
         rows = spec_rows(ctx, spec)
         values = {"kind": spec.design.kind,
@@ -178,6 +203,7 @@ def design(ctx: ToolContext, **counters) -> Thing:
         if problems:
             return Out(values=values, findings=tuple(map(_problem, problems)))
         if build:
+            current = None
             result = _build(ctx, spec, text)
             result.values.update(values)
             return result
@@ -201,6 +227,6 @@ def design(ctx: ToolContext, **counters) -> Thing:
         "diff": "A call takes one draft. Preview each revision separately.",
         "explain": "Describe gives the written field meanings. Check identifies problems.",
         "try": "Preparation can write files or book a job. Preview estimates the stages.",
-    }, state={}, ctx=ctx, read_state=study.read_state, read_cost=study.read_cost,
+    }, state={}, ctx=ctx, read_state=state, read_cost=study.read_cost,
         steps=(build_system.step, write_study_protocol.step, write_mandate.step),
         delegates_booking=True)

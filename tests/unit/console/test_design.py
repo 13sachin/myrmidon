@@ -73,6 +73,7 @@ def test_preview_preserves_the_graph_and_build_pins_the_checked_bytes(ws_ctx):
     assert built.out.values["defaults"] == checked.out.values["defaults"]
     path, spec = pinned_spec(ws)
     assert ws.resolve(path).read_text() == text and holding(ws) is None
+    assert built.state["spec"] == path and built.state["mandate"] == built.out.values["status"]
     assert checked.out.values["defaults"] == {
         r["field"]: r["value"] for r in spec_rows(ws_ctx, spec) if r["origin"] == "default"}
     assert [r["stage"] for r in preview.out.values["stages"]] == [
@@ -139,3 +140,29 @@ def test_invalid_fields_retain_the_schema_and_the_nearest_spelling(ws_ctx):
     assert problem.needs == ["system.conditions.temprature_k"]
     assert problem.details["nearest"] == "temperature_k"
     assert problem.details["expected"]["type"] == "number"
+
+
+def test_design_does_not_prepare_a_study_with_a_sealed_mandate(ws_ctx):
+    from myrmidon.core.workspace import MANDATE_FILE
+
+    prepared(ws_ctx)
+    ws = ws_ctx.workspace
+    ws.restrict_access((MANDATE_FILE,), blinded=False)
+    before = _contents(ws)
+    for action in ("check", "preview", "do"):
+        answer = THINGS["design"](ws_ctx).ask(action)
+        assert answer.out.findings[0].id == "STUDY_VIEW_FAILED"
+        assert _contents(ws) == before
+
+
+def test_a_protocol_without_a_spec_is_never_replaced(ctx, tmp_path):
+    from tests.conftest import planted_study
+
+    ws = ctx.workspace = planted_study(ctx.config.studies_root, "motion", origin=tmp_path,
+                                       stages=["sample"])
+    before = _contents(ws)
+    for action in ("check", "preview", "do"):
+        answer = THINGS["design"](ctx).ask(action, spec=SITE)
+        assert answer.state["protocol"] and answer.state["spec"] is None
+        assert answer.out.findings[0].needs == ["protocol"]
+    assert _contents(ws) == before

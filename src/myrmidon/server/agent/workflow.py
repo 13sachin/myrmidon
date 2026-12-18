@@ -39,6 +39,7 @@ from myrmidon.core.observation import JobState
 from myrmidon.core.simulation import CriteriaSet, read_protocol
 from myrmidon.core.study_spec import read_spec, scientific_digest
 from myrmidon.core.tool import Refused, ToolContext
+from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
 from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
@@ -968,10 +969,10 @@ class WorkflowRunner:
             return self._closed(result)
 
         if not resume and self.spec is not None:
-            from myrmidon.orchestration.spec import build_spec, unowned_protocol
+            from myrmidon.orchestration.spec import build_spec
 
             ws = self.ctx.workspace
-            if unowned_protocol(ws):
+            if ws is not None and (ws.root / PROTOCOL_FILE).is_file() and pinned_spec(ws) is None:
                 raise MyrmidonError(f"{ws.root.name} holds a protocol no spec wrote; build the "
                                     "spec in a study of its own (--study)")
             phase("setup", spec=str(self.spec))
