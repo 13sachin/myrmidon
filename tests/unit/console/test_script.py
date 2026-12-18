@@ -17,6 +17,7 @@ def _contents(ws):
 
 
 @pytest.mark.parametrize("call,problems", [
+    (dict(code="pass", cwd=".", outputs=2), {"INVALID_ARGUMENT", "ACCESS_OUTSIDE_SESSION"}),
     (dict(kind="glue", script="pass\npass", inputs=["absent"], after=["unknown"]),
      {"SCRIPT_NOT_A_PATH", "SCRIPT_GLUE_NO_OUTPUT", "INPUT_MISSING_0", "AFTER_UNKNOWN_JOB"}),
     (dict(script="missing.py", inputs=["missing", "another"], studies=["other"]),
@@ -152,3 +153,35 @@ def test_check_respects_a_sealed_inline_target_and_keeps_other_findings(ws_ctx):
                                          inputs=["missing"])
     assert {f.id for f in answer.out.findings} == {"FILE_SEALED", "INPUT_MISSING_0"}
     assert held.read_text() == "reserved" and not ws_ctx.process.calls
+
+
+@pytest.mark.parametrize("call,code", [
+    (dict(code="if :", walltime_min=60), "SCRIPT_SYNTAX"),
+    (dict(code="pass", inputs=["workspace"]), "INPUT_MISSING_0"),
+    (dict(code="pass", cwd="workspace", outputs=["held"]), "FILE_SEALED"),
+    (dict(code="pass", cwd="workspace", results="held"), "FILE_SEALED"),
+    (dict(code="pass", walltime_min=60, partition="a,b"), "SLURM_PARTITION_LIST"),
+])
+def test_invalid_form_never_runs(ws_ctx, call, code):
+    ws = ws_ctx.workspace
+    ws_ctx.config.backend = "slurm"
+    (ws.workspace_dir / "held").touch()
+    ws.restrict_access(("workspace/held",), blinded=False)
+    thing = THINGS["script"](ws_ctx)
+    answers = [thing.ask(verb, **call) for verb in ("check", "preview", "do")]
+    assert [code in {f.id for f in a.out.findings} for a in answers] == [True] * 3
+    assert existing_jobstore(ws) is None and not ws_ctx.process.calls
+    assert not answers[-1].state["ok"]
+
+
+def test_preview_does_not_cache_approved_inputs(ws_ctx, nvt_system, monkeypatch):
+    from myrmidon.core import artifacts
+
+    ws = ws_ctx.workspace
+    (ws.root / "large").write_bytes(b"x" * artifacts.PERSISTED_BYTES)
+    monkeypatch.setattr(artifacts, "SETTLED_NS", 0)
+    before = _contents(ws)
+    answer = THINGS["script"](ws_ctx).ask("preview", code="pass", inputs=["large"],
+                                         walltime_min=60)
+    assert answer.out.values["booking"]
+    assert _contents(ws) == before

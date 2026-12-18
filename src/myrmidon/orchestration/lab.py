@@ -11,15 +11,13 @@ cannot give is None, never a zero.
 from __future__ import annotations
 
 import sqlite3
-from collections.abc import Iterator
-from contextlib import contextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Literal, get_args
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from myrmidon.core.artifacts import KEEP_HASHES
+from myrmidon.core.artifacts import memory_hashes
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import SESSION_START
 from myrmidon.core.studies import SCRATCH_DIRNAME, iter_workspaces
@@ -122,16 +120,6 @@ class StudyCard(BaseModel):
     attention: list[AttentionItem] = Field(default_factory=list)
 
 
-@contextmanager
-def _looking() -> Iterator[None]:
-    """Hashes read while looking stay in memory: the study is left as it was found."""
-    token = KEEP_HASHES.set(False)
-    try:
-        yield
-    finally:
-        KEEP_HASHES.reset(token)
-
-
 def _relative(root: Path, studies_root: Path) -> str:
     try:
         return str(root.resolve().relative_to(studies_root.resolve()))
@@ -156,7 +144,7 @@ def study_card(root: Path, studies_root: Path, *, active: Path | None = None) ->
     no review, no scheduler. ``active`` is the study the active pointer names for the
     caller's project. A study whose records cannot be read is a card in state ``unknown``
     whose ``wait`` says why."""
-    with _looking():
+    with memory_hashes():
         return _card(root, studies_root, active)
 
 
@@ -488,7 +476,7 @@ def study_board(ctx, studies_root: Path) -> StudyBoard:
 
     ws = ctx.workspace
     look = replace(ctx, backend=None)
-    with _looking():
+    with memory_hashes():
         card = _card(ws.root, studies_root, None)
         board = StudyBoard(**card.model_dump(), backend=getattr(ctx.config, "backend", ""),
                            sandbox=getattr(getattr(ctx.config, "sandbox", None), "mode", ""))
@@ -737,7 +725,7 @@ def _mandate_line(ctx, spend: Spend) -> str:
     from myrmidon.orchestration.report import criterion_value
 
     ws = ctx.workspace
-    with _looking():
+    with memory_hashes():
         mandate = mandates.read_mandate(ws)
         held = mandates.holding(ws) if mandate is not None else None
         spec = read_protocol(ws)
@@ -778,7 +766,7 @@ def handoff(ctx, review: list[str] | None = None) -> str:
     decided = [f"{d['category']}/{d['subject']}: {d['choice']} ({d['by']}, {d['event']})"
                + (f", reason: {d['reason']}" if d.get("reason") else "")
                for d in board.decisions]
-    with _looking():
+    with memory_hashes():
         spec = read_protocol(ctx.workspace)
         reviewed = [row.removeprefix("- ") for row in _review_rows(ctx.workspace)]
     # what was declared before the runs first: it is what a line cut to its width keeps
@@ -1016,7 +1004,7 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
 
         # the digest the workflow's request summarises (``digest_summary``), so that each
         # section is as long as ``section_chars`` states
-        with _looking():
+        with memory_hashes():
             digest = execution_digest(replace(ctx, backend=None), (
                 ctx.operator_events() if ctx.operator_events else ()))
         if request.section in digest:
@@ -1043,7 +1031,7 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
                 and request.status in ("", r["status"])]
         return [f"{r['status']} {r['id']} on {r['stage']} ({r['severity']}, {r['event']}): "
                 f"{one_line(r['message'])}" for r in rows], []
-    with _looking():
+    with memory_hashes():
         digest = execution_digest(replace(ctx, backend=None))
     jobs = _stored_jobs(ws) or []
     latest = {r.stage: r for r in run_positions(view, jobs)}

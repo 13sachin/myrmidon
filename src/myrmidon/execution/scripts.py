@@ -50,12 +50,12 @@ from myrmidon.core.access import (
     require_unsealed,
     visible,
 )
-from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.artifacts import ArtifactRef, memory_hashes
 from myrmidon.core.observation import Observation, failed
 from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.core.tool import PREVIEW_HELP, Refused, ToolContext, precheck, recorded
 from myrmidon.core.validation import Explanation, Finding, Precondition
-from myrmidon.core.workspace import META_FILENAME, STATE_DIRNAME, sibling_file
+from myrmidon.core.workspace import META_FILENAME, sibling_file
 from myrmidon.engines import process
 from myrmidon.errors import ConfigError, JobNotFoundError
 from myrmidon.execution.access import allowlist, script_writes, sdk_root, software_reads
@@ -71,7 +71,12 @@ from myrmidon.execution.backend import (
     session_cpus,
 )
 from myrmidon.execution.collect import collector
-from myrmidon.execution.gate import booking_resources, preview_submission, submission_gate
+from myrmidon.execution.gate import (
+    booking_resources,
+    booking_terms,
+    preview_submission,
+    submission_gate,
+)
 from myrmidon.execution.jobs import existing_jobstore, refresh, submit_job
 from myrmidon.execution.jobstore import JobRecord, open_jobstore
 from myrmidon.execution.study_context import (
@@ -737,6 +742,9 @@ class ScriptRequest(BaseModel):
     )
     label: str | None = None
 
+    def declared_files(self) -> list[str]:
+        return [*self.outputs, *([self.results] if self.results else [])]
+
     def input_files_for_call(self, ctx: ToolContext) -> list[ArtifactRef]:
         """Only the program and declared files are inputs. Arguments are opaque."""
         named = [(_resolve_input(ctx, name, self.cwd), "input") for name in self.inputs]
@@ -845,9 +853,8 @@ def _script_writes(ctx: ToolContext, params, cwd: Path, stage: Path,
     outputs and results, and a temporary directory in its stage (not the directory the
     study's context was written to, which it reads as it was hashed), each held to the call's
     stage and the session's workspace (``execution/access.py::script_writes``)."""
-    named = [*params.outputs, *([params.results] if params.results else [])]
     return script_writes(SessionPolicy.of(ctx), [cwd, stage / f".tmp-{token}", *(
-        declared_path(cwd, n).parent for n in named)], stage, problems=problems)
+        declared_path(cwd, n).parent for n in params.declared_files())], stage, problems=problems)
 
 
 def _script_policy(ctx: ToolContext, params, cwd: Path, stage: Path, token: str) -> str:
@@ -945,7 +952,7 @@ def _kind_findings(params):
     return warnings
 
 
-def _program(ctx, params, warnings, *, syntax):
+def _program(ctx, params, warnings):
     script = _resolve(ctx, params.script, "execute")
     require_unsealed(SessionPolicy.of(ctx), script)
     if not script.is_file():
@@ -971,7 +978,7 @@ def _program(ctx, params, warnings, *, syntax):
             "There is no interpreter or execute permission.", received=params.script,
             expected=ScriptRequest.model_fields["interpreter"].description,
             convention="interpreter", example=RESULT_EXAMPLE))
-    if syntax and script.is_file() and interp == sys.executable:
+    if script.is_file() and interp == sys.executable:
         warnings.extend(_syntax(script.read_bytes(), Path(params.script).name))
 
 
@@ -1006,7 +1013,7 @@ def _input(ctx, params, i, path, warnings):
             received=[policy.display(at_cwd), policy.display(at_root)],
             expected="a path identifying one input", example=RESULT_EXAMPLE,
             convention="inputs"))
-    if not target.exists():
+    if not target.is_file():
         looked = " and ".join(dict.fromkeys(
             ([params.cwd] if params.cwd else []) + ["the study root"]))
         directories = ([at_cwd.parent] if at_cwd else []) + [at_root.parent]
@@ -1017,7 +1024,7 @@ def _input(ctx, params, i, path, warnings):
                 policy, path, at_root, directories)))
 
 
-def _dependencies(ctx, params, warnings, *, read_only):
+def _dependencies(ctx, params, warnings):
     backend = ctx.backend.name if ctx.backend is not None else ctx.config.backend
     if backend in ("psij-local", "psij-slurm"):
         warnings.append(_declaration(Precondition(
@@ -1026,7 +1033,7 @@ def _dependencies(ctx, params, warnings, *, read_only):
             suggestion="verify the predecessors' completion with job_status, then submit "
             "the script without after",
             needs=["after"]), params, "after", []))
-    store = existing_jobstore(ctx.workspace) if read_only else open_jobstore(ctx.workspace)
+    store = existing_jobstore(ctx.workspace)
     for job_id in params.after:
         try:
             if store is None:
@@ -1074,13 +1081,16 @@ def _confinement(ctx, params):
             received=abi, expected={"minimum": sandbox.NEEDED_ABI})
 
 
+@memory_hashes()
 def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = False,
                 input_indices: list[int] | None = None
                 ) -> tuple[list[Finding], list[str]]:
-    """Check a declaration. Only a full check continues after independent refusals,
-    checks Python syntax and looks up sibling studies before the run.
+    """Run the same form checks for a recorded call and a preview.
+
+    A check can continue with unrelated fields after a refused path.
     """
-    checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd"]
+    checked = ["script", "kind", "inputs", "interpreter", "dependencies", "cwd",
+               "studies", "sandbox", "outputs", "results"]
     sources = list(_source_problems(params))
     if sources and not complete:
         return sources[:1], checked
@@ -1095,51 +1105,51 @@ def script_gate(ctx: ToolContext, params: ScriptRequest, *, complete: bool = Fal
                 raise
             warnings.extend(exc.findings)
         except (OSError, ValueError, RuntimeError) as exc:
-            if not complete:
-                raise
             warnings.append(Precondition(
-                id="GATE_RAISED", message=str(exc), means="A declaration could not be checked.",
-                details=dict(received=str(exc), expected="readable script paths"),
+                id="GATE_RAISED", message=type(exc).__name__,
+                means="A declaration could not be checked.",
+                details=dict(received=type(exc).__name__, expected="readable script paths"),
                 suggestion="Check the named paths and their permissions."))
 
     if params.script and not any(f.id == "SCRIPT_NOT_A_PATH" for f in sources):
         with independent():
-            _program(ctx, params, warnings, syntax=complete)
-    if complete:
-        checked.extend(["studies", "sandbox"])
-        if params.code:
-            warnings.extend(_syntax(params.code, INLINE))
-            if params.cwd:
-                with independent():
-                    require_unsealed(SessionPolicy.of(ctx), _resolve(ctx, params.cwd) / INLINE)
-        for name in params.studies:
-            with independent():
-                _siblings(ctx, [name])
+            _program(ctx, params, warnings)
+    if params.code:
+        warnings.extend(_syntax(params.code, INLINE))
+    for name in params.studies:
+        with independent():
+            _siblings(ctx, [name])
     for i, path in enumerate(params.inputs):
         with independent():
             _input(ctx, params, i if input_indices is None else input_indices[i], path, warnings)
     if params.after:
-        _dependencies(ctx, params, warnings, read_only=complete)
-    if _enforced(ctx):
-        stage = ctx.workspace.root / STATE_DIRNAME / f"script-run-{uuid.uuid4().hex}"
-        with independent():
-            try:
-                _script_writes(ctx, params, _resolve(ctx, params.cwd) if params.cwd else stage,
-                               stage, "gate", problems=warnings if complete else None)
-            except Refused as refused:
-                warnings += refused.findings
-        for reason in _confinement(ctx, params):
-            if not complete:
-                return [reason], checked
-            warnings.append(reason)
+        _dependencies(ctx, params, warnings)
     with independent():
-        if params.cwd is not None and not is_inside(ctx.workspace.root, _resolve(ctx, params.cwd)):
+        _, stage, cwd = _directories(ctx, params, "TOKEN", create=False)
+        policy = SessionPolicy.of(ctx)
+        if params.code:
+            with independent():
+                require_unsealed(policy, cwd / INLINE)
+        if _enforced(ctx):
+            _script_writes(ctx, params, cwd, stage, "TOKEN", problems=warnings)
+        for name in params.declared_files():
+            with independent():
+                path = declared_path(cwd, name)
+                if visible(policy, path.parent):
+                    _matches(str(path), cwd, policy)
+        if params.cwd is not None and not is_inside(ctx.workspace.root, cwd):
             warnings.append(Finding(
                 id="CWD_OUTSIDE_WORKSPACE",
                 message=f"cwd {params.cwd} is outside the workspace: outputs will be hashed "
                 "but recorded with absolute paths, and the workspace does not own them",
             ))
+    if _enforced(ctx):
+        warnings.extend(_confinement(ctx, params))
     if complete:
+        if not _placement(ctx, params).in_session:
+            checked.append("compute_budget")
+            _, _, terms = booking_terms(ctx, params, run_script.step.name)
+            warnings.extend(f for f in terms if f.kind != "info")
         # A refused working directory can be reached from several declarations.
         warnings = list({f.model_dump_json(): f for f in warnings}.values())
     return warnings, checked
@@ -1195,13 +1205,18 @@ def _run_in_session(ctx: ToolContext, params, spec: JobSpec, argv: list,
         refs=[envelope.ref()], **common)
 
 
-def _command(ctx, params, token, *, create):
+def _directories(ctx, params, token, *, create):
     ws = ctx.workspace
     stem = Path(params.script).stem if params.script else INLINE.removesuffix(".py")
     stage = ws.stage(params.stage, create=create)
     if _enforced(ctx) or params.code:
         stage = ws.run_dir(stage, f"{stem}-{token}", create=create)
     cwd = _resolve(ctx, params.cwd) if params.cwd else stage
+    return stem, stage, cwd
+
+
+def _command(ctx, params, token, *, create):
+    stem, stage, cwd = _directories(ctx, params, token, create=create)
     script = cwd / INLINE if params.code else _resolve(ctx, params.script, "execute")
     interp = sys.executable if params.code else script_interpreter(params, script)
     argv = ([interp] if interp else []) + [str(script), *params.args]
@@ -1243,19 +1258,16 @@ def script_conventions(ctx: ToolContext) -> dict:
                 declarations=declarations)
 
 
+@memory_hashes()
 def preview_script(ctx: ToolContext, params: ScriptRequest) -> tuple[dict, list[Finding]]:
     """Price a sized request and check approval without making or reserving anything."""
     findings, _ = script_gate(ctx, params, complete=True)
-    if any(f.id == "GATE_RAISED" for f in findings):
-        return {}, findings
-    findings.extend(preview_submission(ctx, params, run_script.step.name))
     placement = _placement(ctx, params)
     values = dict(placement=placement.where, reason=placement.reason, booking=None,
                   core_h_estimate=0 if placement.in_session else "unknown")
-    if any(f.kind == "block" and f.id in ("ACCESS_OUTSIDE_SESSION", "FILE_SEALED",
-                                          "SCRIPT_NOT_A_PATH", "SCRIPT_SOURCE_MISSING",
-                                          "SCRIPT_SOURCE_CONFLICT") for f in findings):
+    if any(f.kind == "block" for f in findings):
         return values, findings
+    findings.extend(preview_submission(ctx, params, run_script.step.name))
     _, stage, cwd, _, _, argv = _command(ctx, params, "TOKEN", create=False)
     resources = params.resources()
     values.update(command=argv, cwd=str(cwd), stage=str(stage), resources=resources.model_dump(),

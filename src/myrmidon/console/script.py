@@ -102,7 +102,8 @@ def script(ctx: ToolContext, **counters) -> Thing:
                 given[key] = value
         args = Program.model_validate(given, strict=True, extra="forbid").sized(ctx)
         return tuple(f for f in check(args, indices).findings
-                     if not any((key,) in bad for key in f.needs or ()))
+                     if not (f.details.get("convention") and
+                             any((key,) in bad for key in f.needs or ())))
 
     def preview(args):
         if ctx.workspace is None:

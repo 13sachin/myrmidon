@@ -21,6 +21,7 @@ from pathlib import Path
 
 from myrmidon.config import backend_family
 from myrmidon.core import mandate as mandates
+from myrmidon.core.artifacts import memory_hashes
 from myrmidon.core.lineage import COLLECTS, named_stage, submission_findings
 from myrmidon.core.provenance import (
     CALL_EVENT,
@@ -206,6 +207,31 @@ def _unknown_slurm_route(resources: Resources, backend: str, held: mandates.Mand
     ) for key in ("partition", "account") if key in locked and not getattr(resources, key)]
 
 
+def booking_terms(ctx: ToolContext, params, tool: str
+                  ) -> tuple[Resources, float | None, list[Finding]]:
+    """Resolve and price one booking before considering any approvals."""
+    resources, backend = params.resources(), ctx.config.backend
+    try:
+        resources = booking_resources(ctx, resources, backend)
+    except SubmissionRejected as exc:
+        return resources, None, [Precondition(
+            id="SLURM_PARTITION_LIST", message=str(exc),
+            suggestion=(
+                f"Retry {tool} with partition set to one approved Slurm partition."
+                if hasattr(params, "partition") else
+                "Ask the researcher to set [slurm] partition to one approved partition, "
+                f"then retry {tool}."
+            ),
+        )]
+    try:
+        est, findings = budget_warnings(resources, ctx.config.compute, backend)
+    except ConfigError as exc:
+        return resources, None, [Precondition(
+            id="STAGE_GPU_REQUEST", message=str(exc),
+            suggestion="configure the GPU partition and its tariff")]
+    return resources, est, findings
+
+
 def preview_submission(ctx: ToolContext, params, tool: str) -> list[Finding]:
     """Read the gate under the current approval, leaving charges and call bindings alone."""
     def inspect():
@@ -267,23 +293,9 @@ def submission_gate(ctx: ToolContext, params, tool: str, *, settle: bool = True
     backend = ctx.config.backend
     if backend_family(backend) == "local":
         checked.append("machine_fit")
-    try:
-        resources = booking_resources(ctx, resources, backend)
-    except SubmissionRejected as exc:
-        return [Precondition(
-            id="SLURM_PARTITION_LIST", message=str(exc),
-            suggestion=(
-                f"Retry {tool} with partition set to one approved Slurm partition."
-                if hasattr(params, "partition") else
-                "Ask the researcher to set [slurm] partition to one approved partition, "
-                f"then retry {tool}."
-            ),
-        )], checked
-    try:
-        est, findings = budget_warnings(resources, ctx.config.compute, backend)
-    except ConfigError as exc:
-        return [Precondition(id="STAGE_GPU_REQUEST", message=str(exc),
-                             suggestion="configure the GPU partition and its tariff")], checked
+    resources, est, findings = booking_terms(ctx, params, tool)
+    if est is None:
+        return findings, checked
     if basis := getattr(params, "walltime_basis", ""):
         findings[0].message += f" ({basis})"
         findings[0].details = {"basis": basis}
@@ -579,6 +591,7 @@ def _budget(ctx, held, *, settle):
     return spent, remaining_core_h(held.ceiling_core_h, [spent.total])
 
 
+@memory_hashes()
 def bookable_core_h(ctx: ToolContext) -> float | None:
     """The approval available for one more job, without recording any settlements."""
     if ctx.workspace is None:

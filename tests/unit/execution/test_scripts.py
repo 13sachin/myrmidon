@@ -420,7 +420,7 @@ def test_a_script_is_placed_by_what_it_asks_and_records_what_it_read_and_wrote(
 
     ws = ws_ctx.workspace
     _write(ws, "01_data/in.txt", "3 4\n")
-    script = _write(ws, "analysis/sum.py", "the summing script\n")
+    script = _write(ws, "analysis/sum.py", "print(sum([3, 4]))\n")
     ws_ctx.process.answer("script", stdout="sum 7\n",
                           writes={"sum.txt": "7\n", "sum.json": '{"sum": 7}'})
     ws_ctx.backend = SimulatedBackend(writers=[script_writer(["sum.txt"])])
@@ -606,7 +606,7 @@ def test_an_input_resolves_against_cwd_and_the_study_root_alike(ws_ctx, engine):
     ws = ws_ctx.workspace
     stage = ws.stage("select")
     (stage / "protein.pdb").write_text("ATOM      1  N   ALA A   1\n")
-    script = _write(ws, "analysis/fix_chain.py", "the chain renamed\n")
+    script = _write(ws, "analysis/fix_chain.py", "pass\n")
     engine.answer("script", writes={"protein.pdb": "ATOM      1  N   ALA B   1\n"})
     rel = ws.relpath(stage)
     obs = _run(ws_ctx, script=script, kind="glue", cwd=rel, inputs=[f"{rel}/protein.pdb"],

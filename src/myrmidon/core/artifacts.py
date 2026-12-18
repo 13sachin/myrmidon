@@ -8,6 +8,7 @@ import json
 import os
 import tempfile
 import time
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,6 +71,16 @@ PERSISTED_BYTES = 1 << 20
 SETTLED_NS = 1_000_000_000
 #: Versioned entries bind a digest to the file opened for hashing.
 _HASH_RECORD_VERSION = 1
+
+
+@contextmanager
+def memory_hashes():
+    """Hashes read while looking stay in memory: the study is left as it was found."""
+    token = KEEP_HASHES.set(False)
+    try:
+        yield
+    finally:
+        KEEP_HASHES.reset(token)
 
 
 def _study_of(path: Path) -> Path | None:
