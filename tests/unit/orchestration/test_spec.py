@@ -342,3 +342,10 @@ def test_check_reads_the_prospective_blind_without_sealing_inputs(ws_ctx):
     assert ws_ctx.workspace.meta == before
     assert {p.partition(":")[0] for p in problems} >= {"system.source.structure", "maps.work"}
     assert problems == build_spec(ws_ctx, spec, "").problems
+
+
+def test_positional_report_hook():
+    from myrmidon.core.study_spec import Workflow
+
+    owner = Workflow(None, None, None, None, None, print)
+    assert owner.report_rows is print

@@ -442,8 +442,6 @@ class Workflow:
     #: (ctx, spec, systems, the archived revision[, artifacts=a build's files by role]) ->
     #: the protocol and mandate calls over them
     compile_spec: Callable[..., CompiledSpec] | None = None
-    #: Stages and pricing inputs before any system is built or any file is pinned.
-    preview_spec: Callable[[StudySpec], CompiledSpec] | None = None
     #: (ws, spec, protocol, events, the digests reviewed, since) -> (its Results lines, its
     #: record): its own evidence check over the ledger
     report_rows: Callable[
@@ -533,6 +531,8 @@ class Workflow:
     #: Modules that publish tools to the registry for any session. Each import path maps
     #: to the import path of the framework tool module it follows, or None to append.
     tool_modules: Mapping[str, str | None] = field(default_factory=dict)
+    #: Stages and pricing inputs before any system is built or any file is pinned.
+    preview_spec: Callable[[StudySpec], CompiledSpec] | None = None
 
 
 #: the entry-point group a workflow is registered under, each ``<kind> = "<module>:WORKFLOW"``
