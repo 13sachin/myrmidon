@@ -115,3 +115,20 @@ def test_invalid_tariff(ctx, verb):
     finding, = answer.out.findings
     assert finding.id == "RAISED" and finding.suggestion == "machine describe"
     assert answer.next["describe"] is None
+
+
+@pytest.mark.parametrize("backend,compute,cores,rate", [
+    ("local", {}, "unknown", "unknown"),
+    ("slurm", {}, "unknown", "unknown"),
+    ("local", {"cores_per_node": 8, "default_partition": "batch",
+               "partitions": {"batch": {"cores_per_node": 64, "billed_per_node_h": 32}}}, 8, 32),
+    ("psij-local", {"default_partition": "batch",
+                    "partitions": {"batch": {"cores_per_node": 64, "billed_per_node_h": 32}}},
+     "unknown", 32),
+], ids=["unrecorded", "fallback", "local", "local-unknown"])
+def test_recorded_capacity(ctx, tmp_path, backend, compute, cores, rate):
+    path = tmp_path / "config.toml"
+    path.write_text(MyrmidonConfig(backend=backend, compute=compute).to_toml())
+    ctx.config = MyrmidonConfig.from_file(path)
+    state = THINGS["machine"](ctx).ask("show").state
+    assert (state["cores_per_node"], state["billed_per_node_h"]) == (cores, rate)

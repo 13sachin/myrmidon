@@ -39,13 +39,17 @@ def machine(ctx: ToolContext, **counters) -> Thing:
 
     def state(_):
         config = ctx.config
-        name, node = config.compute.billing()
-        # The fallback can price a CPU request even when no node size was recorded.
-        known = bool(name) or "cores_per_node" in config.compute.model_fields_set
-        return dict(backend=config.backend, family=backend_family(config.backend),
+        compute = config.compute
+        family = backend_family(config.backend)
+        name, node = compute.billing()
+        # Local capacity is independent of the tariff used for billing.
+        recorded = compute.recorded_cores()
+        cores = node.cores_per_node if name and family != "local" else recorded
+        return dict(backend=config.backend, family=family,
                     billing_partition=name or None, node_exclusive=node.node_exclusive,
-                    cores_per_node=node.cores_per_node if known else "unknown",
-                    billed_per_node_h=node.billed_per_node_h if known else "unknown")
+                    cores_per_node=cores if cores is not None else "unknown",
+                    billed_per_node_h=(node.billed_per_node_h if name or recorded is not None
+                                       else "unknown"))
 
     def show(args):
         config = ctx.config

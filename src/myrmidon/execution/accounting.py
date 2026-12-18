@@ -128,15 +128,15 @@ def fit_warning(
     Silent when ``cores_per_node`` is 1, the field's default, which means the config
     does not record how big the machine is. ``myrmidon init`` writes the real count.
     """
-    if backend_family(backend) != "local" or compute.cores_per_node <= 1:
+    if backend_family(backend) != "local" or (cores := compute.recorded_cores()) is None:
         return None
     want = max(1, res.ntasks) * max(1, res.cpus_per_task)
-    if want <= compute.cores_per_node:
+    if want <= cores:
         return None
     return Finding(
         id="LOCAL_OVERSUBSCRIBED",
         message=f"this submission wants {want} cores and the machine has "
-        f"{compute.cores_per_node} — with no scheduler to queue behind, the ranks will "
+        f"{cores} — with no scheduler to queue behind, the ranks will "
         "contend and the run will be slower than the same work on fewer ranks",
         suggestion="lower the rank count unless the contention is intended",
     )

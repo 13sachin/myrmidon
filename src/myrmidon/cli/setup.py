@@ -162,8 +162,8 @@ def _describe_compute(ctx) -> str:
         account = ctx.config.slurm.account
         shape += (f", to account {account} unless a submission names another"
                   if account else ", to the scheduler's default account")
-    elif c.cores_per_node > 1:
-        shape = f"{c.cores_per_node} cores here, and a bigger request is flagged"
+    elif (cores := c.recorded_cores()) is not None:
+        shape = f"{cores} cores here, and a bigger request is flagged"
     else:
         shape = "machine size not recorded — re-run `myrmidon init` to enable that check"
     return (f"{ctx.config.backend} backend: {shape}; a booking runs within the ceiling of "

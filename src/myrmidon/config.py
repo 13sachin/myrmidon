@@ -225,6 +225,10 @@ class ComputeDefaults(BaseModel):
     # where a submission that names no partition goes: [slurm] partition, else the default
     _submit_partition: str | None = PrivateAttr(default=None)
 
+    def recorded_cores(self) -> int | None:
+        """The machine's core count. The default does not record how big the machine is."""
+        return self.cores_per_node if self.cores_per_node > 1 else None
+
     def billing(self, partition: str | None = None, *, gpus: int = 0
                 ) -> tuple[str, PartitionCompute]:
         """Resolve the tariff. Only a CPU booking can use the machine-wide fallback."""
