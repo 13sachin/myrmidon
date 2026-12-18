@@ -89,6 +89,7 @@ def test_a_failed_coupled_run_states_the_qm_programs_last_words(ws_ctx, log, loc
         for name, source in sources.items()}
     if code == "RUN_WALLTIME_REACHED" and log:
         assert obs.progress.steps_completed == 2
+        assert obs.progress.time_ps == pytest.approx(2 * 10 * 2.4188843265857e-5)
         assert obs.progress.last_inner.iteration == 5
         assert obs.progress.inner.iteration == 3
         assert obs.summary.startswith("2 of 20 MD steps completed")
@@ -332,6 +333,10 @@ def test_a_completed_coupled_run_without_its_mm_outputs_is_said(ws_ctx, affected
         assert affected not in paths
     if code is None:
         assert {"partner.log", "partner.trr", "partner.edr", "cpmd.out", "RESTART.1"} <= paths
+        # The MM partner ran three steps at its own clock; CPMD drove ten ionic
+        # steps at ten atomic units of time each.
+        assert obs.progress.time_ps == pytest.approx(10 * 10 * 2.4188843265857e-5)
+        assert obs.progress.step == obs.progress.steps_completed == 10
 
 
 # (the restarts a run left, what its LATEST says, the one it ended in): restarts written in

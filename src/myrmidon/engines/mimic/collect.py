@@ -27,6 +27,7 @@ from myrmidon.engines.mimic.diagnostics import (
     NVE_TRENDS,
     REGION_TRENDS,
     SUBSYSTEM_TAIL,
+    _step_ps,
     dipole_facts,
     force_references,
     incomplete_run_note,
@@ -288,6 +289,8 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     message and the tail of its log, for the reader."""
     request = _partner_request(record, state, exit_code)
     obs = partner_engine().collect(ctx, request).observation
+    # CPMD sets the coupled dynamics' clock.
+    obs.progress = None
     if not request.companions and state is JobState.COMPLETED:
         obs.artifacts.clear()
     before = len(obs.artifacts)
@@ -314,6 +317,7 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
     cpmd_out = cwd / record.spec.stdout
     driver_current = current(cpmd_out)
     text = ""
+    tick = None
     if driver_current:
         obs.artifacts.append(ArtifactRef.from_path(cpmd_out, "qm_log", root=root))
         # CPMD's own error file witnesses an abort whatever the exit code says, and a run
@@ -341,6 +345,16 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
             if pace is not None:
                 record_pace(ctx.config.pace_file, pace)
         dynamics = not (facts.get("properties_calculated") or "wavefunction_converged" in facts)
+        if dynamics:
+            tick = _step_ps(text).value
+            done, asked = facts.get("md_steps_completed"), facts.get("md_steps_requested")
+            if done is not None:
+                obs.progress = RunProgress(
+                    source=record.spec.stdout, step=done, initial_step=0,
+                    steps_completed=done, steps_requested=asked,
+                    steps_remaining=max(0, asked - done) if asked is not None else None,
+                    time_ps=done * tick if tick is not None else None,
+                    work_unit="MD steps", availability="measured")
         work_missing = bool(request.companions and dynamics and (
             facts.get("md_steps_requested") is None or facts.get("md_steps_completed") is None))
         if (obs.ok or obs.collection_pending) and (work_missing or not run_completed(facts)):
@@ -392,6 +406,8 @@ def _collect_mimic_job(ctx: ToolContext, record: JobRecord, state: JobState,
             "--- cpmd.out ---" if text else "", tail(text, ERROR_TAIL_LINES)) if part)
     if state is JobState.TIMEOUT:
         value, _ = _mimic_progress(record)
+        if tick is not None and value.steps_completed is not None:
+            value.time_ps = value.steps_completed * tick
         reason = record.meta.get("backend_detail") or "scheduler walltime limit reached"
         obs.summary = obs.diagnosis = f"{_walltime_progress(value)}. {reason}"
         obs.progress = value
