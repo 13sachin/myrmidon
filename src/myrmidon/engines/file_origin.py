@@ -231,15 +231,15 @@ def _spec_of(ctx, protocol_id: str, key: str):
         return None
 
 
-def file_origin(ctx, relpath: str, *, all_values: bool = False) -> FileOrigin:
-    """Trace the rendered keys and edits, optionally including system and unrendered values."""
+def file_origin(ctx, relpath: str, *, renders: str | None = None) -> FileOrigin:
+    """Trace edits. A recorded renderer also identifies supplied and system values."""
     workspace = ctx.workspace
     root = Path(workspace.root)
     sidecar = sidecar_path(root, relpath).resolve()
     if sidecar.is_file():
         require_unsealed(SessionPolicy.of(ctx), sidecar)
     source: ParameterSource = parameter_source(workspace, relpath)
-    reading = read_sidecar(root, relpath, include_supplied=all_values)
+    reading = read_sidecar(root, relpath, include_supplied=renders is not None)
     data = reading.value
     origin = FileOrigin(
         path=relpath, provenance=source.provenance, sourced=source.sourced,
@@ -247,8 +247,8 @@ def file_origin(ctx, relpath: str, *, all_values: bool = False) -> FileOrigin:
         findings=reading.findings(str(sidecar_path(root, relpath))),
     )
     if data is None or data["written_by"] == "supplied_input":
-        if all_values:
-            current = _current_values(root, relpath, renderer_of(Path(relpath)))
+        if renders is not None:
+            current = _current_values(root, relpath, renders)
             source_name = data["origin"] if data else "unknown"
             origin.keys = [KeyOrigin(key=k, value=v, origin=source_name)
                            for k, v in (current or {}).items()]
@@ -257,7 +257,7 @@ def file_origin(ctx, relpath: str, *, all_values: bool = False) -> FileOrigin:
     written = data.get("values") or {}
     origins = data.get("origin") or {}
     protocol_id = data.get("inputset")
-    kind = _kind(data, Path(relpath))
+    kind = renders or _kind(data, Path(relpath))
     current = _current_values(root, relpath, kind)
     if current is None:
         origin.detail += " — the file itself is gone"
@@ -293,7 +293,7 @@ def file_origin(ctx, relpath: str, *, all_values: bool = False) -> FileOrigin:
         if name in seen:
             continue
         if name in system:
-            if all_values:
+            if renders is not None:
                 origin.keys.append(KeyOrigin(key=key, value=str(value), origin="system"))
             continue
         origin.keys.append(KeyOrigin(

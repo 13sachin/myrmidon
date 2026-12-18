@@ -14,6 +14,7 @@ from myrmidon.engines.file_origin import UNCHANGED, check_file, file_origin, sid
 from myrmidon.engines.registry import adapters
 from myrmidon.execution.jobs import existing_jobstore
 from myrmidon.execution.prepare import StagePrepareRequest
+from myrmidon.knowledge.catalog import load
 from myrmidon.orchestration.position import LedgerView, preparation_position
 
 _PAGE = 24
@@ -27,14 +28,17 @@ class StageRequest(BaseModel, extra="forbid"):
 
 def _parameters(engine, keys, effective, parameter):
     """Match keys in the engine's spelling. Compare the two texts, including empty values."""
-    requested = {engine.key_form(k.key): k for k in keys}
-    selected = engine.key_form(parameter) if parameter is not None else None
-    for name in dict.fromkeys([*requested, *effective]):
+    identity = load(engine.name).identity
+    selected = identity(parameter) if parameter is not None else None
+    processed = {identity(k): v for k, v in effective.items()}
+    # A catalog keyword can cover multiple written options. Keep every input row.
+    requested = [(identity(k.key), k) for k in keys]
+    seen = {name for name, _ in requested}
+    for name, key in [*requested, *((k, None) for k in processed if k not in seen)]:
         if selected is not None and name != selected:
             continue
-        key = requested.get(name)
         value = key.value if key else None
-        actual = effective.get(name)
+        actual = processed.get(name)
         difference = None
         if effective:
             if value is None:
@@ -73,20 +77,25 @@ def _show(ctx, args, current):
                                 protocol_digest(ws), check_read=check_read)
     current.update(stage=args.stage, preparation=held.state, event=held.source_event)
     event = view.by_id.get(held.source_event)
-    readers = {kind: engine for engine in adapters() if engine.read_values
-               for kind, _ in engine.renders.values()}
+    readers = {canonical(role): (engine, renders) for engine in adapters() if engine.read_values
+               for renders, (role, _) in engine.renders.items()}
     rows, files, findings = [], [], []
     sources = {}
     for artifact in held.files:
-        engine = readers.get(canonical(artifact.role))
-        if not engine:
+        reader = readers.get(canonical(artifact.role))
+        if not reader:
             continue
+        engine, renders = reader
         path = study_file(ws.root / artifact.path)
+        name = artifact.path
         if not path.is_file():
+            sources[engine.name] = dict(missing=name, effective=None)
+            findings.append(Finding(
+                id="FILE_NOT_FOUND", message=f"Missing {artifact.role} file {name}",
+                sources=[name], details=dict(role=artifact.role, path=name)))
             continue
-        name = ws.relpath(path)
         study_file(sidecar_path(ws.root, name))
-        origin = file_origin(ctx, name, all_values=True)
+        origin = file_origin(ctx, name, renders=renders)
         files.append(name)
         processed = (engine.processed_parameters(event.command, path)
                      if engine.processed_parameters and event.command else None)

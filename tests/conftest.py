@@ -848,7 +848,7 @@ def _qmmm_stage(**over):
 
 
 @pytest.fixture
-def supplied_study(ws_ctx):
+def supplied_study(ws_ctx, request):
     """Approved supplied bytes and prepared copies; no compiler or simulation is invoked."""
     from myrmidon.core.mandate import read_mandate, record_approval
     from myrmidon.core.tool import REGISTRY
@@ -864,7 +864,8 @@ def supplied_study(ws_ctx):
     obs = write_study(ws_ctx, {
         "question": "execute supplied inputs", "ceiling_core_h": 10, "stages": [{
             "name": "supplied", "kind": "task", "regime": "qmmm", "seed": {"files": [
-                {"source": "supplied.inp", "destination": "input.inp", "role": "cpmd_input"},
+                {"source": "supplied.inp", "destination": getattr(request, "param", "input.inp"),
+                 "role": "cpmd_input"},
                 {"source": "supplied.tpr", "destination": "run.tpr", "role": "tpr"},
                 {"source": "companion", "destination": "extra/data", "role": "companion"}
             ]}}]})

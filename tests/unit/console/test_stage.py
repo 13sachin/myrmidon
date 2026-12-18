@@ -122,7 +122,8 @@ def test_an_edit_is_distinct_from_the_processed_value(ws_ctx, prepared):
     assert "withheld" not in repr(stage.ask("show", stage="nvt", parameter="api_key"))
 
 
-def test_a_supplied_deck_has_no_processed_parameters(supplied_study):
+@pytest.mark.parametrize("supplied_study", ["input.inp", "INPUT"], indirect=True)
+def test_supplied_input(supplied_study):
     answer = THINGS["stage"](supplied_study).ask("show", stage="supplied")
     assert answer.out.values["total"] > 0
     assert {r["origin"] for r in answer.out.values["parameters"]} == {"user"}
@@ -130,18 +131,23 @@ def test_a_supplied_deck_has_no_processed_parameters(supplied_study):
                for r in answer.out.values["parameters"])
 
 
-def test_each_engine_has_its_own_parameter_source(ws_ctx):
+@pytest.fixture
+def coupled(ws_ctx):
     from tests.conftest import _qmmm, coupled_study
 
     coupled_study(ws_ctx, [_qmmm("sample")])
     prepared = prepare_stage(ws_ctx, StagePrepareRequest(stage="sample"))
     assert prepared.ok, prepared.summary
+    return prepared
+
+
+def test_each_engine_has_its_own_parameter_source(ws_ctx, coupled):
     answer = THINGS["stage"](ws_ctx).ask("show", stage="sample", parameter="&SYSTEM/CELL")
     row, = answer.out.values["parameters"]
     sources = answer.out.values["sources"]
     assert row["requested"] and row["origin"] == "system"
     assert row["effective"] is row["difference"] is None
-    assert sources[row["engine"]] == {"requested": prepared.files["cpmd_input"], "effective": None}
+    assert sources[row["engine"]] == {"requested": coupled.files["cpmd_input"], "effective": None}
     assert sources["gromacs"]["effective"] in answer.out.files
 
 
@@ -156,3 +162,27 @@ def test_a_new_render_does_not_inherit_the_previous_compile(ws_ctx, prepared):
     row, = answer.out.values["parameters"]
     assert row["requested"] == "50"
     assert row["effective"] is row["difference"] is None
+
+
+@pytest.mark.parametrize("parameter", ["genvel", "GEN_VEL", "gen-vel"])
+def test_catalog_key(ws_ctx, prepared, parameter):
+    stage = THINGS["stage"](ws_ctx)
+    answer = stage.ask("show", stage="nvt", parameter=parameter)
+    row, = answer.out.values["parameters"]
+    assert row["key"] == "gen-vel" and row["requested"] == "yes"
+
+
+@pytest.mark.parametrize(("fixture", "stage", "role", "engine_name", "remaining"), [
+    ("prepared", "nvt", "mdp", "gromacs", set()),
+    ("coupled", "sample", "cpmd_input", "cpmd", {"gromacs"}),
+])
+def test_missing_input(ws_ctx, fixture, stage, role, engine_name, remaining, request):
+    result = request.getfixturevalue(fixture)
+    name = result.files[role]
+    ws_ctx.workspace.resolve(name).unlink()
+    answer = THINGS["stage"](ws_ctx).ask("show", stage=stage)
+    assert answer.state["event"] == result.provenance_id
+    assert {f.details["role"]: f.details["path"] for f in answer.out.findings
+            if "role" in f.details} == {role: name}
+    assert answer.out.values["sources"][engine_name]["missing"] == name
+    assert {row["engine"] for row in answer.out.values["parameters"]} == remaining
