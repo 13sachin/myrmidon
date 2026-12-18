@@ -12,6 +12,12 @@ from myrmidon.core.validation import Finding, Precondition, invalid_fields, rece
 
 VERBS = frozenset({"show", "describe", "check", "preview", "diff", "explain", "try", "do"})
 
+RESEARCHER_ONLY = {
+    "approve": "Only the researcher can approve a mandate.",
+    "allowance": "Only the researcher can grant an allowance.",
+    "answer": "Only the researcher can answer a parked question.",
+}
+
 
 @dataclass
 class Did:
@@ -111,7 +117,8 @@ class Thing:
     def _describe(self, _) -> Out:
         details = self.details() if callable(self.details) else self.details
         return Out(values={**details, "actions": {
-            name: {"closed": action} if isinstance(action, str) else action.describe()
+            name: ({"closed": action, "who": "researcher"} if name in RESEARCHER_ONLY
+                   else {"closed": action} if isinstance(action, str) else action.describe())
             for name, action in self.actions.items()
         }})
 
@@ -125,7 +132,8 @@ class Thing:
                 raise Refused([Precondition(
                     id="ACTION_CLOSED", message=action,
                     means=f"{self.name} cannot perform {verb!r}.",
-                    details=dict(received=verb, expected=opened, nearest=near[0]),
+                    details=dict(received=verb, expected=opened, nearest=near[0],
+                                 **({"who": "researcher"} if verb in RESEARCHER_ONLY else {})),
                     suggestion=f"{self.name} describe")])
             args = action.arguments.model_validate(arguments, strict=True, extra="forbid")
             defaults = dict(_defaults(args))

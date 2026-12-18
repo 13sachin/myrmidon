@@ -191,3 +191,31 @@ def test_repairs_name_the_nearest_nested_field_and_a_value_it_accepts():
         "region": "chain", "index": finding.details["example"]}).out.findings
     closed, = thing.ask("shwo").out.findings
     assert closed.means and closed.details["nearest"] == "show"
+
+
+@pytest.mark.parametrize("action", ["approve", "allowance", "answer"])
+def test_researcher_actions_are_described_and_closed(ws_ctx, action):
+    from myrmidon.console import ask
+
+    before = ws_ctx.workspace.ledger.path.read_bytes()
+    description = ask(ws_ctx, "session", "describe", {}, available=THINGS)
+    closed = description.out.values["actions"][action]
+    assert closed["who"] == "researcher"
+    answer = ask(ws_ctx, "session", action, {"person": "researcher"}, available=THINGS)
+    finding, = answer.out.findings
+    assert finding.kind == "block" and finding.details["who"] == closed["who"]
+    assert answer.next[action] == finding.message == closed["closed"]
+    assert answer.next["describe"] is None
+    assert before == ws_ctx.workspace.ledger.path.read_bytes()
+
+
+@pytest.mark.parametrize("thing", ["script", "shell"])
+def test_an_unavailable_thing_offers_only_available_descriptions(ws_ctx, thing):
+    from myrmidon.console import ask
+
+    answer = ask(ws_ctx, thing, "do", {"code": "pass"}, available={"session"})
+    assert answer.did.thing == thing
+    finding, = answer.out.findings
+    assert finding.kind == "block" and finding.details["expected"] == ["session"]
+    assert finding.suggestion in answer.next
+    assert not ws_ctx.process.calls
