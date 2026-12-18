@@ -60,10 +60,11 @@ def script(ctx: ToolContext, **counters) -> Thing:
     """Check and price a program against the current study and session."""
     accounting = session(ctx, **counters)
 
-    def check(args, input_indices=None):
+    def check(args, input_indices=None, *, poll=True):
         if ctx.workspace is None:
             return _out(no_study(run_script.step.name))
-        findings, checked = check_script(ctx, ScriptRequest(**args.model_dump()), input_indices)
+        findings, checked = check_script(ctx, ScriptRequest(**args.model_dump()),
+                                         input_indices, poll=poll)
         decision = decide(findings, person=bool(ctx.person))
         return Out(values={"checked": checked, "accepted": decision.approved},
                    findings=(*decision.blocking, *decision.unapproved))
@@ -84,7 +85,7 @@ def script(ctx: ToolContext, **counters) -> Thing:
             elif not any(path[0] == key for path in bad):
                 given[key] = value
         args = Program.model_validate(given, strict=True, extra="forbid").sized(ctx)
-        return tuple(f for f in check(args, indices).findings
+        return tuple(f for f in check(args, indices, poll=False).findings
                      if not (f.details.get("convention") and
                              any((key,) in bad for key in f.needs or ())))
 

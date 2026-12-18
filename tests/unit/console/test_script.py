@@ -195,3 +195,32 @@ def test_refused_arguments_keep_credentials_out_of_the_answer(ws_ctx):
     assert "hidden" not in repr(answer)
     assert answer.did.arguments["kind"]["length"] == len(args["kind"])
     assert answer.did.arguments["env"] == {"type": "dict", "length": 1}
+
+
+@pytest.mark.parametrize("verb", ["check", "preview", "do"])
+def test_ceiling_includes_unsettled_usage(ws_ctx, monkeypatch, verb):
+    from tests.conftest import NVT_STAGE, approved_study, planted_complex
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.execution.backend import JobSpec, JobState
+    from myrmidon.execution.jobstore import open_jobstore
+
+    files = planted_complex(ws_ctx)
+    held = approved_study(ws_ctx, files["structure"], files["topology"], [NVT_STAGE],
+                          ceiling_core_h=2)
+    ws_ctx.person = None
+    ws = ws_ctx.workspace
+    store = open_jobstore(ws)
+    job = store.add(ws_ctx.backend.name, "first", JobSpec(argv=[], cwd=ws.root),
+                    meta={"mandate": held.digest, "core_h_estimate": 1})
+    store.update(job, JobState.COMPLETED)
+    monkeypatch.setattr(ws_ctx.backend, "elapsed_s", lambda handle, spec: 3660)
+    call = dict(code="pass", walltime_min=60)
+    answer = THINGS["script"](ws_ctx).ask(verb, **call)
+    assert "MANDATE_CEILING" in {f.id for f in answer.out.findings}
+    billed = store.get(job).meta.get("core_h_billed")
+    reference = REGISTRY.call("script_run", ws_ctx, call)
+    assert reference.error.code == "MANDATE_CEILING"
+    assert answer.cost.core_h_left == pytest.approx(0.983)
+    assert billed == (1.017 if verb == "do" else None)
+    assert len(store.list()) == 1

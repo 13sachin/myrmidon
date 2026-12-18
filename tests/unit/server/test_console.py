@@ -599,10 +599,10 @@ def unsettled(ws_ctx, nvt_system, monkeypatch):
     (set(), "script", "do", {}, "THING_UNAVAILABLE"),
     (set(), "session", "do", {}, "ACTION_CLOSED"),
     (set(), "session", "show", {"extra": 1}, "INVALID_ARGUMENT"),
-    (None, "script", "do", {"code": "if :", "walltime_min": 60}, "SCRIPT_SYNTAX"),
+    (None, "script", "preview", {"code": "if :", "walltime_min": 60}, "SCRIPT_SYNTAX"),
     (None, "script", "check", {"code": "pass", "extra": 1, "walltime_min": 60},
      "INVALID_ARGUMENT"),
-], ids=["machine", "script", "closed", "invalid", "do", "partial"])
+], ids=["machine", "script", "closed", "invalid", "preview", "partial"])
 def test_offline_refusal(ws_ctx, unsettled, phase, thing, action, arguments, code):
     from myrmidon.server.console import session_tools
 
@@ -618,7 +618,6 @@ def test_machine_reads_recorded_balances_without_writing(ws_ctx, unsettled):
     from myrmidon.server.agent.loop import RESULT_BUDGET
 
     ws = ws_ctx.workspace
-    approval = unsettled
     before = _contents(ws)
     session = Session()
     server = build_server(ctx=ws_ctx, session=session, delivery_budget=RESULT_BUDGET)
@@ -627,7 +626,7 @@ def test_machine_reads_recorded_balances_without_writing(ws_ctx, unsettled):
         assert result["ok"] and "delivery_notice" not in result
         cost = result["data"]["cost"]
         assert cost["core_h_spent"] == cost["tokens_spent"] == 0
-        assert cost["core_h_left"] == approval.ceiling_core_h - 2
+        assert cost["core_h_left"] == "unknown"
     refused = _call(server, "command", thing="machine", action="show", arguments={"offset": -1})
     assert not refused["ok"] and refused["data"]["next"]["command"]
     session.close(None)
@@ -639,7 +638,7 @@ def test_direct_refusal(ws_ctx, unsettled):
 
     answer = THINGS["script"](ws_ctx).ask("check", code="if :", walltime_min=60)
     assert "SCRIPT_SYNTAX" in {finding.id for finding in answer.out.findings}
-    assert answer.cost.core_h_left == unsettled.ceiling_core_h - 2
+    assert answer.cost.core_h_left == "unknown"
 
 
 def test_private_field_description(ctx, monkeypatch):

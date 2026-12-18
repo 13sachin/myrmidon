@@ -890,10 +890,11 @@ class Spend(NamedTuple):
 
 
 def spent_under_mandates(workspace, digests: set[str], backend,
-                         compute: ComputeDefaults, *, settle: bool = True) -> Spend:
+                         compute: ComputeDefaults, *, settle: bool = True,
+                         require_billed: bool = False) -> Spend | None:
     """What the study's jobs submitted under any of these mandates hold against a ceiling:
     an ended job what it was billed, else its booking (the most the scheduler may bill),
-    used; a job in flight its booking."""
+    used; a job in flight its booking. An offline balance can require final bills."""
     store = existing_jobstore(workspace)
     if store is None or not digests:
         return Spend()
@@ -906,17 +907,20 @@ def spent_under_mandates(workspace, digests: set[str], backend,
             in_flight += booking
             continue
         billed = billed_core_h(store, rec, backend, compute, settle=settle)
+        if require_billed and billed is None:
+            return None
         used += booking if billed is None else billed
     return Spend(used=round(used, 3), in_flight=round(in_flight, 3))
 
 
-def approval_spend(workspace, held, backend, compute, *, others_only=False, settle=True) -> Spend:
+def approval_spend(workspace, held, backend, compute, *, others_only=False, settle=True,
+                   require_billed=False) -> Spend | None:
     """Charge all revisions of the approval, across studies for a project allowance."""
     from myrmidon.core.workspace import Workspace
 
     if not isinstance(held, gate.mandates.Allowance):
         return spent_under_mandates(workspace, gate.mandates.approved_digests(workspace),
-                                    backend, compute, settle=settle)
+                                    backend, compute, settle=settle, require_billed=require_billed)
     grants = gate.mandates.allowances(workspace)
     digests = {grant.digest for grant in grants}
     studies = gate.mandates.allowance_studies(workspace, grants)
@@ -924,8 +928,11 @@ def approval_spend(workspace, held, backend, compute, *, others_only=False, sett
         raise ValueError("the study is outside the project's recorded studies")
     if others_only:
         studies.remove(workspace.root)
-    charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute, settle=settle)
+    charges = [spent_under_mandates(Workspace.open(path), digests, backend, compute,
+                                    settle=settle, require_billed=require_billed)
                for path in studies]
+    if None in charges:
+        return None
     return Spend(round(sum(c.used for c in charges), 3),
                  round(sum(c.in_flight for c in charges), 3))
 

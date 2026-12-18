@@ -20,7 +20,6 @@ from myrmidon.core.validation import (
     received_value,
     shown_scalar,
 )
-from myrmidon.execution.gate import POLL_ON_SUBMISSION
 
 STATUS_ROWS = 16
 
@@ -305,8 +304,6 @@ class Thing:
     def _dispatch(self, did: Did) -> Out:
         verb = did.action
         action = self.actions.get(verb, f"Unknown action {verb!r}.")
-        # A form or gate can refuse the action. Check it against recorded charges.
-        token = POLL_ON_SUBMISSION.set(False)
         try:
             if isinstance(action, str):
                 opened = self.opened
@@ -336,5 +333,3 @@ class Thing:
             return Out(findings=tuple(error.findings))
         except Exception:
             return Out.raised(self.name)
-        finally:
-            POLL_ON_SUBMISSION.reset(token)

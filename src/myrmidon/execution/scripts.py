@@ -1269,11 +1269,12 @@ def script_conventions(ctx: ToolContext) -> dict:
 
 
 @memory_hashes()
-def check_script(ctx: ToolContext, params: ScriptRequest, input_indices=None):
+def check_script(ctx: ToolContext, params: ScriptRequest, input_indices=None, *, poll=True):
     """Check a sized program and its submission under the current approval."""
     findings, checked = script_gate(ctx, params, complete=True, input_indices=input_indices)
     with _independent(findings, complete=True):
-        submission, checks = preview_submission(ctx, params, run_script.step.name)
+        poll = poll and not any(f.kind == "block" for f in findings)
+        submission, checks = preview_submission(ctx, params, run_script.step.name, poll=poll)
         findings.extend(submission)
         checked.extend(checks)
     # A path can be reached by several declarations and again by the submission gate.

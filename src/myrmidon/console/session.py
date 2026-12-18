@@ -160,7 +160,8 @@ def session(ctx: ToolContext, *, loop=None, episode=None, started=None, workflow
                                          "bookable": "core-h", "wall_s": "s"})
 
     def cost(verb, out):
-        context = ctx if decide(list(out.findings)).allowed else replace(ctx, backend=None)
+        decision = decide(list(out.findings))
+        context = replace(ctx, backend=None) if decision.blocking else ctx
         usage = (out.values if verb == "show" and "ceilings" in out.values
                  else snapshot(context, out))
         limits = usage["ceilings"]

@@ -29,7 +29,7 @@ def test_status_follows_the_study_without_polling_or_reviewing(ctx, tmp_path, mo
         answer = thing.ask("show")
     assert answer.state["lifecycle"] == "running"
     assert answer.cost.core_h_spent == answer.cost.tokens_spent == 0
-    assert answer.cost.core_h_left == 7
+    assert answer.cost.core_h_left == "unknown"
     assert answer.cost.tokens_left == {"billed": 80, "uncached": 63}
     values = answer.out.values
     assert "stages" not in values
