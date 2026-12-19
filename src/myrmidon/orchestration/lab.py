@@ -1097,10 +1097,16 @@ def _run_build(ws, policy, name: str, evidence: list[dict], *, snapshot=None, ma
 
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
+    from itertools import takewhile
+
     from myrmidon.analysis.snapshots import select_snapshots
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.engines.structure.prepare import select_structure, selected_origins
+    from myrmidon.engines.structure.prepare import (
+        deposit_origins,
+        select_structure,
+        selected_ordinals,
+    )
 
     target = (not request.event and not request.output if request.run
               else request.event and request.output)
@@ -1177,8 +1183,29 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 before = policy.artifact(mapping.source.path)
                 if sha256_cached(before) != mapping.source.sha256:
                     return answer()
-                origins = selected_origins(before, after, mapping, target, atom)
-                break
+                ordinals = selected_ordinals(after, target, atom)
+                if not ordinals:
+                    return answer()
+                supported = [target.sources(i) for i in ordinals]
+                if supported == [[]]:
+                    return answer("created", [dict(event=event.event_id, output=name,
+                                                   ordinal=ordinals[0])])
+                if not all(supported):
+                    return answer()
+                rows = [row for group in supported for row in group]
+                earlier = takewhile(lambda ev, stop=event.event_id: ev.event_id != stop,
+                                    ws.ledger.events())
+                writers = [ev for ev in earlier if ev.ok and any(
+                    a.path == mapping.source.path for a in ev.outputs)]
+                if not writers and not mapping.source_event:
+                    origins = deposit_origins(before, mapping, rows)
+                    break
+                if (len(writers) != 1 or writers[0].event_id != mapping.source_event
+                        or mapping.source not in writers[0].outputs):
+                    return answer()
+                hop["source"] = name = mapping.source.path
+                event, atom = writers[0], rows
+                continue
             ordinal = _build_ordinal(ws, policy, event, ref, mapping, atom, digest)
             digest = ""
             if ordinal is None:

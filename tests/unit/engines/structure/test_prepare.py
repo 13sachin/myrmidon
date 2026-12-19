@@ -783,3 +783,33 @@ def test_each_selected_construct_keeps_its_own_residue_labels(ws_ctx, monkeypatc
     assert (load_residue_map(root, beside=built).value, load_residue_map(root).value,
             first.residue_map == second.residue_map) == (
         first.residue_map, second.residue_map, False)
+
+
+def test_site_ids_are_not_row_numbers(ws_ctx, monkeypatch, fetched_file):
+    from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
+
+    path = ws_ctx.workspace.root / "sites.cif"
+    path.write_text(fetched_file.read_text().replace("ATOM 4 ", "ATOM 01 "))
+    selected = _select(ws_ctx, monkeypatch, path, chains=["AB"], build_missing_atoms=False)
+    for name, row in (("C", 4), ("N", 1)):
+        answer = query_ledger(ws_ctx, LedgerQueryRequest(
+            what="atom_origin", event=selected.provenance_id, output=selected.artifacts[0].path,
+            atom=f"A:MET1.{name}"))
+        origin, = answer.origins
+        assert (origin["row"], origin["label"]) == (row, f"AB:MET1.{name}")
+
+
+def test_repaired_atom_is_created(ws_ctx, monkeypatch):
+    from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
+
+    backbone = "\n".join(line.replace("MET", "ALA").replace("AALA", " ALA")
+                         for line in EXCERPT.splitlines() if line.startswith("ATOM")
+                         and int(line[6:11]) in (1, 2, 4, 5))
+    selected = _select(ws_ctx, monkeypatch, backbone + "\nEND\n", chains=["A"],
+                       build_missing_atoms=True)
+    assert selected.built_atoms == {"A:ALA1": ["CB"]}
+    output = selected.artifacts[0].path
+    answer = query_ledger(ws_ctx, LedgerQueryRequest(
+        what="atom_origin", event=selected.provenance_id, output=output, atom="A:ALA1.CB"))
+    assert answer.status == "created"
+    assert answer.origins == [dict(event=selected.provenance_id, output=output, ordinal=5)]

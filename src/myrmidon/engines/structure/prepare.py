@@ -56,6 +56,7 @@ class PdbAtom(BaseModel):
     serial: int
     #: One-based row before alternate selection, filtering and renaming.
     source_row: int | None = Field(default=None, exclude=True)
+    created: bool = Field(default=False, exclude=True)
     site_label: str = Field(default="", exclude=True)
     name: str
     altloc: str
@@ -261,12 +262,16 @@ def _deposit_links(structure) -> list[DepositLink]:
 def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
     import gemmi
 
-    st = gemmi.read_structure(str(path))
-    # Gemmi groups interleaved rows by residue. Its serial is the atom_site id.
     block = gemmi.cif.read(str(path)).sole_block()
+    # Tag the in-memory rows before Gemmi groups interleaved residues. Deposited
+    # ids can have different spellings for the same integer serial.
+    ids = block.find_values("_atom_site.id")
+    deposited = [gemmi.cif.as_string(value) for value in ids]
+    for i in range(len(ids)):
+        ids[i] = str(i + 1)
+    st = gemmi.make_structure_from_block(block)
     sites = block.find("_atom_site.", ["id", "label_asym_id", "label_comp_id",
                                        "label_seq_id", "label_atom_id"])
-    rows = {site.str(0): i for i, site in enumerate(sites, 1)}
     atoms: list[PdbAtom] = []
     segment = -1
     previous = None
@@ -277,14 +282,16 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
                 segment += 1
                 previous = identity
             for a in res:
-                row = rows.get(str(a.serial))
+                row = a.serial if 1 <= a.serial <= len(deposited) else None
+                identifier = deposited[row - 1] if row else ""
                 label = ""
-                if row is not None:
+                if row and sites:
                     site = sites[row - 1]
                     label = f"{site.str(1)}:{site.str(2)}{site.str(3)}.{site.str(4)}"
                 atoms.append(PdbAtom(
                     source_row=row, site_label=label,
-                    record="HETATM" if res.het_flag == "H" else "ATOM", serial=a.serial,
+                    record="HETATM" if res.het_flag == "H" else "ATOM",
+                    serial=int(identifier) if identifier.isdecimal() else 0,
                     name=a.name, altloc=a.altloc if a.altloc != "\x00" else "",
                     resname=res.name, chain=chain.name, resseq=res.seqid.num, segment=segment,
                     icode=res.seqid.icode.strip(), element=a.element.name.upper(),
@@ -321,7 +328,7 @@ def _read_mmcif(path: Path) -> Reading[tuple[list[PdbAtom], Deposit]]:
                                  gemmi.cif.as_string(row[1])))
     reading = Reading((atoms, Deposit(models=max(len(st), 1), missing=missing,
                                       first_model=st[0].num if len(st) else 1,
-                                      source_atoms=len(sites) or len(atoms),
+                                      source_atoms=len(deposited) or len(atoms),
                                       links=_deposit_links(st),
                                       missing_residues=missing_residues,
                                       experimental_ph=ph_read.value,
@@ -432,7 +439,7 @@ def build_missing_atoms(polymer: list[PdbAtom], serial: int = 0, *,
             serial += 1
             x, y, z = fixer.positions[atom.index].value_in_unit(unit.angstrom)
             built.setdefault(k, []).append(PdbAtom(
-                record="ATOM", serial=serial, name=atom.name, altloc="",
+                record="ATOM", serial=serial, name=atom.name, altloc="", created=True,
                 resname=resnames[k], chain=k[0], resseq=k[1], icode=k[2],
                 element=atom.element.symbol.upper(), x=x, y=y, z=z))
     out: list[PdbAtom] = []
@@ -747,9 +754,8 @@ def _residue_label(atom: PdbAtom) -> str:
     return f"{atom.chain}:{atom.resname}{atom.resseq}{atom.icode}"
 
 
-def selected_origins(source: Path, output: Path, mapping: AtomMapping, target: MappedAtoms,
-                     atom: str | list[int]) -> list[dict]:
-    """Follow a selected name or all selected ordinals supported by a conversion."""
+def selected_ordinals(output: Path, target: MappedAtoms, atom: str | list[int]) -> list[int]:
+    """Resolve a selected name or validate ordinals passed back by a later operation."""
     selected = parse_pdb_atoms(output.read_text())
     atoms = selected.value[0]
     matches = atom if isinstance(atom, list) else [
@@ -757,16 +763,17 @@ def selected_origins(source: Path, output: Path, mapping: AtomMapping, target: M
     if (selected.unread or not matches or any(not 1 <= i <= len(atoms) for i in matches)
             or any(b.end > len(atoms) for b in target.ranges or ())):
         return []
+    return matches
+
+
+def deposit_origins(source: Path, mapping: AtomMapping, rows: list[int]) -> list[dict]:
+    """Read deposited labels only for rows traced to the original input."""
     raw, deposit = read_structure_atoms(source).value
     if deposit.source_atoms != mapping.source_atoms:
         return []
     by_row = {a.source_row: a for a in raw}
     origins = []
-    for ordinal in matches:
-        rows = target.sources(ordinal)
-        if not rows or len(rows) != 1:
-            return []
-        row = rows[0]
+    for row in rows:
         a = by_row.get(row)
         if a is None:
             return []
@@ -1754,10 +1761,13 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
                               deposit_atoms=atoms, kept=kept_residues)
     artifacts += [ArtifactRef.from_path(stage / lig["file"], "structure",
                                         root=ctx.workspace.root) for lig in ligands]
+    protein = MappedAtoms.selected(artifacts[0], rows)
+    protein.added = [i for i, a in enumerate(polymer, 1) if a.created]
     mapping = AtomMapping(
         study=ctx.workspace.root.name, producer=CALL_EVENT.get(),
-        source=source_ref, source_atoms=deposit.source_atoms, omitted=omitted,
-        targets=[MappedAtoms.selected(artifacts[0], rows), *(
+        source=source_ref, source_event=ctx.workspace.ledger.producer(source_ref),
+        source_atoms=deposit.source_atoms, omitted=omitted,
+        targets=[protein, *(
             MappedAtoms.selected(ref, [a.source_row for a in inst])
             for ref, inst in zip(artifacts[1:], instances, strict=True))])
     map_ref = mapping.write(stage, ctx.workspace.root)

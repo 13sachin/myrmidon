@@ -83,3 +83,34 @@ def test_rebox_map_staleness(ws_ctx):
     opened = _call(ws_ctx, "study_open", path=str(ws.root))
     assert path.name not in opened.model_dump_json()
     assert not system_position(ws, list(ws.ledger.events())).stale
+
+
+def test_reselection(ws_ctx, origin_selections):
+    first = origin_selections[1]
+    source = _structure(first)
+    second = _call(ws_ctx, "structure_select", structure=source, chains=["A"],
+                   build_missing_atoms=False, protein_output="again.pdb")
+    args = dict(product=second, output=_structure(second))
+    answer = _origin(ws_ctx, "A:GLH35.OE2", **args)
+    assert answer["origins"][0]["serial"] == 276
+    assert [hop["event"] for hop in answer["evidence"]] == [
+        second.provenance_id, first.provenance_id]
+    _mapping(ws_ctx, first, source).unlink()
+    assert _origin(ws_ctx, "A:GLH35.OE2", **args)["status"] == "unknown"
+
+
+def test_unmapped_writer(ws_ctx, origin_selections):
+    from myrmidon.core.artifacts import ArtifactRef
+    from myrmidon.core.provenance import ProvenanceEvent
+
+    ws = ws_ctx.workspace
+    copy = ws.root / "copy.pdb"
+    copy.write_bytes(ws.resolve(_structure(origin_selections[1])).read_bytes())
+    writer = ProvenanceEvent(tool="convert", outputs=[
+        ArtifactRef.from_path(copy, "structure", ws.root)])
+    ws.ledger.append(writer)
+    selected = _call(ws_ctx, "structure_select", structure=copy.name, chains=["A"],
+                     build_missing_atoms=False)
+    answer = _origin(ws_ctx, "A:GLH35.OE2", product=selected, output=_structure(selected))
+    assert answer["status"] == "unknown"
+    assert answer["evidence"][-1]["event"] == writer.event_id
