@@ -448,7 +448,6 @@ def test_atom_origin_build_limits(ws_ctx, origin_selections, control):
 
 
 @pytest.mark.parametrize("control", ["missing", "altered", "opaque", "receipt"])
-@pytest.mark.xfail(strict=True, reason="Step 3: follow run evidence through the first gap")
 def test_atom_origin_run_limits(ws_ctx, origin_selections, control):
     from myrmidon.execution.jobs import existing_jobstore
     from myrmidon.execution.receipt import BEFORE
@@ -518,7 +517,6 @@ def test_legacy_atom_records_load_without_rewriting(ws_ctx, legacy_origin_record
     assert {path: path.read_bytes() for path in legacy_origin_records} == legacy_origin_records
 
 
-@pytest.mark.xfail(strict=True, reason="Step 3: old runs answer unknown without new evidence")
 def test_legacy_atom_lookup_keeps_records_unchanged(ws_ctx, legacy_origin_records):
     _unknown(_origin(ws_ctx, OXYGENS[0], run="md@ev-old-run"), "stage_run")
     assert {path: path.read_bytes() for path in legacy_origin_records} == legacy_origin_records
@@ -1046,8 +1044,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
 @pytest.mark.parametrize("check,options", [
     pytest.param(_selection_check, {}, id="selection"),
     pytest.param(_build_check, {}, id="build"),
-    pytest.param(_run_check, {}, id="runs", marks=pytest.mark.xfail(
-        strict=True, reason="Step 3: bind origins to exact submissions")),
+    pytest.param(_run_check, {}, id="runs"),
     *[pytest.param(_solvation_check, {"combined": combined}, id=f"solvation-{combined}",
                    marks=pytest.mark.xfail(strict=True, reason="Step 4: compact solvent origins"))
       for combined in (False, True)],

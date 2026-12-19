@@ -26,7 +26,7 @@ from pydantic.json_schema import SkipJsonSchema
 from myrmidon.config import ComputeDefaults, SlurmDefaults, backend_family
 from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.contracts import Contract, Produces, new_atoms
-from myrmidon.core.evidence import BASIS_FORMS, Basis, unresolved
+from myrmidon.core.evidence import BASIS_FORMS, Basis, StagePreparation, unresolved
 from myrmidon.core.lineage import (
     COLLECTS,
     named_stage,
@@ -622,7 +622,15 @@ def _tracked_attempt(ws, *, job_id: str, stage: str, verify: bool) -> TrackedAtt
     attempt = TrackedAttempt(record, stage, submission_id, cwd, collection_event=collected)
     if not verify:
         return attempt
-    event = ws.ledger.get(submission_id) if submission_id else None
+    event = _verified_submission(ws, attempt)
+    if record.state is not JobState.RUNNING or not record.handle:
+        return attempt
+    return _verify_live_receipt(ws, attempt, event)
+
+
+def _verified_submission(ws, attempt: TrackedAttempt) -> ProvenanceEvent:
+    record, stage, cwd = attempt.record, attempt.stage, attempt.cwd
+    event = ws.ledger.get(attempt.submission) if attempt.submission else None
     submitted = (submit_stage.step.name if stage else
                  record.meta.get("submission", {}).get("tool"))
     if (record.spec.attempt_id != record.job_id or not event or not event.ok
@@ -636,16 +644,11 @@ def _tracked_attempt(ws, *, job_id: str, stage: str, verify: bool) -> TrackedAtt
             or not cwd.is_relative_to(ws.root.resolve()) or not cwd.is_dir()):
         raise StageAttemptError("LIVE_ATTEMPT_DIRECTORY", "the attempt directory is outside this "
                                 "study, is linked, or is missing. Check the job ID.")
-    if record.state is not JobState.RUNNING or not record.handle:
-        return attempt
-    return _verify_live_receipt(ws, attempt, event)
+    return event
 
 
-def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
-    from dataclasses import replace
-
-    from myrmidon.execution.collect import attempt_started
-
+def _receipt_inputs(ws, attempt: TrackedAttempt, event, policy=None) -> list[ArtifactRef]:
+    """Match the node's input hashes to the job and submission without polling it."""
     record = attempt.record
     expected = record.meta.get("input_hashes") or {}
     where = Path(record.spec.receipt) if record.spec.receipt else None
@@ -654,16 +657,21 @@ def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
         raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the submitted input receipt is missing "
                                 "or does not belong to this attempt")
     for name in (receipt.BEFORE, receipt.EXECUTION):
+        if policy is not None:
+            policy.artifact(str(where / name))
         if (where / name).is_symlink():
             raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the input receipt contains a link")
     moved, execution = receipt.changed(str(where), expected)
     if moved is None:
-        return attempt
+        return []
+    collected = record.meta.get("receipt_execution") if attempt.collection_event else None
+    if collected and execution != collected:
+        raise StageRunError("the node's execution record differs from the collected receipt")
     if (moved or not isinstance(execution, dict)
             or (execution and str(execution.get("job", "")) != record.handle)):
         raise StageAttemptError("LIVE_RECEIPT_MISMATCH", "the node receipt conflicts with the "
                                 "submitted input hashes or execution handle")
-    # The receipt binds every input on the node. Only inputs read for the live analysis
+    # The receipt binds every input on the node. Only inputs read for the analysis
     # are verified on disk, by the reader that uses them.
     recorded = {a.path: a for a in [*event.inputs, *event.outputs]}
     inputs = []
@@ -675,29 +683,73 @@ def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
                                     "the input hashes on the submission event")
         inputs.append(known or ArtifactRef(path=relative, role="submitted_input",
                                            sha256=digest, size_bytes=0))
-    linked = {path: a.sha256 for path, a in recorded.items()}
+    return inputs
+
+
+def _verify_live_receipt(ws, attempt: TrackedAttempt, event) -> TrackedAttempt:
+    from dataclasses import replace
+
+    from myrmidon.execution.collect import attempt_started
+
+    inputs = _receipt_inputs(ws, attempt, event)
+    if not inputs:
+        return attempt
+    linked = {a.path: a.sha256 for a in [*event.inputs, *event.outputs]}
     prepared = [ev for ev in stage_preparations(ws, attempt.stage)
                 if ev.timestamp <= event.timestamp and any(
                     linked.get(a.path) == a.sha256 for a in ev.outputs)]
     preparation = [ev.event_id for ev in prepared]
     if _staged_compile_record(event, inputs, prepared):
         preparation.append(event.event_id)
-    return replace(attempt, started_ns=attempt_started(record), inputs=tuple(inputs),
+    return replace(attempt, started_ns=attempt_started(attempt.record), inputs=tuple(inputs),
                    preparation=tuple(preparation))
 
 
-def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> bool:
-    """The submitted TPR's staged sidecar agrees with its recorded compile provenance."""
+def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> ArtifactRef | None:
+    """The staged sidecar when it agrees with the submitted input's compile provenance."""
     outputs = {a.path: a for a in event.outputs}
     staged = next((a for a in inputs if a.role == "tpr" and a.path in outputs), None)
     if not staged or not (sidecar := outputs.get(staged.path + ".myrmidon.json")):
-        return False
+        return None
     originals = [a.path for a in event.inputs if a.role == "inputs.tpr"
                  and a.sha256 == staged.sha256]
     recorded = [{a.path: a.sha256 for a in prep.outputs} for prep in prepared]
-    return any(hashes.get(path) == staged.sha256
-               and hashes.get(path + ".myrmidon.json") == sidecar.sha256
-               for hashes in recorded for path in originals)
+    if any(hashes.get(path) == staged.sha256
+           and hashes.get(path + ".myrmidon.json") == sidecar.sha256
+           for hashes in recorded for path in originals):
+        return sidecar
+    return None
+
+
+def run_preparation(ws, policy, run: StageRun) -> ProvenanceEvent | None:
+    """The unique compile whose input and sidecar were staged for the root submission."""
+    from itertools import takewhile
+
+    first = run.segments[0]
+    job_id = ws.ledger.get(first.collection).params.get("job_id")
+    if not job_id:
+        return None
+    policy.artifact(f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}")
+    attempt = _tracked_attempt(ws, job_id=job_id, stage=run.stage, verify=False)
+    if (not attempt or attempt.submission != first.submission
+            or attempt.collection_event != first.collection):
+        return None
+    event = _verified_submission(ws, attempt)
+    inputs = _receipt_inputs(ws, attempt, event, policy)
+    launched = first.file("run_input")
+    if launched not in inputs:
+        return None
+    earlier = takewhile(lambda ev: ev.event_id != first.submission, ws.ledger.events())
+    matches = [(ev, sidecar) for ev in stage_preparations(ws, run.stage, events=earlier)
+               if isinstance(ev.result, StagePreparation)
+               and (sidecar := _staged_compile_record(event, [launched], [ev]))]
+    if len(matches) != 1:
+        return None
+    prepared, sidecar = matches[0]
+    for ref in (launched, sidecar):
+        policy.artifact(ref.path)
+        run.verified(ref)
+    return prepared
 
 
 register_attempt_lookup(_tracked_attempt)

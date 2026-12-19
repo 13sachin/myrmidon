@@ -975,6 +975,7 @@ class LedgerQueryRequest(BaseModel):
     limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
     event: str = Field(default="", description="selection or build event (atom_origin)")
     output: str = Field(default="", description="structure path on that event (atom_origin)")
+    run: str = Field(default="", description="stage@root submission instead of event and output")
     atom: str = Field(default="", description="selected A:GLY10.CA or built protein A:10 CA")
 
 
@@ -1007,7 +1008,7 @@ def _mapped_output(ws, policy, event, name):
     return mapping, target, ref, before, after
 
 
-def _build_ordinal(ws, policy, event, ref, output, atom: str) -> int | None:
+def _build_ordinal(ws, policy, event, ref, output, atom: str, digest: str) -> int | None:
     """Resolve the name in the build's sealed manifest without refreshing it."""
     from myrmidon.analysis.selection import SelectionFinding, resolve
     from myrmidon.core.artifacts import sha256_cached
@@ -1018,7 +1019,9 @@ def _build_ordinal(ws, policy, event, ref, output, atom: str) -> int | None:
     if not top or not structure or structure.sha256 != output.sha256:
         return None
     manifest = mapped_manifest(ws, policy, top, structure)
-    if manifest is None or sha256_cached(policy.artifact(top.path)) != top.sha256:
+    if not manifest or (digest and manifest.digest != digest):
+        return None
+    if sha256_cached(policy.artifact(top.path)) != top.sha256:
         return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
@@ -1029,14 +1032,59 @@ def _build_ordinal(ws, policy, event, ref, output, atom: str) -> int | None:
     return rows[0] if len(rows) == 1 else None
 
 
+def _run_build(ws, policy, name: str, evidence: list[dict]):
+    """Follow the root submission to the build that supplied both compile inputs."""
+    from itertools import takewhile
+
+    from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.core.manifest import read_manifest
+    from myrmidon.core.simulation import PINNED_DIR
+    from myrmidon.core.stage_run import StageRun
+    from myrmidon.execution.jobs import build_system, run_preparation, submit_stage
+
+    evidence.append(dict(event=name.rpartition("@")[2], operation=submit_stage.step.name))
+    run = StageRun.resolve(ws, run=name)
+    if not run.root_submission or run.run_id != name:
+        return None
+    launched = run.segments[0].file("run_input")
+    if not launched:
+        return None
+    prepared = run_preparation(ws, policy, run)
+    if not prepared:
+        return None
+    evidence[-1]["sha256"] = launched.sha256
+    evidence.append(dict(event=prepared.event_id, operation=prepared.tool, sha256=launched.sha256))
+    record = run_input_record(ws, launched)
+    digest = record.get("manifest")
+    compiled = record.get("run_input", {})
+    if (not prepared.result.atom_manifest or not digest or record.get("layout") != "verified"
+            or compiled.get("sha256") != launched.sha256):
+        return None
+    checked = read_manifest(policy.artifact(f"{PINNED_DIR}/{digest}.system.json"))
+    if not checked or checked.digest != digest:
+        return None
+    files = {a.role: a for a in prepared.inputs}
+    structure, topology = files.get("structure"), files.get("topology")
+    if not structure or compiled.get("structure") != str(ws.root / structure.path):
+        return None
+    earlier = takewhile(lambda ev: ev.event_id != prepared.event_id, ws.ledger.events())
+    builds = [ev for ev in earlier if ev.ok and ev.tool == build_system.step.name
+              and structure in ev.outputs and topology in ev.outputs]
+    if len(builds) != 1:
+        return None
+    return builds[0], structure.path, prepared.result.atom_manifest
+
+
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
     from myrmidon.core.access import SessionPolicy
     from myrmidon.engines.structure.prepare import select_structure, selected_origins
     from myrmidon.execution.jobs import build_system
 
-    if not (request.event and request.output and request.atom):
-        return failed("INVALID_PARAMS", "atom_origin needs event, output and atom")
+    target = (not request.event and not request.output if request.run
+              else request.event and request.output)
+    if not request.atom or not target:
+        return failed("INVALID_PARAMS", "give an atom with a run or with an event and output")
     ws = ctx.workspace
     policy = SessionPolicy.of(ctx)
     evidence = []
@@ -1045,20 +1093,27 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
                            origins=list(origins), evidence=evidence)
 
-    event = ws.ledger.get(request.event)
-    operation = event.tool if event else query_ledger.step.name
-    evidence.append(dict(event=request.event, operation=operation))
-    if not event or not event.ok:
-        return answer()
     name, atom = request.output, request.atom
+    digest = ""
     try:
+        if request.run:
+            build = _run_build(ws, policy, request.run, evidence)
+            if not build:
+                return answer()
+            event, name, digest = build
+        else:
+            event = ws.ledger.get(request.event)
+        evidence.append(dict(event=event.event_id if event else request.event,
+                             operation=event.tool if event else query_ledger.step.name))
+        if not event or not event.ok:
+            return answer()
         if event.tool == build_system.step.name:
             held = _mapped_output(ws, policy, event, name)
             if held is None:
                 return answer()
             mapping, target, ref, _, _ = held
             evidence[-1]["sha256"] = ref.sha256
-            ordinal = _build_ordinal(ws, policy, event, ref, target.target, atom)
+            ordinal = _build_ordinal(ws, policy, event, ref, target.target, atom, digest)
             if ordinal is None:
                 return answer()
             evidence[-1]["ordinal"] = ordinal

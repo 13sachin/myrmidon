@@ -597,6 +597,26 @@ def test_a_stale_poll_cannot_reopen_a_terminal_job(ws_ctx, monkeypatch, cancella
     assert store.get(job).state is JobState.COMPLETED
 
 
+@pytest.mark.parametrize("changed", ["run_input", "provenance", "execution"])
+def test_run_preparation_requires_the_collected_attempts_evidence(ws_ctx, nvt_ran_once, changed):
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.stage_run import StageRun, StageRunError
+    from myrmidon.execution import receipt
+    from myrmidon.execution.jobs import existing_jobstore, run_preparation
+
+    ws, policy = ws_ctx.workspace, SessionPolicy.of(ws_ctx)
+    run = StageRun.of(ws, "nvt")
+    job, = existing_jobstore(ws).list()
+    launched = ws.root / run.file("run_input").path
+    execution = Path(job.spec.receipt) / receipt.EXECUTION
+    files = {"run_input": launched, "provenance": Path(str(launched) + ".myrmidon.json"),
+             "execution": execution}
+    assert run_preparation(ws, policy, run) is not None
+    files[changed].write_text(json.dumps({**json.loads(execution.read_text()), "started": ""}))
+    with pytest.raises(StageRunError):
+        run_preparation(ws, policy, run)
+
+
 def test_a_late_poll_cannot_reopen_a_finished_attempt_or_erase_its_receipts(tmp_path):
     from myrmidon.execution.jobstore import JobStore
 
