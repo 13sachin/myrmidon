@@ -215,8 +215,45 @@ def test_restart_consumes_a_settled_result_once(study, tmp_path, monkeypatch, cu
     assert not submissions
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Bind the tool server to one assignment and revoke it on settlement.")
+@pytest.mark.parametrize("outcome", ["completed", "failed", "limit", "waiting_for_person"])
+def test_assignment_revoked_before_settlement(ws_ctx, outcome):
+    from myrmidon.orchestration.conductor import Conductor, assignment
+    from myrmidon.orchestration.roles import Journal
+
+    class Runner:
+        def run(self, request, cancel):
+            self.channel = request.channel
+            assert self.channel.call("study_open", {}).ok
+            return RoleResult(outcome, "", None, dict(prompt_tokens=0, completion_tokens=0),
+                              request.assignment_id, binding=request.binding)
+
+    runner = Runner()
+    journal = Journal(ws_ctx.workspace.state_dir / "lead.jsonl")
+    conductor = Conductor(ws_ctx, journal=journal, bind=lambda request: (runner, request))
+    request = assignment(ws_ctx, "lead", "setup", "", "", study_tokens=1000,
+                         session_tokens=500, model_calls=1)
+    assert conductor._assign(request).outcome == outcome
+    denied = runner.channel.call("study_open", {})
+    event = list(ws_ctx.workspace.ledger.events())[-1]
+    assert (denied.error.code, denied.provenance_id) == ("ASSIGNMENT_REVOKED", event.event_id)
+    assert (event.kind, event.ok) == ("gate_refused", False)
+
+
+def test_cancel_revokes_access_during_run(ws_ctx):
+    class Runner:
+        def run(self, request, cancel):
+            cancel.set()
+            self.channel = request.channel
+            self.denied = self.channel.call("study_open", {})
+            raise KeyboardInterrupt
+
+    runner = Runner()
+    with pytest.raises(KeyboardInterrupt):
+        conduct(ws_ctx, recorded.QUESTION, runner=runner)
+    assert runner.denied.error.code == "ASSIGNMENT_REVOKED"
+    assert runner.channel.call("study_open", {}).error.code == "ASSIGNMENT_REVOKED"
+
+
 def test_settled_lead_cannot_speak_for_researcher(study, tmp_path):
     ctx, files, _ = study
     runner = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
@@ -228,8 +265,6 @@ def test_settled_lead_cannot_speak_for_researcher(study, tmp_path):
     assert not choice.ok
 
 
-@pytest.mark.xfail(strict=True, raises=AssertionError,
-                   reason="Bind the tool server to one assignment and revoke it on settlement.")
 def test_settled_critic_cannot_read_sibling(study, tmp_path):
     ctx, files, _ = study
     sibling = Workspace.create(ctx.workspace.root.parent / "other", "Other study")

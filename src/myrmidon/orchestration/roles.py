@@ -2,6 +2,7 @@
 
 import json
 from collections.abc import Callable, Sequence
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -120,8 +121,8 @@ class Runner(Protocol):
     def run(self, request: RoleRequest, cancel: Event) -> RoleResult: ...
 
 
-# Installed alongside the tools by register_all.
-tool_session: Callable[[ToolContext, RoleRequest], RoleRequest]
+# Installed by the server alongside the tools.
+tool_session: Callable[[ToolContext, RoleRequest, Event], AbstractContextManager[RoleRequest]]
 
 
 class Journal:

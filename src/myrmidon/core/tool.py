@@ -542,7 +542,7 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
     return obs
 
 
-def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
+def _record(ctx: ToolContext | None, step: Step | str, params: dict, obs: Observation,
             approved: list[str], inputs: list[ArtifactRef], duration_s: float,
             kind: str = "call") -> None:
     workspace = getattr(ctx, "workspace", None)
@@ -550,13 +550,14 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         return
     if not obs.record and obs.ok:
         return  # e.g. an unchanged job poll: nothing happened worth a ledger line
-    if kind in STOPS and stop_reason(step.name, obs) == _last_stop(workspace):
+    name = step.name if isinstance(step, Step) else step
+    if kind in STOPS and stop_reason(name, obs) == _last_stop(workspace):
         obs.findings = [*obs.findings, Finding(
             id="STOPPED_AGAIN",
-            message=f"{step.name} was stopped twice in a row for one reason, with "
-            f"nothing recorded between ({stop_reason(step.name, obs)[1]}): do not make "
+            message=f"{name} was stopped twice in a row for one reason, with "
+            f"nothing recorded between ({stop_reason(name, obs)[1]}): do not make "
             "this call again as it stands; the researcher is told",
-            details={"tool": step.name, "reason": stop_reason(step.name, obs)[1]})]
+            details={"tool": name, "reason": stop_reason(name, obs)[1]})]
     bound = CALL_MANDATE.get()
     # what a measuring call read, as its typed result states it for the event
     measured = obs.result.measured() if obs.result is not None else {}
@@ -567,10 +568,10 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
     # would mark a withheld file as opened even though the reader received no bytes.
     explicit = kind == "observe" or (obs.error is not None and obs.error.code == "FILE_SEALED")
     event_inputs = list(obs.inputs) if explicit else _merge_inputs(inputs, obs.inputs)
-    shown = REGISTRY.params_model(step.name) or step.request_model
+    shown = REGISTRY.params_model(name) or (step.request_model if isinstance(step, Step) else None)
     event = ProvenanceEvent(
         event_id=CALL_EVENT.get() or new_event_id(),
-        tool=step.name,
+        tool=name,
         params=params,
         command=obs.command,
         engine_versions=ctx.engine_versions(),
@@ -586,12 +587,12 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         log_tail=obs.log_tail,
         kind=kind,
         knowledge_refs=knowledge_refs(obs),
-        params_schema=params_schema_hash(shown),
+        params_schema=params_schema_hash(shown) if shown else "",
         mandate=bound,
         measured=measured,
         result=obs.result,
         layouts=layout_records(step.contract, ctx, params, event_inputs, obs.artifacts)
-        if step.contract is not None and obs.ok else [],
+        if obs.ok and isinstance(step, Step) and step.contract is not None else [],
         synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
     )
     booking_event = bool(getattr(obs, "job_id", None) and (bound or obs.kind == "call"))
@@ -664,6 +665,16 @@ class ToolRegistry:
                 except OSError:
                     continue
         return sorted(out, key=lambda pair: pair[0])
+
+    def refuse(self, name: str, ctx: ToolContext, arguments: dict, finding: Finding) -> Observation:
+        """Record a refusal before even an unregistered name can reach a step."""
+        obs = _refusal(name, [finding], [])
+        event = CALL_EVENT.set(new_event_id())
+        try:
+            _record(ctx, name, arguments, obs, [], [], duration_s=0.0, kind="gate_refused")
+        finally:
+            CALL_EVENT.reset(event)
+        return obs
 
     def call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
         """A model's call of a tool: its parameters read by the tool's params model, the

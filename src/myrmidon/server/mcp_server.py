@@ -31,6 +31,7 @@ from myrmidon.core.tool import REGISTRY, ToolContext, ToolSpec
 from myrmidon.engines.discovery import discover
 from myrmidon.knowledge.inputsets import InputSetStore
 from myrmidon.knowledge.methods import ProtocolStore
+from myrmidon.server.tool_session import register_tools
 from myrmidon.tools.profiles import exposed
 
 
@@ -41,10 +42,9 @@ def build_backend(config: MyrmidonConfig):
 
 def build_context(config: MyrmidonConfig | None = None) -> ToolContext:
     config = config or MyrmidonConfig.load()
-    import myrmidon.tools as basic
     from myrmidon.execution.envscript import apply_env_script, ensure_own_bin_on_path
 
-    basic.register_all()
+    register_tools()
     # the engines may come from module loads: source the machine's env script before
     # discovery so the client need not have; console scripts of this
     # environment (mimicpy) resolve even when launched by absolute path

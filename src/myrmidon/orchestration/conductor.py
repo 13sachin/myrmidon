@@ -722,7 +722,7 @@ def conduct(ctx: ToolContext, question: str, *, runner: Runner, resume: bool = F
             reply: str = "", spec: Path | None = None, max_turns: int = 40) -> WorkflowResult:
     """Conduct an open study with one injected runner for all roles."""
     def bind(request):
-        return runner, roles.tool_session(ctx, request)
+        return runner, request
 
     return Conductor(ctx, journal=_journal(ctx.workspace), bind=bind, max_turns=max_turns,
                      spec=spec).run(question, resume=resume, reply=reply)
@@ -855,7 +855,9 @@ class Conductor:
         else:
             if incident:
                 request = replace(request, task=_operator_task(incident))
-            reply = runner.run(request, Event())
+            cancel = Event()
+            with roles.tool_session(self.ctx, request, cancel) as request:
+                reply = runner.run(request, cancel)
             result = reconcile(request, RoleResult(**vars(reply)))
             if result.stop == StopReason.JOB_STOPPED and not self._job_stopped(request, result):
                 result = replace(result, outcome="failed", reason="unverified_job_stop",

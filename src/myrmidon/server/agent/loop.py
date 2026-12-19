@@ -46,6 +46,7 @@ from myrmidon.orchestration.roles import (
     OPERATOR_TOKEN_LIMIT,
     RoleRequest,
     RoleResult,
+    ScopedTools,
     StopReason,
     watch_reply,
 )
@@ -356,6 +357,7 @@ class AgentLoop:
         # a file is read a page at a time, each page whole within ``RESULT_BUDGET``
         ctx.page_chars = PAGE_CHARS
         self.registry = registry
+        self._channel: ScopedTools | None = None
         self.max_turns = max_turns
         # the episode's work: its tokens counted once (``Episode.new_tokens``)
         self.token_budget = token_budget
@@ -915,7 +917,8 @@ class AgentLoop:
                     assignment = None
                     try:
                         if self.tool_profile == "operator":
-                            if name in OPERATOR_STAGE_FIELDS and self.ctx.workspace:
+                            if (not self._channel and name in OPERATOR_STAGE_FIELDS
+                                    and self.ctx.workspace):
                                 lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
                                 assignment = recovery_assignment(
                                     self.ctx, self.assigned_stage, self.assigned_submission,
@@ -985,7 +988,7 @@ class AgentLoop:
             return "the assigned recovery action has already been attempted"
         if time.monotonic() - started >= self.wall_clock_s or self._tokens_spent(episode):
             return "the operator episode has reached its limit"
-        return operator_refusal(name, args, assignment)
+        return "" if self._channel else operator_refusal(name, args, assignment)
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
                  episode: Episode, call_id: str, ctx: ToolContext) -> str:
@@ -1037,7 +1040,8 @@ class AgentLoop:
                     f"model call {held[0]} of the session; again=true returns it once more")
             else:
                 self._watch_decided |= binding is not None
-                obs = self.registry.call(name, ctx, args)
+                obs = (self._channel.call(name, args) if self._channel
+                       else self.registry.call(name, ctx, args))
                 if name in self._whole:
                     self._asked.add(name)
                     if obs.failure == "invalid_params":
@@ -1058,10 +1062,10 @@ class AgentLoop:
                          summary=f"{name} raised {type(exc).__name__}: {exc}")
         finally:
             WATCH_CANCEL_EVENT.reset(token)
-        if ctx.recovery and name == "stage_run" and obs.ok and obs.job_id:
+        if self.tool_profile == "operator" and name == "stage_run" and obs.ok and obs.job_id:
             self._acted = True
-            transcript.emit("operator_action", stage=ctx.recovery.stage,
-                            submission=ctx.recovery.submission)
+            transcript.emit("operator_action", stage=self.assigned_stage,
+                            submission=self.assigned_submission)
         intent = watch_fields.pop("watch_intent", None)
         if (intent and getattr(obs, "cancellation_dispatched", None) is not False
                 and (getattr(obs, "cancellation_status", None)
@@ -1182,7 +1186,11 @@ class NativeRunner:
             loop._schemas = loop._offered
         parts = [image_part(a.path, a.media_type, a.sha256) for a in request.attachments]
         before = loop._calls
-        episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
+        loop._channel = request.channel
+        try:
+            episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
+        finally:
+            loop._channel = None
         stop = episode.stop_reason
         if request.review_digest and stop == StopReason.MAX_TURNS and episode.final_answer:
             # The last permitted call is reserved for the critic’s closing answer.

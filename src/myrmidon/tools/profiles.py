@@ -2,27 +2,21 @@
 
 from __future__ import annotations
 
-from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
 import yaml
 
-from myrmidon.core.observation import failed
 from myrmidon.core.study_spec import Workflow, workflow, workflows
 from myrmidon.core.tool import (
     REGISTRY,
     STEPS,
     RecoveryAssignment,
-    ToolContext,
     ToolRegistry,
     ToolSpec,
 )
 from myrmidon.errors import MyrmidonError
-from myrmidon.execution.files import PAGE_CHARS
-from myrmidon.orchestration import continuation, pipeline
-from myrmidon.orchestration.roles import RoleRequest
-from myrmidon.orchestration.spec import pinned_spec
+from myrmidon.orchestration import pipeline
 
 PROFILES_FILE = Path(__file__).parent / "profiles.yaml"
 #: shows every tool whose engines are present
@@ -188,49 +182,3 @@ def operator_refusal(name, args, assignment):
             return "the assigned preparation requires recovery=true"
         return assignment.check()
     return ""
-
-
-def tool_session(ctx: ToolContext, request: RoleRequest) -> RoleRequest:
-    """Offer the registered profile to a runner calling the study in process."""
-    profile = ctx.config.tool_profile if request.role == "lead" else request.role
-    config = ctx.config.model_copy(update={"tool_profile": profile})
-    session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
-                      page_chars=PAGE_CHARS)
-    tools = tool_schemas(REGISTRY, ctx.engines, profile, blinded=ctx.blinded)
-    if request.role == "lead":
-        pinned = pinned_spec(ctx.workspace)
-        owner = workflow(pinned[1].design.kind) if pinned else None
-        names = shown(LEAD_PHASE + request.phase, owner)
-        tools = [s for s in tools if s["function"]["name"] in names]
-    offered = {schema["function"]["name"] for schema in tools}
-
-    class Channel:
-        def __init__(self):
-            self.provenance_ids = []
-
-        def call(self, name: str, arguments: dict):
-            result = self._dispatch(name, arguments)
-            if result.provenance_id:
-                self.provenance_ids.append(result.provenance_id)
-            return result
-
-        def _dispatch(self, name, arguments):
-            if name not in offered:
-                return failed("UNKNOWN_TOOL", f"{name} is unavailable for this assignment")
-            if request.role != "operator":
-                return REGISTRY.call(name, session, arguments)
-            lock = (continuation._lock(session.workspace.state_dir / continuation.LOCK_FILENAME)
-                    if name in OPERATOR_STAGE_FIELDS else None)
-            try:
-                recovery = recovery_assignment(
-                    session, request.assigned_stage, request.assigned_recovery,
-                    request.mandate_digest, name, arguments, lock)
-                if reason := operator_refusal(name, arguments, recovery):
-                    return failed("INVALID_PARAMS", reason)
-                return REGISTRY.call(name, replace(session, recovery=recovery), arguments)
-            finally:
-                if lock:
-                    lock.close()
-
-    return replace(request, tools=tuple(tools), channel=Channel(),
-                   result_limits={"page_chars": session.page_chars})
