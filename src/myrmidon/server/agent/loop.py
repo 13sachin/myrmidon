@@ -562,9 +562,8 @@ class AgentLoop:
             self._schemas = self._all_tools()
             transcript.emit("tools", n_tools=len(self._schemas),
                             schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
-        if self._opening_due:
-            offered = {s["function"]["name"] for s in self._schemas}
-            self._opening_due = self.opening["function"]["name"] in offered
+        opening = self._opening_tool(self._schemas)
+        self._opening_due = False
         started = time.monotonic()
         episode = Episode(
             episode_id=transcript.episode_id,
@@ -585,7 +584,7 @@ class AgentLoop:
             and e.get("observation_id")
         ] if watch_event else []
         try:
-            self._work(episode, started, cancel)
+            self._work(episode, started, cancel, opening)
         except KeyboardInterrupt:
             self._close_open_calls()
             episode.stop_reason = StopReason.INTERRUPTED
@@ -765,7 +764,14 @@ class AgentLoop:
                     and (request.result is None or request.result.disposition != "refused")):
                 stopped_jobs.append(job_id)
 
-    def _work(self, episode: Episode, started: float, cancel: Event | None) -> None:
+    def _opening_tool(self, tools: Sequence[dict]) -> dict | None:
+        if self._opening_due and any(
+                s["function"]["name"] == self.opening["function"]["name"] for s in tools):
+            return self.opening
+        return None
+
+    def _work(self, episode: Episode, started: float, cancel: Event | None,
+              opening_tool: dict | None) -> None:
         transcript, messages = self.transcript, self.messages
         # the prompt and completion of the latest call, what of them it added to the
         # episode, what it was billed, and whether the allowance left has been stated
@@ -797,7 +803,7 @@ class AgentLoop:
 
             history_chars = len(json.dumps(messages, default=str))  # the whole history
             self._notify("thinking", turn=episode.n_turns + 1)
-            opening, self._opening_due = self._opening_due, False
+            opening = opening_tool is not None and not episode.n_turns
             # the last call the episode allows, by its turns or by its tokens at what the
             # latest call added (known from the second call on: the first adds its whole
             # prompt), is the model's to answer on: a tool called on it would return to
@@ -825,7 +831,7 @@ class AgentLoop:
                 if billed_left is not None:
                     stated["billed"], note = billed_left, note + BILLED_NOTE
                 messages.append({"role": "user", "content": note.format(**stated)})
-            tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
+            tools, forced = ([opening_tool], {"tool_choice": "required"}) if opening \
                 else ([] if closing else self._schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
@@ -1235,6 +1241,24 @@ class AgentLoop:
 
 
 @dataclass(frozen=True)
+class NativeRequest(RoleRequest):
+    """Native turn policy and the existing job and recovery bindings."""
+
+    opening_tool: dict | None
+    billed_tokens: int | None
+    wall_clock_s: float
+    stop_on_wait: bool
+    watch_event: dict | None
+    mandate_digest: str | None
+
+    @property
+    def first_tools(self) -> tuple[dict, ...]:
+        if self.opening_tool:
+            return (self.opening_tool,)
+        return self.tools if self.limits.model_calls > 1 else ()
+
+
+@dataclass(frozen=True)
 class NativeResult(RoleResult):
     """Keep the original episode for the command's detailed session record."""
 
@@ -1246,6 +1270,13 @@ class NativeRunner:
 
     def __init__(self, loop: AgentLoop):
         self.loop = loop
+
+    def start(self, transcript: Transcript, instructions: str, *,
+              history: list[dict] | None = None, fresh: bool = False) -> None:
+        """A phase change keeps the transcript and starts with only the instructions."""
+        if fresh:
+            history = [{"role": "system", "content": instructions}]
+        self.loop.start(instructions, transcript=transcript, messages=history)
 
     def attachments(self, figures: list[dict]) -> tuple[Attachment, ...]:
         """Only figures the session can read and show count toward visual inspection."""
@@ -1260,33 +1291,52 @@ class NativeRunner:
         return tuple(shown)
 
     def request(self, role: Role, phase: str, instructions: str, task: str, *,
-                round: int = 0, attachments: tuple[Attachment, ...] = ()) -> RoleRequest:
+                round: int = 0, attachments: tuple[Attachment, ...] = (), handoff: str = "",
+                study_tokens: int | None = None, session_tokens: int | None = None,
+                billed_tokens: int | None = None, stop_on_wait: bool = False,
+                watch_event: dict | None = None, mandate_digest: str | None = None
+                ) -> NativeRequest:
         loop = self.loop
         ws = loop.ctx.workspace
+        if role == "lead":
+            loop.phase = phase
+        tools = tuple(loop._all_tools())
         # The native loop limits turns, including its closing turn. Retries cost no turn.
-        limits = Limits(study_tokens=loop.spend_limit, session_tokens=loop.token_budget,
-                        model_calls=loop.max_turns, uncached_tokens=None, output_tokens=None,
-                        deadline=None)
-        return RoleRequest(
-            instructions=instructions, task=task, role=role, phase=phase, checkpoint=phase,
+        limits = Limits(
+            study_tokens=loop.spend_limit if study_tokens is None else study_tokens,
+            session_tokens=loop.token_budget if session_tokens is None else session_tokens,
+            model_calls=loop.max_turns, uncached_tokens=None, output_tokens=None, deadline=None)
+        return NativeRequest(
+            instructions=instructions, task=handoff + task, role=role, phase=phase,
+            checkpoint="pre_spend" if phase in ("setup", "pre_spend") else "post_analysis",
             round=round, model_route=f"{loop.endpoint}/{loop.model}" if loop.endpoint
             else loop.model, attachments=attachments, study=ws.root if ws else None,
-            assignment_id=uuid4().hex, assigned_job=None, assigned_recovery=None,
-            unattended=loop.ctx.unattended, tools=tuple(loop._all_tools()),
+            assignment_id=uuid4().hex, assigned_job=watch_event["job_id"] if watch_event else None,
+            assigned_recovery=loop.assigned_submission, unattended=loop.ctx.unattended,
+            tools=tools, opening_tool=loop._opening_tool(tools),
             result_limits={**RESULT_BUDGET.model_dump(), "page_chars": loop.ctx.page_chars},
-            channel=None, limits=limits, handoff="")
+            channel=None, limits=limits, handoff=handoff, billed_tokens=billed_tokens,
+            wall_clock_s=loop.wall_clock_s, stop_on_wait=stop_on_wait, watch_event=watch_event,
+            mandate_digest=mandate_digest if role == "lead" else loop.mandate_digest)
 
-    def run(self, request: RoleRequest, cancel: Event) -> NativeResult:
+    def run(self, request: NativeRequest, cancel: Event) -> NativeResult:
         loop = self.loop
         loop.max_turns = request.limits.model_calls
         loop.token_budget = request.limits.session_tokens
         loop.spend_limit = request.limits.study_tokens
+        loop.billed_budget = request.billed_tokens
+        loop.wall_clock_s = request.wall_clock_s
+        loop.stop_on_wait = request.stop_on_wait
+        loop.mandate_digest = request.mandate_digest
+        loop.assigned_submission = request.assigned_recovery
         if loop.transcript is None:
             loop.start(request.instructions)
         loop._offered = list(request.tools)
+        if loop._schemas is not None:
+            loop._schemas = loop._offered
         parts = [image_part(a.path, a.media_type, a.sha256) for a in request.attachments]
         before = loop._calls
-        episode = loop.ask(request.task, parts, cancel=cancel)
+        episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
         stop = episode.stop_reason
         if stop in (*BUDGET_STOPS, StopReason.TOKEN_CEILING):
             outcome = "limit"

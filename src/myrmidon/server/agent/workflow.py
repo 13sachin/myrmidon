@@ -74,7 +74,7 @@ from myrmidon.server.agent.loop import (
     NativeRunner,
     StopReason,
 )
-from myrmidon.server.agent.prompts import workflow_system_prompt
+from myrmidon.server.agent.prompts import default_system_prompt, workflow_system_prompt
 from myrmidon.server.agent.session import RoleModel, build_loop
 from myrmidon.server.agent.transcript import Transcript, restored_history
 
@@ -828,9 +828,10 @@ class WorkflowRunner:
         carry it out, has it reviewed again first; one whose protocol states no design is the
         researcher's."""
         result = WorkflowResult(status="stopped")
-        lead = build_loop(self.ctx, self.lead.model, endpoint=self.lead.endpoint,
-                          completion_fn=self.lead_completion_fn,
-                          max_turns=self.max_turns, transcript_dir=self.transcript_dir)
+        lead = NativeRunner(build_loop(
+            self.ctx, self.lead.model, endpoint=self.lead.endpoint,
+            completion_fn=self.lead_completion_fn, max_turns=self.max_turns,
+            transcript_dir=self.transcript_dir))
         transcript = Transcript(self.transcript_dir, episode_id=LEAD_EPISODE)
         recorded = transcript.path.exists()
         if resume and not recorded:
@@ -852,9 +853,10 @@ class WorkflowRunner:
         session = {"phase": next((e["phase"] for e in reversed(events)
                                   if e.get("kind") == SESSION_EVENT), "setup"),
                    "wake": recorded}
-        lead.phase = session["phase"]
-        lead.start(workflow_system_prompt(), transcript=transcript,
-                   messages=_saved_history(transcript) if recorded else None)
+        instructions = workflow_system_prompt()
+        lead.start(transcript, instructions,
+                   history=_saved_history(transcript) if recorded else None)
+        execution_approval = None
 
         def capped() -> bool:
             """Whether the lead's last ``MAX_ALLOWANCE_STOPS`` requests each ended on what
@@ -870,14 +872,15 @@ class WorkflowRunner:
                         + (f"{e['new_tokens']} tokens counted once, " if "new_tokens" in e
                            else "") + f"{e['tokens']} tokens summed over its calls"
                         for e in spent)
-                    + f" (an episode allows {lead.max_turns} turns, "
+                    + f" (an episode allows {self.max_turns} turns, "
                     f"{self.ctx.config.session.max_episode_tokens} tokens counted once and "
                     f"{self.ctx.config.session.max_episode_billed} summed over its calls: "
                     "[session] max_episode_tokens, max_episode_billed)")
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
-                wake: bool = False, revision: bool = False, check: bool = False) -> bool:
+                wake: bool = False, revision: bool = False, check: bool = False
+                ) -> NativeResult | None:
             """One request to the lead in ``phase``. A request of another phase than the
             session's, one that wakes the lead after the walk ran, the first after a resume,
             and one after a request that ended on what its episode allows (recorded as
@@ -888,43 +891,48 @@ class WorkflowRunner:
             messages, which the new session does not carry. The handoff states the last
             review's issues unless the request is the ``revision`` that states them; a
             request at a ``check`` states its own previous request."""
+            nonlocal instructions
             left, reached = self._allowance()
             if not left:
                 blocked(reached)
-                return False
+                return None
             if capped():
-                return False
+                return None
+            position = ""
             if wake or session["wake"] or phase != session["phase"]:
-                lead.phase = phase  # the phase's tools (tools/profiles.yaml, lead_<phase>)
-                lead.start(transcript=transcript, messages=[
-                    {"role": "system", "content": workflow_system_prompt()}])
+                instructions = workflow_system_prompt()
+                lead.start(transcript, instructions, fresh=True)
                 recorded = transcript.events()
                 transcript.emit(SESSION_EVENT, phase=phase)
                 session["phase"] = phase
                 previous = "" if check else previous_session(recorded, phase).lstrip("\n")
-                prompt = (handoff(self.ctx, None if revision else last_review(recorded))
-                          + (previous + "\n\n" if previous else "") + prompt)
+                position = (handoff(self.ctx, None if revision else last_review(recorded))
+                            + (previous + "\n\n" if previous else ""))
             session["wake"] = False
-            lead.token_budget, lead.spend_limit = self._episode_budget(), left
-            lead.billed_budget = self.ctx.config.session.max_episode_billed
-            episode = lead.ask(prompt, watch_event=watch_event) if watch_event else lead.ask(prompt)
-            result.lead_episodes.append(episode)
-            if episode.stop_reason is StopReason.MODEL_ERROR:
-                result.blocker = episode.error or ""
-            if episode.stop_reason is StopReason.TOKEN_CEILING:
+            request = lead.request(
+                "lead", phase, instructions, prompt, round=int(revision), handoff=position,
+                study_tokens=left, session_tokens=self._episode_budget(),
+                billed_tokens=self.ctx.config.session.max_episode_billed,
+                watch_event=watch_event, stop_on_wait=check, mandate_digest=execution_approval)
+            reply = lead.run(request, Event())
+            result.lead_episodes.append(reply.episode)
+            if reply.reason == StopReason.MODEL_ERROR:
+                result.blocker = reply.episode.error or ""
+            if reply.reason == StopReason.TOKEN_CEILING:
                 blocked(self._allowance()[1])
-                return False
-            if episode.stop_reason in BUDGET_STOPS:
-                # what was done stays in the study: the next request starts a new session
-                transcript.emit(ALLOWANCE_EVENT, phase=phase,
-                                stop_reason=episode.stop_reason.value, n_turns=episode.n_turns,
-                                tokens=episode.prompt_tokens + episode.completion_tokens,
-                                billed=episode.prompt_tokens + episode.completion_tokens,
-                                new_tokens=episode.new_tokens,
-                                said=(episode.final_answer or "").strip())
+            elif reply.outcome == "limit":
+                # Committed work stays in the study. The next request starts a new session.
+                billed = reply.usage["prompt_tokens"] + reply.usage["completion_tokens"]
+                transcript.emit(ALLOWANCE_EVENT, phase=phase, stop_reason=reply.reason,
+                                n_turns=reply.usage["n_turns"], tokens=billed, billed=billed,
+                                new_tokens=reply.usage["new_tokens"],
+                                said=(reply.final_text or "").strip())
                 session["wake"] = True
-            return (episode.stop_reason is StopReason.COMPLETED
-                    and self.ctx.workspace is not None)
+            return reply
+
+        def answered(reply: NativeResult | None) -> bool:
+            return (reply is not None and reply.outcome == "completed"
+                    and reply.reason == StopReason.COMPLETED and self.ctx.workspace is not None)
 
         def phase(name, **details):
             transcript.emit("phase", phase=name, **details)
@@ -962,8 +970,8 @@ class WorkflowRunner:
                 return blocked("; ".join(built.problems))
         elif not resume:
             phase("setup")
-            if not ask(situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question),
-                       phase="setup"):
+            task = situation(self.ctx, PURPOSES["setup"]) + _SETUP.format(question=question)
+            if not answered(ask(task, phase="setup")):
                 return self._closed(result)
         if self.ctx.workspace is None:
             return self._closed(result)
@@ -1026,9 +1034,9 @@ class WorkflowRunner:
         carried = resume and began and proposal["guided"] and "pre_spend" not in revising and any(
             e.get("checkpoint") == "pre_spend" and e.get("kind") == REVIEW_EVENT for e in events)
         if (not passed("pre_spend", proposal) and not carried and not self._waived(proposal)
-                and not self._reviewed("pre_spend", question, lambda issues: ask(
+                and not self._reviewed("pre_spend", question, lambda issues: answered(ask(
                     situation(self.ctx, PURPOSES["revise"]) + result.guide + "\n" + issues,
-                    phase="setup", revision=True), result, transcript)):
+                    phase="setup", revision=True)), result, transcript)):
             return self._closed(result)
         proposal = snapshot("pre_spend")
         if not proposal["approval"]:
@@ -1091,30 +1099,29 @@ class WorkflowRunner:
             before = len(transcript.events())
             prompt = (situation(self.ctx, "decide whether to keep waiting on this simulation")
                       + _RUNNING_WATCH.format(summary=record["summary"], record=json.dumps(record)))
-            episodes = len(result.lead_episodes)
-            ask(prompt, phase="running", watch_event=record, wake=True)
+            response = ask(prompt, phase="running", watch_event=record, wake=True)
             added = transcript.events()[before:]
             decision = next((entry["watch_decision"] for entry in added
                              if entry.get("watch_event_id") == event_id
                              and entry.get("watch_decision")), None)
             current = store.pending_watch(job_id)
             if decision is None and current and current["event_id"] == event_id:
-                stop = (result.lead_episodes[-1].stop_reason
-                        if len(result.lead_episodes) > episodes else None)
+                stop = response.reason if response else None
                 if stop in (None, StopReason.MODEL_ERROR, StopReason.INTERRUPTED):
                     return False  # the event stays pending for the next resume
                 decision = {"action": "wait", "observations": [
                     entry["observation_id"] for entry in added
                     if entry.get("watch_event_id") == event_id and entry.get("observation_id")],
-                    "reason": f"The lead's episode ended ({stop.value}) without a reply."}
+                    "reason": f"The lead's episode ended ({stop}) without a reply."}
             if decision is not None:
                 open_jobstore(ws).ack_watch(job_id, event_id, decision=decision)
             result.watch = None
             return True
 
         def execute():
+            nonlocal execution_approval
             session["wake"] = True
-            lead.mandate_digest = proposal["approval"]
+            execution_approval = proposal["approval"]
             phase("execute", mandate_digest=proposal["approval"])
             while True:
                 work = pipeline.advance(self.ctx, wait_seconds=math.inf,
@@ -1150,36 +1157,30 @@ class WorkflowRunner:
                                                  n=len(given) + 1, limit=MAX_ASKS)
                               + check_values(self.ctx, work.stage)
                               + stage_criteria(self.ctx, work.stage) + previous)
-                    lead.stop_on_wait = True  # the walk waits on a job, not the lead's turns
                     before = len(list(self.ctx.workspace.ledger.events()))
-                    episodes = len(result.lead_episodes)
-                    asked = ask(prompt, phase="running", wake=True, check=True)
-                    lead.stop_on_wait = False
-                    stop = (result.lead_episodes[-1].stop_reason
-                            if len(result.lead_episodes) > episodes else None)
-                    if stop is StopReason.JOB_STOPPED:
-                        transcript.emit("decision_uncounted", stage=work.stage,
-                                        stop_reason=stop.value)
-                        continue
-                    if stop is None and result.status == "needs_researcher":
+                    response = ask(prompt, phase="running", wake=True, check=True)
+                    if response is None:
                         return False  # stopped before the request: the ceiling, or the cap
-                    if not asked and stop not in (*BUDGET_STOPS, StopReason.WAITING):
+                    stop = response.reason
+                    if stop == StopReason.JOB_STOPPED:
+                        transcript.emit("decision_uncounted", stage=work.stage, stop_reason=stop)
+                        continue
+                    if not answered(response) and stop not in (*BUDGET_STOPS, StopReason.WAITING):
                         blocked(result.blocker or work.blocker)
                         return False
-                    said = (result.lead_episodes[-1].final_answer or "").strip()[:SAID_CHARS]
+                    said = (response.final_text or "").strip()[:SAID_CHARS]
                     transcript.emit("decision_said", stage=work.stage, said=said)
                     moved = acted(work.stage, list(self.ctx.workspace.ledger.events())[before:])
                     # a job of the study still running, whatever started it: the walk waits
                     # until each has ended before it asks again
                     live = list(pipeline.live_jobs(self.ctx.workspace))
-                    waits = stop is StopReason.WAITING or bool(live) and not moved
+                    waits = stop == StopReason.WAITING or bool(live) and not moved
                     if stop in BUDGET_STOPS or waits:
                         transcript.emit("decision_uncounted", stage=work.stage,
-                                        stop_reason=(stop or StopReason.WAITING).value)
+                                        stop_reason=stop)
                     if waits or live:
-                        episode = result.lead_episodes[-1]
-                        held = [episode.waiting_on] if stop is StopReason.WAITING else []
-                        pending = episode.watch if held else None
+                        held = [response.episode.waiting_on] if stop == StopReason.WAITING else []
+                        pending = response.episode.watch if held else None
                         settled = (WaitOutcome("running_watch", watch=pending) if pending else
                                    wait_on(self.ctx, [*held, *live],
                                            mandate_digest=proposal["approval"]))
@@ -1252,28 +1253,29 @@ class WorkflowRunner:
                 else:
                     action = (f"If the recorded inputs support retrying, call {run_call}. "
                               "Explain any change that requires researcher approval.")
-                loop = build_loop(self.ctx, self.operator.model, endpoint=self.operator.endpoint,
-                                  completion_fn=self.operator_completion_fn,
-                                  tool_profile="operator", token_budget=token_budget,
-                                  spend_limit=left,
-                                  max_turns=turns_left, assigned_stage=work.stage,
-                                  assigned_submission=submission, mandate_digest=approval,
-                                  transcript_dir=self.transcript_dir)
+                operator = NativeRunner(build_loop(
+                    self.ctx, self.operator.model, endpoint=self.operator.endpoint,
+                    completion_fn=self.operator_completion_fn, tool_profile="operator",
+                    token_budget=token_budget, spend_limit=left, max_turns=turns_left,
+                    assigned_stage=work.stage, assigned_submission=submission,
+                    mandate_digest=approval, transcript_dir=self.transcript_dir))
                 diagnostic = Transcript(self.transcript_dir, episode_id=f"operator-{uuid4().hex}")
-                loop.start(transcript=diagnostic)
+                instructions = default_system_prompt()
+                operator.start(diagnostic, instructions)
                 phase("operator", stage=work.stage, episode_id=diagnostic.episode_id,
                       submission=submission, mandate_digest=approval)
-                episode = loop.ask(f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
-                                   f"Use the incident evidence below. {action}\n"
-                                   + json.dumps(incident))
-                result.operator_episodes.append(episode)
+                task = (f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
+                        f"Use the incident evidence below. {action}\n" + json.dumps(incident))
+                request = operator.request("operator", "running", instructions, task)
+                response = operator.run(request, Event())
+                result.operator_episodes.append(response.episode)
                 phase("operator_finished", stage=work.stage, submission=submission,
-                      episode_id=diagnostic.episode_id, n_turns=episode.n_turns,
-                      prompt_tokens=episode.prompt_tokens,
-                      completion_tokens=episode.completion_tokens,
-                      stop_reason=episode.stop_reason.value)
+                      episode_id=diagnostic.episode_id, n_turns=response.usage["n_turns"],
+                      prompt_tokens=response.usage["prompt_tokens"],
+                      completion_tokens=response.usage["completion_tokens"],
+                      stop_reason=response.reason)
                 if not any(e["kind"] == "operator_action" for e in diagnostic.events()):
-                    detail = episode.error or episode.final_answer or episode.stop_reason.value
+                    detail = response.episode.error or response.final_text or response.reason
                     blocked(f"{work.blocker}. Operator stopped at {work.stage} ({detail}).")
                     return False
 
@@ -1321,12 +1323,13 @@ class WorkflowRunner:
             episode allows is asked again in a new session (``ask`` stops the study at
             ``MAX_ALLOWANCE_STOPS`` in a row, or at its ceiling); the report stays the
             lead's to write."""
-            while not ask(request(), phase=part, revision=revision):
-                stopped = result.lead_episodes[-1].stop_reason if result.lead_episodes else None
-                if (stopped not in BUDGET_STOPS or result.status != "stopped"
+            while True:
+                response = ask(request(), phase=part, revision=revision)
+                if answered(response):
+                    return True
+                if (response is None or response.outcome != "limit" or result.status != "stopped"
                         or self.ctx.workspace is None):
                     return False
-            return True
 
         def synthesize(prompt, part="analysis"):
             before = snapshot("pre_spend")
