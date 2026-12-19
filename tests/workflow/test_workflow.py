@@ -202,6 +202,7 @@ def test_a_claim_on_one_start_is_sent_back_and_published_as_far_as_its_follow_up
         "fake", complex_ctx, transcript_dir=eps,
         lead_completion_fn=led(
             measures(**a), reports("supported"), done,
+            calls("load_tools", names=["protocol_write"]),
             lambda _: followup_decision(complex_ctx), states("ab", followup="b"), done,
             measures(**a, prot_b=0.30, deprot_b=0.55),
             reports("inconclusive", scope="two conformers, opposite in sign",
@@ -299,7 +300,8 @@ def test_resumed_workflow_preserves_followup_and_scientific_limits(complex_ctx, 
         raise KeyboardInterrupt
 
     stopped = WorkflowRunner("lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-        measures(**first), lambda _: followup_decision(ctx), states("ab", followup="b"),
+        measures(**first), calls("load_tools", names=["decision_record", "protocol_write"]),
+        lambda _: followup_decision(ctx), states("ab", followup="b"),
         done, interrupt), critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert stopped.status == "stopped", stopped.blocker
     initial = [j.job_id for j in open_jobstore(ctx.workspace).list()]
@@ -349,7 +351,8 @@ def test_unaffordable_followup_books_neither_arm(complex_ctx, tmp_path):
 
     result = WorkflowRunner(
         "lead", ctx, transcript_dir=eps, lead_completion_fn=led(
-            measured, lambda _: followup_decision(ctx), states("ab", followup="b"), done),
+            measured, calls("load_tools", names=["decision_record", "protocol_write"]),
+            lambda _: followup_decision(ctx), states("ab", followup="b"), done),
         critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert result.status == "needs_researcher" and result.blocker
     record = result.execution_digest
@@ -1327,7 +1330,8 @@ def test_the_lead_is_asked_at_one_check_three_times_and_a_fourth_waits_for_the_r
              "reruns": [lambda _: (_rerun(ctx, "nve_check"), FakeMessage(content="Again."))[1]],
              "measures": [lambda _: (measure(), FakeMessage(content="Measured."))[1]],
              "waits": [lambda _: calls("job_status", job_id=submitted())],
-             "starts": [calls("script_run", **script), FakeMessage(content="Started.")],
+             "starts": [calls("load_tools", names=["script_run"]), calls("script_run", **script),
+                        FakeMessage(content="Started.")],
              "loses": [calls("job_status", job_id="j")],
              "inspects": [lambda _: (ctx.workspace.ledger.append(ProvenanceEvent(
                  tool="stage_inspect", params={"stage": "nve_check"}, kind="observe")),

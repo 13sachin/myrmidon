@@ -12,7 +12,7 @@ import myrmidon
 from myrmidon.config import MyrmidonConfig
 from myrmidon.core.study_spec import workflow, workflows
 from myrmidon.engines.discovery import EngineInfo
-from myrmidon.tools.profiles import by_name, exposed, profiles, shown
+from myrmidon.tools.profiles import exposed, profiles, shown
 
 SRC = Path(myrmidon.__file__).parent
 
@@ -37,8 +37,6 @@ def test_every_tool_a_profile_names_is_registered(registry):
     registered = {s.name for s in registry.specs()}
     for sets in [profiles(), *(w.phase_tools or {} for w in workflows())]:
         assert {t for tools in sets.values() for t in tools} <= registered
-    # a tool a profile sends by name is one of the profile's
-    assert [(p, t) for p, tools in profiles().items() for t in by_name(p) - set(tools)] == []
 
 
 # The text a model reads names only tools it is shown (a person's command line in cli/ is
@@ -142,33 +140,27 @@ def test_the_orientation_a_lead_is_given_is_short_and_names_tools_the_lead_is_sh
             topic in topics()) == (True, [], True)
 
 
-# (a tool, its default and QM/MM phases, its placement phases, the phases that send it
-# by name): a force-matching study assembles, fits and freezes once its approved
-# reference has run, at a check or in the analysis; a QM region is read again, and a locked
-# length revised by a mandate revision, at a check; the lab's listings serve every phase.
-# The analysis and the revision of its report seldom call a tool of the setup or the walk,
-# and send those by name.
 EVERY = {"setup", "running", "analysis", "report"}
 WRITING = {"analysis", "report"}
 
 
-@pytest.mark.parametrize(("tool", "phases", "placement", "named"), [
-    ("force_matching_dataset", EVERY, set(), WRITING),
-    ("force_matching_fit", EVERY, set(), WRITING),
-    ("force_matching_evaluate", EVERY, set(), WRITING),
-    ("snapshot_select", EVERY, EVERY, WRITING),
-    ("qm_region", EVERY, set(), WRITING),
-    ("mandate_write", EVERY, EVERY, WRITING),
-    ("protocol_write", EVERY, EVERY, WRITING),
-    ("study_attention", EVERY, EVERY, WRITING),
-    ("study_list", EVERY, EVERY, WRITING),
-    ("observable_measure", EVERY, EVERY, set()),
-    ("study_report", WRITING, WRITING, set()),
-    ("stage_run", {"running"}, {"running"}, set()),
+@pytest.mark.parametrize(("tool", "phases", "placement"), [
+    ("force_matching_dataset", EVERY, set()),
+    ("force_matching_fit", EVERY, set()),
+    ("force_matching_evaluate", EVERY, set()),
+    ("snapshot_select", EVERY, EVERY),
+    ("qm_region", EVERY, set()),
+    ("mandate_write", EVERY, EVERY),
+    ("protocol_write", EVERY, EVERY),
+    ("study_attention", EVERY, EVERY),
+    ("study_list", EVERY, EVERY),
+    ("observable_measure", EVERY, EVERY),
+    ("study_report", WRITING, WRITING),
+    ("stage_run", {"running"}, {"running"}),
 ])
 def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
-        registry, tool, phases, placement, named):
-    from myrmidon.tools.profiles import LEAD_PHASE, lead_phases, phases_showing
+        registry, tool, phases, placement):
+    from myrmidon.tools.profiles import lead_phases, phases_showing
 
     assert lead_phases() == ["setup", "running", "analysis", "report"]
     assert set(phases_showing(tool)) == phases
@@ -176,7 +168,6 @@ def test_each_phase_of_the_lead_offers_the_tools_its_skills_use_there(
     assert (tool in shown("qmmm")) == bool(phases)
     assert set(phases_showing(tool, workflow("force_matching"))) == phases
     assert set(phases_showing(tool, workflow("ligand_placement"))) == placement
-    assert {p for p in lead_phases() if tool in by_name(LEAD_PHASE + p)} == named
 
 
 @pytest.mark.parametrize("kind,omitted", [

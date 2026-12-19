@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import json
 import random
+import re
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
@@ -18,7 +19,7 @@ from enum import StrEnum
 from pathlib import Path
 from threading import Event
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from myrmidon.core.observation import (
     DeliveryBudget,
@@ -49,7 +50,6 @@ from myrmidon.server.delivery import prepare_delivery
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
-    by_name,
     exposed,
     lead_phases,
     phases_showing,
@@ -280,38 +280,51 @@ def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
     return schemas
 
 
-#: what a tool sent by name states after its description
-BY_NAME_NOTE = (" Listed by name: its parameters are not shown yet. A call with arguments "
-                "is read by them as any call: one they accept runs. One they do not "
-                "accept, and a call with no argument, run nothing and are answered with "
-                "the fields they take.")
+# Presentation only. The profile, workflow, engines and blinding determine membership.
+_COMMON = {"study_open", "study_status", "skill_lookup", "file_read"}
+_INITIAL = {
+    "lead_setup": {"protocol_write", "mandate_write", "decision_record", "script_run"},
+    "lead_running": {"stage_inspect", "stage_run", "job_status", "job_cancel", "decision_record"},
+    "lead_analysis": {"observable_measure", "script_run", "study_report"},
+    "lead_report": {"study_report", "decision_record", "script_run"},
+    "critic": {"mandate_show", "study_ledger"},
+    "operator": {"stage_inspect", "stage_prepare", "stage_run", "decision_record"},
+    "study": {"doctor"},
+}
 
 
-def named(schema: dict) -> dict:
-    """A tool definition as sent by name: its name and description, saying so, with a
-    parameter object that states no field."""
-    fn = schema["function"]
-    return {"type": "function",
-            "function": {"name": fn["name"], "description": fn["description"] + BY_NAME_NOTE,
-                         "parameters": {"type": "object", "additionalProperties": True}}}
+class _LoadTools(BaseModel, extra="forbid"):
+    names: list[str] = Field(min_length=1)
+
+    @classmethod
+    def load(cls, args: dict, permitted: dict[str, dict]) -> dict:
+        """Accept or reject the batch as a whole, without dispatching a study action."""
+        try:
+            names = cls.model_validate(args).names
+        except ValidationError:
+            return {"ok": False, "summary": "Give names as a nonempty list of tool names."}
+        if not set(names) <= permitted.keys():
+            return {"ok": False, "summary": "Only tools available in this request can be loaded."}
+        return {"ok": True, "loaded": names}
 
 
-def fields_of(schema: dict) -> dict:
-    """What a tool definition's parameters take, in brief: each field's type and the
-    fields a call must give."""
-    params = schema["function"]["parameters"]
-
-    def kind(field: dict) -> str:
-        if "type" in field:
-            return str(field["type"])
-        options = field.get("anyOf") or field.get("oneOf") or [field]
-        return " or ".join(dict.fromkeys(
-            str(o.get("type") or o.get("$ref", "").rsplit("/", 1)[-1] or "any")
-            for o in options))
-
-    return {"fields": {name: kind(field)
-                       for name, field in params.get("properties", {}).items()},
-            "required": list(params.get("required", ()))}
+def _offer(permitted: dict[str, dict], loaded: set[str]) -> list[dict]:
+    """The full definitions in registry order and the index of the rest."""
+    offered, lines = [], []
+    for name, schema in permitted.items():
+        if name in loaded:
+            offered.append(schema)
+            continue
+        description = " ".join(schema["function"]["description"].split())
+        purpose = re.split(r"(?<!e\.g\.)(?<=\.)\s+", description, maxsplit=1)[0]
+        lines.append(f"{name} — {purpose}" if purpose else name)
+    if permitted:
+        description = ("Load tools by name. Their full definitions are available from the "
+                       "next turn until the end of this request.\n" + "\n".join(lines))
+        offered.append({"type": "function", "function": {
+            "name": "load_tools", "description": description,
+            "parameters": _LoadTools.model_json_schema()}})
+    return offered
 
 
 def watch_reply(answer: str, observations: Sequence[str]) -> dict:
@@ -457,15 +470,6 @@ class AgentLoop:
         # the model call its result answered and the hash that result states
         self._held: dict[tuple[str, str], tuple[int, str | None]] = {}
         self.transcript: Transcript | None = None
-        self._schemas: list[dict] | None = None
-        # the session's schema set, built once a session (``_all_tools``)
-        self._offered: list[dict] | None = None
-        # the tools of it sent by name -> each one's whole definition, those of them the
-        # model's latest reply called, and the calls of them whose arguments the
-        # parameters did not accept: answered with the fields, which stay whole
-        self._whole: dict[str, dict] = {}
-        self._asked: set[str] = set()
-        self._answered_fields: set[str] = set()
         # a tool schema the first turn of a session is offered alone, with a call required
         # (session.build_loop gives the skill choice); skipped when the session's tools do
         # not include it, and on a resumed session, which made its choice already
@@ -488,7 +492,6 @@ class AgentLoop:
         """Begin a session, or — given the transcript and messages of one — resume it."""
         self.transcript = transcript or Transcript(self.transcript_dir)
         self.transcript.listener = self.on_event
-        self._schemas = self._offered = None
         if messages is not None:
             self.messages = list(messages)
             events = self.transcript.events()
@@ -547,15 +550,6 @@ class AgentLoop:
         self.messages.append({"role": "user", "content": content})
         transcript.emit("user", content=prompt,
                         **({"attachments": attachments} if attachments else {}))
-        if self._schemas is None:
-            built = self._offered is None
-            self._schemas = self._all_tools()
-            if built:
-                transcript.emit("tools", n_tools=len(self._schemas),
-                                schema_chars=len(json.dumps(self._schemas, sort_keys=True)))
-        if self._opening_due:
-            offered = {s["function"]["name"] for s in self._schemas}
-            self._opening_due = self.opening["function"]["name"] in offered
         started = time.monotonic()
         episode = Episode(
             episode_id=transcript.episode_id,
@@ -619,43 +613,38 @@ class AgentLoop:
         self._sent = len(self.messages)
 
     def _all_tools(self) -> list[dict]:
-        """The profile's tool schemas, those of the session's phase where it has one, built
-        once a session: every request that offers them carries the same set unchanged, and
-        the transcript records it once. The tools the phase's profile sends by name
-        (``by_name``) are in it as ``named`` until the session calls them. Such a call is
-        read by the tool's parameters and run as any call, but for one with no argument,
-        which runs nothing; the set then changes once, to
-        that tool's whole definition in the same place (``_send_whole``)."""
-        if self._offered is None:
-            offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile,
-                                   blinded=self.ctx.blinded)
-            self._whole, self._asked = {}, set()
-            if self.phase is not None:
-                pinned = pinned_spec(self.ctx.workspace)
-                self._workflow = workflow(pinned[1].design.kind) if pinned else None
-                names = shown(LEAD_PHASE + self.phase, self._workflow)
-                offered = [s for s in offered if s["function"]["name"] in names]
-                called = {call["function"]["name"] for m in self.messages
-                          for call in m.get("tool_calls") or ()}
-                brief_names = by_name(LEAD_PHASE + self.phase) - called
-                self._whole = {s["function"]["name"]: s for s in offered
-                               if s["function"]["name"] in brief_names}
-                offered = [named(s) if s["function"]["name"] in self._whole else s
-                           for s in offered]
-            self._offered = offered
-        return self._offered
+        """The tools permitted for this request, before choosing which to send in full."""
+        offered = tool_schemas(self.registry, self.ctx.engines, self.tool_profile,
+                               blinded=self.ctx.blinded)
+        if self.phase is not None:
+            pinned = pinned_spec(self.ctx.workspace)
+            self._workflow = workflow(pinned[1].design.kind) if pinned else None
+            names = shown(LEAD_PHASE + self.phase, self._workflow)
+            offered = [s for s in offered if s["function"]["name"] in names]
+        return offered
 
-    def _send_whole(self) -> None:
-        """The tools sent by name that the latest reply called are sent whole from the next
-        request on, each in its place in the set; the transcript records the change."""
-        if not self._asked:
-            return
-        for i, schema in enumerate(self._offered):
-            if schema["function"]["name"] in self._asked:
-                self._offered[i] = self._whole.pop(schema["function"]["name"])
-        self.transcript.emit("tools", n_tools=len(self._offered), whole=sorted(self._asked),
-                             schema_chars=len(json.dumps(self._offered, sort_keys=True)))
-        self._asked = set()
+    def _unavailable(self, name: str, permitted: bool, can_load: bool) -> tuple[str, dict]:
+        """Only a name in this request's index gets a loading call."""
+        if permitted and can_load:
+            return "not-loaded", {
+                "ok": False,
+                "summary": f'{name} is not loaded. Call load_tools(names=["{name}"]), '
+                           "then resend the call.",
+                "load": {"name": "load_tools", "arguments": {"names": [name]}}}
+        owners = [p for p in phases_showing(name, self._workflow) if p != self.phase] \
+            if self.phase and not permitted else []
+        if owners:
+            return "phase-scope", {
+                "ok": False,
+                "summary": f"{name} is offered in the {', '.join(owners)} phase of "
+                           f"this workflow; this request is in its {self.phase} phase, "
+                           "whose tools are those you were given. The workflow moves "
+                           f"on through its phases ({', '.join(lead_phases())}) after "
+                           "you end your turn: to running once the researcher approves "
+                           "the mandate, to analysis once the approved stages are "
+                           "collected; each request offers its phase's tools"}
+        return "unknown-tool", {"ok": False, "summary": f"unknown tool '{name}': call one of the "
+                                                       "tools you were given"}
 
     def _reads(self, name: str | None) -> bool:
         """Whether ``name`` is a registered tool that finds or reads and changes nothing."""
@@ -758,6 +747,13 @@ class AgentLoop:
 
     def _work(self, episode: Episode, started: float) -> None:
         transcript, messages = self.transcript, self.messages
+        permitted = {s["function"]["name"]: s for s in self._all_tools()}
+        profile = LEAD_PHASE + self.phase if self.phase else self.tool_profile
+        loaded = _COMMON.union(_INITIAL.get(profile, ()))
+        schemas = _offer(permitted, loaded)
+        transcript.emit("tools", n_tools=len(schemas), schema_chars=len(json.dumps(schemas)))
+        if self._opening_due:
+            self._opening_due = self.opening["function"]["name"] in permitted
         # the prompt and completion of the latest call, what of them it added to the
         # episode, what it was billed, and whether the allowance left has been stated
         last_call, last_new, last_billed, told = 0, 0, 0, False
@@ -817,7 +813,7 @@ class AgentLoop:
                     stated["billed"], note = billed_left, note + BILLED_NOTE
                 messages.append({"role": "user", "content": note.format(**stated)})
             tools, forced = ([self.opening], {"tool_choice": "required"}) if opening \
-                else ([] if closing else self._schemas, {})
+                else ([] if closing else schemas, {})
             request = dict(append=messages[self._sent:], tools=self._schema_ref(tools),
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
@@ -941,6 +937,8 @@ class AgentLoop:
             if tool_calls:
                 tools_started = time.monotonic()
                 messages.append(_dump_message(msg))
+                offered = {s["function"]["name"] for s in tools}
+                requested = set()
                 for tc in tool_calls:
                     name = tc.function.name
                     try:
@@ -955,32 +953,20 @@ class AgentLoop:
                         transcript.emit("tool_call", tool=name, tool_call_id=tc.id,
                                         result_text=result_text, error="bad-args", turn=turn)
                         continue
-                    if name not in {s["function"]["name"] for s in tools}:
-                        # a name the model was not given is its mistake to recover from,
-                        # told like unparsable arguments; raising would end the episode as
-                        # a harness error and excuse the model. A tool of another phase of
-                        # the workflow is named with the phases that offer it
-                        owners = [p for p in phases_showing(name, self._workflow)
-                                  if p != self.phase] if (
-                            self.phase and name not in {s["function"]["name"]
-                                                        for s in self._schemas}) else []
-                        summary = (f"{name} is offered in the {', '.join(owners)} phase of "
-                                   f"this workflow; this request is in its {self.phase} phase, "
-                                   "whose tools are those you were given. The workflow moves "
-                                   f"on through its phases ({', '.join(lead_phases())}) after "
-                                   "you end your turn: to running once the researcher approves "
-                                   "the mandate, to analysis once the approved stages are "
-                                   "collected; each request offers its phase's tools"
-                                   if owners else f"unknown tool '{name}': call one of the "
-                                   "tools you were given")
-                        result_text = json.dumps({"ok": False, "summary": summary})
-                        messages.append(
-                            {"role": "tool", "tool_call_id": tc.id, "content": result_text}
-                        )
+                    if name not in offered or name == "load_tools":
+                        if name not in offered:
+                            error, result = self._unavailable(
+                                name, name in permitted, "load_tools" in offered)
+                            fields = {"error": error}
+                        else:
+                            result = _LoadTools.load(args, permitted)
+                            requested.update(result.get("loaded", ()))
+                            fields = {"ok": result["ok"]}
+                        result_text = json.dumps(result)
+                        messages.append({"role": "tool", "tool_call_id": tc.id,
+                                         "content": result_text})
                         transcript.emit("tool_call", tool=name, args=args, tool_call_id=tc.id,
-                                        result_text=result_text,
-                                        error="phase-scope" if owners else "unknown-tool",
-                                        turn=turn)
+                                        result_text=result_text, turn=turn, **fields)
                         continue
                     lock = None
                     assignment = None
@@ -1006,13 +992,17 @@ class AgentLoop:
                     finally:
                         if lock:
                             lock.close()
-                    if name not in HELD_WHOLE and tc.id not in self._answered_fields:
+                    if name not in HELD_WHOLE:
                         self._briefs[len(messages)] = (
                             self._replies, brief(result_text, self._reads(name)))
                     messages.append(
                         {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                     )
-                self._send_whole()
+                if added := requested - loaded:
+                    loaded.update(added)
+                    schemas = _offer(permitted, loaded)
+                    transcript.emit("tools", n_tools=len(schemas), whole=sorted(added),
+                                    schema_chars=len(json.dumps(schemas)))
                 transcript.emit("turn", **turn_record,
                                 tools_s=round(time.monotonic() - tools_started, 3))
                 if self._waiting_on:
@@ -1116,18 +1106,6 @@ class AgentLoop:
                 obs = failed("JOB_CANCEL_REFUSED", "A stop was already requested in this turn.",
                              f'Call job_status(job_id="{job_id}", wait_seconds=0) for the outcome.',
                              job_id=job_id, state=state.value, cancellation_status="refused")
-            elif name in self._whole and not args:
-                # a call with no argument, made without the parameters in view, is
-                # answered with them whether or not they accept it: nothing runs unseen
-                self._asked.add(name)
-                self._answered_fields.add(call_id)
-                obs = failed(
-                    "INVALID_PARAMS",
-                    f"{name} was called with no argument while it was listed by name: "
-                    "nothing ran. `parameters` states the fields it takes; each later "
-                    "request that offers tools states them in full.",
-                    failure="invalid_params", record=False,
-                    parameters=fields_of(self._whole[name]))
             elif held is not None and not args.get("again"):
                 obs = Observation(
                     ok=True, record=False, held_at_model_call=held[0], sha256=held[1],
@@ -1136,18 +1114,6 @@ class AgentLoop:
             else:
                 self._watch_decided |= binding is not None
                 obs = self.registry.call(name, ctx, args)
-                if name in self._whole:
-                    self._asked.add(name)
-                    if obs.failure == "invalid_params":
-                        # the call was made without the parameters in view: it is
-                        # answered with them, and that answer is never sent in brief
-                        self._answered_fields.add(call_id)
-                        obs.parameters = fields_of(self._whole[name])
-                        obs.summary = (
-                            f"{name} ran nothing: it was listed by name and its parameters "
-                            "do not accept these arguments. `parameters` states the fields "
-                            "they take; each later request that offers tools states them "
-                            f"in full. {obs.summary}")
                 if key is not None and obs.ok:
                     self._held[key] = (self._calls, getattr(obs, "sha256", None))
         except Exception as exc:  # the registry's own failure is the model's to hear about,

@@ -92,52 +92,62 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
     assert [c.get("error") for c in calls] == ["unknown-tool"]
 
 
-# (a tool of the analysis; the arguments its model calls it with twice in one reply; whether
-# the first request states its parameters; why the registry did not run those calls;
-# whether they are answered with the fields the tool takes; how many of the two results
-# may be sent in brief; why it did not run the call with no argument of the next reply).
-# A tool the phase sends by name is offered without its parameters and a call to it is
-# read by them as any call: one they accept runs, one they do not runs nothing and is
-# answered with the fields, an answer never sent in brief. A call with no argument is
-# answered so whether or not the parameters accept it. The request after the first reply
-# carries the whole definition in the same place of the set, and a call with no argument
-# is then read as it is for a tool sent whole throughout
-@pytest.mark.parametrize("tool,args,whole_at_first,failure,fields,briefed,later", [
-    ("study_list", {"all": True}, False, None, False, 2, None),
-    ("study_list", {}, False, "invalid_params", True, 0, None),
-    ("mandate_write", {}, False, "invalid_params", True, 0, "no_workspace"),
-    ("protocol_preview", {"nope": 1}, False, "invalid_params", True, 0, "invalid_params"),
-    ("doctor", {}, True, None, False, 2, None),
-], ids=["by_name_accepted", "by_name_no_argument", "by_name_no_argument_to_a_write",
-        "by_name_not_accepted", "whole"])
-def test_a_tool_sent_by_name_is_read_by_its_parameters_and_sent_whole_after_its_first_call(
-        ctx, tmp_path, tool, args, whole_at_first, failure, fields, briefed, later):
-    from myrmidon.server.agent.loop import fields_of, tool_schemas
+@pytest.mark.parametrize("names", [["file_write", "stage_run"], [], "file_write", [None]])
+def test_loading_and_unloaded_calls_do_not_reach_the_study(ws_ctx, tmp_path, monkeypatch, names):
+    """A refused batch loads nothing. Even a valid write in the same reply as a load
+    has no schema yet. Only a later reply may use it."""
+    from myrmidon.server.agent.transcript import model_calls
 
-    sent = []
-    replies = [FakeMessage(tool_calls=[FakeToolCall(tool, args, "c1"),
-                                       FakeToolCall(tool, args, "c2")]),
-               FakeMessage(tool_calls=[FakeToolCall(tool, {}, "c3")]),
-               FakeMessage(content="done")]
+    ws = ws_ctx.workspace
+    write = {"path": "workspace/note", "content": "text"}
+    load = FakeToolCall("load_tools", {"names": ["file_write", "stage_prepare"]}, "load")
+    fn = scripted(
+        FakeMessage(tool_calls=[FakeToolCall("load_tools", {"names": names}, "bad")]),
+        FakeMessage(tool_calls=[load, FakeToolCall("file_write", write, "early")]),
+        FakeMessage(content="Done."),
+        FakeMessage(content="Next."))
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
+    loop.phase = "setup"
 
-    def fn(model, messages, tools, **kw):
-        sent.append(json.loads(json.dumps(tools)))
-        return FakeResponse(replies[len(sent) - 1])
+    def files():
+        return {p.relative_to(ws.root): p.read_bytes() if p.is_file() else None
+                for p in ws.root.rglob("*")}
 
-    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path / "eps", completion_fn=fn)
-    loop.phase = "analysis"
-    events = _events(loop.run("What went through the harness?"))
-    full = {s["function"]["name"]: s for s in tool_schemas(loop.registry, ctx.engines, "study")}
-    names = [[s["function"]["name"] for s in tools] for tools in sent]
-    assert names[0] == names[1] == names[2]
-    assert [tools[names[0].index(tool)] == full[tool] for tools in sent] == [
-        whole_at_first, True, True]
-    assert [(e["failure"], e["obs"].get("parameters")) for e in events
-            if e["kind"] == "tool_result"] == [
-        (failure, fields_of(full[tool]) if fields else None)] * 2 + [(later, None)]
-    assert len([i for i in loop._briefs if i < 5]) == briefed
-    assert [e.get("whole") for e in events if e["kind"] == "tools"] == [
-        None] + [[tool]] * (not whole_at_first)
+    before = files()
+    monkeypatch.setattr(ws_ctx.backend, "submit", lambda *a: pytest.fail("unexpected booking"))
+    episode = loop.run("Read the available tools.")
+    loop.ask("A new question.")
+    calls = model_calls(loop.transcript.events())
+    offered = [{s["function"]["name"] for s in c["tools"]} for c in calls]
+    results = {m["tool_call_id"]: json.loads(m["content"]) for m in loop.messages
+               if m["role"] == "tool"}
+    assert [results[k]["ok"] for k in ("bad", "load", "early")] == [False, True, False]
+    assert results["early"]["load"] == {
+        "name": "load_tools", "arguments": {"names": ["file_write"]}}
+    assert [names & {"file_write", "stage_prepare", "stage_run"} for names in offered] == [
+        set(), set(), {"file_write", "stage_prepare"}, set()]
+    assert files() == before and episode.n_tool_calls == 0
+
+
+def test_resume_rebuilds_the_index_with_current_permissions(ws_ctx, tmp_path):
+    from myrmidon.server.agent.transcript import model_calls
+
+    load = FakeMessage(tool_calls=[
+        FakeToolCall("load_tools", {"names": ["file_write", "stage_prepare"]})])
+    loop = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path,
+                     completion_fn=scripted(load, FakeMessage(content="Done.")))
+    loop.phase = "setup"
+    loop.run("Prepare.")
+    resumed = AgentLoop("fake", ws_ctx, transcript_dir=tmp_path,
+                        completion_fn=scripted(load, FakeMessage(content="Done.")))
+    resumed.phase = "analysis"
+    resumed.start(transcript=loop.transcript, messages=loop.messages)
+    resumed.ask("Analyse.")
+    offers = [{s["function"]["name"] for s in c["tools"]}
+              for c in model_calls(loop.transcript.events())]
+    assert [names & {"file_write", "stage_prepare"} for names in offers] == [
+        set(), {"file_write", "stage_prepare"}, set(), set()]
+    assert not json.loads(resumed.messages[-2]["content"])["ok"]
 
 
 @pytest.mark.parametrize("incident", ["stopped", "replaced-live", "replaced-stopped",
@@ -236,7 +246,11 @@ def test_operator_dispatch_is_limited_to_its_assigned_recovery(
         offered = []
 
         def finish(model, messages, tools, **kwargs):
-            offered.extend(tools)
+            if not offered:
+                offered.extend(tools)
+                return FakeResponse(FakeMessage(tool_calls=[FakeToolCall("load_tools", {
+                    "names": ["protocol_write", "file_write", "job_cancel", "stage_run"]})]))
+            offered[:] = tools
             return FakeResponse(FakeMessage(content="Done."))
 
         lead = build_loop(ws_ctx, "fake", opening=None, completion_fn=finish,
@@ -820,3 +834,69 @@ def test_a_reply_to_a_watch_event_is_recorded_in_any_form(answer, reason, notes)
     decision = watch_reply(answer, ["a", "b"])
     assert decision == {"action": "wait", "reason": reason, "observations": ["a", "b"],
                         **({"notes": notes} if notes else {})}
+
+
+@pytest.mark.parametrize("profile,phase,base_chars", [
+    ("study", "setup", 110279),
+    ("study", "running", 99695),
+    ("study", "analysis", 47040),
+    ("study", "report", 47040),
+    ("study", None, None),
+    ("qmmm", None, None),
+    ("all", None, None),
+])
+def test_native_tool_index_is_small_complete_and_loads_only_permitted_tools(
+        ctx, tmp_path, profile, phase, base_chars):
+    """Measure the actual model payload, including the index, against the former lead
+    payloads with the same synthetic engines. Approximate tokens use four characters.
+    A batch load exposes exact schemas next turn and cannot expose a forbidden tool."""
+    from myrmidon.engines.discovery import EngineInfo
+    from myrmidon.server.agent.loop import tool_schemas
+    from myrmidon.tools.profiles import shown
+
+    ctx.engines["viz"] = EngineInfo(name="viz", path="renderer", version="1", available=True)
+    schemas = tool_schemas(AgentLoop("fake", ctx).registry, ctx.engines, profile)
+    permitted = {s["function"]["name"]: s for s in schemas
+                 if phase is None or s["function"]["name"] in shown("lead_" + phase)}
+    sent, loaded = [], []
+    forbidden = next((s.name for s in AgentLoop("fake", ctx).registry.specs()
+                      if s.name not in permitted), "unregistered_tool")
+
+    def completion(model, messages, tools, **kwargs):
+        sent.append((json.loads(json.dumps(tools)), json.loads(json.dumps(messages))))
+        offered = {s["function"]["name"] for s in tools}
+        if len(sent) == 1:
+            loaded.extend(sorted(permitted.keys() - offered)[:2] or sorted(permitted)[:2])
+            return FakeResponse(FakeMessage(tool_calls=[FakeToolCall(
+                "load_tools", {"names": loaded}, "load")]))
+        if len(sent) == 2:
+            return FakeResponse(FakeMessage(tool_calls=[FakeToolCall(
+                "load_tools", {"names": [forbidden]}, "forbidden")]))
+        return FakeResponse(FakeMessage(content="Done."))
+
+    loop = AgentLoop("fake", ctx, tool_profile=profile, transcript_dir=tmp_path / "eps",
+                     completion_fn=completion)
+    loop.phase = phase
+    episode = loop.run("Review the study.")
+    first = {s["function"]["name"]: s for s in sent[0][0]}
+    loader = first["load_tools"]["function"]
+    assert {"skill_lookup", "study_status", "file_read"} <= first.keys()
+    assert set(first) - {"load_tools"} < permitted.keys()
+    index = dict(line.split(" — ", 1) for line in loader["description"].splitlines()
+                 if " — " in line)
+    assert set(index) == permitted.keys() - first.keys()
+    for name, purpose in index.items():
+        description = " ".join(permitted[name]["function"]["description"].split())
+        assert purpose.strip() and description.startswith(purpose.rstrip("."))
+    chars = len(json.dumps(sent[0][0], sort_keys=True))
+    previous = base_chars or len(json.dumps(list(permitted.values()), sort_keys=True))
+    limit = previous // 2 if phase in (None, "setup") else previous - 1
+    assert chars <= limit, (phase or profile, chars, previous)
+    assert (chars + 3) // 4 <= (limit + 3) // 4
+    assert episode.stop_reason is StopReason.COMPLETED and len(sent) == 3
+    for tools, _ in sent[1:]:
+        offered = {s["function"]["name"]: s for s in tools}
+        assert all(offered[name] == permitted[name] for name in loaded)
+        assert forbidden not in offered
+    refused = next(m for m in sent[-1][1] if m.get("tool_call_id") == "forbidden")
+    assert json.loads(refused["content"])["ok"] is False

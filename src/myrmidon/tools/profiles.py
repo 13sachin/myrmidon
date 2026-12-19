@@ -21,10 +21,6 @@ OPERATOR_STAGE_FIELDS = {
 }
 
 
-#: the entry of profiles.yaml that lists, per profile, those of its tools sent by name
-BY_NAME = "by_name"
-
-
 @cache
 def _file() -> dict:
     return yaml.safe_load(PROFILES_FILE.read_text()) or {}
@@ -37,8 +33,6 @@ def profiles() -> dict[str, tuple[str, ...]]:
     # a phase of its own still replaces that phase's default in shown().
     names = {}
     for name, tools in data.items():
-        if name == BY_NAME:
-            continue
         if isinstance(tools, dict):
             held = workflow(tools["workflow"])
             tools = sorted(set().union(*(held.phase_tools or {}).values())) if held else []
@@ -50,17 +44,6 @@ def profiles() -> dict[str, tuple[str, ...]]:
                 if profile in names:
                     names[profile] += tuple(sorted(tools.difference(names[profile])))
     return names
-
-
-def by_name(profile: str) -> frozenset[str]:
-    """Those of a profile's tools a session is sent as name and description, without their
-    parameters, until it first calls them; none for a profile that lists none."""
-    data = _file()
-    brief = data.get(BY_NAME, {}).get(profile)
-    if brief is None:
-        return frozenset()
-    # Writing phases introduce additional workflow tools by name, too.
-    return frozenset(brief) | frozenset(profiles()[profile]).difference(data[profile])
 
 
 def shown(profile: str, workflow: Workflow | None = None, *,

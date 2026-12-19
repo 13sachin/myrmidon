@@ -421,6 +421,11 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
                 wake_s, limit_s, limit_s, 0.10)
             assert (progress["attempt_id"], progress["steps_completed"],
                     progress["steps_requested"]) == (job_id, 0, 20)
+            return FakeResponse(FakeMessage(tool_calls=[
+                FakeToolCall("load_tools", {"names": ["observable_measure"]}, "load")]))
+        if messages[-1].get("tool_call_id") == "load":
+            wake = prompts[0]
+            job_id = wake["job_id"]
             schemas = {tool["function"]["name"]: tool["function"]["parameters"] for tool in tools}
             for name in ("stage_inspect", "observable_measure"):
                 assert "job_id" in schemas[name]["properties"]
@@ -461,7 +466,7 @@ def test_a_coupled_job_stuck_at_its_first_step_is_seen_cancelled_and_handed_on_w
     assert wake["incident"]["paths"]["log"] == ws.relpath(attempt.spec.cwd / attempt.spec.stdout)
     assert all(ws.ledger.get(ref).result.attempt_id == job_id for ref in observations)
     assert [(e["tool"], e["args"]["job_id"]) for e in transcript.events()
-            if e["kind"] == "tool_call"] == [
+            if e["kind"] == "tool_call" and e["tool"] != "load_tools"] == [
         ("stage_inspect", job_id), ("observable_measure", job_id),
     ]
     assert attempt.spec.resources.walltime_min == walltime_min
