@@ -339,7 +339,12 @@ def test_native_schema_delivery_and_repeated_lookup(ws_ctx, tmp_path):
     replies = iter([
         [ToolCallPart("protocol_write", {"stages": 42})],
         [ToolCallPart("catalog_lookup", lookup), ToolCallPart("decision_record", CHOICE)],
-        *[[ToolCallPart("catalog_lookup", lookup)] for _ in range(12)],
+        [ToolCallPart("protocol_write", {"stages": 42}),
+         ToolCallPart("protocol_write", {"stages": 43})],
+        [ToolCallPart("file_read", {}),
+         ToolCallPart("catalog_lookup", {"kind": "schema", "query": "file_read"}),
+         ToolCallPart("catalog_lookup", lookup)],
+        *[[ToolCallPart("catalog_lookup", lookup)] for _ in range(10)],
         [TextPart("Done.")],
     ])
     sent = []
@@ -367,8 +372,17 @@ def test_native_schema_delivery_and_repeated_lookup(ws_ctx, tmp_path):
     schema = REGISTRY.params_model("protocol_write").model_json_schema()
     assert invalid["data"]["tool_schema"]["parameters"] == schema
     for _, results in sent[2:]:
-        assert len(results) == 3
-        detail, = [r for r in results if r["ok"] and not r.get("provenance_id")]
+        # A refusal still explains its error even when a later call supplies the schema.
+        detail, = [r for r in results if "tool_schema" in r.get("data", {})]
         assert detail["data"]["tool_schema"]["parameters"] == schema
+        assert all(r["error"]["code"] == "INVALID_PARAMS" for r in results if not r["ok"])
+    assert len(sent[2][1]) == 3
+    assert len(sent[3][1]) == 4
+    assert sent[3][1][-1]["data"]["tool_schema"]["parameters"] == schema
+    assert all(len(results) == 7 for _, results in sent[4:])
+    # The original results, including the refusal for an already visible tool, stay intact.
+    original = [json.loads(m["content"]) for m in runner.loop.messages if m["role"] == "tool"]
+    assert [r["data"]["tool_schema"]["name"] for r in original if not r["ok"]] == [
+        "protocol_write", "protocol_write", "protocol_write", "file_read"]
     action, = list(ws_ctx.workspace.ledger.events())[len(before):]
     assert action.tool == "decision_record" and action.ok

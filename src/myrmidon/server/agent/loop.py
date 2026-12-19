@@ -141,35 +141,44 @@ def stubbed(messages: list[dict], briefs: dict[int, tuple[int, str]], call: int
     return out, n
 
 
-def _unique_lookups(history: list[dict], sent: list[dict]) -> list[dict]:
-    """Keep the latest successful schema lookup per tool in the outgoing history.
+def _unique_schemas(history: list[dict], sent: list[dict], tools: list[dict]) -> list[dict]:
+    """Send each definition once, preferring the catalogue, then the latest result.
 
-    Drop both halves of a redundant call, preserving other calls in the same reply
-    and the complete transcript. Results follow calls in provider order.
+    Remove redundant successful lookup pairs, but retain failed calls and their
+    diagnostics. Work on the outgoing messages only, leaving the transcript intact.
     """
+    catalogue = {t["function"]["name"]: t["function"] for t in tools}
     seen = set()
     omit = set()
     for i in reversed(range(len(history))):
         message = history[i]
-        calls = message.get("tool_calls") or []
-        keep = []
-        for j, call in enumerate(calls, i + 1):
-            keep.append(call)
-            if (call["function"]["name"] != "catalog_lookup" or j >= len(history)
-                    or history[j].get("tool_call_id") != call["id"]):
+        if not (calls := message.get("tool_calls")):
+            continue
+        # Results follow calls in provider order, including within a single reply.
+        for j, call in reversed(list(enumerate(calls, i + 1))):
+            if j >= len(history) or history[j].get("tool_call_id") != call["id"]:
                 continue
-            # The original result identifies the lookup even when sent in brief.
+            # The original result identifies a lookup even when sent in brief.
+            content = history[j]["content"]
+            if '"tool_schema"' not in content:
+                continue
             try:
-                result = json.loads(history[j]["content"])
+                result = json.loads(content)
             except ValueError:  # Older transcripts can contain results cut mid-JSON.
                 continue
-            if not isinstance(result, dict) or not result.get("ok"):
+            data = result.get("data") if isinstance(result, dict) else None
+            if not isinstance(data, dict) or not (schema := data.get("tool_schema")):
                 continue
-            if schema := result.get("data", {}).get("tool_schema"):
-                if schema["name"] in seen:
-                    omit.add(j)
-                    keep.pop()
-                seen.add(schema["name"])
+            name = schema["name"]
+            if name in seen and result.get("ok") and call["function"]["name"] == "catalog_lookup":
+                omit.add(j)
+            elif (name in seen or catalogue.get(name) == schema) and sent[j]["content"] == content:
+                del data["tool_schema"]
+                if not data:
+                    del result["data"]
+                sent[j] = {**sent[j], "content": delivered_text(result)}
+            seen.add(name)
+        keep = [call for j, call in enumerate(calls, i + 1) if j not in omit]
         if len(keep) < len(calls):
             if keep or message.get("content"):
                 sent[i] = {**message, "tool_calls": keep}
@@ -791,7 +800,7 @@ class AgentLoop:
                            settings={**self.sampling, **forced})
             sent, n_stubbed = stubbed(messages, self._briefs, self._replies + 1)
             if self._channel:
-                sent = _unique_lookups(messages, sent)
+                sent = _unique_schemas(messages, sent, tools)
             if n_stubbed:
                 request["stubbed"] = n_stubbed
             # an image a message refers to is read from the study by the model's adapter
