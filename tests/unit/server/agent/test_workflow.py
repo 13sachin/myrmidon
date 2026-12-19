@@ -1316,3 +1316,36 @@ def test_a_decision_stated_from_another_check_names_its_event_whole(choice_chars
     line = _decided_line(made)
     assert len(line) <= HANDOFF_LINE // 2
     assert f"({made['by']}, {made['event']})" in line
+
+
+@pytest.mark.parametrize("reply, turns, outcome, reason, calls", [
+    (did(), 2, "completed", "COMPLETED", 1),
+    (did(), 1, "limit", "MAX_TURNS", 1),
+    (RuntimeError("unavailable"), 2, "failed", "MODEL_ERROR", 1),
+    (None, 2, "failed", "INTERRUPTED", 0),
+])
+def test_native_role_returns_the_answer_or_stop_and_its_cost(
+        ws_ctx, tmp_path, reply, turns, outcome, reason, calls):
+    from threading import Event
+
+    from myrmidon.server.agent.loop import NativeRunner
+    from myrmidon.server.agent.session import build_loop
+
+    def complete(**kwargs):
+        if isinstance(reply, Exception):
+            raise reply
+        return scripted(reply)(**kwargs)
+
+    runner = NativeRunner(build_loop(ws_ctx, "fake", tool_profile="critic", max_turns=turns,
+                                     transcript_dir=tmp_path, completion_fn=complete))
+    request = runner.request("critic", "pre_spend", PRE_SPEND_CRITIC_PROMPT, QUESTION)
+    cancel = Event()
+    if reply is None:
+        cancel.set()
+    result = runner.run(request, cancel)
+    trace = model_calls(Transcript(tmp_path, Path(result.transcript_ref).stem).events())
+    assert (result.outcome, result.reason, result.usage["model_calls"]) == (outcome, reason, calls)
+    assert len(trace) == calls
+    assert result.final_text == getattr(reply, "content", None)
+    assert result.usage["prompt_tokens"] == sum(
+        call["response"]["usage"]["prompt_tokens"] for call in trace if "response" in call)

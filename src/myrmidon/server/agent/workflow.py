@@ -28,6 +28,7 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from threading import Event
 from typing import Literal
 
 from pydantic import BaseModel, Field, ValidationError
@@ -65,11 +66,17 @@ from myrmidon.orchestration.report import (
     standing_request,
 )
 from myrmidon.orchestration.spec import pinned_spec, spec_view
-from myrmidon.server.agent.loop import OPERATOR_TOKEN_LIMIT, Episode, StopReason
+from myrmidon.server.agent.loop import (
+    BUDGET_STOPS,
+    OPERATOR_TOKEN_LIMIT,
+    Episode,
+    NativeResult,
+    NativeRunner,
+    StopReason,
+)
 from myrmidon.server.agent.prompts import workflow_system_prompt
-from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.session import RoleModel, build_loop
-from myrmidon.server.agent.transcript import Transcript, image_part, restored_history
+from myrmidon.server.agent.transcript import Transcript, restored_history
 
 Checkpoint = Literal["pre_spend", "post_analysis"]
 
@@ -319,8 +326,6 @@ and the walk carries on.
 
 Watch record
 {record}"""
-#: how a lead's episode ends when it has spent what it was allowed
-BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
 #: requests to the lead in a row that may end on what their episode allows, each recorded
 #: as a wait and followed by a new session, before the study waits for the researcher
 MAX_ALLOWANCE_STOPS = 3
@@ -448,16 +453,17 @@ class WorkflowResult(BaseModel):
     reply_recorded: bool = False
 
 
-def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
+def _verdict(checkpoint: Checkpoint, result: NativeResult) -> CriticVerdict:
     """The verdict a critic's answer states: its decision objects, each complete and of
     the schema, all of one decision; a code fence around one and commentary after it are
     allowed. An answer that states none, one cut off, one that is not of the schema or two
     that disagree counts as a request to revise, with why in ``unread``: a review that
     cannot be read has not approved."""
-    answer = episode.final_answer or ""
-    session = episode.model_dump(include={"episode_id", "stop_reason", "error", "n_turns",
-                                          "prompt_tokens", "completion_tokens",
-                                          "transcript_path"})
+    answer = result.final_text or ""
+    session = dict(episode_id=Path(result.transcript_ref).stem, stop_reason=result.reason,
+                   error=result.episode.error, transcript_path=result.transcript_ref,
+                   n_turns=result.usage["n_turns"], prompt_tokens=result.usage["prompt_tokens"],
+                   completion_tokens=result.usage["completion_tokens"])
     # each object the answer holds, and the text from a brace that opens none of them to
     # the next that does: where a decision that was cut off, or never closed, lies
     decoder, stated, fragments, broken, at = json.JSONDecoder(), [], [], None, 0
@@ -491,7 +497,7 @@ def _verdict(checkpoint: Checkpoint, episode: Episode) -> CriticVerdict:
     return CriticVerdict(
         checkpoint=checkpoint, **session, decision="revise", unread=unread,
         issues=[f"the review ended without a verdict that could be read ({unread}, "
-                f"{episode.stop_reason.value}): {answer[-200:]}"])
+                f"{result.reason}): {answer[-200:]}"])
 
 
 def tokens_used(directory: Path) -> int:
@@ -603,7 +609,7 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
                transcript_dir: Path, max_turns: int = 6, snapshot: dict | None = None,
                images: bool | None = None, token_budget: int | None = None,
                digest: dict | None = None, spend_limit: int | None = None,
-               replied: str = "") -> CriticVerdict:
+               replied: str = "", round: int = 0) -> CriticVerdict:
     """One review of the study ``ctx`` is in, by a session that shares nothing with the
     lead's: its own context on the ``critic`` profile, its own history, its own transcript
     (``episode_id`` of the verdict, in ``transcript_dir``), on ``endpoint`` where one is
@@ -622,12 +628,13 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
     only where that is every one of them. ``replied``: what the researcher replied to the
     review before this one, stated after the question."""
     snapshot = snapshot or review_snapshot(ctx, checkpoint)
-    loop = build_loop(ctx, model, endpoint=endpoint, tool_profile=CRITIC_PROFILE,
-                      completion_fn=completion_fn, opening=None, max_turns=max_turns,
-                      transcript_dir=transcript_dir,
-                      **({} if images is None else {"images": images}),
-                      **({} if token_budget is None else {"token_budget": token_budget}),
-                      spend_limit=spend_limit)
+    runner = NativeRunner(build_loop(
+        ctx, model, endpoint=endpoint, tool_profile=CRITIC_PROFILE,
+        completion_fn=completion_fn, opening=None, max_turns=max_turns,
+        transcript_dir=transcript_dir,
+        **({} if images is None else {"images": images}),
+        **({} if token_budget is None else {"token_budget": token_budget}),
+        spend_limit=spend_limit))
     if not prompt:
         mandate = mandates.read_mandate(ctx.workspace) if ctx.workspace is not None else None
         prompt = (QUESTION_HEAD + mandate.question if mandate is not None and mandate.question
@@ -649,19 +656,13 @@ def run_critic(model: str, ctx: ToolContext, *, checkpoint: Checkpoint,
         prompt += "\n\n" + _DIGEST_IN_BRIEF + json.dumps(digest_summary(
             digest if digest is not None else execution_digest(ctx)), default=str)
         prompt += standing_report(ctx, snapshot["report"]["path"], written=True)
-    shown = []
-    for figure in snapshot["figures"] if loop.images else ():
-        part = image_part(figure["path"], figure["type"], figure["sha256"])
-        try:
-            read_attachment(loop.ctx, part)
-        except Refused:  # a figure this session cannot show is one the critic has not seen
-            continue
-        shown.append(part)
+    shown = runner.attachments(snapshot["figures"])
     if shown:
         prompt += ("\n\nShown with this message, in this order, the figures "
-                   + ", ".join(part["path"] for part in shown))
-    verdict = _verdict(checkpoint, loop.run(prompt, system_prompt=_CRITIC_PROMPTS[checkpoint],
-                                            attachments=shown))
+                   + ", ".join(part.path for part in shown))
+    request = runner.request("critic", checkpoint, _CRITIC_PROMPTS[checkpoint], prompt,
+                             round=round, attachments=shown)
+    verdict = _verdict(checkpoint, runner.run(request, Event()))
     verdict.digest = snapshot["digest"]
     if shown and len(shown) == len(snapshot["figures"]):
         verdict.visual_inspection = "inspected"
@@ -1426,7 +1427,7 @@ class WorkflowRunner:
                     digest=self._digest() if checkpoint == "post_analysis" else None,
                     completion_fn=self.critic_completion_fn, endpoint=self.critic.endpoint,
                     transcript_dir=self.transcript_dir, snapshot=snapshot,
-                    images=self.images)
+                    images=self.images, round=revision)
                 result.critic_verdicts.append(verdict)
                 transcript.emit("review_episode", checkpoint=checkpoint,
                                 episode_id=verdict.episode_id, n_turns=verdict.n_turns,
