@@ -17,6 +17,7 @@ its inputs. A tool with no contract is not judged.
 
 from __future__ import annotations
 
+from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -48,6 +49,22 @@ class MappedAtoms(BaseModel):
     source_ordinals: list[StrictInt | None] = Field(
         default_factory=list, exclude_if=lambda v: not v)
     ranges: list[AtomRange] | None = Field(default=None, exclude_if=lambda v: v is None)
+    added: list[StrictInt] = Field(default_factory=list, exclude_if=lambda v: not v)
+    candidates: dict[int, list[StrictInt]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+
+    def sources(self, ordinal: int) -> list[int] | None:
+        """Supported rows, an empty list for creation, or None at a gap."""
+        if ordinal in self.added:
+            return []
+        if ordinal in self.candidates:
+            return self.candidates[ordinal]
+        for block in self.ranges or ():
+            if block.target_start <= ordinal < block.target_start + block.count:
+                return [block.source_start + ordinal - block.target_start]
+        if 1 <= ordinal <= len(self.source_ordinals):
+            row = self.source_ordinals[ordinal - 1]
+            return [] if row is None else [row]
+        return None
 
     @classmethod
     def selected(cls, target: ArtifactRef, rows: list[int | None]) -> MappedAtoms:
@@ -73,16 +90,27 @@ class AtomMapping(BaseModel):
     targets: list[MappedAtoms] = Field(default_factory=list)
     study: str = Field(default="", exclude_if=lambda v: not v)
     producer: str = Field(default="", exclude_if=lambda v: not v)
+    source_event: str = Field(default="", exclude_if=lambda v: not v)
     omitted: list[tuple[int, int]] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def valid_ordinals(self):
         held = {}
         for target in self.targets:
+            special = set(target.added) | target.candidates.keys()
+            if (len(special) != len(target.added) + len(target.candidates)
+                    or any(i < 1 for i in special) or (special and target.ranges is None)):
+                raise ValueError("invalid added or ambiguous target ordinals")
+            for rows in target.candidates.values():
+                if len(set(rows)) < 2 or any(not 1 <= i <= self.source_atoms for i in rows):
+                    raise ValueError("invalid candidate source ordinals")
             if target.ranges is not None:
+                exceptions = sorted(special)
                 end = 0
                 for block in target.ranges:
-                    if (block.target_start <= end
+                    pos = bisect_left(exceptions, block.target_start)
+                    if (block.target_start <= end or (pos < len(exceptions)
+                            and exceptions[pos] < block.target_start + block.count)
                             or block.source_start + block.count - 1 > self.source_atoms):
                         raise ValueError("overlapping or out-of-bounds atom range")
                     end = block.target_start + block.count - 1
@@ -98,6 +126,13 @@ class AtomMapping(BaseModel):
             if previous != target.source_ordinals:
                 raise ValueError("identical target bytes have different correspondences")
         return self
+
+    def write(self, stage: Path, root: Path) -> ArtifactRef:
+        """Publish the producing event's map beside its outputs."""
+        path = stage / f"{self.producer}.atoms.json"
+        with path.open("x") as stream:
+            stream.write(self.model_dump_json())
+        return ArtifactRef.from_path(path, "atom_mapping", root=root)
 
     @classmethod
     def read(cls, path: Path, digest: str) -> AtomMapping:
@@ -253,6 +288,8 @@ class Produces:
     when: str | None = None
     collected: bool = False
     layout_of: Callable[[dict], Layout | None] | None = None
+    #: Optional correspondence written alongside a new layout.
+    mapped_by: str | None = None
 
     def params_named(self) -> set[str]:
         return {self.when.split(".", 1)[0]} if self.when else set()
@@ -385,6 +422,8 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
             continue
         kind, _ = contract.yields(p, ctx, params, {})
         layout = p.layout_of(params)
+        if p.mapped_by and p.mapped_by in written:
+            layout = ("mapped", p.mapped_by)
         if kind is None or layout is None:
             continue
         relation, param = (layout, None) if isinstance(layout, str) else layout

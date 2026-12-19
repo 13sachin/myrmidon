@@ -828,7 +828,6 @@ def test_atom_origin_storage_bounds(ws_ctx):
     assert sizes[1] - sizes[0] <= 512
 
 
-@pytest.mark.xfail(strict=True, reason="Step 4: keep atom maps out of default delivery")
 def test_atom_origin_maps_are_delivered_only_on_request(ws_ctx, origin_selections):
     import hashlib
 

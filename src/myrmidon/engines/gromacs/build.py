@@ -46,6 +46,7 @@ from myrmidon.core.contracts import (
 )
 from myrmidon.core.manifest import Context, FileRead, Manifest, SolventReplacement, write_atomically
 from myrmidon.core.observation import Observation, failed, refused
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.core.tool import ToolContext, precheck, recorded
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.facts import manifest_location, system_manifest
@@ -71,6 +72,7 @@ from myrmidon.engines.structure import gro as coordinates
 from myrmidon.engines.structure.prepare import (
     SystemProfile,
     carry_residue_map,
+    parse_pdb_atoms,
     read_structure_atoms,
 )
 from myrmidon.knowledge.chemistry import solvent_template
@@ -300,6 +302,80 @@ def rebox_solute(structure: Path, topology: Path, manifest: Manifest, target: Pa
     return gro, top, ions
 
 
+def _converter_rows(index: str, source: list[str], output: list[str | None]
+                    ) -> dict[int, list[int]] | None:
+    """Map output ordinals to selected rows using the complete pre-hydrogen index.
+
+    A paired source and target group states a set of possible bijections. Only the
+    index supplies the order. The elements check it and locate added hydrogens.
+    """
+    if not source or any(e in ("H", "D") for e in source) or None in output:
+        return None
+    heavy = [i for i, element in enumerate(output, 1) if element != "H"]
+    if len(heavy) != len(source):
+        return None
+    try:
+        groups = ndx_groups(index)
+    except ValueError:
+        return None
+    if len(groups) == 1 and groups[0][0] == "prot_sort":
+        pairs = [([row], [i]) for i, row in enumerate(groups[0][1], 1)]
+    else:
+        sources = {k.removeprefix("prot_sort_source_"): v for k, v in groups
+                   if k.startswith("prot_sort_source_")}
+        targets = {k.removeprefix("prot_sort_target_"): v for k, v in groups
+                   if k.startswith("prot_sort_target_")}
+        if (len(groups) != 2 * len(sources)
+                or sources.keys() != targets.keys()):
+            return None
+        pairs = [(rows, targets[key]) for key, rows in sources.items()]
+    expected = list(range(1, len(source) + 1))
+    if (sorted(i for rows, _ in pairs for i in rows) != expected
+            or sorted(i for _, rows in pairs for i in rows) != expected):
+        return None
+    result = {}
+    for rows, positions in pairs:
+        if not rows or len(rows) != len(positions):
+            return None
+        candidates = sorted(rows)
+        elements = {source[row - 1].upper() for row in rows}
+        for position in positions:
+            ordinal = heavy[position - 1]
+            if elements != {output[ordinal - 1].upper()}:
+                return None
+            result[ordinal] = candidates
+    return result
+
+
+def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
+                    outputs: list[ArtifactRef]) -> ArtifactRef | None:
+    """Bind the conversion and its direct copy to the input the call read."""
+    source = next((a for a in CALL_INPUTS.get() if a.role == "structure"), None)
+    if source is None or manifest.status != "resolved":
+        return None
+    selected = parse_pdb_atoms(structure.read_text(errors="replace"))
+    atoms, models, _ = selected.value
+    if selected.unread or models != 1:
+        return None
+    elements = [a.element for c in manifest.components for _ in range(c.copies)
+                for a in manifest.templates[c.molecule]]
+    rows = _converter_rows(index, [a.element for a in atoms], elements)
+    if not rows:
+        return None
+    single = [rows[i][0] if i in rows and len(rows[i]) == 1 else None
+              for i in range(1, len(elements) + 1)]
+    target = MappedAtoms.selected(outputs[0], single)
+    target.added = [i for i, element in enumerate(elements, 1) if element == "H"]
+    target.candidates = {i: group for i, group in rows.items() if len(group) > 1}
+    targets = [target.model_copy(update={"target": ref}) for ref in outputs]
+    ws = ctx.workspace
+    parents = [e.event_id for e in ws.ledger.events() if e.ok and source in e.outputs]
+    mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
+                          source_event=parents[0] if len(parents) == 1 else "",
+                          source_atoms=len(atoms), targets=targets)
+    return mapping.write(ws.root / Path(outputs[0].path).parent, ws.root)
+
+
 def build_system(ctx: ToolContext, p) -> Observation:
     precheck(ctx, structure_findings(p))
     ws = ctx.workspace
@@ -353,6 +429,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
     structure = resolve_in_ws(ctx, p.structure) if p.structure else None
     charge: float | None = None
     decisions: dict[str, list[str]] = {}
+    reorder = run / "reorder.ndx"
     if p.topology is not None:
         top = stage_topology(ctx, run, resolve_in_ws(ctx, p.topology))
         gro = structure
@@ -363,6 +440,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "-i", str(run / "posre.itp"), "-ff", p.forcefield, "-water", p.water or "none"]
         if p.ignore_hydrogens:
             args.append("-ignh")
+        elif structure.suffix.lower() == ".pdb" and not (p.ligands or p.box_type):
+            args += ["-n", str(reorder)]
         answers = None
         try:
             if p.termini or p.disulfides != "as_found" or p.merge_chains != "no":
@@ -662,6 +741,14 @@ def build_system(ctx: ToolContext, p) -> Observation:
     if apart:
         return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
+    if reorder.is_file() and manifest is not None and done == ["pdb2gmx", "index"]:
+        index = reorder.read_text(errors="replace")
+        reorder.unlink()
+        targets = refs(dict.fromkeys([(gro, "structure"), (final_gro, "structure")]))
+        ref = _conversion_map(ctx, structure, index, manifest, targets)
+        if ref is not None:
+            manifest.atom_mappings = [FileRead(role=ref.role, path=ref.path, sha256=ref.sha256)]
+            written.append((ws.root / ref.path, ref.role))
     if replacement is not None:
         for path, role in [*final, *written]:
             if role == "structure":
@@ -676,10 +763,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if manifest is not None:
             manifest.solvent_replacement = SolventReplacement(mapping=FileRead(
                 role="atom_mapping", path=mapping.path, sha256=mapping.sha256))
-            manifest = manifest.sealed()
-            write_atomically(manifest_location(ws, final_top), manifest)
         mapping_input = [mapping]
         written.append((mapping_path, "atom_mapping"))
+    if manifest is not None and (mapping_input or manifest.atom_mappings):
+        manifest = manifest.sealed()
+        write_atomically(manifest_location(ws, final_top), manifest)
     box_read = system.box_geometry(final_gro)
     findings += box_read.findings(str(final_gro))
     return Observation(

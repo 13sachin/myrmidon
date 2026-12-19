@@ -175,6 +175,7 @@ class Manifest(_Model):
     #: whether the files listed are exactly the ones the engine read under the context
     closure_verified: bool = False
     solvent_replacement: SolventReplacement | None = None
+    atom_mappings: list[FileRead] = Field(default_factory=list, exclude_if=lambda v: not v)
     box: BoxGeometry = Field(default_factory=BoxGeometry)
     n_atoms: int = 0
     templates: dict[str, list[TemplateAtom]] = Field(default_factory=dict)

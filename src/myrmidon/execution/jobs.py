@@ -2302,8 +2302,8 @@ class BuildRequest(BaseModel):
                                     "rebox_from": "structure",
                                     "ligands": COMPONENT_FILE_KINDS},
                           reads={"atom_mapping": "data"},
-                          produces=(Produces("structure", layout_of=lambda p: (
-                              ("mapped", "atom_mapping") if p.get("rebox_from") else "new")),
+                          produces=(Produces("structure", layout_of=new_atoms,
+                                             mapped_by="atom_mapping"),
                                     Produces("topology"), Produces("index"),
                                     Produces(kind_of=lambda ctx, p: "itp" if p.get("ligands")
                                              else None))))

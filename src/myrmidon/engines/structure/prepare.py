@@ -1759,10 +1759,7 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
         targets=[MappedAtoms.selected(artifacts[0], rows), *(
             MappedAtoms.selected(ref, [a.source_row for a in inst])
             for ref, inst in zip(artifacts[1:], instances, strict=True))])
-    path = stage / f"{mapping.producer}.atoms.json"
-    with path.open("x") as stream:
-        stream.write(mapping.model_dump_json())
-    map_ref = ArtifactRef.from_path(path, "atom_mapping", root=ctx.workspace.root)
+    map_ref = mapping.write(stage, ctx.workspace.root)
     advisory += _ligand_findings(ligands)
     if deposit.models > 1:
         advisory.append(Finding(

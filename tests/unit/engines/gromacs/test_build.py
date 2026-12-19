@@ -605,3 +605,19 @@ def test_staging_a_topology_cannot_copy_sealed_files(ws_ctx, build_inputs, inclu
     obs = build_system(ws_ctx, BuildRequest(**build_inputs))
     assert list(ws.root.rglob("held")) == [held]
     assert obs.error.code == "FILE_SEALED"
+
+
+@pytest.mark.parametrize("index", [
+    "[ prot_sort ]\n1 2",
+    "[ prot_sort ]\n1 2 2",
+    "[ prot_sort ]\n1 2 4",
+    "[ prot_sort ]\n2 1 3",
+    "[ prot_sort ]\n1 2 x",
+    "[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1",
+    "[ prot_sort_source_1 ]\n1 2\n[ prot_sort_target_1 ]\n1\n"
+    "[ prot_sort_source_2 ]\n3\n[ prot_sort_target_2 ]\n2 3",
+])
+def test_converter_requires_a_complete_element_preserving_reorder(index):
+    from myrmidon.engines.gromacs.build import _converter_rows
+
+    assert _converter_rows(index, ["C", "O", "O"], ["C", "H", "O", "O"]) is None

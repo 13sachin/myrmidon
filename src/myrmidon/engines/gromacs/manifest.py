@@ -689,6 +689,7 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
         if held is not None and [f for f in held.files if f.role != "index"] == [
                 f for f in expected if f.role != "index"]:
             made.solvent_replacement = held.solvent_replacement
+            made.atom_mappings = held.atom_mappings
         if text is None:
             made.status, made.findings = "unresolved", stopped
         else:
