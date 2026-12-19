@@ -813,7 +813,6 @@ def _storage_bytes(ctx, product):
     return payload + delta(event) + delta(manifest)
 
 
-@pytest.mark.xfail(strict=True, reason="Step 5: solvent correspondence scales with exceptions")
 def test_atom_origin_storage_bounds(ws_ctx):
     sizes = []
     for scale in (1, 10):
@@ -1046,8 +1045,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
     pytest.param(_run_check, {}, id="runs"),
     *[pytest.param(_solvation_check, {"combined": combined}, id=f"solvation-{combined}")
       for combined in (False, True)],
-    *[pytest.param(_replacement_check, {"combined": combined}, id=f"replacement-{combined}",
-                   marks=pytest.mark.xfail(strict=True, reason="Step 5: witnessed replacements"))
+    *[pytest.param(_replacement_check, {"combined": combined}, id=f"replacement-{combined}")
       for combined in (False, True)],
     *[pytest.param(_extraction_check, {"missing": missing}, id=f"extraction-missing-{missing}",
                    marks=pytest.mark.xfail(strict=True, reason="Step 6: native and MM atom orders"))

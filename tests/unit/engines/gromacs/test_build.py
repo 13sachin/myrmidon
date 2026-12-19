@@ -531,12 +531,19 @@ def test_what_pdb2gmx_decided_of_the_chain_is_stated_with_the_system(ws_ctx, eng
     assert built.system_profile["termini"] == ["A:MET1: start", "A:THR21: end"]
 
 
-def test_the_ions_genion_added_are_read_from_its_output(ws_ctx, engine):
+@pytest.mark.parametrize("reported,expected", [
+    ("65 (atom 205)", {992: (677, 679), 993: (206, 208)}),
+    ("", {}),
+    ("66 (atom 205)", {}),
+    ("66 (atom 208)", {}),
+])
+def test_the_ions_genion_added_are_read_from_its_output(ws_ctx, engine, reported, expected):
     """The solvated acetone and its topology in the study; grompp writing genion's run input,
     genion replacing two waters by one NA and one CL (tests/fixtures/gromacs/README.md,
     ``build_*``)."""
     import shutil
 
+    from myrmidon.core.contracts import AtomMapping
     from myrmidon.engines.gromacs.build import GenionRequest, genion
 
     stage = ws_ctx.workspace.stage("prep")
@@ -544,11 +551,15 @@ def test_the_ions_genion_added_are_read_from_its_output(ws_ctx, engine):
     shutil.copy(GMX / "build_solvate.top", stage / "topol.top")
     engine.answer("gromacs", "grompp", writes={"-o": "genion run input\n"})
     engine.answer("gromacs", "genion", stdout=(GMX / "build_genion.out").read_text(),
-                  stderr=(GMX / "build_genion.err").read_text(),
+                  stderr=(GMX / "build_genion.err").read_text().replace("65 (atom 205)", reported),
                   writes={"-o": GMX / "build_genion.gro", "-p": GMX / "build_genion.top"})
     made = genion(ws_ctx, GenionRequest(structure=ws_ctx.workspace.relpath(
         stage / "solvated.gro"), topology=ws_ctx.workspace.relpath(stage / "topol.top")))
     assert (made.ok, made.n_ions_positive, made.n_ions_negative) == (True, 1, 1)
+    ws = ws_ctx.workspace
+    maps = [AtomMapping.read(ws.resolve(a.path), a.sha256)
+            for a in made.artifacts if a.role == "atom_mapping"]
+    assert [t.replacements for m in maps for t in m.targets] == ([expected] if expected else [])
 
 
 def _boxed(turn: bool = False, scale: float = 1.0, box: float = 2.12756) -> str:

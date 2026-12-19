@@ -72,6 +72,11 @@ class MappedAtoms(BaseModel):
     exceptions: list[tuple[StrictInt, StrictInt | None]] = Field(
         default_factory=list, exclude_if=lambda v: not v)
 
+    #: Created target ordinal to the inclusive source span it displaced.
+    replacements: dict[int, tuple[StrictInt, StrictInt]] = Field(
+        default_factory=dict, exclude_if=lambda v: not v)
+    copy_of: ArtifactRef | None = Field(default=None, exclude_if=lambda v: v is None)
+
     def block(self, ordinal: int) -> AtomRange | None:
         return next((b for b in self.ranges or () if b.contains(ordinal)), None)
 
@@ -128,6 +133,9 @@ class AtomMapping(AtomSource):
                            for _, s in target.exceptions)
                     or any(i < 1 for i in special) or (special and target.ranges is None)):
                 raise ValueError("invalid added or ambiguous target ordinals")
+            for ordinal, (first, last) in target.replacements.items():
+                if not 1 <= first <= last <= self.source_atoms or target.sources(ordinal) != []:
+                    raise ValueError("a replacement creates an atom and removes a source span")
             for rows in target.candidates.values():
                 if len(set(rows)) < 2 or any(not 1 <= i <= self.source_atoms for i in rows):
                     raise ValueError("invalid candidate source ordinals")
@@ -163,7 +171,8 @@ class AtomMapping(AtomSource):
 
     def write(self, stage: Path, root: Path) -> ArtifactRef:
         """Publish the producing event's map beside its outputs."""
-        path = stage / f"{self.producer}.atoms.json"
+        suffix = f".{Path(self.topology.path).stem}" if self.topology else ""
+        path = stage / f"{self.producer}{suffix}.atoms.json"
         with path.open("x") as stream:
             stream.write(self.model_dump_json())
         return ArtifactRef.from_path(path, "atom_mapping", root=root)
@@ -458,19 +467,22 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
         layout = p.layout_of(params)
         if kind is None or layout is None:
             continue
-        mapped = set()
-        if p.mapped_by and p.mapped_by in written:
+        mapped = {}
+        if p.mapped_by:
             from myrmidon.core.access import SessionPolicy
             from myrmidon.core.tool import Refused
 
-            ref = written[p.mapped_by]
-            try:
-                path = SessionPolicy.of(ctx).artifact(ref.path)
-                mapping = AtomMapping.read(path, ref.sha256)
-                mapped = {t.target.path for t in mapping.targets}
-            except (OSError, ValueError, Refused):
-                # Unavailable evidence leaves the declared layout unchanged.
-                mapped = set()
+            for ref in outputs:
+                if ref.role != p.mapped_by:
+                    continue
+                try:
+                    path = SessionPolicy.of(ctx).artifact(ref.path)
+                    mapping = AtomMapping.read(path, ref.sha256)
+                except (OSError, ValueError, Refused):
+                    # Unavailable evidence leaves the declared layout unchanged.
+                    continue
+                for target in mapping.targets:
+                    mapped[target.target.path] = ref
         for art in outputs:
             if canonical(art.role) != kind:
                 continue
@@ -478,7 +490,7 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
             relation, param = (declared, None) if isinstance(declared, str) else declared
             record = {"output": art.path, "sha256": art.sha256, "relation": relation}
             if param is not None:
-                named = read.get(param)
+                named = mapped.get(art.path) or read.get(param)
                 if relation == "mapped" and named is None:
                     named = written.get(param)
                 if named is None:

@@ -739,23 +739,26 @@ def _layout(made: Manifest, text: str, structure: Path, data_dir: Path | None,
     return reading, parts_read, structure_reading
 
 
+def copy_source(ctx, path: Path, count: int) -> AtomSource:
+    """Bind the input as recorded, or the intermediate product of this same call."""
+    ws = ctx.workspace
+    source = next((a for a in CALL_INPUTS.get() if ws.root / a.path == path), None)
+    if source is None:
+        source = ArtifactRef.from_path(path, "structure", ws.root)
+        parent = CALL_EVENT.get()
+    else:
+        parent = ws.ledger.producer(source.model_copy(update={"role": "structure"}))
+    return AtomSource(source=source, source_atoms=count, source_event=parent)
+
+
 def copy_target(ctx, output: Path, parts: list[tuple[Path, int]]) -> MappedAtoms:
     """The input blocks concatenated in file order, each with its own first row."""
     ws = ctx.workspace
-    inputs = {ws.root / a.path: a for a in CALL_INPUTS.get()}
     ranges = []
     start = 1
     for path, count in parts:
-        source = inputs.get(path)
-        if source is None:
-            source = ArtifactRef.from_path(path, "structure", ws.root)
-            parent = CALL_EVENT.get()
-        else:
-            written = source.model_copy(update={"role": "structure"})
-            parent = ws.ledger.producer(written)
         ranges.append(AtomRange(source_start=1, target_start=start, count=count,
-                                parent=AtomSource(source=source, source_atoms=count,
-                                                  source_event=parent)))
+                                parent=copy_source(ctx, path, count)))
         start += count
     return MappedAtoms(target=ArtifactRef.from_path(output, "structure", ws.root), ranges=ranges)
 
@@ -788,7 +791,7 @@ def _solvent_ranges(target: MappedAtoms, manifest: Manifest, root: Path) -> None
 
 def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
                    mapping: AtomMapping | None = None, manifest: Manifest | None = None,
-                   *, solvent: MappedAtoms | None = None) -> ArtifactRef:
+                   *, solvent: MappedAtoms | None = None, final: Path | None = None) -> ArtifactRef:
     """Bind the copies in production order. The last target owns the manifest,
     and each preceding target is an unchanged prefix of its atom order."""
     from myrmidon.engines.facts import data_dir_of
@@ -818,6 +821,10 @@ def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
             manifest.status = "unresolved"
     if solvent is not None:
         _solvent_ranges(solvent, manifest, ws.root)
+    if final is not None:
+        last = mapping.targets[-1]
+        mapping.targets.append(last.model_copy(update={
+            "target": ArtifactRef.from_path(final, "structure", ws.root), "copy_of": last.target}))
     ref = mapping.write(top.parent, ws.root)
     manifest.atom_mappings = [FileRead(role=ref.role, path=ref.path, sha256=ref.sha256)]
     manifest.digest = manifest.payload_digest()

@@ -1137,6 +1137,13 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             if ordinal is None:
                 return answer()
             hop["ordinal"] = ordinal
+            if target.copy_of:
+                if target.copy_of not in event.outputs or target.copy_of.sha256 != output.sha256:
+                    return answer()
+                hop["source"] = name = target.copy_of.path
+                hop["source_ordinal"] = ordinal
+                atom = [ordinal]
+                continue
             rows = target.sources(ordinal)
             if rows is None:
                 return answer()
@@ -1149,6 +1156,8 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             if sha256_cached(policy.artifact(source.path)) != source.sha256:
                 return answer()
             if not rows:
+                if ordinal in target.replacements:
+                    hop["replaces"] = dict(source=source.path, span=target.replacements[ordinal])
                 return answer("created", [dict(event=event.event_id, output=name, ordinal=ordinal)])
             hop["source"] = name = source.path
             if len(rows) == 1:

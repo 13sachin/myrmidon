@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from collections import defaultdict, deque
 from itertools import islice
 from pathlib import Path
 
@@ -39,6 +40,7 @@ from pydantic import BaseModel, Field, model_validator
 from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.contracts import (
     AtomMapping,
+    AtomRange,
     Contract,
     MappedAtoms,
     Produces,
@@ -56,7 +58,7 @@ from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topolo
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
-from myrmidon.engines.gromacs.manifest import copy_target, publish_copies
+from myrmidon.engines.gromacs.manifest import copy_source, copy_target, publish_copies
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     Pdb2gmxAnswers,
@@ -390,6 +392,67 @@ def _solvated_atoms(ctx, source: Path, output: Path) -> MappedAtoms | None:
     return copy_target(ctx, output, [(source, before.n_atoms)])
 
 
+def _ion_mapping(ctx, source: Path, output: Path, log: str) -> AtomMapping | None:
+    """Only genion's log identifies the displaced copies. Both indices are zero-based.
+
+    The remaining solvent stays in source order, followed by the ions grouped by
+    species. Check the reported sites against that order before claiming a link.
+    """
+    group = re.search(r"Number of \((\d+)-atomic\) solvent molecules:\s*(\d+)", log)
+    sites = re.findall(r"Replacing solvent molecule (\d+) \(atom (\d+)\) with (\S+)", log)
+    if not group or not sites:
+        return None
+    size, count = map(int, group.groups())
+    before, after = coordinates.read(source), coordinates.read(output)
+    if isinstance(before, coordinates.GroUnread) or isinstance(after, coordinates.GroUnread):
+        return None
+    first = int(sites[0][1]) - size * int(sites[0][0])
+    stop = first + size * count
+    if (not size or first < 0 or stop > before.n_atoms
+            or before.n_atoms - len(sites) * (size - 1) != after.n_atoms):
+        return None
+    removed = {}
+    for copy, atom, ion in sites:
+        row = int(atom)
+        if int(copy) >= count or row != first + size * int(copy) or row in removed:
+            return None
+        removed[row] = ion
+
+    target = MappedAtoms(target=artifact(ctx, output, "structure"), ranges=[])
+    start = dest = 0
+    by_ion = defaultdict(deque)
+    for row in sorted(removed):
+        if row > start:
+            target.ranges.append(AtomRange(source_start=start + 1, target_start=dest + 1,
+                                           count=row - start))
+            dest += row - start
+        start = row + size
+        by_ion[removed[row]].append(row)
+    if start < stop:
+        target.ranges.append(AtomRange(source_start=start + 1, target_start=dest + 1,
+                                       count=stop - start))
+        dest += stop - start
+    for i in range(dest, dest + len(sites)):
+        rows = by_ion[after.names[i]]
+        if not rows:
+            return None
+        row = rows.popleft()
+        if not (after.positions_nm[i] == before.positions_nm[row]).all():
+            return None
+        target.exceptions.append((i + 1, None))
+        target.replacements[i + 1] = (row + 1, row + size)
+    if stop < before.n_atoms:
+        target.ranges.append(AtomRange(source_start=stop + 1, target_start=dest + len(sites) + 1,
+                                       count=before.n_atoms - stop))
+    for block in target.ranges:
+        i, j, n = block.source_start - 1, block.target_start - 1, block.count
+        if not (before.positions_nm[i:i + n] == after.positions_nm[j:j + n]).all():
+            return None
+    return AtomMapping(study=ctx.workspace.root.name, producer=CALL_EVENT.get(),
+                       **copy_source(ctx, source, before.n_atoms).model_dump(),
+                       targets=[target], omitted=sorted(target.replacements.values()))
+
+
 def build_system(ctx: ToolContext, p) -> Observation:
     precheck(ctx, structure_findings(p))
     ws = ctx.workspace
@@ -655,6 +718,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         said.append(f"{facts['n_solvent']} waters from {solvent_template(p.water)}")
 
     copied_top = top
+    ion_maps = []
 
     # (e) ions, when the system is charged or salt is asked
     charged = charge is None or abs(charge) > 1e-3
@@ -722,6 +786,10 @@ def build_system(ctx: ToolContext, p) -> Observation:
             return stop("genion", gmx_error(proc), proc, code="GMX_GENION_FAILED")
         n_pos, n_neg = ions_added(proc.stdout + proc.stderr)
         facts.update(n_ions_positive=n_pos, n_ions_negative=n_neg)
+        if CALL_EVENT.get() and replacement is None:
+            ions = _ion_mapping(ctx, gro, ionized, proc.stderr)
+            if ions:
+                ion_maps.append((top_i, ions))
         gro, top = ionized, top_i
         written += [(gro, "structure"), (top, "topology")]
         done.append("genion")
@@ -790,6 +858,12 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 written.append((mapped_top, "topology"))
         ref = publish_copies(ctx, mapped_top, copies, conversion,
                              manifest if mapped_top == final_top else None, solvent=wet_atoms)
+        written.append((ws.root / ref.path, ref.role))
+    for ion_top, ions in ion_maps:
+        last_pass = ion_top == top
+        ref = publish_copies(ctx, final_top if last_pass else ion_top, [], ions,
+                             manifest if last_pass else None,
+                             final=final_gro if last_pass and gro != final_gro else None)
         written.append((ws.root / ref.path, ref.role))
     if replacement is not None:
         for path, role in [*final, *written]:
@@ -1109,18 +1183,23 @@ class GenionRequest(BaseModel):
 @recorded("gmx_genion", requires={"gromacs"},
           contract=Contract(consumes={"tpr": "tpr", "structure": "structure",
                                       "topology": "topology", "index": "index"},
-                            produces=(Produces("structure"), Produces("topology"))))
+                            produces=(Produces("structure", layout_of=new_atoms,
+                                               mapped_by="atom_mapping"), Produces("topology"))))
 def genion(ctx: ToolContext, p: GenionRequest) -> Observation:
     """genion replacing ``p.replace_group`` with ions, from ``p.tpr`` or a run input built
     from ``p.structure``, on a copy of ``p.topology`` in the stage; the ion counts are read
     from its output."""
     stage = ctx.workspace.stage("prep")
     given = resolve_in_ws(ctx, p.topology)
+    if given.parent == stage:
+        # Keep the solvated topology and its sealed layout intact.
+        stage = ctx.workspace.run_dir(stage, "genion")
     built = []
     if p.tpr is not None:
         tpr = resolve_in_ws(ctx, p.tpr)
     else:
-        tpr, built, stopped = _genion_run_input(ctx, stage, p.structure, given)
+        source = structure_input(ctx, p.structure)
+        tpr, built, stopped = _genion_run_input(ctx, stage, source, given)
         if stopped is not None:
             return stopped
     # genion rewrites the topology too — see solvate
@@ -1161,6 +1240,11 @@ def genion(ctx: ToolContext, p: GenionRequest) -> Observation:
                       command=command, log_tail=tail(proc.stderr), findings=advisory)
     n_atoms, box = read_gro_info(out)
     n_pos, n_neg = ions_added(proc.stderr + proc.stdout)
+    if p.structure:
+        ions = _ion_mapping(ctx, source, out, proc.stderr)
+        if ions:
+            carry_residue_map([source, given], [out, topology])
+            built.append(publish_copies(ctx, topology, [], ions))
     return Observation(
         ok=True,
         summary=f"Ions added: +{n_pos if n_pos is not None else '?'} / "
@@ -1179,14 +1263,14 @@ def genion(ctx: ToolContext, p: GenionRequest) -> Observation:
     )
 
 
-def _genion_run_input(ctx: ToolContext, stage: Path, structure: str, topology: Path):
+def _genion_run_input(ctx: ToolContext, stage: Path, structure: Path, topology: Path):
     """(the .tpr genion reads, its artifacts, a failed observation or None)."""
-    tpr, files, proc = genion_run_input(ctx, stage, resolve_in_ws(ctx, structure), topology)
+    tpr, files, proc = genion_run_input(ctx, stage, structure, topology)
     if tpr is None:
         why = gmx_error(proc)
         return None, [], failed(
             "GROMPP_FAILED", why, summary=f"grompp could not make genion's run input from "
-            f"{structure} and {ctx.workspace.relpath(topology)}: {why}",
+            f"{ctx.workspace.relpath(structure)} and {ctx.workspace.relpath(topology)}: {why}",
             command=list(proc.args), findings=grompp_warnings(proc.stderr),
             log_tail=tail(proc.stderr, 30))
     return tpr, [artifact(ctx, path, role) for path, role in files], None
