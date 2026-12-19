@@ -568,12 +568,13 @@ def assignment(ctx: ToolContext, role: Role, phase: str, instructions: str, task
                round: int = 0, attachments: tuple[Attachment, ...] = (), handoff: str = "",
                billed_tokens: int | None = None, stop_on_wait: bool = False,
                watch_event: dict | None = None, mandate_digest: str | None = None,
-               stage: str | None = None, submission: str | None = None) -> RoleRequest:
+               stage: str | None = None, submission: str | None = None,
+               review_digest: str = "") -> RoleRequest:
     """Describe the work before the host supplies the route and tool presentation."""
     return RoleRequest(
         instructions=instructions, task=handoff + task, role=role, phase=phase,
         checkpoint="pre_spend" if phase in ("setup", "pre_spend") else "post_analysis",
-        round=round, model_route=role, attachments=attachments,
+        round=round, review_digest=review_digest, model_route=role, attachments=attachments,
         study=ctx.workspace.root if ctx.workspace else None, assignment_id=uuid4().hex,
         assigned_job=watch_event["job_id"] if watch_event else None,
         assigned_recovery=submission, assigned_stage=stage, unattended=True,
@@ -619,7 +620,8 @@ def review_request(ctx: ToolContext, snapshot: dict, *, prompt: str, images: boo
         prompt += ("\n\nShown with this message, in this order, the figures "
                    + ", ".join(part.path for part in shown))
     return assignment(ctx, "critic", checkpoint, _CRITIC_PROMPTS[checkpoint], prompt,
-                      round=round, attachments=tuple(shown), model_calls=model_calls,
+                      round=round, review_digest=snapshot["digest"], attachments=tuple(shown),
+                      model_calls=model_calls,
                       study_tokens=study_tokens, session_tokens=session_tokens)
 
 
@@ -823,7 +825,7 @@ class Conductor:
                       and e["phase"] == "setup" and e["round"] == 0), None)
         if recorded and self.spec is not None:
             resume = self._spec_built()
-        elif setup:
+        elif setup and not resume:
             resume = any(e["kind"] == "role_result"
                          and e["assignment_id"] == setup["assignment_id"]
                          and e["result"]["outcome"] == "completed" for e in events)

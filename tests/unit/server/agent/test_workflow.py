@@ -1368,3 +1368,27 @@ def test_resume_preserves_a_lead_transcript_without_role_records(ws_ctx, tmp_pat
         critic_completion_fn=scripted()).run(QUESTION, resume=True)
     assert resumed.awaits_approval and not resumed.critic_verdicts
     assert path.read_text().startswith(original)
+
+
+def test_final_turn_review(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+    read = FakeMessage(tool_calls=[FakeToolCall("doctor", {})])
+    result = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(*[read] * 5, says("approve"))).run(QUESTION)
+    assert result.awaits_approval
+    verdict, = result.critic_verdicts
+    assert (verdict.n_turns, verdict.decision) == (6, "approve")
+
+
+def test_explicit_resume_after_failed_setup(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+
+    def down(**kwargs):
+        raise ConnectionError
+
+    runner = WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=down,
+                            critic_completion_fn=scripted(says("approve")))
+    assert runner.run(QUESTION).status == "stopped"
+    result = runner.run(QUESTION, resume=True)
+    assert result.awaits_approval and not result.lead_episodes

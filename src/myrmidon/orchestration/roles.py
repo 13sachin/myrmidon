@@ -68,6 +68,7 @@ class RoleRequest:
     watch_event: dict | None = None
     mandate_digest: str | None = None
     assigned_stage: str | None = None
+    review_digest: str = ""
 
 
 @dataclass(frozen=True)

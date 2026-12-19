@@ -1188,7 +1188,10 @@ class NativeRunner:
         before = loop._calls
         episode = loop.ask(request.task, parts, watch_event=request.watch_event, cancel=cancel)
         stop = episode.stop_reason
-        if stop in (*BUDGET_STOPS, StopReason.TOKEN_CEILING):
+        if request.review_digest and stop == StopReason.MAX_TURNS and episode.final_answer:
+            # The last permitted call is reserved for the critic’s closing answer.
+            outcome = "completed"
+        elif stop in (*BUDGET_STOPS, StopReason.TOKEN_CEILING):
             outcome = "limit"
         elif stop in (StopReason.COMPLETED, StopReason.WAITING, StopReason.JOB_STOPPED):
             outcome = "completed"
