@@ -673,11 +673,7 @@ class AgentLoop:
                 running.result()
         store = pipeline.existing_jobstore(ctx.workspace)
         for job_id in sorted(watched):
-            request = store.cancellation(job_id)
-            state = store.get(job_id).state
-            if state is JobState.CANCELLED or (
-                    not state.terminal and request is not None and request.approved_term is not None
-                    and (request.result is None or request.result.disposition != "refused")):
+            if pipeline.job_stopped(store, job_id):
                 stopped_jobs.append(job_id)
 
     def _opening_tool(self, tools: Sequence[dict]) -> dict | None:

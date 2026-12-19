@@ -836,6 +836,8 @@ class Conductor:
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
             assigned_recovery=request.assigned_recovery, stage=request.assigned_stage,
+            watched_jobs=(pipeline.watch_jobs(self.ctx, digest=request.mandate_digest)
+                          if request.stop_on_wait else ()),
             ledger_size=len(list(ws.ledger.events())) if ws else 0,
             spent_before=self.ctx.config.session.max_tokens - request.limits.study_tokens,
             attachments=[a.sha256 for a in request.attachments])
@@ -850,6 +852,9 @@ class Conductor:
                 request = replace(request, task=_operator_task(incident))
             reply = runner.run(request, Event())
             result = reconcile(request, RoleResult(**vars(reply)))
+            if result.stop == StopReason.JOB_STOPPED and not self._job_stopped(request, result):
+                result = replace(result, outcome="failed", reason="unverified_job_stop",
+                                 final_text=None)
         # A separate transcript named by assignment id references the complete journal
         # entry. Runners sharing a transcript must return the coordinates explicitly.
         if result.binding is None and Path(result.transcript_ref).stem == request.assignment_id:
@@ -861,6 +866,31 @@ class Conductor:
         self.journal.emit("role_result", assignment_id=request.assignment_id,
                           role=request.role, result=asdict(result), provenance_ids=ids)
         return result
+
+    def _job_stopped(self, request: RoleRequest, result: RoleResult) -> bool:
+        """Only a confirmed stop during this request releases a decision turn."""
+        store = pipeline.existing_jobstore(self.ctx.workspace)
+        if not store:
+            return False
+        held = set()
+        for event in reversed(self.journal.events()):
+            if event["kind"] == "role_assignment":
+                if result.waiting_on in event["watched_jobs"]:
+                    held.add(result.waiting_on)
+                break
+            held.update(event.get("held_jobs", []))
+        for job in store.list():
+            if job.job_id not in held or job.meta.get("mandate") != request.mandate_digest:
+                continue
+            if pipeline.job_stopped(store, job.job_id):
+                return True
+        return False
+
+    def _lead_limit(self, phase: str, response: RoleResult) -> None:
+        self.journal.emit(ALLOWANCE_EVENT, phase=phase, stop_reason=response.stop,
+                          n_turns=response.turns, tokens=response.tokens, billed=response.tokens,
+                          new_tokens=response.usage.get("new_tokens", response.tokens),
+                          said=(response.final_text or "").strip())
 
     def _finish_operator(self, key, stage, submission, digest, turns_left, response):
         claim_operator_turn(self.ctx.workspace, digest, submission,
@@ -880,10 +910,15 @@ class Conductor:
         settled = next((e for e in reversed(events) if e["kind"] == "role_result"
                         and e["assignment_id"] == key), None)
         if settled:
+            response = RoleResult(**settled["result"])
+            tail = events[events.index(settled) + 1:]
+            if (pending["role"] == "lead" and response.outcome == "limit"
+                    and response.stop in BUDGET_STOPS
+                    and not any(e["kind"] == ALLOWANCE_EVENT for e in tail)):
+                self._lead_limit(pending["phase"], response)
             if pending["role"] == "operator" and not any(
                     e.get("phase") == "operator_finished" and e["episode_id"] == key
                     for e in events):
-                response = RoleResult(**settled["result"])
                 self._finish_operator(key, pending["stage"], pending["assigned_recovery"],
                                       pending["mandate_digest"], pending["limits"]["model_calls"],
                                       response)
@@ -1003,17 +1038,18 @@ class Conductor:
             spent = allowance_stops(transcript.events())
             if len(spent) < MAX_ALLOWANCE_STOPS:
                 return False
-            transcript.emit(ALLOWANCE_CAP_EVENT, stops=len(spent))
-            blocked(f"the lead's last {len(spent)} requests each ended on what its episode "
-                    "allows, each in a new session: " + "; ".join(
-                        f"{e['stop_reason'].lower()} after {e['n_turns']} turns and "
-                        + (f"{e['new_tokens']} tokens counted once, " if "new_tokens" in e
-                           else "") + f"{e['tokens']} tokens summed over its calls"
-                        for e in spent)
-                    + f" (an episode allows {self.max_turns} turns, "
-                    f"{self.ctx.config.session.max_episode_tokens} tokens counted once and "
-                    f"{self.ctx.config.session.max_episode_billed} summed over its calls: "
-                    "[session] max_episode_tokens, max_episode_billed)")
+            reason = (f"the lead's last {len(spent)} requests each ended on what its episode "
+                      "allows, each in a new session: " + "; ".join(
+                          f"{e['stop_reason'].lower()} after {e['n_turns']} turns and "
+                          + (f"{e['new_tokens']} tokens counted once, " if "new_tokens" in e
+                             else "") + f"{e['tokens']} tokens summed over its calls"
+                          for e in spent)
+                      + f" (an episode allows {self.max_turns} turns, "
+                      f"{self.ctx.config.session.max_episode_tokens} tokens counted once and "
+                      f"{self.ctx.config.session.max_episode_billed} summed over its calls: "
+                      "[session] max_episode_tokens, max_episode_billed)")
+            transcript.emit(ALLOWANCE_CAP_EVENT, stops=len(spent), blocker=reason)
+            blocked(reason)
             return True
 
         def ask(prompt: str, *, phase: str, watch_event: dict | None = None,
@@ -1064,11 +1100,7 @@ class Conductor:
                 blocked(self._allowance()[1])
             elif reply.outcome == "limit":
                 # Committed work stays in the study. The next request starts a new session.
-                billed = reply.tokens
-                transcript.emit(ALLOWANCE_EVENT, phase=phase, stop_reason=reply.stop,
-                                n_turns=reply.turns, tokens=billed, billed=billed,
-                                new_tokens=reply.usage.get("new_tokens", billed),
-                                said=(reply.final_text or "").strip())
+                self._lead_limit(phase, reply)
                 session["wake"] = True
             return reply
 
@@ -1099,6 +1131,10 @@ class Conductor:
             phase("needs_researcher", blocker=reason, live_job_ids=result.live_job_ids)
             return self._closed(result)
 
+        last = next((e for e in reversed(events)
+                     if e["kind"] in ("phase", ALLOWANCE_CAP_EVENT)), {})
+        if last.get("kind") == ALLOWANCE_CAP_EVENT and last.get("blocker"):
+            return blocked(last["blocker"])
         if not resume and self.spec is not None:
             from myrmidon.orchestration.spec import build_spec
 
@@ -1152,7 +1188,14 @@ class Conductor:
             marker = next((e for e in reversed(events)
                            if e.get("checkpoint") == current["checkpoint"]
                            and e["kind"] in ("review_revision", "revision_complete",
-                                             "review_stop", REVIEW_EVENT)), {})
+                                             "reply_pending", "review_stop", REVIEW_EVENT)), {})
+            if marker.get("kind") == "reply_pending":
+                if reply and reply != marker["said"]:
+                    raise MyrmidonError("a different reply is already pending")
+                self._replied(transcript, marker)
+                result.reply_recorded = True
+                reply = ""
+                revising.add(current["checkpoint"])
             if marker.get("kind") == "review_revision":
                 revising.add(current["checkpoint"])
             if (marker.get("kind") == "review_stop" and marker["digest"] == current["digest"]
@@ -1162,7 +1205,11 @@ class Conductor:
             raise MyrmidonError("a reply answers the review of the report that stopped the "
                                 "study as it stands, and no such review stands")
         if reply:  # the stop's one revision, carried on below as an interrupted one is
-            self._replied(transcript, stops.pop("post_analysis"), reply)
+            pending = dict(checkpoint="post_analysis", said=reply,
+                           reason=stops.pop("post_analysis")["reason"],
+                           ledger_size=len(list(self.ctx.workspace.ledger.events())))
+            transcript.emit("reply_pending", **pending)
+            self._replied(transcript, pending)
             result.reply_recorded = True
             revising.add("post_analysis")
         for marker in stops.values():
@@ -1529,12 +1576,14 @@ class Conductor:
                         if e["kind"] == "role_result"
                         and e["assignment_id"] == pending.get("assignment_id")), None)
         snapshot = review_snapshot(self.ctx, checkpoint)
-        same = previous.get("digest") == snapshot["digest"]
-        start = int(same and previous.get("kind") in ("revision_complete", "review_retry"))
+        start = int(previous.get("kind") in ("revision_complete", "review_retry"))
+        if settled and settled.outcome == "completed" and pending["role"] == "critic":
+            # A settled review of superseded evidence still consumed its round.
+            start = pending["round"] + int(pending["review_digest"] != snapshot["digest"])
         issues = []
         # what the researcher replied to the review this revision answers, if they did
         replied = (_REPLIED.format(reply=previous["said"])
-                   if previous.get("kind") == "review_revision" and previous.get("said") else "")
+                   if previous.get("said") else "")
         if previous.get("kind") == "review_revision":  # the lead's revision, interrupted
             issue_list = "\n".join(f"- {issue}" for issue in previous.get("issues", []))
             finished = (settled and settled.outcome == "completed" and pending["role"] == "lead"
@@ -1542,7 +1591,8 @@ class Conductor:
             if not finished and not revise(_REVISE.format(issues=issue_list) + replied):
                 return False
             transcript.emit("revision_complete", checkpoint=checkpoint,
-                            digest=review_snapshot(self.ctx, checkpoint)["digest"])
+                            digest=review_snapshot(self.ctx, checkpoint)["digest"],
+                            said=previous.get("said", ""))
             start = MAX_REVISIONS
         for revision in range(start, MAX_REVISIONS + 1):
             snapshot = review_snapshot(self.ctx, checkpoint)
@@ -1629,21 +1679,28 @@ class Conductor:
                         reason=result.blocker)
         return False
 
-    def _replied(self, transcript: Journal, stop: dict, reply: str) -> None:
+    def _replied(self, transcript: Journal, pending: dict) -> None:
         """The researcher's reply to the review of the report that stopped the study
-        (``stop``): recorded on the ledger as their decision, in their words, and in the
+        is recorded on the ledger as their decision, in their words, and in the
         lead's transcript as the one revision that review is owed, which states the
         review's reason and the reply. The words are given no meaning here: the lead reads
         them in its revision and the referee in the review after it."""
-        from myrmidon.core.evidence import DecisionRequest
+        from myrmidon.core.evidence import DecisionRequest, study_decisions
 
-        recorded = record_decision(self.ctx, DecisionRequest(
+        reply = pending["said"]
+        request = DecisionRequest(
             category="analysis", subject="review of the report",
             choice="replied to the review that stopped the study", by="researcher", said=reply,
-            basis="The review of the report stopped the study and the researcher answered it."))
+            basis="The review of the report stopped the study and the researcher answered it.")
+        later = list(self.ctx.workspace.ledger.events())[pending["ledger_size"]:]
+        decision = next((key for key, d in study_decisions(later)
+                         if d.by == request.by and d.said == reply and d.choice == request.choice
+                         and d.subject == request.subject and d.category == request.category), None)
+        if not decision:
+            decision = record_decision(self.ctx, request).provenance_id
         transcript.emit("review_revision", checkpoint="post_analysis",
                         digest=review_snapshot(self.ctx, "post_analysis")["digest"],
-                        issues=[stop["reason"]], said=reply, decision=recorded.provenance_id)
+                        issues=[pending["reason"]], said=reply, decision=decision)
 
     def _waived(self, proposal: dict) -> bool:
         """Whether the researcher accepted the findings of a review of the proposal as it

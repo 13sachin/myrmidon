@@ -1122,6 +1122,15 @@ def poll_delay(seconds: float, observations: Iterable[Observation]) -> float:
     return seconds
 
 
+def job_stopped(store, job_id: str) -> bool:
+    """A cancelled job or an approved watch stop still awaiting confirmation."""
+    request = store.cancellation(job_id)
+    state = store.get(job_id).state
+    return state == JobState.CANCELLED or (
+        not state.terminal and request is not None and request.approved_term is not None
+        and (request.result is None or request.result.disposition != "refused"))
+
+
 def watch_jobs(ctx: ToolContext, *, digest: str | None = None) -> tuple[str, ...]:
     """Live bookings under the current approved watch, for a client polling independently."""
     if ctx.workspace is None or ctx.backend is None:

@@ -16,7 +16,7 @@ from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.orchestration import continuation, pipeline
 from myrmidon.orchestration.conductor import conduct, read_role_results
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
-from myrmidon.orchestration.roles import OPERATOR_TOKEN_LIMIT
+from myrmidon.orchestration.roles import OPERATOR_TOKEN_LIMIT, RoleResult
 
 study = recorded.study
 APPROVE = ([], recorded.verdict("approve"))
@@ -166,14 +166,14 @@ def test_changed_proposal_invalidates_the_old_approval(approved, tmp_path):
     assert events(ctx.workspace)[-1]["mandate_digest"] != old.digest
 
 
-def stop_after_result(monkeypatch, runner, cut, run):
+def stop_after_result(monkeypatch, runner, cut, run, event="role_result"):
     from myrmidon.orchestration.roles import Journal
 
     emit = Journal.emit
 
     def interrupt(self, kind, **payload):
         emit(self, kind, **payload)
-        if kind == "role_result" and len(runner.requests) == cut:
+        if kind == event and len(runner.requests) == cut:
             raise KeyboardInterrupt
 
     with monkeypatch.context() as patch:
@@ -403,3 +403,90 @@ def test_operator_cut_before_launch(approved, tmp_path, monkeypatch):
     assert later.resume(ctx).status == "needs_researcher"
     assert [r.role for r in later.requests] == ["operator"]
     assert len(submissions) == 1
+
+
+@pytest.mark.parametrize("event", ["role_result", "allowance_wait", "allowance_cap"])
+def test_third_limit_cut(approved, tmp_path, monkeypatch, event):
+    ctx, files, _ = approved
+
+    class Limited(Script):
+        def run(self, request, cancel):
+            return replace(super().run(request, cancel), outcome="limit", reason="model_calls")
+
+    first = Limited(ctx, [([], "Measurements still due.")] * 3, tmp_path)
+    stop_after_result(monkeypatch, first, 3, lambda: first.resume(ctx), event)
+    later = Script(ctx, recorded.script(files)[4:], tmp_path)
+    assert later.resume(ctx).status == "needs_researcher"
+    assert not later.requests
+    assert later.resume(ctx).status == "completed"
+    assert "Measurements still due." in later.requests[0].handoff
+
+
+@pytest.mark.parametrize("old_job", [False, True])
+def test_unverified_job_stops(approved, tmp_path, monkeypatch, old_job):
+    from myrmidon.core.observation import JobState
+    from myrmidon.execution.backend import JobSpec
+
+    ctx, _, submissions = approved
+    job = None
+    if old_job:
+        store = open_jobstore(ctx.workspace)
+        job = store.add("simulated", "prior", JobSpec(argv=["engine"], cwd=ctx.workspace.root),
+                        "stage:prior", {"mandate": mandate.read_mandate(ctx.workspace).digest})
+        store.observe(job, JobState.CANCELLED, None)
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance(
+        "needs_lead", stage="minimise"))
+
+    class Stopped(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            if len(self.requests) <= 5:
+                return RoleResult(**{**vars(reply), "reason": "JOB_STOPPED"}, waiting_on=job)
+            return reply
+
+    runner = Stopped(ctx, [([], "Stopped.")] * 6, tmp_path)
+    assert runner.resume(ctx).status == "stopped"
+    assert len(runner.requests) <= 3 and not submissions
+    assert not [e for e in events(ctx.workspace) if e["kind"] == "decision_uncounted"]
+
+
+def test_review_cut_before_evidence_change(study, tmp_path, monkeypatch):
+    ctx, files, submissions = study
+    first = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    stop_after_result(monkeypatch, first, 2, lambda: conduct(ctx, recorded.QUESTION, runner=first))
+    old = mandate.read_mandate(ctx.workspace)
+    mandate.write_mandate(ctx.workspace, old.model_copy(update={
+        "revision": old.revision + 1, "ceiling_core_h": old.ceiling_core_h + 1,
+        "reason": "Revised resources"}))
+    later = Script(ctx, [([], "Unread."), APPROVE], tmp_path)
+    result = later.resume(ctx)
+    assert not result.awaits_approval and not submissions
+    assert [r.round for r in later.requests] == [1]
+
+
+def test_reply_cut_before_revision(approved, tmp_path, monkeypatch):
+    from myrmidon.core.evidence import study_decisions
+    from myrmidon.orchestration import conductor
+
+    ctx, files, _ = approved
+    issue = "Specify the window."
+    reply = "Use the last half."
+    first = Script(ctx, [recorded.script(files)[4],
+                         ([], recorded.verdict("needs_researcher", issue))], tmp_path)
+    assert first.resume(ctx).status == "needs_researcher"
+    record = conductor.record_decision
+
+    def interrupt(*args, **kwargs):
+        record(*args, **kwargs)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(conductor, "record_decision", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            conduct(ctx, recorded.QUESTION, runner=first, resume=True, reply=reply)
+    later = Script(ctx, [APPROVE, APPROVE], tmp_path)
+    assert later.resume(ctx).status == "completed"
+    assert [(r.role, r.round) for r in later.requests] == [("lead", 1), ("critic", 1)]
+    assert issue in later.requests[0].task and all(reply in r.task for r in later.requests)
+    assert len([d for _, d in study_decisions(ctx.workspace.ledger.events())
+                if d.by == "researcher" and d.said == reply]) == 1
