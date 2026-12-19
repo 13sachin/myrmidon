@@ -1,0 +1,203 @@
+"""Workflow checkpoints with fresh runners and a simulated job store."""
+
+import json
+import subprocess
+import sys
+from dataclasses import replace
+
+import pytest
+from tests.conftest import failing_first, prepare_and_run, sign
+from tests.unit.orchestration.test_pipeline import CRASHED
+from tests.workflow import test_conductor as recorded
+
+from myrmidon.core import mandate
+from myrmidon.core.workspace import Workspace
+from myrmidon.execution.jobstore import open_jobstore
+from myrmidon.orchestration import pipeline
+from myrmidon.orchestration.conductor import conduct, read_role_results
+from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
+from myrmidon.orchestration.roles import OPERATOR_TOKEN_LIMIT
+
+study = recorded.study
+APPROVE = ([], recorded.verdict("approve"))
+
+
+def test_conductor_import_without_agent():
+    subprocess.run([sys.executable, "-c", """
+import sys
+sys.modules["myrmidon.server.agent"] = None
+from myrmidon.orchestration.conductor import conduct
+assert not any(name.startswith("myrmidon.server.agent.") for name in sys.modules)
+"""], check=True)
+
+
+def events(ws):
+    return [json.loads(line) for line in
+            (ws.state_dir / "transcripts/lead.jsonl").read_text().splitlines()]
+
+
+class Script(recorded.ScriptedRunner):
+    def __init__(self, ctx, scripts, tmp_path):
+        super().__init__(scripts, tmp_path, ctx.workspace.root)
+        self.requests = []
+
+    def run(self, request, cancel):
+        entry = events(Workspace.open(request.study))[-1]
+        assert (entry["kind"], entry["assignment_id"]) == ("role_assignment", request.assignment_id)
+        self.requests.append(request)
+        return super().run(request, cancel)
+
+    def resume(self, ctx):
+        return conduct(replace(ctx, workspace=Workspace.open(self.study)), recorded.QUESTION,
+                       runner=self, resume=True)
+
+
+@pytest.fixture
+def approved(study, tmp_path):
+    ctx, files, submissions = study
+    setup = recorded.script(files)[0]
+    terms = next(args for name, args in setup[0] if name == "mandate_write")
+    terms["model_fixes"] = 1
+    runner = Script(ctx, [setup, APPROVE], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=runner).awaits_approval
+    sign(ctx)
+    return ctx, files, submissions
+
+
+def test_interrupted_revision_resumes_in_the_same_round(study, tmp_path):
+    ctx, files, submissions = study
+    script = recorded.script(files)
+
+    class Interrupted(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            if request.role == "lead" and request.round:
+                return replace(reply, outcome="failed", reason="INTERRUPTED", final_text=None)
+            return reply
+
+    first = Interrupted(ctx, script[:3], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=first).status == "stopped"
+    assert read_role_results(ctx.workspace)[-1].outcome == "failed"
+    later = Script(ctx, [([], "Revision complete."), APPROVE], tmp_path)
+    assert later.resume(ctx).awaits_approval
+    assert [(r.role, r.round) for r in later.requests] == [("lead", 1), ("critic", 1)]
+    assert later.requests[0].handoff and not submissions
+    assert sum(e.tool == "protocol_write" for e in ctx.workspace.ledger.events()) == 2
+
+
+def test_wait_releases_the_lead_until_the_job_is_collected(approved, tmp_path, monkeypatch):
+    ctx, _, submissions = approved
+    _, job = prepare_and_run(ctx, "minimise", walltime_min=6)
+    monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0)
+    monkeypatch.setattr(pipeline, "advance", lambda *a, **k: pipeline.Advance(
+        "needs_lead", stage="relax"))
+
+    class Waiting(Script):
+        def run(self, request, cancel):
+            if self.requests:
+                assert open_jobstore(ctx.workspace).get(job.job_id).meta["collected"]
+            return super().run(request, cancel)
+
+    runner = Waiting(ctx, [([("job_status", {"job_id": job.job_id, "wait_seconds": 0})],
+                            "Waiting."), ([], "Requires a decision.")], tmp_path)
+    assert runner.resume(ctx).status == "needs_researcher"
+    assert [r.phase for r in runner.requests] == ["running", "running"]
+    assert len(submissions) == 1 and not pipeline.live_jobs(ctx.workspace)
+    assert len([e for e in events(ctx.workspace) if e["kind"] == "decision_uncounted"]) == 1
+
+
+def test_operator_replaces_only_the_assigned_failure(approved, tmp_path):
+    ctx, files, submissions = approved
+    ctx.backend.outcomes = failing_first(1, CRASHED)
+
+    class Recovery(Script):
+        def run(self, request, cancel):
+            if request.role == "operator":
+                prior, = open_jobstore(ctx.workspace).list()
+                assert request.assigned_recovery == prior.meta["event_id"]
+                assert request.limits.model_calls == OPERATOR_TURN_LIMIT
+                assert request.limits.session_tokens == OPERATOR_TOKEN_LIMIT
+                action = request.channel.call("stage_run", {"stage": "minimise", "walltime_min": 6})
+                assert action.ok, action
+            return super().run(request, cancel)
+
+    runner = Recovery(ctx, [([], "Retried."), *recorded.script(files)[4:]], tmp_path)
+    result = runner.resume(ctx)
+    assert result.status == "completed", result.blocker
+    assert [r.role for r in runner.requests] == ["operator", "lead", "critic"]
+    assert len(submissions) == 3
+    assert [j.meta["recovery_parent"] for j in open_jobstore(ctx.workspace).list()
+            if "recovery_parent" in j.meta] == [runner.requests[0].assigned_recovery]
+
+
+def test_allowance_preserves_the_account_and_remaining_work(approved, tmp_path):
+    ctx, files, submissions = approved
+
+    class Limited(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            if len(self.requests) == 1:
+                return replace(reply, outcome="limit", reason="model_calls")
+            return reply
+
+    runner = Limited(ctx, [([], "Measurements still due."), *recorded.script(files)[4:]], tmp_path)
+    assert runner.resume(ctx).status == "completed"
+    first, second, critic = runner.requests
+    assert first.phase == second.phase == "analysis" and critic.role == "critic"
+    assert runner.records[0]["final_text"] in second.handoff
+    assert second.limits.study_tokens == first.limits.study_tokens - 150
+    assert len(submissions) == 2
+
+
+def test_changed_proposal_invalidates_the_old_approval(approved, tmp_path):
+    ctx, _, submissions = approved
+    old = mandate.read_mandate(ctx.workspace)
+    mandate.write_mandate(ctx.workspace, old.model_copy(update={
+        "revision": old.revision + 1, "ceiling_core_h": old.ceiling_core_h + 1,
+        "reason": "Revised resources"}))
+    runner = Script(ctx, [APPROVE], tmp_path)
+    result = runner.resume(ctx)
+    assert result.awaits_approval and not submissions
+    assert [r.phase for r in runner.requests] == ["pre_spend"]
+    assert events(ctx.workspace)[-1]["mandate_digest"] != old.digest
+
+
+def stop_after_result(monkeypatch, runner, cut, run):
+    from myrmidon.orchestration.roles import Journal
+
+    emit = Journal.emit
+
+    def interrupt(self, kind, **payload):
+        emit(self, kind, **payload)
+        if kind == "role_result" and len(runner.requests) == cut:
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "emit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+
+
+def test_settled_operator_is_not_reassigned(approved, tmp_path, monkeypatch):
+    ctx, _, submissions = approved
+    ctx.backend.outcomes = failing_first(1, CRASHED)
+    first = Script(ctx, [([], "No replacement.")], tmp_path)
+    stop_after_result(monkeypatch, first, 1, lambda: first.resume(ctx))
+    assert [r.role for r in first.requests] == ["operator"]
+    later = Script(ctx, [], tmp_path)
+    assert later.resume(ctx).status == "needs_researcher"
+    assert not later.requests and len(submissions) == 1
+
+
+@pytest.mark.parametrize("cut", [2, 3, 4], ids=["verdict", "revision", "approval"])
+def test_restart_consumes_a_settled_result_once(study, tmp_path, monkeypatch, cut):
+    ctx, files, submissions = study
+    script = recorded.script(files)
+    first = Script(ctx, script[:cut], tmp_path)
+    stop_after_result(monkeypatch, first, cut,
+                      lambda: conduct(ctx, recorded.QUESTION, runner=first))
+    later = Script(ctx, script[cut:4], tmp_path)
+    assert later.resume(ctx).awaits_approval
+    assert [r.final_text for r in read_role_results(ctx.workspace)] == [
+        answer for _, answer in script[:4]]
+    assert not submissions

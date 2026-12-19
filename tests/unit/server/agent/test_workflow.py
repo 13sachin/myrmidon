@@ -1350,3 +1350,21 @@ def test_native_role_returns_the_answer_or_stop_and_its_cost(
     assert result.final_text == getattr(reply, "content", None)
     assert result.usage["prompt_tokens"] == sum(
         call["response"]["usage"]["prompt_tokens"] for call in trace if "response" in call)
+
+
+def test_resume_preserves_a_lead_transcript_without_role_records(ws_ctx, tmp_path):
+    _proposed(ws_ctx)
+    first = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(did()),
+        critic_completion_fn=scripted(says("approve"))).run(QUESTION)
+    assert first.awaits_approval
+    path = tmp_path / "lead.jsonl"
+    original = "".join(line for line in path.read_text().splitlines(keepends=True)
+                       if json.loads(line)["kind"] not in {
+                           "role_assignment", "role_result", "approval_wait"})
+    path.write_text(original)
+    resumed = WorkflowRunner(
+        "fake", ws_ctx, transcript_dir=tmp_path, lead_completion_fn=scripted(),
+        critic_completion_fn=scripted()).run(QUESTION, resume=True)
+    assert resumed.awaits_approval and not resumed.critic_verdicts
+    assert path.read_text().startswith(original)
