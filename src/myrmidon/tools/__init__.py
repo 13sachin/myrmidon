@@ -24,7 +24,11 @@ def register_all() -> None:
     from myrmidon.core.tool import REGISTRY
     from myrmidon.engines.facts import engine_environment
     from myrmidon.engines.registry import adapters
+    from myrmidon.orchestration import roles
     from myrmidon.orchestration.position import finalize_result
+    from myrmidon.tools.profiles import tool_session
+
+    roles.tool_session = tool_session
 
     adapters()  # what each engine registers as it loads, before any call is judged by it
     REGISTRY.result_finalizer = lambda ctx: finalize_result(

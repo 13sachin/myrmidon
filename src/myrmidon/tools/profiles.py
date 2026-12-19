@@ -2,14 +2,27 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from functools import cache
 from pathlib import Path
 
 import yaml
 
+from myrmidon.core.observation import failed
 from myrmidon.core.study_spec import Workflow, workflow, workflows
-from myrmidon.core.tool import REGISTRY, STEPS, ToolRegistry, ToolSpec
+from myrmidon.core.tool import (
+    REGISTRY,
+    STEPS,
+    RecoveryAssignment,
+    ToolContext,
+    ToolRegistry,
+    ToolSpec,
+)
 from myrmidon.errors import MyrmidonError
+from myrmidon.execution.files import PAGE_CHARS
+from myrmidon.orchestration import continuation, pipeline
+from myrmidon.orchestration.roles import RoleRequest
+from myrmidon.orchestration.spec import pinned_spec
 
 PROFILES_FILE = Path(__file__).parent / "profiles.yaml"
 #: shows every tool whose engines are present
@@ -109,3 +122,115 @@ def exposed(registry: ToolRegistry, engines: dict, profile: str, *,
         names -= OPERATOR_STAGE_FIELDS.keys()
     available = registry.available(engines)
     return available if names is None else [s for s in available if s.name in names]
+
+
+def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
+                 blinded: bool = False) -> list[dict]:
+    """OpenAI-style tool definitions from the same specs the MCP server shows: the
+    profile's tools whose engines are present on this machine."""
+    specs = exposed(registry, engines, profile, operator_dispatch=True, blinded=blinded)
+    schemas = [
+        {
+            "type": "function",
+            "function": {
+                "name": spec.name,
+                "description": spec.description,
+                "parameters": spec.params_model.model_json_schema(),
+            },
+        }
+        for spec in specs
+    ]
+    if profile == "operator":
+        for schema in schemas:
+            fn = schema["function"]
+            if (allowed := OPERATOR_STAGE_FIELDS.get(fn["name"])) is None:
+                continue
+            params = fn["parameters"]
+            fields = params["properties"]
+            params["properties"] = {name: fields[name] for name in allowed}
+            params["additionalProperties"] = False
+            if fn["name"] == "stage_prepare":
+                params["properties"]["recovery"] = {"type": "boolean", "const": True}
+                params["required"] = [*allowed]
+                fn["description"] = "Prepare verified inputs for the assigned watch-stopped stage."
+            else:
+                fn["description"] = "Run the assigned stopped stage once under its mandate."
+    return schemas
+
+
+def recovery_assignment(ctx, stage, submission, mandate_digest, name, args, lock):
+    """The existing recovery authority is valid only while its lock is held."""
+    if not (lock and stage and submission and mandate_digest):
+        return None
+
+    def check() -> str:
+        if lock.closed:
+            return "recovery requires the assigned lock to be held"
+        return pipeline.operator_blocker(
+            ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare",
+            walltime_min=args.get("walltime_min"))
+
+    return RecoveryAssignment(stage, submission, mandate_digest, check)
+
+
+def operator_refusal(name, args, assignment):
+    if not isinstance(args, dict):
+        return "tool arguments must be an object"
+    if name == "study_open" and args.get("path"):
+        return "read the assigned study with an empty path"
+    if name == "decision_record" and args.get("by", "model") != "model":
+        return "record only the operator's own decision"
+    if name in OPERATOR_STAGE_FIELDS:
+        if (assignment is None or args.get("stage") != assignment.stage
+                or args.keys() - set(OPERATOR_STAGE_FIELDS[name])):
+            return "use only the authorized arguments for the assigned stopped stage"
+        if name == "stage_prepare" and args.get("recovery") is not True:
+            return "the assigned preparation requires recovery=true"
+        return assignment.check()
+    return ""
+
+
+def tool_session(ctx: ToolContext, request: RoleRequest) -> RoleRequest:
+    """Offer the registered profile to a runner calling the study in process."""
+    profile = ctx.config.tool_profile if request.role == "lead" else request.role
+    config = ctx.config.model_copy(update={"tool_profile": profile})
+    session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
+                      page_chars=PAGE_CHARS)
+    tools = tool_schemas(REGISTRY, ctx.engines, profile, blinded=ctx.blinded)
+    if request.role == "lead":
+        pinned = pinned_spec(ctx.workspace)
+        owner = workflow(pinned[1].design.kind) if pinned else None
+        names = shown(LEAD_PHASE + request.phase, owner)
+        tools = [s for s in tools if s["function"]["name"] in names]
+    offered = {schema["function"]["name"] for schema in tools}
+
+    class Channel:
+        def __init__(self):
+            self.provenance_ids = []
+
+        def call(self, name: str, arguments: dict):
+            result = self._dispatch(name, arguments)
+            if result.provenance_id:
+                self.provenance_ids.append(result.provenance_id)
+            return result
+
+        def _dispatch(self, name, arguments):
+            if name not in offered:
+                return failed("UNKNOWN_TOOL", f"{name} is unavailable for this assignment")
+            if request.role != "operator":
+                return REGISTRY.call(name, session, arguments)
+            lock = (continuation._lock(session.workspace.state_dir / continuation.LOCK_FILENAME)
+                    if name in OPERATOR_STAGE_FIELDS else None)
+            try:
+                recovery = recovery_assignment(
+                    session, request.assigned_stage, request.assigned_recovery,
+                    request.mandate_digest, name, arguments, lock)
+                if reason := operator_refusal(name, arguments, recovery):
+                    return failed("INVALID_PARAMS", reason)
+                return REGISTRY.call(name, replace(session, recovery=recovery), arguments)
+            finally:
+                if lock:
+                    lock.close()
+
+    return replace(request, tools=tuple(tools), channel=Channel(),
+                   result_limits={"page_chars": session.page_chars})

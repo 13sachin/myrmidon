@@ -1356,7 +1356,7 @@ def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole
     bound, each section's size stated and the claims beyond those it shows counted; the
     ledger query returns any one section whole, read from the digest the workflow
     summarises: the same operator events, compacted alike."""
-    from myrmidon.orchestration import report
+    from myrmidon.orchestration import conductor, report
     from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
     from myrmidon.server.agent import workflow
 
@@ -1381,7 +1381,7 @@ def test_the_digest_in_brief_stays_within_its_bound_and_each_section_reads_whole
         return record
 
     monkeypatch.setattr(report, "execution_digest", digest)
-    monkeypatch.setattr(workflow, "execution_digest", digest)
+    monkeypatch.setattr(conductor, "execution_digest", digest)
     runner = workflow.WorkflowRunner("fake", ws_ctx, transcript_dir=tmp_path / "eps")
     monkeypatch.setattr(runner, "_operator_events", lambda: ["ev-operator"])
     runner.ctx.operator_events = runner._operator_events

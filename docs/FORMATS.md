@@ -433,3 +433,21 @@ Fields: `stop_reason`, `n_turns`.
 
 How the question ended: `COMPLETED`, `MAX_TURNS`, `TOKEN_BUDGET`, `WALL_CLOCK`,
 `MODEL_ERROR`, `TRUNCATED` or `INTERRUPTED`.
+
+### Workflow journal
+
+The workflow appends checkpoints to the study's `transcripts/lead.jsonl` alongside
+the lead conversation. Existing `phase`, `session`, review, revision, decision and
+allowance records keep their meanings. Older transcripts resume in place.
+
+| Additional event | When written | Contents |
+| --- | --- | --- |
+| `role_assignment` | Before the role runs | Unique `assignment_id`, role, phase, checkpoint, round, model route, limits, billed allowance, job, watch event, recovery submission, stage, attachment digests, review digest, mandate digest and the ledger position for a review |
+| `role_result` | After reconciling usage and before changing phase | Matching `assignment_id`, role, provenance references and a `result` with outcome, reason, final text, usage, transcript reference and any error or wait details |
+| `approval_wait` | When a reviewed proposal still needs approval | Separate `review_digest` and `mandate_digest` |
+
+A review digest identifies the evidence shown to the critic. Approval still comes
+from a person's record for the mandate. A completed role result alone establishes
+neither approval nor a successful booking. The native usage records remain the
+source of native charges, including interrupted requests. The totals in
+`role_result` do not incur a second charge.

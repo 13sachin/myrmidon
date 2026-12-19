@@ -359,7 +359,6 @@ requires_conductor = pytest.mark.xfail(
     raises=ModuleNotFoundError, strict=True)
 
 
-@requires_conductor
 def test_scripted_runner_matches_recorded_study(study, tmp_path):
     from myrmidon.orchestration.conductor import conduct, read_role_results
 
@@ -423,7 +422,6 @@ def test_scripted_runner_matches_recorded_study(study, tmp_path):
     check_records(assignments)
 
 
-@requires_conductor
 def test_a_success_claim_cannot_override_a_binding_limit(study, tmp_path):
     from myrmidon.orchestration.conductor import conduct, read_role_results
 

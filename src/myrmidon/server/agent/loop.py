@@ -16,7 +16,6 @@ from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from threading import Event
-from uuid import uuid4
 
 from pydantic import BaseModel, Field
 
@@ -30,7 +29,7 @@ from myrmidon.core.observation import (
     model_view,
 )
 from myrmidon.core.study_spec import Workflow, workflow
-from myrmidon.core.tool import REGISTRY, RecoveryAssignment, Refused, ToolContext, ToolRegistry
+from myrmidon.core.tool import REGISTRY, Refused, ToolContext, ToolRegistry
 from myrmidon.core.validation import Precondition
 from myrmidon.execution.files import PAGE_CHARS
 from myrmidon.execution.jobs import WATCH_CANCEL_EVENT
@@ -45,9 +44,6 @@ from myrmidon.orchestration.prompts import default_system_prompt, read_attachmen
 from myrmidon.orchestration.roles import (
     BUDGET_STOPS,
     OPERATOR_TOKEN_LIMIT,
-    Attachment,
-    Limits,
-    Role,
     RoleRequest,
     RoleResult,
     StopReason,
@@ -66,10 +62,12 @@ from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
     by_name,
-    exposed,
     lead_phases,
+    operator_refusal,
     phases_showing,
+    recovery_assignment,
     shown,
+    tool_schemas,
 )
 
 #: what one tool result may take of the model's context, measured on the text it is sent
@@ -238,40 +236,6 @@ class Episode(BaseModel):
     transcript_path: str | None = None
     workspace: str | None = None
     wall_s: float = 0.0  # from the first model call to the answer, or the stop
-
-
-def tool_schemas(registry: ToolRegistry, engines: dict, profile: str, *,
-                 blinded: bool = False) -> list[dict]:
-    """OpenAI-style tool definitions from the same specs the MCP server shows: the
-    profile's tools whose engines are present on this machine."""
-    specs = exposed(registry, engines, profile, operator_dispatch=True, blinded=blinded)
-    schemas = [
-        {
-            "type": "function",
-            "function": {
-                "name": spec.name,
-                "description": spec.description,
-                "parameters": spec.params_model.model_json_schema(),
-            },
-        }
-        for spec in specs
-    ]
-    if profile == "operator":
-        for schema in schemas:
-            fn = schema["function"]
-            if (allowed := OPERATOR_STAGE_FIELDS.get(fn["name"])) is None:
-                continue
-            params = fn["parameters"]
-            fields = params["properties"]
-            params["properties"] = {name: fields[name] for name in allowed}
-            params["additionalProperties"] = False
-            if fn["name"] == "stage_prepare":
-                params["properties"]["recovery"] = {"type": "boolean", "const": True}
-                params["required"] = [*allowed]
-                fn["description"] = "Prepare verified inputs for the assigned watch-stopped stage."
-            else:
-                fn["description"] = "Run the assigned stopped stage once under its mandate."
-    return schemas
 
 
 #: what a tool sent by name states after its description
@@ -957,7 +921,9 @@ class AgentLoop:
                         if self.tool_profile == "operator":
                             if name in OPERATOR_STAGE_FIELDS and self.ctx.workspace:
                                 lock = _lock(self.ctx.workspace.state_dir / LOCK_FILENAME)
-                                assignment = self._recovery_assignment(name, args, lock)
+                                assignment = recovery_assignment(
+                                    self.ctx, self.assigned_stage, self.assigned_submission,
+                                    self.mandate_digest, name, args, lock)
                             reason = self._operator_refusal(
                                 name, args, assignment, episode, started)
                             if reason:
@@ -1012,22 +978,6 @@ class AgentLoop:
             return StopReason.TOKEN_BUDGET
         return StopReason.TOKEN_BUDGET if episode.new_tokens >= self.token_budget else None
 
-    def _recovery_assignment(self, name, args, lock) -> RecoveryAssignment | None:
-        if not (lock and self.assigned_stage and self.assigned_submission and self.mandate_digest):
-            return None
-        stage, submission, mandate_digest = (
-            self.assigned_stage, self.assigned_submission, self.mandate_digest)
-        ctx = self.ctx
-
-        def check() -> str:
-            if lock.closed:
-                return "recovery requires the assigned lock to be held"
-            return pipeline.operator_blocker(
-                ctx, mandate_digest, stage, submission, preparing=name == "stage_prepare",
-                walltime_min=args.get("walltime_min"))
-
-        return RecoveryAssignment(stage, submission, mandate_digest, check)
-
     def _watch_wait(self, answer: str) -> dict:
         if self._watch_event is None or self._watch_decided:
             return {}
@@ -1039,20 +989,7 @@ class AgentLoop:
             return "the assigned recovery action has already been attempted"
         if time.monotonic() - started >= self.wall_clock_s or self._tokens_spent(episode):
             return "the operator episode has reached its limit"
-        if not isinstance(args, dict):
-            return "tool arguments must be an object"
-        if name == "study_open" and args.get("path"):
-            return "read the assigned study with an empty path"
-        if name == "decision_record" and args.get("by", "model") != "model":
-            return "record only the operator's own decision"
-        if name in OPERATOR_STAGE_FIELDS:
-            if (assignment is None or args.get("stage") != assignment.stage
-                    or args.keys() - set(OPERATOR_STAGE_FIELDS[name])):
-                return "use only the authorized arguments for the assigned stopped stage"
-            if name == "stage_prepare" and args.get("recovery") is not True:
-                return "the assigned preparation requires recovery=true"
-            return assignment.check()
-        return ""
+        return operator_refusal(name, args, assignment)
 
     def _execute(self, name: str, args: dict, turn: int, started: float,
                  episode: Episode, call_id: str, ctx: ToolContext) -> str:
@@ -1192,16 +1129,12 @@ class AgentLoop:
                               "again.]"})
 
 
-@dataclass(frozen=True)
+@dataclass(frozen=True, kw_only=True)
 class NativeRequest(RoleRequest):
     """Native turn policy and the existing job and recovery bindings."""
 
     opening_tool: dict | None
-    billed_tokens: int | None
     wall_clock_s: float
-    stop_on_wait: bool
-    watch_event: dict | None
-    mandate_digest: str | None
 
     @property
     def first_tools(self) -> tuple[dict, ...]:
@@ -1210,18 +1143,12 @@ class NativeRequest(RoleRequest):
         return self.tools if self.limits.model_calls > 1 else ()
 
 
-@dataclass(frozen=True)
-class NativeResult(RoleResult):
-    """Keep the original episode for the command's detailed session record."""
-
-    episode: Episode
-
-
 class NativeRunner:
     """One native conversation, with a separate request and result for each assignment."""
 
-    def __init__(self, loop: AgentLoop):
+    def __init__(self, loop: AgentLoop, episodes: list[Episode] | None = None):
         self.loop = loop
+        self.episodes = episodes
 
     def start(self, transcript: Transcript, instructions: str, *,
               history: list[dict] | None = None, fresh: bool = False) -> None:
@@ -1230,48 +1157,19 @@ class NativeRunner:
             history = [{"role": "system", "content": instructions}]
         self.loop.start(instructions, transcript=transcript, messages=history)
 
-    def attachments(self, figures: list[dict]) -> tuple[Attachment, ...]:
-        """Only figures the session can read and show count toward visual inspection."""
-        shown = []
-        for figure in figures if self.loop.images else ():
-            part = image_part(figure["path"], figure["type"], figure["sha256"])
-            try:
-                content = read_attachment(self.loop.ctx, part)
-            except Refused:
-                continue
-            shown.append(Attachment(part["path"], part["sha256"], part["media_type"], content))
-        return tuple(shown)
-
-    def request(self, role: Role, phase: str, instructions: str, task: str, *,
-                round: int = 0, attachments: tuple[Attachment, ...] = (), handoff: str = "",
-                study_tokens: int | None = None, session_tokens: int | None = None,
-                billed_tokens: int | None = None, stop_on_wait: bool = False,
-                watch_event: dict | None = None, mandate_digest: str | None = None
-                ) -> NativeRequest:
+    def prepare(self, request: RoleRequest) -> NativeRequest:
+        """Apply the conversation's route, opening tool and current schema presentation."""
         loop = self.loop
-        ws = loop.ctx.workspace
-        if role == "lead":
-            loop.phase = phase
+        if request.role == "lead":
+            loop.phase = request.phase
         tools = tuple(loop._all_tools())
-        # The native loop limits turns, including its closing turn. Retries cost no turn.
-        limits = Limits(
-            study_tokens=loop.spend_limit if study_tokens is None else study_tokens,
-            session_tokens=loop.token_budget if session_tokens is None else session_tokens,
-            model_calls=loop.max_turns, uncached_tokens=None, output_tokens=None, deadline=None)
-        return NativeRequest(
-            instructions=instructions, task=handoff + task, role=role, phase=phase,
-            checkpoint="pre_spend" if phase in ("setup", "pre_spend") else "post_analysis",
-            round=round, model_route=f"{loop.endpoint}/{loop.model}" if loop.endpoint
-            else loop.model, attachments=attachments, study=ws.root if ws else None,
-            assignment_id=uuid4().hex, assigned_job=watch_event["job_id"] if watch_event else None,
-            assigned_recovery=loop.assigned_submission, unattended=loop.ctx.unattended,
-            tools=tools, opening_tool=loop._opening_tool(tools),
-            result_limits={**RESULT_BUDGET.model_dump(), "page_chars": loop.ctx.page_chars},
-            channel=None, limits=limits, handoff=handoff, billed_tokens=billed_tokens,
-            wall_clock_s=loop.wall_clock_s, stop_on_wait=stop_on_wait, watch_event=watch_event,
-            mandate_digest=mandate_digest if role == "lead" else loop.mandate_digest)
+        route = f"{loop.endpoint}/{loop.model}" if loop.endpoint else loop.model
+        bound = replace(request, model_route=route, tools=tools, result_limits={
+            **RESULT_BUDGET.model_dump(), "page_chars": loop.ctx.page_chars})
+        return NativeRequest(**vars(bound), opening_tool=loop._opening_tool(tools),
+                             wall_clock_s=loop.wall_clock_s)
 
-    def run(self, request: NativeRequest, cancel: Event) -> NativeResult:
+    def run(self, request: NativeRequest, cancel: Event) -> RoleResult:
         loop = self.loop
         loop.max_turns = request.limits.model_calls
         loop.token_budget = request.limits.session_tokens
@@ -1299,5 +1197,7 @@ class NativeRunner:
         usage = episode.model_dump(include={"prompt_tokens", "completion_tokens", "cached_tokens",
                                             "new_tokens", "n_turns"})
         usage["model_calls"] = loop._calls - before
-        return NativeResult(outcome, stop.value, episode.final_answer, usage,
-                            episode.transcript_path, episode)
+        if self.episodes is not None:
+            self.episodes.append(episode)
+        return RoleResult(outcome, stop.value, episode.final_answer, usage,
+                          episode.transcript_path, episode.error, episode.waiting_on, episode.watch)

@@ -1,13 +1,16 @@
 """The inputs and terminal result of one workflow assignment."""
 
 import json
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
+from threading import Event
 from typing import Literal, Protocol
 
 from myrmidon.core.observation import Observation
+from myrmidon.core.tool import ToolContext
 
 Role = Literal["lead", "critic", "operator"]
 
@@ -21,6 +24,8 @@ class Attachment:
 
 
 class ScopedTools(Protocol):
+    provenance_ids: list[str]
+
     def call(self, name: str, arguments: dict) -> Observation: ...
 
 
@@ -58,6 +63,11 @@ class RoleRequest:
     channel: ScopedTools | None
     limits: Limits
     handoff: str
+    billed_tokens: int | None = None
+    stop_on_wait: bool = False
+    watch_event: dict | None = None
+    mandate_digest: str | None = None
+    assigned_stage: str | None = None
 
 
 @dataclass(frozen=True)
@@ -67,6 +77,68 @@ class RoleResult:
     final_text: str | None
     usage: dict[str, int]
     transcript_ref: str
+    error: str | None = None
+    waiting_on: str | None = None
+    watch: dict | None = None
+
+    @property
+    def turns(self) -> int:
+        return self.usage.get("n_turns", self.usage.get("model_calls", 0))
+
+    @property
+    def tokens(self) -> int:
+        return self.usage["prompt_tokens"] + self.usage["completion_tokens"]
+
+    @property
+    def stop(self) -> "StopReason":
+        try:
+            return StopReason(self.reason)
+        except ValueError:
+            pass
+        if self.outcome == "limit":
+            if self.reason == "study_tokens":
+                return StopReason.TOKEN_CEILING
+            return StopReason.MAX_TURNS if self.reason == "model_calls" else StopReason.TOKEN_BUDGET
+        return StopReason.COMPLETED if self.outcome == "completed" else StopReason.MODEL_ERROR
+
+
+class Runner(Protocol):
+    def run(self, request: RoleRequest, cancel: Event) -> RoleResult: ...
+
+
+# Installed alongside the tools by register_all.
+tool_session: Callable[[ToolContext, RoleRequest], RoleRequest]
+
+
+class Journal:
+    """The append-only workflow events shared with the lead's transcript."""
+
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.listener = None
+
+    def emit(self, kind: str, **payload) -> None:
+        record = {
+            "ts": datetime.now(UTC).isoformat(timespec="seconds"),
+            "kind": kind,
+            **payload,
+        }
+        with self.path.open("a") as fh:
+            fh.write(json.dumps(record, default=str, sort_keys=True) + "\n")
+        if self.listener is not None:
+            self.listener(record)
+
+    def events(self) -> list[dict]:
+        if not self.path.exists():
+            return []
+        out = []
+        with self.path.open() as fh:
+            for line in fh:
+                line = line.strip()
+                if line:
+                    out.append(json.loads(line))
+        return out
 
 
 OPERATOR_TOKEN_LIMIT = 250_000

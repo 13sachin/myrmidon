@@ -1354,7 +1354,7 @@ def test_a_request_at_a_check_states_what_the_lead_said_and_called_at_the_one_be
     phase does not offer among them; the first states no earlier request."""
     from myrmidon.core.provenance import ProvenanceEvent
     from myrmidon.orchestration import pipeline
-    from myrmidon.server.agent.workflow import check_values
+    from myrmidon.orchestration.conductor import check_values
 
     ctx, aim, eps = _baseline_ran(ws_ctx, tmp_path, monkeypatch)
     monkeypatch.setattr(pipeline, "poll_seconds_of", lambda ctx: 0.0)
@@ -1403,8 +1403,8 @@ def test_a_lead_is_given_design_facts_before_approval_and_stage_end_values_at_ea
     from myrmidon.core import mandate as mandates
     from myrmidon.core.simulation import read_protocol
     from myrmidon.core.studies import studies_dir
+    from myrmidon.orchestration.conductor import CRITIC_OPENING_CHARS, check_values, last_review
     from myrmidon.orchestration.lab import handoff, stage_end_text, study_board
-    from myrmidon.server.agent.workflow import CRITIC_OPENING_CHARS, check_values, last_review
     from myrmidon.workflows.qmmm.spec import comparison_facts, design_words
 
     finding, opened, asked = "both arms share one start", [], []
