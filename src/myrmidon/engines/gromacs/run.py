@@ -8,6 +8,8 @@ import json
 import math
 import re
 import shutil
+from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
@@ -217,12 +219,42 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
     )
 
 
-def parameter_comparison(ctx: ToolContext, event: ProvenanceEvent
-                         ) -> Reading[dict[str, dict[str, str | bool | None]] | None]:
+@dataclass
+class ParameterComparison(Reading[dict[str, dict[str, str | bool | None]] | None]):
+    """Requested and processed strings, with the comparison method for each key."""
+
+    comparison_methods: dict[str, str] = field(default_factory=dict)
+
+
+def _decimal(value: str) -> Decimal:
+    parsed = Decimal(value)
+    if not parsed.is_finite():
+        raise ValueError("expected finite number")
+    return parsed
+
+
+def _comparison_value(value: str, kind: str):
+    """Interpret a catalogued MDP value without imposing numerical tolerances."""
+    if kind == "number":
+        return _decimal(value)
+    if kind == "integer":
+        return int(value)
+    if kind == "enumeration":
+        return value.casefold()
+    if kind == "comma_number_list":
+        return [_decimal(part.strip()) for part in value.split(",")]
+    if kind.endswith("_list"):
+        element_kind = kind.removesuffix("_list")
+        return [_comparison_value(part, element_kind) for part in value.split()]
+    return value
+
+
+def parameter_comparison(ctx: ToolContext, event: ProvenanceEvent) -> ParameterComparison:
     """Compare the MDP grompp read and its processed MDP, bound to the preparation's hashes."""
     from myrmidon.engines.gromacs.mdp import parse_mdp
+    from myrmidon.knowledge.catalog import installed_version, load
 
-    reading: Reading[dict[str, dict[str, str | bool | None]] | None] = Reading(None)
+    reading = ParameterComparison(None)
     processed = (event.result.processed_parameters
                  if isinstance(event.result, StagePreparation) else None)
     requested = next((ref for ref in event.inputs if ref.role == "mdp"), None)
@@ -245,12 +277,24 @@ def parameter_comparison(ctx: ToolContext, event: ProvenanceEvent
             reading.skip(section, "", str(exc), file=ref.path)
             return reading
     requested_values, processed_values = values["requested"], values["processed"]
-    reading.value = {
-        key: {"requested": requested_values.get(key), "processed": processed_values.get(key),
-              "differs": (requested_values[key] != processed_values[key]
-                          if key in requested_values and key in processed_values else None)}
-        for key in sorted(requested_values.keys() | processed_values.keys())
-    }
+    catalog = load("gromacs", event.engine_versions.get("gromacs")
+                   or installed_version(ctx.engines, "gromacs"))
+    reading.value = {}
+    for key in sorted(requested_values.keys() | processed_values.keys()):
+        requested, processed = requested_values.get(key), processed_values.get(key)
+        entry = catalog.get(key)
+        method = entry.value_kind if entry and entry.value_kind else "uninterpreted_text"
+        differs = None
+        if requested is not None and processed is not None:
+            try:
+                differs = (_comparison_value(requested, method)
+                           != _comparison_value(processed, method))
+            except (ValueError, InvalidOperation):
+                # No data lost: retain and compare uninterpreted strings.
+                method = "uninterpreted_text"
+                differs = requested != processed
+        reading.value[key] = {"requested": requested, "processed": processed, "differs": differs}
+        reading.comparison_methods[key] = method
     return reading
 
 

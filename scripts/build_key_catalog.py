@@ -110,11 +110,67 @@ def corpus_options(path: Path) -> dict[str, dict]:
     return out
 
 
+def mdp_value_kinds(readir: str) -> dict[str, str]:
+    """Scalar types from readir.cpp and list/conditional types from the mdp options."""
+    readers = {"get_eint": "integer", "get_eint64": "integer", "get_ereal": "number",
+               "get_eeenum": "enumeration", "setStringEntry": "text"}
+    kinds = {_canonical(name): readers[reader] for reader, name in re.findall(
+        r'\b(get_eint64|get_eint|get_ereal|get_eeenum|setStringEntry)\(\s*&?inp,\s*"([^"]+)"',
+        readir)}
+    # String entries parsed as lists by readir.cpp, and options of the conditional
+    # readers (readpull.cpp, readrot.cpp, AWH and the applied-forces modules).
+    groups = {
+        "number_list": """tau-t ref-t compressibility ref-p annealing-time annealing-temp
+            wall-density fep-lambdas mass-lambdas coul-lambdas vdw-lambdas bonded-lambdas
+            restraint-lambdas temperature-lambdas init-lambda-weights accelerate deform
+            electric-field-x electric-field-y electric-field-z pull-group1-weights
+            pull-coord1-origin pull-coord1-vec rot-vec0 rot-pivot0""",
+        "integer_list": "annealing-npoints pull-coord1-groups",
+        "enumeration_list": "annealing freezedim pull-coord1-dim mts-level2-forces",
+        "text_list": """comm-grps compressed-x-grps energygrps energygrp-table tc-grps
+            QMMM-grps energygrp-excl wall-atomtype acc-grps freezegrps user1-grps user2-grps""",
+        "integer": """awh-nbias awh-nsamples-update awh-nstout awh-nstsample awh-seed
+            awh1-dim1-coord-index awh1-ndim awh1-share-group iontype0-in-a iontype0-in-b
+            pull-group1-pbcatom pull-ncoords pull-ngroups pull-nstfout pull-nstxout
+            rot-ngroups rot-nstrout rot-nstsout rot-potfit-nsteps0
+            density-guided-simulation-nst""",
+        "number": """awh1-dim1-cover-diameter awh1-dim1-diffusion awh1-dim1-end
+            awh1-dim1-force-constant awh1-dim1-start awh1-error-init
+            awh1-target-beta-scaling awh1-target-cutoff pull-constr-tol pull-coord1-init
+            pull-coord1-k pull-coord1-kb pull-coord1-rate pull-cylinder-r
+            rot-eps0 rot-k0 rot-min-gauss0 rot-potfit-step0 rot-rate0 rot-slab-dist0
+            density-guided-simulation-adaptive-force-scaling-time-constant
+            density-guided-simulation-force-constant
+            density-guided-simulation-gaussian-transform-spreading-range-in-multiples-of-width
+            density-guided-simulation-gaussian-transform-spreading-width""",
+        "enumeration": """awh-potential awh-share-multisim awh1-dim1-coord-provider
+            awh1-equilibrate-histogram awh1-growth awh1-target awh1-user-data
+            lmc-mc-move pull-coord1-geometry pull-coord1-start pull-coord1-type
+            pull-fout-average pull-pbc-ref-prev-step-com pull-print-com pull-print-components
+            pull-print-ref-value pull-xout-average rot-fit-method0 rot-massw0 rot-type0
+            density-guided-simulation-active density-guided-simulation-adaptive-force-scaling
+            density-guided-simulation-atom-spreading-weight
+            density-guided-simulation-normalize-densities
+            density-guided-simulation-similarity-measure""",
+        "text": """iontype0-name pull-coord1-potential-provider pull-group1-name rot-group0
+            density-guided-simulation-group density-guided-simulation-reference-density-filename""",
+        "comma_number_list": """density-guided-simulation-shift-vector
+            density-guided-simulation-transformation-matrix""",
+    }
+    for kind, names in groups.items():
+        kinds.update((_canonical(name), kind) for name in names.split())
+    # The manual also indexes some enumeration values as options, e.g. table and
+    # expanded. No standalone value type is established for those entries.
+    return kinds
+
+
 def gromacs_catalog(version: str, readir: Path) -> dict:
     mdout = FIXTURES / f"mdout_{version}_defaults.mdp"
     corpus_path = DOCS / f"gromacs-{version}-mdp-options.jsonl"
     corpus = corpus_options(corpus_path)
-    obsolete, renamed = readir_replacements(readir.read_text())
+    parser = readir.read_text()
+    obsolete, renamed = readir_replacements(parser)
+    kinds = mdp_value_kinds(parser)
     # the manual's anchors sometimes drop the separator grompp's spelling has (vdwtype)
     by_letters = {_canonical(name).replace("_", ""): name for name in corpus}
     keys: dict[str, dict] = {}
@@ -133,6 +189,9 @@ def gromacs_catalog(version: str, readir: Path) -> dict:
         doc = corpus[name]
         keys[canonical] = {"name": name, "default": doc["default"], "group": "",
                            "unit": doc["unit"], "doc": doc["doc"], "written": False}
+    for name, key in keys.items():
+        if name in kinds:
+            key["value_kind"] = kinds[name]
     first_doc = next(iter(corpus.values()))
     return {
         "engine": "gromacs",
@@ -145,13 +204,13 @@ def gromacs_catalog(version: str, readir: Path) -> dict:
              "locator": f"tests/fixtures/gromacs/{mdout.name}", "sha256": _sha(mdout)},
             {"kind": "engine_source",
              "text": f"GROMACS {version} src/gromacs/gmxpreprocess/readir.cpp: the obsolete "
-                     "and renamed mdp entries grompp replaces",
+                     "and renamed mdp entries grompp replaces, and scalar input types",
              "locator": "https://gitlab.com/gromacs/gromacs/-/blob/v"
                         f"{version}/src/gromacs/gmxpreprocess/readir.cpp",
              "sha256": _sha(readir)},
             {"kind": "engine_manual",
              "text": f"GROMACS {version} mdp options: units, and the keys grompp writes only "
-                     "when their feature is on",
+                     "when their feature is on, and list and conditional input types",
              "locator": first_doc["doc"].split("#")[0], "sha256": first_doc["sha256"]},
         ],
         "obsolete": sorted(_canonical(k) for k in obsolete),

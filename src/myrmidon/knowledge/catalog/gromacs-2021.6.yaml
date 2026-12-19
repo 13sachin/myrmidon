@@ -9,11 +9,12 @@ sources:
   sha256: b47fd63af9ea779335f51b91a3645d9af7b55b2f9a867ee62ce2cd2e6b740156
 - kind: engine_source
   text: 'GROMACS 2021.6 src/gromacs/gmxpreprocess/readir.cpp: the obsolete and renamed mdp entries grompp
-    replaces'
+    replaces, and scalar input types'
   locator: https://gitlab.com/gromacs/gromacs/-/blob/v2021.6/src/gromacs/gmxpreprocess/readir.cpp
   sha256: e0c130781be15187193c425cd606660e6f24b67f3ad1e5492ecf18445ced87c0
 - kind: engine_manual
-  text: 'GROMACS 2021.6 mdp options: units, and the keys grompp writes only when their feature is on'
+  text: 'GROMACS 2021.6 mdp options: units, and the keys grompp writes only when their feature is on,
+    and list and conditional input types'
   locator: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html
   sha256: e94c6e0042ccb5456efe47ff38a8e22e2f692492ce97c02325c79a030590d9a6
 obsolete:
@@ -85,1014 +86,1183 @@ keys:
     group: various preprocessing options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-include
+    value_kind: text
   define:
     name: define
     default: ''
     group: various preprocessing options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-define
+    value_kind: text
   integrator:
     name: integrator
     default: md
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-integrator
+    value_kind: enumeration
   tinit:
     name: tinit
     default: '0'
     group: run control parameters
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-tinit
+    value_kind: number
   dt:
     name: dt
     default: '0.001'
     group: run control parameters
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-dt
+    value_kind: number
   nsteps:
     name: nsteps
     default: '0'
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nsteps
+    value_kind: integer
   init_step:
     name: init-step
     default: '0'
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-init-step
+    value_kind: integer
   simulation_part:
     name: simulation-part
     default: '1'
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-simulation-part
+    value_kind: integer
   mts:
     name: mts
     default: 'no'
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mts
+    value_kind: enumeration
   comm_mode:
     name: comm-mode
     default: Linear
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-comm-mode
+    value_kind: enumeration
   nstcomm:
     name: nstcomm
     default: '100'
     group: run control parameters
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstcomm
+    value_kind: integer
   comm_grps:
     name: comm-grps
     default: ''
     group: run control parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-comm-grps
+    value_kind: text_list
   bd_fric:
     name: bd-fric
     default: '0'
     group: langevin dynamics options
     unit: 'amu ps -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-bd-fric
+    value_kind: number
   ld_seed:
     name: ld-seed
     default: '-1'
     group: langevin dynamics options
     unit: integer
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ld-seed
+    value_kind: integer
   emtol:
     name: emtol
     default: '10'
     group: energy minimization options
     unit: 'kJ mol -1 nm -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-emtol
+    value_kind: number
   emstep:
     name: emstep
     default: '0.01'
     group: energy minimization options
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-emstep
+    value_kind: number
   niter:
     name: niter
     default: '20'
     group: energy minimization options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-niter
+    value_kind: integer
   fcstep:
     name: fcstep
     default: '0'
     group: energy minimization options
     unit: 'ps 2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-fcstep
+    value_kind: number
   nstcgsteep:
     name: nstcgsteep
     default: '1000'
     group: energy minimization options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstcgsteep
+    value_kind: integer
   nbfgscorr:
     name: nbfgscorr
     default: '10'
     group: energy minimization options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nbfgscorr
+    value_kind: integer
   rtpi:
     name: rtpi
     default: '0.05'
     group: test particle insertion options
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rtpi
+    value_kind: number
   nstxout:
     name: nstxout
     default: '0'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstxout
+    value_kind: integer
   nstvout:
     name: nstvout
     default: '0'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstvout
+    value_kind: integer
   nstfout:
     name: nstfout
     default: '0'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstfout
+    value_kind: integer
   nstlog:
     name: nstlog
     default: '1000'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstlog
+    value_kind: integer
   nstcalcenergy:
     name: nstcalcenergy
     default: '100'
     group: output control options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstcalcenergy
+    value_kind: integer
   nstenergy:
     name: nstenergy
     default: '1000'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstenergy
+    value_kind: integer
   nstxout_compressed:
     name: nstxout-compressed
     default: '0'
     group: output control options
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstxout-compressed
+    value_kind: integer
   compressed_x_precision:
     name: compressed-x-precision
     default: '1000'
     group: output control options
     unit: real
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-compressed-x-precision
+    value_kind: number
   compressed_x_grps:
     name: compressed-x-grps
     default: ''
     group: output control options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-compressed-x-grps
+    value_kind: text_list
   energygrps:
     name: energygrps
     default: ''
     group: output control options
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-energygrps
+    value_kind: text_list
   cutoff_scheme:
     name: cutoff-scheme
     default: Verlet
     group: neighborsearching parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cutoff-scheme
+    value_kind: enumeration
   nstlist:
     name: nstlist
     default: '10'
     group: neighborsearching parameters
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstlist
+    value_kind: integer
   pbc:
     name: pbc
     default: xyz
     group: neighborsearching parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pbc
+    value_kind: enumeration
   periodic_molecules:
     name: periodic-molecules
     default: 'no'
     group: neighborsearching parameters
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-periodic-molecules
+    value_kind: enumeration
   verlet_buffer_tolerance:
     name: verlet-buffer-tolerance
     default: '0.005'
     group: neighborsearching parameters
     unit: 'kJ mol -1 ps -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-verlet-buffer-tolerance
+    value_kind: number
   rlist:
     name: rlist
     default: '1'
     group: neighborsearching parameters
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rlist
+    value_kind: number
   coulombtype:
     name: coulombtype
     default: Cut-off
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-coulombtype
+    value_kind: enumeration
   coulomb_modifier:
     name: coulomb-modifier
     default: Potential-shift-Verlet
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-coulomb-modifier
+    value_kind: enumeration
   rcoulomb_switch:
     name: rcoulomb-switch
     default: '0'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rcoulomb-switch
+    value_kind: number
   rcoulomb:
     name: rcoulomb
     default: '1'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rcoulomb
+    value_kind: number
   epsilon_r:
     name: epsilon-r
     default: '1'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-epsilon-r
+    value_kind: number
   epsilon_rf:
     name: epsilon-rf
     default: '0'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-epsilon-rf
+    value_kind: number
   vdw_type:
     name: vdw-type
     default: Cut-off
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-vdwtype
+    value_kind: enumeration
   vdw_modifier:
     name: vdw-modifier
     default: Potential-shift-Verlet
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-vdw-modifier
+    value_kind: enumeration
   rvdw_switch:
     name: rvdw-switch
     default: '0'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rvdw-switch
+    value_kind: number
   rvdw:
     name: rvdw
     default: '1'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rvdw
+    value_kind: number
   dispcorr:
     name: DispCorr
     default: 'No'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-DispCorr
+    value_kind: enumeration
   table_extension:
     name: table-extension
     default: '1'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-table-extension
+    value_kind: number
   energygrp_table:
     name: energygrp-table
     default: ''
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-energygrp-table
+    value_kind: text_list
   fourierspacing:
     name: fourierspacing
     default: '0.12'
     group: options for electrostatics and vdw
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-fourierspacing
+    value_kind: number
   fourier_nx:
     name: fourier-nx
     default: '0'
     group: options for electrostatics and vdw
     unit: ''
     doc: ''
+    value_kind: integer
   fourier_ny:
     name: fourier-ny
     default: '0'
     group: options for electrostatics and vdw
     unit: ''
     doc: ''
+    value_kind: integer
   fourier_nz:
     name: fourier-nz
     default: '0'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-fourier-nz
+    value_kind: integer
   pme_order:
     name: pme-order
     default: '4'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pme-order
+    value_kind: integer
   ewald_rtol:
     name: ewald-rtol
     default: 1e-05
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ewald-rtol
+    value_kind: number
   ewald_rtol_lj:
     name: ewald-rtol-lj
     default: '0.001'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ewald-rtol-lj
+    value_kind: number
   lj_pme_comb_rule:
     name: lj-pme-comb-rule
     default: Geometric
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lj-pme-comb-rule
+    value_kind: enumeration
   ewald_geometry:
     name: ewald-geometry
     default: 3d
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ewald-geometry
+    value_kind: enumeration
   epsilon_surface:
     name: epsilon-surface
     default: '0'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-epsilon-surface
+    value_kind: number
   implicit_solvent:
     name: implicit-solvent
     default: 'no'
     group: options for electrostatics and vdw
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-implicit-solvent
+    value_kind: enumeration
   tcoupl:
     name: tcoupl
     default: 'No'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-tcoupl
+    value_kind: enumeration
   nsttcouple:
     name: nsttcouple
     default: '-1'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nsttcouple
+    value_kind: integer
   nh_chain_length:
     name: nh-chain-length
     default: '10'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nh-chain-length
+    value_kind: integer
   print_nose_hoover_chain_variables:
     name: print-nose-hoover-chain-variables
     default: 'no'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-print-nose-hoover-chain-variables
+    value_kind: enumeration
   tc_grps:
     name: tc-grps
     default: ''
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-tc-grps
+    value_kind: text_list
   tau_t:
     name: tau-t
     default: ''
     group: options for weak coupling algorithms
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-tau-t
+    value_kind: number_list
   ref_t:
     name: ref-t
     default: ''
     group: options for weak coupling algorithms
     unit: K
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ref-t
+    value_kind: number_list
   pcoupl:
     name: pcoupl
     default: 'No'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pcoupl
+    value_kind: enumeration
   pcoupltype:
     name: pcoupltype
     default: Isotropic
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pcoupltype
+    value_kind: enumeration
   nstpcouple:
     name: nstpcouple
     default: '-1'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstpcouple
+    value_kind: integer
   tau_p:
     name: tau-p
     default: '1'
     group: options for weak coupling algorithms
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-tau-p
+    value_kind: number
   compressibility:
     name: compressibility
     default: ''
     group: options for weak coupling algorithms
     unit: 'bar -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-compressibility
+    value_kind: number_list
   ref_p:
     name: ref-p
     default: ''
     group: options for weak coupling algorithms
     unit: bar
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-ref-p
+    value_kind: number_list
   refcoord_scaling:
     name: refcoord-scaling
     default: 'No'
     group: options for weak coupling algorithms
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-refcoord-scaling
+    value_kind: enumeration
   qmmm:
     name: QMMM
     default: 'no'
     group: options for qmmm calculations
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-QMMM
+    value_kind: enumeration
   qmmm_grps:
     name: QMMM-grps
     default: ''
     group: options for qmmm calculations
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-QMMM-grps
+    value_kind: text_list
   annealing:
     name: annealing
     default: ''
     group: simulated annealing
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-annealing
+    value_kind: enumeration_list
   annealing_npoints:
     name: annealing-npoints
     default: ''
     group: simulated annealing
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-annealing-npoints
+    value_kind: integer_list
   annealing_time:
     name: annealing-time
     default: ''
     group: simulated annealing
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-annealing-time
+    value_kind: number_list
   annealing_temp:
     name: annealing-temp
     default: ''
     group: simulated annealing
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-annealing-temp
+    value_kind: number_list
   gen_vel:
     name: gen-vel
     default: 'no'
     group: generate velocities for startup run
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-gen-vel
+    value_kind: enumeration
   gen_temp:
     name: gen-temp
     default: '300'
     group: generate velocities for startup run
     unit: K
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-gen-temp
+    value_kind: number
   gen_seed:
     name: gen-seed
     default: '-1'
     group: generate velocities for startup run
     unit: integer
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-gen-seed
+    value_kind: integer
   constraints:
     name: constraints
     default: none
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-constraints
+    value_kind: enumeration
   constraint_algorithm:
     name: constraint-algorithm
     default: Lincs
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-constraint-algorithm
+    value_kind: enumeration
   continuation:
     name: continuation
     default: 'no'
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-continuation
+    value_kind: enumeration
   shake_sor:
     name: Shake-SOR
     default: 'no'
     group: options for bonds
     unit: ''
     doc: ''
+    value_kind: enumeration
   shake_tol:
     name: shake-tol
     default: '0.0001'
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-shake-tol
+    value_kind: number
   lincs_order:
     name: lincs-order
     default: '4'
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lincs-order
+    value_kind: integer
   lincs_iter:
     name: lincs-iter
     default: '1'
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lincs-iter
+    value_kind: integer
   lincs_warnangle:
     name: lincs-warnangle
     default: '30'
     group: options for bonds
     unit: deg
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lincs-warnangle
+    value_kind: number
   morse:
     name: morse
     default: 'no'
     group: options for bonds
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-morse
+    value_kind: enumeration
   energygrp_excl:
     name: energygrp-excl
     default: ''
     group: energy group exclusions
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-energygrp-excl
+    value_kind: text_list
   nwall:
     name: nwall
     default: '0'
     group: walls
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nwall
+    value_kind: integer
   wall_type:
     name: wall-type
     default: 9-3
     group: walls
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wall-type
+    value_kind: enumeration
   wall_r_linpot:
     name: wall-r-linpot
     default: '-1'
     group: walls
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wall-r-linpot
+    value_kind: number
   wall_atomtype:
     name: wall-atomtype
     default: ''
     group: walls
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wall-atomtype
+    value_kind: text_list
   wall_density:
     name: wall-density
     default: ''
     group: walls
     unit: 'nm -3 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wall-density
+    value_kind: number_list
   wall_ewald_zfac:
     name: wall-ewald-zfac
     default: '3'
     group: walls
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wall-ewald-zfac
+    value_kind: number
   pull:
     name: pull
     default: 'no'
     group: com pulling
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull
+    value_kind: enumeration
   awh:
     name: awh
     default: 'no'
     group: awh biasing
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh
+    value_kind: enumeration
   rotation:
     name: rotation
     default: 'no'
     group: enforced rotation
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rotation
+    value_kind: enumeration
   imd_group:
     name: IMD-group
     default: ''
     group: group to display and/or manipulate in interactive md session
     unit: ''
     doc: ''
+    value_kind: text
   disre:
     name: disre
     default: 'No'
     group: nmr refinement stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-disre
+    value_kind: enumeration
   disre_weighting:
     name: disre-weighting
     default: Conservative
     group: nmr refinement stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-disre-weighting
+    value_kind: enumeration
   disre_mixed:
     name: disre-mixed
     default: 'no'
     group: nmr refinement stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-disre-mixed
+    value_kind: enumeration
   disre_fc:
     name: disre-fc
     default: '1000'
     group: nmr refinement stuff
     unit: 'kJ mol -1 nm -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-disre-fc
+    value_kind: number
   disre_tau:
     name: disre-tau
     default: '0'
     group: nmr refinement stuff
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-disre-tau
+    value_kind: number
   nstdisreout:
     name: nstdisreout
     default: '100'
     group: nmr refinement stuff
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstdisreout
+    value_kind: integer
   orire:
     name: orire
     default: 'no'
     group: nmr refinement stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-orire
+    value_kind: enumeration
   orire_fc:
     name: orire-fc
     default: '0'
     group: nmr refinement stuff
     unit: 'kJ mol -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-orire-fc
+    value_kind: number
   orire_tau:
     name: orire-tau
     default: '0'
     group: nmr refinement stuff
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-orire-tau
+    value_kind: number
   orire_fitgrp:
     name: orire-fitgrp
     default: ''
     group: nmr refinement stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-orire-fitgrp
+    value_kind: text
   nstorireout:
     name: nstorireout
     default: '100'
     group: nmr refinement stuff
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstorireout
+    value_kind: integer
   free_energy:
     name: free-energy
     default: 'no'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-free-energy
+    value_kind: enumeration
   couple_moltype:
     name: couple-moltype
     default: ''
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-couple-moltype
+    value_kind: text
   couple_lambda0:
     name: couple-lambda0
     default: vdw-q
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-couple-lambda0
+    value_kind: enumeration
   couple_lambda1:
     name: couple-lambda1
     default: vdw-q
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-couple-lambda1
+    value_kind: enumeration
   couple_intramol:
     name: couple-intramol
     default: 'no'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-couple-intramol
+    value_kind: enumeration
   init_lambda:
     name: init-lambda
     default: '-1'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-init-lambda
+    value_kind: number
   init_lambda_state:
     name: init-lambda-state
     default: '-1'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-init-lambda-state
+    value_kind: integer
   delta_lambda:
     name: delta-lambda
     default: '0'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-delta-lambda
+    value_kind: number
   nstdhdl:
     name: nstdhdl
     default: '50'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstdhdl
+    value_kind: integer
   fep_lambdas:
     name: fep-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-fep-lambdas
+    value_kind: number_list
   mass_lambdas:
     name: mass-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mass-lambdas
+    value_kind: number_list
   coul_lambdas:
     name: coul-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-coul-lambdas
+    value_kind: number_list
   vdw_lambdas:
     name: vdw-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-vdw-lambdas
+    value_kind: number_list
   bonded_lambdas:
     name: bonded-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-bonded-lambdas
+    value_kind: number_list
   restraint_lambdas:
     name: restraint-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-restraint-lambdas
+    value_kind: number_list
   temperature_lambdas:
     name: temperature-lambdas
     default: ''
     group: free energy variables
     unit: array
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-temperature-lambdas
+    value_kind: number_list
   calc_lambda_neighbors:
     name: calc-lambda-neighbors
     default: '1'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-calc-lambda-neighbors
+    value_kind: integer
   init_lambda_weights:
     name: init-lambda-weights
     default: ''
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-init-lambda-weights
+    value_kind: number_list
   dhdl_print_energy:
     name: dhdl-print-energy
     default: 'no'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-dhdl-print-energy
+    value_kind: enumeration
   sc_alpha:
     name: sc-alpha
     default: '0'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sc-alpha
+    value_kind: number
   sc_power:
     name: sc-power
     default: '1'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sc-power
+    value_kind: integer
   sc_r_power:
     name: sc-r-power
     default: '6'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sc-r-power
+    value_kind: number
   sc_sigma:
     name: sc-sigma
     default: '0.3'
     group: free energy variables
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sc-sigma
+    value_kind: number
   sc_coul:
     name: sc-coul
     default: 'no'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sc-coul
+    value_kind: enumeration
   separate_dhdl_file:
     name: separate-dhdl-file
     default: 'yes'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-separate-dhdl-file
+    value_kind: enumeration
   dhdl_derivatives:
     name: dhdl-derivatives
     default: 'yes'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-dhdl-derivatives
+    value_kind: enumeration
   dh_hist_size:
     name: dh_hist_size
     default: '0'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-dh-hist-size
+    value_kind: integer
   dh_hist_spacing:
     name: dh_hist_spacing
     default: '0.1'
     group: free energy variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-dh-hist-spacing
+    value_kind: number
   acc_grps:
     name: acc-grps
     default: ''
     group: non-equilibrium md stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-acc-grps
+    value_kind: text_list
   accelerate:
     name: accelerate
     default: ''
     group: non-equilibrium md stuff
     unit: 'nm ps -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-accelerate
+    value_kind: number_list
   freezegrps:
     name: freezegrps
     default: ''
     group: non-equilibrium md stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-freezegrps
+    value_kind: text_list
   freezedim:
     name: freezedim
     default: ''
     group: non-equilibrium md stuff
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-freezedim
+    value_kind: enumeration_list
   cos_acceleration:
     name: cos-acceleration
     default: '0'
     group: non-equilibrium md stuff
     unit: 'nm ps -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cos-acceleration
+    value_kind: number
   deform:
     name: deform
     default: ''
     group: non-equilibrium md stuff
     unit: 'nm ps -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-deform
+    value_kind: number_list
   simulated_tempering:
     name: simulated-tempering
     default: 'no'
     group: simulated tempering variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-simulated-tempering
+    value_kind: enumeration
   simulated_tempering_scaling:
     name: simulated-tempering-scaling
     default: geometric
     group: simulated tempering variables
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-simulated-tempering-scaling
+    value_kind: enumeration
   sim_temp_low:
     name: sim-temp-low
     default: '300'
     group: simulated tempering variables
     unit: K
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sim-temp-low
+    value_kind: number
   sim_temp_high:
     name: sim-temp-high
     default: '300'
     group: simulated tempering variables
     unit: K
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-sim-temp-high
+    value_kind: number
   swapcoords:
     name: swapcoords
     default: 'no'
     group: ion/water position swapping for computational electrophysiology setups
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-swapcoords
+    value_kind: enumeration
   adress:
     name: adress
     default: 'no'
     group: ion/water position swapping for computational electrophysiology setups
     unit: ''
     doc: ''
+    value_kind: enumeration
   user1_grps:
     name: user1-grps
     default: ''
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: text_list
   user2_grps:
     name: user2-grps
     default: ''
     group: user defined thingies
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-user2-grps
+    value_kind: text_list
   userint1:
     name: userint1
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: integer
   userint2:
     name: userint2
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: integer
   userint3:
     name: userint3
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: integer
   userint4:
     name: userint4
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: integer
   userreal1:
     name: userreal1
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: number
   userreal2:
     name: userreal2
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: number
   userreal3:
     name: userreal3
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: number
   userreal4:
     name: userreal4
     default: '0'
     group: user defined thingies
     unit: ''
     doc: ''
+    value_kind: number
   electric_field_x:
     name: electric-field-x
     default: 0 0 0 0
     group: user defined thingies
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-electric-field-x
+    value_kind: number_list
   electric_field_y:
     name: electric-field-y
     default: 0 0 0 0
     group: user defined thingies
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-electric-field-y
+    value_kind: number_list
   electric_field_z:
     name: electric-field-z
     default: 0 0 0 0
     group: user defined thingies
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-electric-field-z
+    value_kind: number_list
   density_guided_simulation_active:
     name: density-guided-simulation-active
     default: 'false'
     group: density guided simulation
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-active
+    value_kind: enumeration
   awh_nbias:
     name: awh-nbias
     default: '1'
@@ -1100,6 +1270,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-nbias
     written: false
+    value_kind: integer
   awh_nsamples_update:
     name: awh-nsamples-update
     default: '10'
@@ -1107,6 +1278,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-nsamples-update
     written: false
+    value_kind: integer
   awh_nstout:
     name: awh-nstout
     default: '100000'
@@ -1114,6 +1286,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-nstout
     written: false
+    value_kind: integer
   awh_nstsample:
     name: awh-nstsample
     default: '10'
@@ -1121,6 +1294,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-nstsample
     written: false
+    value_kind: integer
   awh_potential:
     name: awh-potential
     default: null
@@ -1128,6 +1302,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-potential
     written: false
+    value_kind: enumeration
   awh_seed:
     name: awh-seed
     default: '-1'
@@ -1135,6 +1310,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-seed
     written: false
+    value_kind: integer
   awh_share_multisim:
     name: awh-share-multisim
     default: null
@@ -1142,6 +1318,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh-share-multisim
     written: false
+    value_kind: enumeration
   awh1_dim1_coord_index:
     name: awh1-dim1-coord-index
     default: '1'
@@ -1149,6 +1326,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-coord-index
     written: false
+    value_kind: integer
   awh1_dim1_coord_provider:
     name: awh1-dim1-coord-provider
     default: null
@@ -1156,6 +1334,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-coord-provider
     written: false
+    value_kind: enumeration
   awh1_dim1_cover_diameter:
     name: awh1-dim1-cover-diameter
     default: '0.0'
@@ -1163,6 +1342,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-cover-diameter
     written: false
+    value_kind: number
   awh1_dim1_diffusion:
     name: awh1-dim1-diffusion
     default: '10 -5 '
@@ -1170,6 +1350,7 @@ keys:
     unit: nm 2 /ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-diffusion
     written: false
+    value_kind: number
   awh1_dim1_end:
     name: awh1-dim1-end
     default: '0.0'
@@ -1177,6 +1358,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-end
     written: false
+    value_kind: number
   awh1_dim1_force_constant:
     name: awh1-dim1-force-constant
     default: '0'
@@ -1184,6 +1366,7 @@ keys:
     unit: 'kJ mol -1 nm -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-force-constant
     written: false
+    value_kind: number
   awh1_dim1_start:
     name: awh1-dim1-start
     default: '0.0'
@@ -1191,6 +1374,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-dim1-start
     written: false
+    value_kind: number
   awh1_equilibrate_histogram:
     name: awh1-equilibrate-histogram
     default: null
@@ -1198,6 +1382,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-equilibrate-histogram
     written: false
+    value_kind: enumeration
   awh1_error_init:
     name: awh1-error-init
     default: '10.0'
@@ -1205,6 +1390,7 @@ keys:
     unit: 'kJ mol -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-error-init
     written: false
+    value_kind: number
   awh1_growth:
     name: awh1-growth
     default: null
@@ -1212,6 +1398,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-growth
     written: false
+    value_kind: enumeration
   awh1_ndim:
     name: awh1-ndim
     default: '1'
@@ -1219,6 +1406,7 @@ keys:
     unit: integer
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-ndim
     written: false
+    value_kind: integer
   awh1_share_group:
     name: awh1-share-group
     default: null
@@ -1226,6 +1414,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-share-group
     written: false
+    value_kind: integer
   awh1_target:
     name: awh1-target
     default: null
@@ -1233,6 +1422,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-target
     written: false
+    value_kind: enumeration
   awh1_target_beta_scaling:
     name: awh1-target-beta-scaling
     default: '0'
@@ -1240,6 +1430,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-target-beta-scaling
     written: false
+    value_kind: number
   awh1_target_cutoff:
     name: awh1-target-cutoff
     default: '0'
@@ -1247,6 +1438,7 @@ keys:
     unit: 'kJ mol -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-target-cutoff
     written: false
+    value_kind: number
   awh1_user_data:
     name: awh1-user-data
     default: null
@@ -1254,6 +1446,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-awh1-user-data
     written: false
+    value_kind: enumeration
   bulk_offseta:
     name: bulk-offsetA
     default: '0.0'
@@ -1261,6 +1454,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-bulk-offsetA
     written: false
+    value_kind: number
   bulk_offsetb:
     name: bulk-offsetB
     default: '0.0'
@@ -1268,6 +1462,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-bulk-offsetB
     written: false
+    value_kind: number
   coupl_steps:
     name: coupl-steps
     default: '10'
@@ -1275,6 +1470,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-coupl-steps
     written: false
+    value_kind: integer
   cyl0_down:
     name: cyl0-down
     default: '1.0'
@@ -1282,6 +1478,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl0-down
     written: false
+    value_kind: number
   cyl0_r:
     name: cyl0-r
     default: '2.0'
@@ -1289,6 +1486,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl0-r
     written: false
+    value_kind: number
   cyl0_up:
     name: cyl0-up
     default: '1.0'
@@ -1296,6 +1494,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl0-up
     written: false
+    value_kind: number
   cyl1_down:
     name: cyl1-down
     default: '1.0'
@@ -1303,6 +1502,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl1-down
     written: false
+    value_kind: number
   cyl1_r:
     name: cyl1-r
     default: '2.0'
@@ -1310,6 +1510,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl1-r
     written: false
+    value_kind: number
   cyl1_up:
     name: cyl1-up
     default: '1.0'
@@ -1317,6 +1518,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-cyl1-up
     written: false
+    value_kind: number
   density_guided_simulation_adaptive_force_scaling:
     name: density-guided-simulation-adaptive-force-scaling
     default: 'false'
@@ -1324,6 +1526,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-adaptive-force-scaling
     written: false
+    value_kind: enumeration
   density_guided_simulation_adaptive_force_scaling_time_constant:
     name: density-guided-simulation-adaptive-force-scaling-time-constant
     default: '4'
@@ -1331,6 +1534,7 @@ keys:
     unit: ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-adaptive-force-scaling-time-constant
     written: false
+    value_kind: number
   density_guided_simulation_atom_spreading_weight:
     name: density-guided-simulation-atom-spreading-weight
     default: unity
@@ -1338,6 +1542,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-atom-spreading-weight
     written: false
+    value_kind: enumeration
   density_guided_simulation_force_constant:
     name: density-guided-simulation-force-constant
     default: 1e+09
@@ -1345,6 +1550,7 @@ keys:
     unit: 'kJ mol -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-force-constant
     written: false
+    value_kind: number
   density_guided_simulation_gaussian_transform_spreading_range_in_multiples_of_width:
     name: density-guided-simulation-gaussian-transform-spreading-range-in-multiples-of-width
     default: '4'
@@ -1352,6 +1558,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-gaussian-transform-spreading-range-in-multiples-of-width
     written: false
+    value_kind: number
   density_guided_simulation_gaussian_transform_spreading_width:
     name: density-guided-simulation-gaussian-transform-spreading-width
     default: '0.2'
@@ -1359,6 +1566,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-gaussian-transform-spreading-width
     written: false
+    value_kind: number
   density_guided_simulation_group:
     name: density-guided-simulation-group
     default: protein
@@ -1366,6 +1574,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-group
     written: false
+    value_kind: text
   density_guided_simulation_normalize_densities:
     name: density-guided-simulation-normalize-densities
     default: 'true'
@@ -1373,6 +1582,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-normalize-densities
     written: false
+    value_kind: enumeration
   density_guided_simulation_nst:
     name: density-guided-simulation-nst
     default: '1'
@@ -1380,6 +1590,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-nst
     written: false
+    value_kind: integer
   density_guided_simulation_reference_density_filename:
     name: density-guided-simulation-reference-density-filename
     default: reference.mrc
@@ -1387,6 +1598,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-reference-density-filename
     written: false
+    value_kind: text
   density_guided_simulation_shift_vector:
     name: density-guided-simulation-shift-vector
     default: 0,0,0
@@ -1394,6 +1606,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-shift-vector
     written: false
+    value_kind: comma_number_list
   density_guided_simulation_similarity_measure:
     name: density-guided-simulation-similarity-measure
     default: inner-product
@@ -1401,6 +1614,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-similarity-measure
     written: false
+    value_kind: enumeration
   density_guided_simulation_transformation_matrix:
     name: density-guided-simulation-transformation-matrix
     default: 1,0,0,0,1,0,0,0,1
@@ -1408,6 +1622,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-density-guided-simulation-transformation-matrix
     written: false
+    value_kind: comma_number_list
   expanded:
     name: expanded
     default: null
@@ -1422,6 +1637,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-init-wl-delta
     written: false
+    value_kind: number
   iontype0_in_a:
     name: iontype0-in-A
     default: '-1'
@@ -1429,6 +1645,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-iontype0-in-A
     written: false
+    value_kind: integer
   iontype0_in_b:
     name: iontype0-in-B
     default: '-1'
@@ -1436,6 +1653,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-iontype0-in-B
     written: false
+    value_kind: integer
   iontype0_name:
     name: iontype0-name
     default: null
@@ -1443,6 +1661,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-iontype0-name
     written: false
+    value_kind: text
   iontypes:
     name: iontypes
     default: '1'
@@ -1450,6 +1669,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-iontypes
     written: false
+    value_kind: integer
   lmc_forced_nstart:
     name: lmc-forced-nstart
     default: '0'
@@ -1457,6 +1677,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-forced-nstart
     written: false
+    value_kind: integer
   lmc_gibbsdelta:
     name: lmc-gibbsdelta
     default: '-1'
@@ -1464,6 +1685,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-gibbsdelta
     written: false
+    value_kind: integer
   lmc_mc_move:
     name: lmc-mc-move
     default: null
@@ -1471,6 +1693,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-mc-move
     written: false
+    value_kind: enumeration
   lmc_repeats:
     name: lmc-repeats
     default: '1'
@@ -1478,6 +1701,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-repeats
     written: false
+    value_kind: integer
   lmc_seed:
     name: lmc-seed
     default: '-1'
@@ -1485,6 +1709,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-seed
     written: false
+    value_kind: integer
   lmc_stats:
     name: lmc-stats
     default: null
@@ -1492,6 +1717,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-stats
     written: false
+    value_kind: enumeration
   lmc_weights_equil:
     name: lmc-weights-equil
     default: null
@@ -1499,6 +1725,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-lmc-weights-equil
     written: false
+    value_kind: enumeration
   massw_split0:
     name: massw-split0
     default: 'no'
@@ -1506,6 +1733,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-massw-split0
     written: false
+    value_kind: enumeration
   massw_split1:
     name: massw-split1
     default: 'no'
@@ -1513,6 +1741,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-massw-split1
     written: false
+    value_kind: enumeration
   mc_temperature:
     name: mc-temperature
     default: null
@@ -1520,6 +1749,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mc-temperature
     written: false
+    value_kind: number
   mininum_var_min:
     name: mininum-var-min
     default: '100'
@@ -1527,6 +1757,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mininum-var-min
     written: false
+    value_kind: integer
   mts_level2_factor:
     name: mts-level2-factor
     default: '2'
@@ -1534,6 +1765,7 @@ keys:
     unit: steps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mts-level2-factor
     written: false
+    value_kind: integer
   mts_level2_forces:
     name: mts-level2-forces
     default: longrange-nonbonded
@@ -1541,6 +1773,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mts-level2-forces
     written: false
+    value_kind: enumeration_list
   mts_levels:
     name: mts-levels
     default: '2'
@@ -1548,6 +1781,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-mts-levels
     written: false
+    value_kind: integer
   nst_transition_matrix:
     name: nst-transition-matrix
     default: '-1'
@@ -1555,6 +1789,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nst-transition-matrix
     written: false
+    value_kind: integer
   nstexpanded:
     name: nstexpanded
     default: null
@@ -1562,6 +1797,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-nstexpanded
     written: false
+    value_kind: integer
   pull_constr_tol:
     name: pull-constr-tol
     default: '10 -6 '
@@ -1569,6 +1805,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-constr-tol
     written: false
+    value_kind: number
   pull_coord1_dim:
     name: pull-coord1-dim
     default: Y Y Y
@@ -1576,6 +1813,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-dim
     written: false
+    value_kind: enumeration_list
   pull_coord1_geometry:
     name: pull-coord1-geometry
     default: null
@@ -1583,6 +1821,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-geometry
     written: false
+    value_kind: enumeration
   pull_coord1_groups:
     name: pull-coord1-groups
     default: null
@@ -1590,6 +1829,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-groups
     written: false
+    value_kind: integer_list
   pull_coord1_init:
     name: pull-coord1-init
     default: '0.0'
@@ -1597,6 +1837,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-init
     written: false
+    value_kind: number
   pull_coord1_k:
     name: pull-coord1-k
     default: '0'
@@ -1604,6 +1845,7 @@ keys:
     unit: 'kJ mol -1 nm -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-k
     written: false
+    value_kind: number
   pull_coord1_kb:
     name: pull-coord1-kB
     default: pull-k1
@@ -1611,6 +1853,7 @@ keys:
     unit: 'kJ mol -1 nm -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-kB
     written: false
+    value_kind: number
   pull_coord1_origin:
     name: pull-coord1-origin
     default: 0.0 0.0 0.0
@@ -1618,6 +1861,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-origin
     written: false
+    value_kind: number_list
   pull_coord1_potential_provider:
     name: pull-coord1-potential-provider
     default: null
@@ -1625,6 +1869,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-potential-provider
     written: false
+    value_kind: text
   pull_coord1_rate:
     name: pull-coord1-rate
     default: '0'
@@ -1632,6 +1877,7 @@ keys:
     unit: nm/ps
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-rate
     written: false
+    value_kind: number
   pull_coord1_start:
     name: pull-coord1-start
     default: null
@@ -1639,6 +1885,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-start
     written: false
+    value_kind: enumeration
   pull_coord1_type:
     name: pull-coord1-type
     default: null
@@ -1646,6 +1893,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-type
     written: false
+    value_kind: enumeration
   pull_coord1_vec:
     name: pull-coord1-vec
     default: 0.0 0.0 0.0
@@ -1653,6 +1901,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-coord1-vec
     written: false
+    value_kind: number_list
   pull_cylinder_r:
     name: pull-cylinder-r
     default: '1.5'
@@ -1660,6 +1909,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-cylinder-r
     written: false
+    value_kind: number
   pull_fout_average:
     name: pull-fout-average
     default: null
@@ -1667,6 +1917,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-fout-average
     written: false
+    value_kind: enumeration
   pull_group1_name:
     name: pull-group1-name
     default: null
@@ -1674,6 +1925,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-group1-name
     written: false
+    value_kind: text
   pull_group1_pbcatom:
     name: pull-group1-pbcatom
     default: '0'
@@ -1681,6 +1933,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-group1-pbcatom
     written: false
+    value_kind: integer
   pull_group1_weights:
     name: pull-group1-weights
     default: null
@@ -1688,6 +1941,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-group1-weights
     written: false
+    value_kind: number_list
   pull_ncoords:
     name: pull-ncoords
     default: '1'
@@ -1695,6 +1949,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-ncoords
     written: false
+    value_kind: integer
   pull_ngroups:
     name: pull-ngroups
     default: '1'
@@ -1702,6 +1957,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-ngroups
     written: false
+    value_kind: integer
   pull_nstfout:
     name: pull-nstfout
     default: '50'
@@ -1709,6 +1965,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-nstfout
     written: false
+    value_kind: integer
   pull_nstxout:
     name: pull-nstxout
     default: '50'
@@ -1716,6 +1973,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-nstxout
     written: false
+    value_kind: integer
   pull_pbc_ref_prev_step_com:
     name: pull-pbc-ref-prev-step-com
     default: null
@@ -1723,6 +1981,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-pbc-ref-prev-step-com
     written: false
+    value_kind: enumeration
   pull_print_com:
     name: pull-print-com
     default: null
@@ -1730,6 +1989,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-print-com
     written: false
+    value_kind: enumeration
   pull_print_components:
     name: pull-print-components
     default: null
@@ -1737,6 +1997,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-print-components
     written: false
+    value_kind: enumeration
   pull_print_ref_value:
     name: pull-print-ref-value
     default: null
@@ -1744,6 +2005,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-print-ref-value
     written: false
+    value_kind: enumeration
   pull_xout_average:
     name: pull-xout-average
     default: null
@@ -1751,6 +2013,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-pull-xout-average
     written: false
+    value_kind: enumeration
   rot_eps0:
     name: rot-eps0
     default: '0.0001'
@@ -1758,6 +2021,7 @@ keys:
     unit: 'nm 2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-eps0
     written: false
+    value_kind: number
   rot_fit_method0:
     name: rot-fit-method0
     default: rmsd
@@ -1765,6 +2029,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-fit-method0
     written: false
+    value_kind: enumeration
   rot_group0:
     name: rot-group0
     default: null
@@ -1772,6 +2037,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-group0
     written: false
+    value_kind: text
   rot_k0:
     name: rot-k0
     default: '0'
@@ -1779,6 +2045,7 @@ keys:
     unit: 'kJ mol -1 nm -2 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-k0
     written: false
+    value_kind: number
   rot_massw0:
     name: rot-massw0
     default: 'no'
@@ -1786,6 +2053,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-massw0
     written: false
+    value_kind: enumeration
   rot_min_gauss0:
     name: rot-min-gauss0
     default: '0.001'
@@ -1793,6 +2061,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-min-gauss0
     written: false
+    value_kind: number
   rot_ngroups:
     name: rot-ngroups
     default: '1'
@@ -1800,6 +2069,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-ngroups
     written: false
+    value_kind: integer
   rot_nstrout:
     name: rot-nstrout
     default: '100'
@@ -1807,6 +2077,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-nstrout
     written: false
+    value_kind: integer
   rot_nstsout:
     name: rot-nstsout
     default: '1000'
@@ -1814,6 +2085,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-nstsout
     written: false
+    value_kind: integer
   rot_pivot0:
     name: rot-pivot0
     default: 0.0 0.0 0.0
@@ -1821,6 +2093,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-pivot0
     written: false
+    value_kind: number_list
   rot_potfit_nsteps0:
     name: rot-potfit-nsteps0
     default: '21'
@@ -1828,6 +2101,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-potfit-nsteps0
     written: false
+    value_kind: integer
   rot_potfit_step0:
     name: rot-potfit-step0
     default: '0.25'
@@ -1835,6 +2109,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-potfit-step0
     written: false
+    value_kind: number
   rot_rate0:
     name: rot-rate0
     default: '0'
@@ -1842,6 +2117,7 @@ keys:
     unit: 'degree ps -1 '
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-rate0
     written: false
+    value_kind: number
   rot_slab_dist0:
     name: rot-slab-dist0
     default: '1.5'
@@ -1849,6 +2125,7 @@ keys:
     unit: nm
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-slab-dist0
     written: false
+    value_kind: number
   rot_type0:
     name: rot-type0
     default: iso
@@ -1856,6 +2133,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-type0
     written: false
+    value_kind: enumeration
   rot_vec0:
     name: rot-vec0
     default: 1.0 0.0 0.0
@@ -1863,6 +2141,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-rot-vec0
     written: false
+    value_kind: number_list
   solvent_group:
     name: solvent-group
     default: null
@@ -1870,6 +2149,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-solvent-group
     written: false
+    value_kind: text
   split_group0:
     name: split-group0
     default: null
@@ -1877,6 +2157,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-split-group0
     written: false
+    value_kind: text
   split_group1:
     name: split-group1
     default: null
@@ -1884,6 +2165,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-split-group1
     written: false
+    value_kind: text
   swap_frequency:
     name: swap-frequency
     default: '1'
@@ -1891,6 +2173,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-swap-frequency
     written: false
+    value_kind: integer
   symmetrized_transition_matrix:
     name: symmetrized-transition-matrix
     default: 'no'
@@ -1898,6 +2181,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-symmetrized-transition-matrix
     written: false
+    value_kind: enumeration
   table:
     name: table
     default: null
@@ -1912,6 +2196,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-threshold
     written: false
+    value_kind: number
   wl_oneovert:
     name: wl-oneovert
     default: 'no'
@@ -1919,6 +2204,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wl-oneovert
     written: false
+    value_kind: enumeration
   wl_ratio:
     name: wl-ratio
     default: '0.8'
@@ -1926,6 +2212,7 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wl-ratio
     written: false
+    value_kind: number
   wl_scale:
     name: wl-scale
     default: '0.8'
@@ -1933,3 +2220,4 @@ keys:
     unit: ''
     doc: https://manual.gromacs.org/2021.6/user-guide/mdp-options.html#mdp-wl-scale
     written: false
+    value_kind: number
