@@ -621,8 +621,9 @@ def review_request(ctx: ToolContext, snapshot: dict, *, prompt: str, images: boo
                    + ", ".join(part.path for part in shown))
     return assignment(ctx, "critic", checkpoint, _CRITIC_PROMPTS[checkpoint], prompt,
                       round=round, review_digest=snapshot["digest"], attachments=tuple(shown),
-                      model_calls=model_calls,
-                      study_tokens=study_tokens, session_tokens=session_tokens)
+                      mandate_digest=snapshot["evidence"]["mandate_digest"] or None,
+                      model_calls=model_calls, study_tokens=study_tokens,
+                      session_tokens=session_tokens)
 
 
 def review_verdict(snapshot: dict, result: RoleResult, shown: int) -> CriticVerdict:
@@ -750,22 +751,31 @@ class Conductor:
         ctx.operator_events = self._operator_events
 
     def _assign(self, request: RoleRequest, snapshot: dict | None = None) -> RoleResult:
-        runner, request = self.bind(request)
         ws = self.ctx.workspace
-        mandate = mandates.read_mandate(ws) if ws else None
+        if not request.mandate_digest and not snapshot and ws:
+            mandate = mandates.read_mandate(ws)
+            request = replace(request, mandate_digest=mandate.digest if mandate else None)
+        runner, request = self.bind(request)
+        binding = request.binding
         self.journal.emit(
-            "role_assignment", assignment_id=request.assignment_id, role=request.role,
-            phase=request.phase, checkpoint=request.checkpoint, round=request.round,
+            "role_assignment", **binding,
             model_route=request.model_route, limits=asdict(request.limits),
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
             assigned_recovery=request.assigned_recovery, stage=request.assigned_stage,
-            review_digest=snapshot["digest"] if snapshot else "",
-            mandate_digest=mandate.digest if mandate else "",
             ledger_size=len(list(ws.ledger.events())) if ws and snapshot else None,
             attachments=[a.sha256 for a in request.attachments])
         reply = runner.run(request, Event())
-        result = reconcile(request, RoleResult(**vars(reply)))
+        result = RoleResult(**vars(reply))
+        # A separate transcript named by assignment id references the complete journal
+        # entry. Runners sharing a transcript must return the coordinates explicitly.
+        if result.binding is None and Path(result.transcript_ref).stem == request.assignment_id:
+            result = replace(result, binding=binding)
+        if result.binding != binding:
+            result = replace(result, outcome="failed", reason="assignment_mismatch",
+                             final_text=None, waiting_on=None, watch=None)
+        else:
+            result = reconcile(request, result)
         ids = request.channel.provenance_ids if request.channel is not None else []
         self.journal.emit("role_result", assignment_id=request.assignment_id,
                           role=request.role, result=asdict(result), provenance_ids=ids)
@@ -1440,6 +1450,9 @@ class Conductor:
                         prompt=QUESTION_HEAD + question if question else "", replied=replied,
                         digest=self._digest() if checkpoint == "post_analysis" else None)
                     response = self._assign(request, snapshot)
+                    if response.reason == "assignment_mismatch":
+                        result.blocker = response.reason
+                        return False
                     if response.outcome == "waiting_for_person":
                         result.status, result.blocker = "needs_researcher", response.reason
                         return False

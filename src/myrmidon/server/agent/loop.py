@@ -1203,4 +1203,5 @@ class NativeRunner:
         if self.episodes is not None:
             self.episodes.append(episode)
         return RoleResult(outcome, stop.value, episode.final_answer, usage,
-                          episode.transcript_path, episode.error, episode.waiting_on, episode.watch)
+                          episode.transcript_path, episode.error, episode.waiting_on, episode.watch,
+                          binding=request.binding)

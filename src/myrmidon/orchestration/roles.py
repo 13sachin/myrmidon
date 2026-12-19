@@ -70,6 +70,13 @@ class RoleRequest:
     assigned_stage: str | None = None
     review_digest: str = ""
 
+    @property
+    def binding(self) -> dict:
+        """The immutable assignment coordinates shared by the journal and the runner."""
+        return dict(assignment_id=self.assignment_id, role=self.role, phase=self.phase,
+                    checkpoint=self.checkpoint, round=self.round, review_digest=self.review_digest,
+                    mandate_digest=self.mandate_digest or "")
+
 
 @dataclass(frozen=True)
 class RoleResult:
@@ -81,6 +88,7 @@ class RoleResult:
     error: str | None = None
     waiting_on: str | None = None
     watch: dict | None = None
+    binding: dict | None = None
 
     @property
     def turns(self) -> int:

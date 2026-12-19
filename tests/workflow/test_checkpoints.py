@@ -228,3 +228,30 @@ def test_settled_critic_cannot_read_sibling(study, tmp_path):
     opened = critic.channel.call("study_open", {"path": str(sibling.root)})
     note = critic.channel.call("file_read", {"path": "note.txt"})
     assert (opened.ok, "sibling marker" in note.model_dump_json()) == (False, False)
+
+
+@pytest.mark.parametrize("checkpoint", ["pre_spend", "post_analysis"])
+def test_replayed_approval(study, tmp_path, checkpoint):
+    ctx, files, submissions = study
+    setup = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=setup).awaits_approval
+    old = read_role_results(ctx.workspace)[-1]
+    if checkpoint == "pre_spend":
+        prior = mandate.read_mandate(ctx.workspace)
+        mandate.write_mandate(ctx.workspace, prior.model_copy(update={
+            "revision": prior.revision + 1, "ceiling_core_h": prior.ceiling_core_h + 1,
+            "reason": "Revised resources"}))
+    sign(ctx)
+
+    class Replay(Script):
+        def run(self, request, cancel):
+            if request.role == "critic":
+                return old
+            return super().run(request, cancel)
+
+    runner = Replay(ctx, recorded.script(files)[4:], tmp_path)
+    result = runner.resume(ctx)
+    assert result.status == "stopped"
+    assert read_role_results(ctx.workspace)[-1].outcome == "failed"
+    assert all(v.visual_inspection == "unavailable" for v in result.critic_verdicts)
+    assert len(submissions) == (0 if checkpoint == "pre_spend" else 2)
