@@ -57,11 +57,12 @@ def test_snapshot_outputs_represent_one_native_physical_state(ws_ctx, native_fra
     import MDAnalysis as mda
     import numpy as np
 
-    from myrmidon.engines.mimic.trajectory import cut_snapshots
+    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+    from myrmidon.core.contracts import AtomMapping
 
-    native_frames.frames = []
-    native_frames.time_ps = 110 * 2.418884326505e-5
-    result = cut_snapshots(ws_ctx, native_frames)
+    result = select_snapshots(ws_ctx, SnapshotSelectRequest(
+        qm_trajectory=native_frames.qm_trajectory, inputs=native_frames.inputs,
+        clock_file=native_frames.clock_file, time_ps=110 * 2.418884326505e-5))
     assert result.ok, result.summary
     frame, = result.frames
     assert (frame["step"], frame["native_index"], frame["time_ps"], frame["time_origin"]) == (
@@ -71,6 +72,13 @@ def test_snapshot_outputs_represent_one_native_physical_state(ws_ctx, native_fra
     # Recorded OVERLAPS and actual numeric types: QM C/H/O, then solvent O, then H.
     order = np.array([1, 2, 3, 5, 6, 7, 8, 9, 10, 4, *range(11, 1529, 3),
                       *(i for start in range(12, 1529, 3) for i in (start, start + 1))]) - 1
+    ref, = (a for a in result.artifacts if a.role == "atom_mapping")
+    mapping = AtomMapping.read(ws_ctx.workspace.resolve(ref.path), ref.sha256)
+    for target in mapping.targets:
+        source = order + 1 if target.target.role == "geometry" else range(1, len(order) + 1)
+        for i, atom in enumerate(source, 1):
+            assert target.sources(i) == [atom]
+            assert target.permuted_ordinal(atom) == i
     expected = np.empty_like(rows)
     expected[order, :3] = (rows[:, :3] + np.array([
         (47.311750177902034 - 20.5) / 2,

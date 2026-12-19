@@ -721,14 +721,32 @@ def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> Artifa
     return None
 
 
-def run_preparation(ws, policy, run: StageRun) -> tuple[ProvenanceEvent, ArtifactRef] | None:
+def run_preparation(ws, policy, run: StageRun, *, extracted: ArtifactRef | None = None
+                    ) -> tuple[ProvenanceEvent, ArtifactRef] | None:
     """The selected submission's unique preparation and verified launch input."""
     from itertools import takewhile
 
     segment, = run.segments
     job_id = ws.ledger.get(segment.collection).params.get("job_id")
     if not job_id:
-        return None
+        # A collected frame can name the original compiler output directly, without
+        # a staged copy. Only its unique producer can attest to the layout.
+        if not extracted or extracted not in segment.inputs:
+            return None
+        launched = run.artifact("run_input", policy=policy)
+        if launched != extracted:
+            return None
+        original = launched.model_copy(update={"role": launched.role.split(".")[-1]})
+        producer = ws.ledger.producer(original, before=segment.submission)
+        prepared = ws.ledger.get(producer) if producer else None
+        if not prepared or not isinstance(prepared.result, StagePreparation):
+            return None
+        sidecar = next((a for a in prepared.outputs if a.role == "provenance"
+                        and a.path == original.path + ".myrmidon.json"), None)
+        if not sidecar:
+            return None
+        run.verified(sidecar, policy=policy)
+        return prepared, launched
     policy.artifact(f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}")
     attempt = _tracked_attempt(ws, job_id=job_id, stage=run.stage, verify=False)
     if (not attempt or attempt.submission != segment.submission
@@ -737,7 +755,7 @@ def run_preparation(ws, policy, run: StageRun) -> tuple[ProvenanceEvent, Artifac
     event = _verified_submission(ws, attempt)
     inputs = _receipt_inputs(ws, attempt, event, policy)
     launched = run.artifact("run_input", policy=policy)
-    if launched not in inputs:
+    if launched not in inputs or (extracted and extracted != launched):
         return None
     earlier = takewhile(lambda ev: ev.event_id != segment.submission, ws.ledger.events())
     matches = [(ev, sidecar) for ev in stage_preparations(ws, run.stage, events=earlier)

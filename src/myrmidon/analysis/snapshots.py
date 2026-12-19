@@ -14,7 +14,7 @@ import numpy as np
 from pydantic import BaseModel, Field, PrivateAttr, model_validator
 
 from myrmidon.core.artifacts import ArtifactRef
-from myrmidon.core.contracts import Contract
+from myrmidon.core.contracts import Contract, Produces
 from myrmidon.core.observation import Observation, ToolError, failed
 from myrmidon.core.simulation import read_protocol
 from myrmidon.core.stage_run import StageRun, StageRunError
@@ -466,7 +466,10 @@ class SnapshotSelectRequest(BaseModel):
 
 @recorded("snapshot_select", contract=Contract(by_kind="inputs", consumes={
     "structure": ("structure", "tpr"), "trajectory": "trajectory", "coords": "structure",
-    "qm_trajectory": "qm_trajectory", "energies": "energies", "clock_file": "log"}))
+    "qm_trajectory": "qm_trajectory", "energies": "energies", "clock_file": "log"},
+    produces=tuple(Produces(kind_of=lambda _, p, kind=k: kind if p.get("qm_trajectory") else None,
+                            layout_of=lambda _: ("mapped", "atom_mapping"))
+                   for k in ("geometry", "structure"))))
 def select_snapshots(ctx: ToolContext, params: SnapshotSelectRequest) -> Observation:
     """Starting configurations picked from a stage's run or a trajectory: the frame nearest a
     temperature in the second half of a coupled run, evenly spaced frames or indices, a

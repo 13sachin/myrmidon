@@ -973,8 +973,8 @@ class LedgerQueryRequest(BaseModel):
     status: Literal["", "open", "resolved"] = Field(
         default="", description="only findings in this state")
     limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
-    event: str = Field(default="", description="selection or build event (atom_origin)")
-    output: str = Field(default="", description="structure path on that event (atom_origin)")
+    event: str = Field(default="", description="selection, build or extraction event (atom_origin)")
+    output: str = Field(default="", description="structure or geometry on that event (atom_origin)")
     run: str = Field(default="", description="stage@root submission instead of event and output")
     atom: str = Field(default="", description="selected A:GLY10.CA or built protein A:10 CA")
 
@@ -999,9 +999,8 @@ def _mapped_output(ws, policy, event, layout, output):
 
 def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | None:
     """Check the sealed layout for a name or an ordinal passed back by a later copy."""
-    from myrmidon.analysis.selection import SelectionFinding, resolve
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.manifest import FileRead, NamedAtom, mapped_manifest
+    from myrmidon.core.manifest import FileRead, mapped_manifest
 
     top = mapping.topology or next((a for a in event.outputs if a.role == "topology"), None)
     structure = mapping.targets[-1].target
@@ -1014,6 +1013,13 @@ def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | 
         return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
+    return _ordinal(manifest, atom)
+
+
+def _ordinal(manifest, atom) -> int | None:
+    from myrmidon.analysis.selection import SelectionFinding, resolve
+    from myrmidon.core.manifest import NamedAtom
+
     if isinstance(atom, list):
         return atom[0] if len(atom) == 1 and manifest.atom(atom[0]) else None
     found = resolve(manifest, NamedAtom.model_validate(atom).selection())
@@ -1023,22 +1029,45 @@ def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | 
     return rows[0] if len(rows) == 1 else None
 
 
-def _run_build(ws, policy, name: str, evidence: list[dict]):
-    """Follow the root submission to the build that supplied both compile inputs."""
+def _run_build(ws, policy, name: str, evidence: list[dict], *, snapshot=None, mapping=None):
+    """Follow the root or extracted segment to the build supplying both compile inputs."""
     from itertools import takewhile
 
     from myrmidon.analysis.inspection import run_input_record
+    from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.manifest import read_manifest
     from myrmidon.core.simulation import PINNED_DIR
     from myrmidon.core.stage_run import StageRun
     from myrmidon.execution.jobs import run_preparation, submit_stage
 
-    submission = name.rpartition("@")[2]
-    evidence.append(dict(event=submission, operation=submit_stage.step.name))
-    run = StageRun.select_segment(ws, run=name, segment=submission)
-    if run.run_id != name:
+    submission = mapping.source_event if mapping else name.rpartition("@")[2]
+    if not submission:
         return None
-    held = run_preparation(ws, policy, run)
+    if not snapshot:
+        evidence.append(dict(event=submission, operation=submit_stage.step.name))
+    run = StageRun.select_segment(ws, run=name, segment=submission,
+                                  stage=snapshot.params.get("stage", "") if snapshot else "")
+    if name and run.run_id != name:
+        return None
+    if snapshot:
+        part, = run.segments
+        if mapping.source not in snapshot.inputs:
+            return None
+        collected = ws.ledger.get(part.collection)
+        for art in part.outputs:
+            if art in snapshot.inputs:
+                evidence.append(dict(event=part.collection, operation=collected.tool,
+                                     sha256=art.sha256, output=art.path))
+                if sha256_cached(policy.artifact(art.path)) != art.sha256:
+                    return None
+        evidence.append(dict(event=submission, operation=submit_stage.step.name))
+        for art in snapshot.inputs:
+            if art == mapping.source or art in part.outputs:
+                continue
+            if (art not in (*part.inputs, *part.staged)
+                    or sha256_cached(policy.artifact(art.path)) != art.sha256):
+                return None
+    held = run_preparation(ws, policy, run, extracted=mapping.source if mapping else None)
     if not held:
         return None
     prepared, launched = held
@@ -1062,11 +1091,12 @@ def _run_build(ws, policy, name: str, evidence: list[dict]):
               and topology in ev.outputs]
     if len(builds) != 1:
         return None
-    return builds[0], structure.path, prepared.result.atom_manifest
+    return builds[0], structure.path, prepared.result.atom_manifest, checked
 
 
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
+    from myrmidon.analysis.snapshots import select_snapshots
     from myrmidon.core.access import SessionPolicy
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.engines.structure.prepare import select_structure, selected_origins
@@ -1090,7 +1120,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             build = _run_build(ws, policy, request.run, evidence)
             if not build:
                 return answer()
-            event, name, digest = build
+            event, name, digest, _ = build
         else:
             event = ws.ledger.get(request.event)
         seen = set()
@@ -1099,8 +1129,8 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             hop = dict(event=event.event_id, operation=event.tool, output=name)
             evidence.append(hop)
             layout = next((r for r in event.layouts if r.get("output") == name), None)
-            output = next((a for a in event.outputs if a.role == "structure" and a.path == name),
-                          None)
+            output = next((a for a in event.outputs if a.path == name
+                           and a.role in ("structure", "geometry")), None)
             if not layout or not output or output.sha256 != layout.get("sha256"):
                 return answer()
             after = policy.artifact(output.path)
@@ -1124,6 +1154,21 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 return answer()
             mapping, target, ref = held
             hop["sha256"] = ref.sha256
+            if event.tool == select_snapshots.step.name:
+                build = _run_build(ws, policy, event.params.get("run", ""), evidence,
+                                   snapshot=event, mapping=mapping)
+                if not build:
+                    return answer()
+                event, name, digest, compiled = build
+                source = _ordinal(compiled, atom)
+                if not source or compiled.n_atoms != mapping.source_atoms:
+                    return answer()
+                ordinal = target.permuted_ordinal(source)
+                if not ordinal or target.sources(ordinal) != [source]:
+                    return answer()
+                hop.update(ordinal=ordinal, source=mapping.source.path, source_ordinal=source)
+                atom = [source]
+                continue
             if event.tool == select_structure.step.name:
                 if mapping.source not in event.inputs:
                     return answer()

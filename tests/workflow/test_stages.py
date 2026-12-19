@@ -1046,8 +1046,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
       for combined in (False, True)],
     *[pytest.param(_replacement_check, {"combined": combined}, id=f"replacement-{combined}")
       for combined in (False, True)],
-    *[pytest.param(_extraction_check, {"missing": missing}, id=f"extraction-missing-{missing}",
-                   marks=pytest.mark.xfail(strict=True, reason="Step 6: native and MM atom orders"))
+    *[pytest.param(_extraction_check, {"missing": missing}, id=f"extraction-missing-{missing}")
       for missing in (False, True)],
 ])
 def test_atom_origin(ws_ctx, origin_selections, check, options):

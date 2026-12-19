@@ -80,6 +80,17 @@ class MappedAtoms(BaseModel):
     def block(self, ordinal: int) -> AtomRange | None:
         return next((b for b in self.ranges or () if b.contains(ordinal)), None)
 
+    def permuted_ordinal(self, source: int) -> int | None:
+        """Locate one source atom in a permutation without expanding the copies."""
+        hits = [row for row, original in self.exceptions if original == source]
+        for block in self.ranges or ():
+            if block.source_start is None:
+                continue
+            copy, offset = divmod(source - block.source_start, block.source_stride)
+            if 0 <= copy < block.count and offset in block.offsets:
+                hits.append(block.target_start + copy * block.target_stride + offset)
+        return hits[0] if len(hits) == 1 else None
+
     def sources(self, ordinal: int) -> list[int] | None:
         """Supported rows, an empty list for creation, or None at a gap."""
         if ordinal in self.added:

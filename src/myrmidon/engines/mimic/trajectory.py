@@ -9,6 +9,8 @@ from __future__ import annotations
 
 from pathlib import Path
 
+from myrmidon.core.contracts import AtomMapping, AtomRange, MappedAtoms
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.engines.mimic.reader import parse_energies
 
 # CPMD cnst.mod.F90: native state uses these atomic length/time units.
@@ -117,6 +119,36 @@ def write_geometry(rows: list[list[float]], path: Path) -> None:
     path.write_text("".join(
         "".join(f"{v:20.12f}" for v in row[:3]) + "  " + "".join(f"{v:20.12f}" for v in row[3:])
         + "\n" for row in rows))
+
+
+def _permutation(rows: list[int]) -> tuple[list[AtomRange], list[tuple[int, int]]]:
+    """Pack the verified order into repeated contiguous blocks and individual rows."""
+    ranges, exceptions = [], []
+    i = 0
+    while i < len(rows):
+        start = rows[i]
+        end = i + 1
+        while end < len(rows) and rows[end] == rows[end - 1] + 1:
+            end += 1
+        width = end - i
+        stride = rows[end] - start if end < len(rows) else 0
+        count = 1
+        while stride > 0 and end + width <= len(rows) and all(
+                rows[end + k] == start + count * stride + k for k in range(width)):
+            count += 1
+            end += width
+        if count >= 3:
+            ranges.append(AtomRange(source_start=start, target_start=i + 1, count=count,
+                                    source_stride=stride, target_stride=width,
+                                    offsets=tuple(range(width))))
+            i = end
+        elif width > 1:
+            ranges.append(AtomRange(source_start=start, target_start=i + 1, count=width))
+            i += width
+        else:
+            exceptions.append((i + 1, start))
+            i += 1
+    return ranges, exceptions
 
 
 def cut_snapshots(ctx, request):
@@ -252,5 +284,19 @@ def cut_snapshots(ctx, request):
         artifacts += [ArtifactRef.from_path(geometry, "geometry", root=ctx.workspace.root),
                       ArtifactRef.from_path(gro, "structure", root=ctx.workspace.root)]
     u.trajectory.close()
+    if CALL_EVENT.get():
+        ws = ctx.workspace
+        pinned = request._source
+        source = (pinned.files["tpr"] if pinned else
+                  next(a for a in CALL_INPUTS.get() if a.role == "inputs.tpr"))
+        ranges, exceptions = _permutation(mapping["native_to_mm"])
+        unchanged = [AtomRange(source_start=1, target_start=1, count=count)]
+        targets = [MappedAtoms(target=a, ranges=ranges, exceptions=exceptions)
+                   if a.role == "geometry" else MappedAtoms(target=a, ranges=unchanged)
+                   for a in artifacts]
+        correspondence = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),
+                                     source=source, source_atoms=count, targets=targets,
+                                     source_event=pinned.segment if pinned else "")
+        artifacts.append(correspondence.write(stage, ws.root))
     return Observation(ok=True, frames=frames, artifacts=artifacts, findings=findings,
                        summary=f"{len(frames)} snapshot(s) from {len(steps)} stored native states")
