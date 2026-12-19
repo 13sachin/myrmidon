@@ -113,6 +113,7 @@ class AtomMapping(AtomSource):
     """Content-bound atom correspondence for the structures written by one event."""
 
     targets: list[MappedAtoms] = Field(default_factory=list)
+    topology: ArtifactRef | None = Field(default=None, exclude_if=lambda v: v is None)
     study: str = Field(default="", exclude_if=lambda v: not v)
     producer: str = Field(default="", exclude_if=lambda v: not v)
     omitted: list[tuple[int, int]] = Field(default_factory=list, exclude_if=lambda v: not v)
@@ -455,14 +456,26 @@ def layout_records(contract: Contract, ctx, params: dict, inputs, outputs) -> li
             continue
         kind, _ = contract.yields(p, ctx, params, {})
         layout = p.layout_of(params)
-        if p.mapped_by and p.mapped_by in written:
-            layout = ("mapped", p.mapped_by)
         if kind is None or layout is None:
             continue
-        relation, param = (layout, None) if isinstance(layout, str) else layout
+        mapped = set()
+        if p.mapped_by and p.mapped_by in written:
+            from myrmidon.core.access import SessionPolicy
+            from myrmidon.core.tool import Refused
+
+            ref = written[p.mapped_by]
+            try:
+                path = SessionPolicy.of(ctx).artifact(ref.path)
+                mapping = AtomMapping.read(path, ref.sha256)
+                mapped = {t.target.path for t in mapping.targets}
+            except (OSError, ValueError, Refused):
+                # Unavailable evidence leaves the declared layout unchanged.
+                mapped = set()
         for art in outputs:
             if canonical(art.role) != kind:
                 continue
+            declared = ("mapped", p.mapped_by) if art.path in mapped else layout
+            relation, param = (declared, None) if isinstance(declared, str) else declared
             record = {"output": art.path, "sha256": art.sha256, "relation": relation}
             if param is not None:
                 named = read.get(param)

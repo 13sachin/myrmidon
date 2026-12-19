@@ -621,3 +621,25 @@ def test_converter_requires_a_complete_element_preserving_reorder(index):
     from myrmidon.engines.gromacs.build import _converter_rows
 
     assert _converter_rows(index, ["C", "O", "O"], ["C", "H", "O", "O"]) is None
+
+
+def test_solvation_uses_compiled_templates_and_the_resolved_box_input(ws_ctx, build_inputs):
+    """The force field is only available to the compiler. Both inputs use bare names."""
+    from myrmidon.core.contracts import AtomMapping
+    from myrmidon.engines.gromacs.build import EditconfRequest, editconf
+    from myrmidon.execution.jobs import BuildRequest, build_system
+
+    ws = ws_ctx.workspace
+    boxed = editconf(ws_ctx, EditconfRequest(structure=Path(build_inputs["structure"]).name,
+                                              box_type="cubic", distance_nm=1.2))
+    layout, = ws.ledger.get(boxed.provenance_id).layouts
+    assert layout["source"] == build_inputs["structure"]
+    built = build_system(ws_ctx, BuildRequest(structure=Path(layout["output"]).name,
+                                               topology=build_inputs["topology"], water="spc",
+                                               neutralize=False))
+    event = ws.ledger.get(built.provenance_id)
+    ref = next(a for a in event.outputs if a.role == "atom_mapping")
+    mapping = AtomMapping.read(ws.resolve(ref.path), ref.sha256)
+    assert mapping.source in event.inputs and mapping.source_event == boxed.provenance_id
+    solvent = mapping.targets[0].ranges[-1]
+    assert (solvent.source_start, solvent.count, solvent.offsets) == (None, 329, (0, 1, 2))

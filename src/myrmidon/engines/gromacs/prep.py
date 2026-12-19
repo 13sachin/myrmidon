@@ -10,8 +10,10 @@ import re
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef
+from myrmidon.core.provenance import CALL_INPUTS
 from myrmidon.core.tool import ToolContext
 from myrmidon.core.validation import Finding
+from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
 from myrmidon.engines.structure.gro import GroUnread, header
 from myrmidon.engines.structure.gro import read as read_coordinates
@@ -21,6 +23,15 @@ from myrmidon.knowledge.chemistry import water_names
 
 def artifact(ctx: ToolContext, path: Path, role: str) -> ArtifactRef:
     return ArtifactRef.from_path(path, role, root=ctx.workspace.root)
+
+
+def structure_input(ctx: ToolContext, name: str, role: str = "structure") -> Path:
+    """Bind a bare file name resolved in a stage, beyond the parameter walk."""
+    path = resolve_in_ws(ctx, name)
+    inputs = CALL_INPUTS.get()
+    if inputs is not None and not any(ctx.workspace.root / a.path == path for a in inputs):
+        inputs.append(artifact(ctx, path, role))
+    return path
 
 
 #: water molecules per nm³ above which a box is solvated: bulk water holds about 33, and a

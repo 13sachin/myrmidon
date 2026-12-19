@@ -31,6 +31,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
+from itertools import islice
 from pathlib import Path
 
 from pydantic import BaseModel, Field, model_validator
@@ -55,6 +56,7 @@ from myrmidon.engines.gromacs.common import read_gro_info, run_gmx, stage_topolo
 from myrmidon.engines.gromacs.complex import Component, Refusal, assemble
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import expanded_topology, molecule_layout, parse_itp_atoms
+from myrmidon.engines.gromacs.manifest import copy_target, publish_copies
 from myrmidon.engines.gromacs.prep import (
     SOLVATED_DENSITY,
     Pdb2gmxAnswers,
@@ -63,6 +65,7 @@ from myrmidon.engines.gromacs.prep import (
     genion_run_input,
     pdb2gmx_charge,
     pdb2gmx_decisions,
+    structure_input,
     water_density,
 )
 from myrmidon.engines.gromacs.run import gmx_error, grompp_warnings
@@ -348,8 +351,8 @@ def _converter_rows(index: str, source: list[str], output: list[str | None]
 
 
 def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
-                    outputs: list[ArtifactRef]) -> ArtifactRef | None:
-    """Bind the conversion and its direct copy to the input the call read."""
+                    output: Path) -> AtomMapping | None:
+    """Bind just the converted block to the selected rows reported by the index."""
     source = next((a for a in CALL_INPUTS.get() if a.role == "structure"), None)
     if source is None or manifest.status != "resolved":
         return None
@@ -357,23 +360,34 @@ def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
     atoms, models, _ = selected.value
     if selected.unread or models != 1:
         return None
-    elements = [a.element for c in manifest.components for _ in range(c.copies)
-                for a in manifest.templates[c.molecule]]
+    # Later operations append components and solvent after the converted atoms.
+    count = read_gro_info(output)[0]
+    elements = list(islice((a.element for c in manifest.components for _ in range(c.copies)
+                            for a in manifest.templates[c.molecule]), count))
+    if len(elements) != count:
+        return None
     rows = _converter_rows(index, [a.element for a in atoms], elements)
     if not rows:
         return None
     single = [rows[i][0] if i in rows and len(rows[i]) == 1 else None
               for i in range(1, len(elements) + 1)]
-    target = MappedAtoms.selected(outputs[0], single)
+    target = MappedAtoms.selected(artifact(ctx, output, "structure"), single)
     target.added = [i for i, element in enumerate(elements, 1) if element == "H"]
     target.candidates = {i: group for i, group in rows.items() if len(group) > 1}
-    targets = [target.model_copy(update={"target": ref}) for ref in outputs]
     ws = ctx.workspace
-    parents = [e.event_id for e in ws.ledger.events() if e.ok and source in e.outputs]
-    mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
-                          source_event=parents[0] if len(parents) == 1 else "",
-                          source_atoms=len(atoms), targets=targets)
-    return mapping.write(ws.root / Path(outputs[0].path).parent, ws.root)
+    return AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(), source=source,
+                       source_event=ws.ledger.producer(source),
+                       source_atoms=len(atoms), targets=[target])
+
+
+def _solvated_atoms(ctx, source: Path, output: Path) -> MappedAtoms | None:
+    """Solvate keeps the input rows first. The manifest supplies the appended templates."""
+    before = coordinates.read(source)
+    if isinstance(before, coordinates.GroUnread) or not before.n_atoms:
+        return None
+    if read_gro_info(output)[0] < before.n_atoms:
+        return None
+    return copy_target(ctx, output, [(source, before.n_atoms)])
 
 
 def build_system(ctx: ToolContext, p) -> Observation:
@@ -426,9 +440,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
         return failed(code, why, findings=findings, **data)
 
     # (a) the topology: pdb2gmx on the structure, the one given, or the force field's alone
-    structure = resolve_in_ws(ctx, p.structure) if p.structure else None
+    structure = structure_input(ctx, p.structure) if p.structure else None
     charge: float | None = None
     decisions: dict[str, list[str]] = {}
+    copies: list[MappedAtoms] = []
+    wet_atoms = None
     reorder = run / "reorder.ndx"
     if p.topology is not None:
         top = stage_topology(ctx, run, resolve_in_ws(ctx, p.topology))
@@ -440,7 +456,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 "-i", str(run / "posre.itp"), "-ff", p.forcefield, "-water", p.water or "none"]
         if p.ignore_hydrogens:
             args.append("-ignh")
-        elif structure.suffix.lower() == ".pdb" and not (p.ligands or p.box_type):
+        elif structure.suffix.lower() == ".pdb":
             args += ["-n", str(reorder)]
         answers = None
         try:
@@ -521,13 +537,16 @@ def build_system(ctx: ToolContext, p) -> Observation:
     # (b) the components, each with its atom types, restraints and one [ molecules ] row
     if p.ligands:
         components = [Component(
-            structure=resolve_in_ws(ctx, c.structure), itp=resolve_in_ws(ctx, c.itp),
+            structure=structure_input(ctx, c.structure, f"ligands[{i}].structure"),
+            itp=resolve_in_ws(ctx, c.itp),
             restraints=resolve_in_ws(ctx, c.restraints) if c.restraints else None,
             define=c.restraints_define, label=f"ligands[{i}]") for i, c in enumerate(p.ligands)]
         made = assemble(gro, top, components, run, "complex", search)
         if isinstance(made, Refusal):
             return stop("components", made.summary, found=made.findings)
         gro, top = made.gro, made.top
+        if CALL_EVENT.get():
+            copies.append(copy_target(ctx, gro, made.sources))
         findings += made.findings
         if made.net_charge is not None:
             charge = made.net_charge
@@ -568,6 +587,11 @@ def build_system(ctx: ToolContext, p) -> Observation:
             except coordinates.GroNotWritten as exc:  # No data lost: the reason stops the build
                 return stop("editconf", str(exc), code=exc.code)
         translation = box_translation(gro, boxed)
+        if CALL_EVENT.get() and replacement is None:
+            original = coordinates.read(gro)
+            if (isinstance(original, coordinates.Gro)
+                    and original.n_atoms == read_gro_info(boxed)[0]):
+                copies.append(copy_target(ctx, boxed, [(gro, original.n_atoms)]))
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")
@@ -621,10 +645,16 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if proc.returncode != 0 or not solvated.exists():
             return stop("solvate", gmx_error(proc), proc, code="GMX_SOLVATE_FAILED")
         facts["n_solvent"] = solvent_added(proc.stdout + proc.stderr)
+        if CALL_EVENT.get() and replacement is None:
+            wet_atoms = _solvated_atoms(ctx, gro, solvated)
+            if wet_atoms is not None:
+                copies.append(wet_atoms)
         gro, top = solvated, top_s
         written += [(gro, "structure"), (top, "topology")]
         done.append("solvate")
         said.append(f"{facts['n_solvent']} waters from {solvent_template(p.water)}")
+
+    copied_top = top
 
     # (e) ions, when the system is charged or salt is asked
     charged = charge is None or abs(charge) > 1e-3
@@ -741,14 +771,26 @@ def build_system(ctx: ToolContext, p) -> Observation:
     if apart:
         return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
-    if reorder.is_file() and manifest is not None and done == ["pdb2gmx", "index"]:
+    conversion = None
+    if CALL_EVENT.get() and reorder.is_file() and manifest is not None:
         index = reorder.read_text(errors="replace")
         reorder.unlink()
-        targets = refs(dict.fromkeys([(gro, "structure"), (final_gro, "structure")]))
-        ref = _conversion_map(ctx, structure, index, manifest, targets)
-        if ref is not None:
-            manifest.atom_mappings = [FileRead(role=ref.role, path=ref.path, sha256=ref.sha256)]
-            written.append((ws.root / ref.path, ref.role))
+        conversion = _conversion_map(ctx, structure, index, manifest, run / "processed.gro")
+    if copies or conversion:
+        # Publish only against the last witnessed layout. A later change of
+        # composition has its own topology and cannot inherit these ordinals.
+        last = copies[-1] if copies else conversion.targets[-1]
+        mapped_top = final_top
+        if last.target.path == ws.relpath(gro):
+            if gro != final_gro:
+                copies.append(copy_target(ctx, final_gro, [(gro, n_atoms)]))
+        else:
+            mapped_top = copied_top
+            if (mapped_top, "topology") not in written:
+                written.append((mapped_top, "topology"))
+        ref = publish_copies(ctx, mapped_top, copies, conversion,
+                             manifest if mapped_top == final_top else None, solvent=wet_atoms)
+        written.append((ws.root / ref.path, ref.role))
     if replacement is not None:
         for path, role in [*final, *written]:
             if role == "structure":
@@ -765,7 +807,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
                 role="atom_mapping", path=mapping.path, sha256=mapping.sha256))
         mapping_input = [mapping]
         written.append((mapping_path, "atom_mapping"))
-    if manifest is not None and (mapping_input or manifest.atom_mappings):
+    if manifest is not None and mapping_input:
         manifest = manifest.sealed()
         write_atomically(manifest_location(ws, final_top), manifest)
     box_read = system.box_geometry(final_gro)
@@ -907,7 +949,7 @@ def editconf(ctx: ToolContext, params: EditconfRequest) -> Observation:
     structure, box_type = params.structure, params.box_type
     distance_nm, output = params.distance_nm, params.output
     stage = ctx.workspace.stage("prep")
-    source = resolve_in_ws(ctx, structure)
+    source = structure_input(ctx, structure)
     out = stage_output(stage, output)
     args = [
         "editconf", "-f", str(source), "-o", str(out),
@@ -984,7 +1026,8 @@ class SolvateRequest(BaseModel):
 
 @recorded("gmx_solvate", requires={"gromacs"},
           contract=Contract(consumes={"structure": "structure", "topology": "topology"},
-                            produces=(Produces("structure"), Produces("topology"))))
+                            produces=(Produces("structure", layout_of=new_atoms,
+                                               mapped_by="atom_mapping"), Produces("topology"))))
 def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
     """solvate filling the box of ``structure`` with ``solvent_coords``, on a copy of
     ``topology`` in the stage, refused on a structure already solvated; the solvent count is
@@ -993,7 +1036,7 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
     structure, topology = params.structure, params.topology
     solvent_coords, output = params.solvent_coords, params.output
     stage = ctx.workspace.stage("prep")
-    source = resolve_in_ws(ctx, structure)
+    source = structure_input(ctx, structure)
     given = resolve_in_ws(ctx, topology)
     # solvate rewrites the topology it is given. Edit a copy in this stage rather than the
     # file the study started from: mutating a planted input destroys the starting point
@@ -1013,6 +1056,11 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
                       command=command, log_tail=tail(proc.stderr))
     n_atoms, box = read_gro_info(out)
     n_solvent = solvent_added(proc.stderr + proc.stdout)
+    mappings = []
+    target = _solvated_atoms(ctx, source, out)
+    if target:
+        carry_residue_map([source, given], [out, staged])
+        mappings.append(publish_copies(ctx, staged, [target], solvent=target))
     return Observation(
         ok=True,
         summary=f"Solvated: {n_solvent if n_solvent is not None else '?'} solvent "
@@ -1022,6 +1070,7 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
         artifacts=[
             artifact(ctx, out, "structure"),
             artifact(ctx, staged, "topology"),
+            *mappings,
         ],
         n_atoms=n_atoms,
         n_solvent=n_solvent,

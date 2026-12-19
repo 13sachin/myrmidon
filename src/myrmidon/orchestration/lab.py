@@ -979,52 +979,43 @@ class LedgerQueryRequest(BaseModel):
     atom: str = Field(default="", description="selected A:GLY10.CA or built protein A:10 CA")
 
 
-def _mapped_output(ws, policy, event, name):
-    """Check the map and both endpoints against this producer's ledger entries."""
-    from myrmidon.core.artifacts import sha256_cached
+def _mapped_output(ws, policy, event, layout, output):
+    """Check the map and its requested target against the producer's ledger entries."""
     from myrmidon.core.contracts import AtomMapping
 
-    layout = next((r for r in event.layouts if r.get("output") == name
-                   and r.get("relation") == "mapped"), None)
-    if not layout:
-        return None
-    source = next((a for a in event.inputs if a.role == "structure"), None)
-    output = next((a for a in event.outputs if a.role == "structure"
-                   and a.path == name and a.sha256 == layout.get("sha256")), None)
     ref = next((a for a in event.outputs if a.role == "atom_mapping"
                 and a.path == layout.get("mapping") and a.sha256 == layout.get("mapping_sha256")),
                None)
-    if not source or not output or not ref:
+    if not ref:
         return None
-    path, before, after = (policy.artifact(a.path) for a in (ref, source, output))
-    mapping = AtomMapping.read(path, ref.sha256)
-    if (mapping.study != ws.root.name or mapping.producer != event.event_id
-            or mapping.source != source or sha256_cached(before) != source.sha256
-            or sha256_cached(after) != output.sha256):
+    mapping = AtomMapping.read(policy.artifact(ref.path), ref.sha256)
+    if mapping.study != ws.root.name or mapping.producer != event.event_id:
         return None
     target = next((t for t in mapping.targets if t.target == output), None)
     if target is None:
         return None
-    return mapping, target, ref, before, after
+    return mapping, target, ref
 
 
-def _build_ordinal(ws, policy, event, ref, output, atom: str, digest: str) -> int | None:
-    """Resolve the name in the build's sealed manifest without refreshing it."""
+def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | None:
+    """Check the sealed layout for a name or an ordinal passed back by a later copy."""
     from myrmidon.analysis.selection import SelectionFinding, resolve
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.manifest import FileRead, NamedAtom, mapped_manifest
 
-    top = next((a for a in event.outputs if a.role == "topology"), None)
-    structure = next((a for a in event.outputs if a.role == "structure"), None)
-    if not top or not structure or structure.sha256 != output.sha256:
+    top = mapping.topology or next((a for a in event.outputs if a.role == "topology"), None)
+    structure = mapping.targets[-1].target
+    if not top or top not in event.outputs or structure not in event.outputs:
         return None
     manifest = mapped_manifest(ws, policy, top, structure)
-    if not manifest or (digest and manifest.digest != digest):
+    if not manifest or manifest.status != "resolved" or (digest and manifest.digest != digest):
         return None
-    if sha256_cached(policy.artifact(top.path)) != top.sha256:
+    if any(sha256_cached(policy.artifact(a.path)) != a.sha256 for a in (top, structure)):
         return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
+    if isinstance(atom, list):
+        return atom[0] if len(atom) == 1 and manifest.atom(atom[0]) else None
     found = resolve(manifest, NamedAtom.model_validate(atom).selection())
     if isinstance(found, SelectionFinding):
         return None
@@ -1040,7 +1031,7 @@ def _run_build(ws, policy, name: str, evidence: list[dict]):
     from myrmidon.core.manifest import read_manifest
     from myrmidon.core.simulation import PINNED_DIR
     from myrmidon.core.stage_run import StageRun
-    from myrmidon.execution.jobs import build_system, run_preparation, submit_stage
+    from myrmidon.execution.jobs import run_preparation, submit_stage
 
     submission = name.rpartition("@")[2]
     evidence.append(dict(event=submission, operation=submit_stage.step.name))
@@ -1067,8 +1058,8 @@ def _run_build(ws, policy, name: str, evidence: list[dict]):
     if not structure or compiled.get("structure") != str(ws.root / structure.path):
         return None
     earlier = takewhile(lambda ev: ev.event_id != prepared.event_id, ws.ledger.events())
-    builds = [ev for ev in earlier if ev.ok and ev.tool == build_system.step.name
-              and structure in ev.outputs and topology in ev.outputs]
+    builds = [ev for ev in earlier if ev.ok and structure in ev.outputs
+              and topology in ev.outputs]
     if len(builds) != 1:
         return None
     return builds[0], structure.path, prepared.result.atom_manifest
@@ -1077,8 +1068,8 @@ def _run_build(ws, policy, name: str, evidence: list[dict]):
 def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
     """Follow the named output through its recorded producers to the first gap."""
     from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.artifacts import sha256_cached
     from myrmidon.engines.structure.prepare import select_structure, selected_origins
-    from myrmidon.execution.jobs import build_system
 
     target = (not request.event and not request.output if request.run
               else request.event and request.output)
@@ -1102,41 +1093,79 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             event, name, digest = build
         else:
             event = ws.ledger.get(request.event)
-        evidence.append(dict(event=event.event_id if event else request.event,
-                             operation=event.tool if event else query_ledger.step.name))
-        if not event or not event.ok:
-            return answer()
-        if event.tool == build_system.step.name:
-            held = _mapped_output(ws, policy, event, name)
+        seen = set()
+        while event and event.ok and (event.event_id, name) not in seen:
+            seen.add((event.event_id, name))
+            hop = dict(event=event.event_id, operation=event.tool, output=name)
+            evidence.append(hop)
+            layout = next((r for r in event.layouts if r.get("output") == name), None)
+            output = next((a for a in event.outputs if a.role == "structure" and a.path == name),
+                          None)
+            if not layout or not output or output.sha256 != layout.get("sha256"):
+                return answer()
+            after = policy.artifact(output.path)
+            if sha256_cached(after) != output.sha256:
+                return answer()
+            hop["sha256"] = output.sha256
+            if layout.get("relation") == "preserves":
+                source = next((a for a in event.inputs if a.role == "structure"
+                               and a.path == layout.get("source")
+                               and a.sha256 == layout.get("source_sha256")), None)
+                if source is None or sha256_cached(policy.artifact(source.path)) != source.sha256:
+                    return answer()
+                hop["source"] = name = source.path
+                parent = ws.ledger.producer(source, before=event.event_id)
+                event = ws.ledger.get(parent) if parent else None
+                continue
+            if layout.get("relation") != "mapped":
+                return answer()
+            held = _mapped_output(ws, policy, event, layout, output)
             if held is None:
                 return answer()
-            mapping, target, ref, _, _ = held
-            evidence[-1]["sha256"] = ref.sha256
-            ordinal = _build_ordinal(ws, policy, event, ref, target.target, atom, digest)
+            mapping, target, ref = held
+            hop["sha256"] = ref.sha256
+            if event.tool == select_structure.step.name:
+                if mapping.source not in event.inputs:
+                    return answer()
+                before = policy.artifact(mapping.source.path)
+                if sha256_cached(before) != mapping.source.sha256:
+                    return answer()
+                origins = selected_origins(before, after, mapping, target, atom)
+                break
+            ordinal = _build_ordinal(ws, policy, event, ref, mapping, atom, digest)
+            digest = ""
             if ordinal is None:
                 return answer()
-            evidence[-1]["ordinal"] = ordinal
+            hop["ordinal"] = ordinal
             rows = target.sources(ordinal)
             if rows is None:
                 return answer()
+            block = target.block(ordinal)
+            parent = block.parent if block and block.parent else mapping
+            source = parent.source
+            internal = parent.source_event == event.event_id
+            if source not in (event.outputs if internal else event.inputs):
+                return answer()
+            if sha256_cached(policy.artifact(source.path)) != source.sha256:
+                return answer()
             if not rows:
                 return answer("created", [dict(event=event.event_id, output=name, ordinal=ordinal)])
-            if not mapping.source_event:
-                return answer()
-            event = ws.ledger.get(mapping.source_event)
-            operation = event.tool if event else select_structure.step.name
-            evidence.append(dict(event=mapping.source_event, operation=operation))
-            if not event or not event.ok or mapping.source not in event.outputs:
-                return answer()
-            name, atom = mapping.source.path, rows
-        if event.tool != select_structure.step.name:
+            hop["source"] = name = source.path
+            if len(rows) == 1:
+                hop["source_ordinal"] = rows[0]
+            atom = rows
+            if not internal:
+                if not parent.source_event:
+                    return answer()
+                event = ws.ledger.get(parent.source_event)
+                written = source.model_copy(update={"role": "structure"})
+                if not event or written not in event.outputs:
+                    return answer()
+        else:
+            if not evidence:
+                evidence.append(dict(event=request.event,
+                                     operation=event.tool if event else query_ledger.step.name))
             return answer()
-        held = _mapped_output(ws, policy, event, name)
-        if held is None:
-            return answer()
-        mapping, target, ref, before, after = held
-        evidence[-1]["sha256"] = ref.sha256
-        origins = selected_origins(before, after, mapping, target, atom)
     except (OSError, ValueError):
         return answer()
     if not origins:

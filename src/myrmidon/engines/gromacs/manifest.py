@@ -31,7 +31,8 @@ from dataclasses import replace
 from difflib import SequenceMatcher
 from pathlib import Path
 
-from myrmidon.core.artifacts import sha256_file
+from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.contracts import AtomMapping, AtomRange, AtomSource, MappedAtoms
 from myrmidon.core.manifest import (
     Capability,
     Component,
@@ -42,14 +43,17 @@ from myrmidon.core.manifest import (
     Manifest,
     ResidueLabel,
     TemplateAtom,
+    manifest_location,
     read_manifest,
     spans,
     write_atomically,
 )
+from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
 from myrmidon.core.validation import Check, Finding
 from myrmidon.engines.gromacs.index import ndx_groups
 from myrmidon.engines.gromacs.itp import (
     connectivity,
+    expanded_topology,
     itp_rows,
     molecule_components,
     molecule_layout,
@@ -711,9 +715,9 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
     return made
 
 
-def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closure,
-          scratch: Path, data_dir: Path | None, ndx: Path | None,
-          residue_map: dict[int, str]) -> Manifest:
+def _layout(made: Manifest, text: str, structure: Path, data_dir: Path | None,
+            residue_map: dict[int, str]):
+    """Read the template order and check it against the coordinate rows."""
     from myrmidon.engines.gromacs.system import molecule_kinds, parts_of_text
 
     residuetypes = data_dir / "residuetypes.dat" if data_dir is not None else None
@@ -724,13 +728,109 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
     # Missing rows break the ordinal correspondence needed for residue labels.
     atoms = structure_reading.value if not structure_reading.unread else None
     _residues(comps, templates, atoms)
-    made.closure_verified = closure.verifiable and closure.molecules == _defined_molecules(text)
     made.n_atoms = n_atoms
     made.templates = templates
     made.components = comps
     parts_read = parts_of_text(text, residuetypes)
     made.groups = {name: [c.id for c in comps if c.molecule in part["molecules"]]
                    for name, part in parts_read.value.items()}
+    made.correspondence = {"structure": _structure_match(atoms, comps, templates),
+                           "deposit": _deposit_labels(comps, residue_map, templates)}
+    return reading, parts_read, structure_reading
+
+
+def copy_target(ctx, output: Path, parts: list[tuple[Path, int]]) -> MappedAtoms:
+    """The input blocks concatenated in file order, each with its own first row."""
+    ws = ctx.workspace
+    inputs = {ws.root / a.path: a for a in CALL_INPUTS.get()}
+    ranges = []
+    start = 1
+    for path, count in parts:
+        source = inputs.get(path)
+        if source is None:
+            source = ArtifactRef.from_path(path, "structure", ws.root)
+            parent = CALL_EVENT.get()
+        else:
+            written = source.model_copy(update={"role": "structure"})
+            parent = ws.ledger.producer(written)
+        ranges.append(AtomRange(source_start=1, target_start=start, count=count,
+                                parent=AtomSource(source=source, source_atoms=count,
+                                                  source_event=parent)))
+        start += count
+    return MappedAtoms(target=ArtifactRef.from_path(output, "structure", ws.root), ranges=ranges)
+
+
+def _solvent_ranges(target: MappedAtoms, manifest: Manifest, root: Path) -> None:
+    """Partition the appended rows by the verified molecule templates, including
+    a population that starts with water already present in the input."""
+    from myrmidon.engines.gromacs.common import read_gro_info
+
+    prefix, = target.ranges
+    first = prefix.end + 1
+    total = read_gro_info(root / target.target.path)[0]
+    if manifest.status == "resolved" and manifest.n_atoms == total:
+        for component in manifest.components:
+            if component.end < first:
+                continue
+            size = component.atoms_per_copy
+            count, remainder = divmod(component.end - first + 1, size)
+            if remainder:
+                break
+            target.ranges.append(AtomRange(
+                source_start=None, target_start=first, count=count, source_stride=size,
+                target_stride=size, offsets=tuple(range(size)), parent=prefix.parent))
+            first = component.end + 1
+    if first <= total:
+        # The added ordinals are witnessed even without a readable template.
+        target.ranges.append(AtomRange(source_start=None, target_start=first,
+                                      count=total - first + 1, parent=prefix.parent))
+
+
+def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
+                   mapping: AtomMapping | None = None, manifest: Manifest | None = None,
+                   *, solvent: MappedAtoms | None = None) -> ArtifactRef:
+    """Bind the copies in production order. The last target owns the manifest,
+    and each preceding target is an unchanged prefix of its atom order."""
+    from myrmidon.engines.facts import data_dir_of
+    from myrmidon.engines.structure.prepare import load_residue_map, residue_map_file
+
+    ws = ctx.workspace
+    if mapping is None:
+        first = targets[0].ranges[0]
+        mapping = AtomMapping(study=ws.root.name, producer=CALL_EVENT.get(),
+                              **first.parent.model_dump())
+        first.parent = None
+    mapping.targets.extend(targets)
+    mapping.topology = ArtifactRef.from_path(top, "topology", ws.root)
+    if manifest is None:
+        # Standalone operations do not run the compiler. Check the names and order
+        # without certifying a preprocessed topology for subsequent compilation.
+        structure = ws.root / mapping.targets[-1].target.path
+        data_dir = data_dir_of(ctx.engines)
+        text, _ = expanded_topology(top, (data_dir,) if data_dir else ())
+        labels = load_residue_map(None, top)
+        sidecar = residue_map_file(None, top)
+        _, _, files = _read_under({"structure": structure, "topology": top}, data_dir,
+                                  Context(), (sidecar, labels) if sidecar else None)
+        manifest = Manifest(producer=_producer(ctx), files=files)
+        _layout(manifest, text, structure, data_dir, labels.value if not labels.unread else {})
+        if manifest.correspondence["structure"].status != "verified":
+            manifest.status = "unresolved"
+    if solvent is not None:
+        _solvent_ranges(solvent, manifest, ws.root)
+    ref = mapping.write(top.parent, ws.root)
+    manifest.atom_mappings = [FileRead(role=ref.role, path=ref.path, sha256=ref.sha256)]
+    manifest.digest = manifest.payload_digest()
+    write_atomically(manifest_location(ws, top), manifest)
+    return ref
+
+
+def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closure,
+          scratch: Path, data_dir: Path | None, ndx: Path | None,
+          residue_map: dict[int, str]) -> Manifest:
+    reading, parts_read, structure_reading = _layout(made, text, structure, data_dir, residue_map)
+    comps, n_atoms, templates = made.components, made.n_atoms, made.templates
+    made.closure_verified = closure.verifiable and closure.molecules == _defined_molecules(text)
     names = set(made.groups) | {c.id for c in comps}
     made.groups.update(_stem_groups(closure, comps, names))
     shadowed: list[str] = []
@@ -740,8 +840,6 @@ def _read(ctx, made: Manifest, text: str, notes, top, structure, closure: Closur
         shadowed += [k for k in kept if k in made.groups]
         made.groups.update({k: v for k, v in whole.items() if k not in made.groups})
         made.index_groups = {k: v for k, v in kept.items() if k not in made.groups}
-    made.correspondence = {"structure": _structure_match(atoms, comps, templates),
-                           "deposit": _deposit_labels(comps, residue_map, templates)}
     capability_reading = _capabilities(ctx, top, structure, made.context, closure, text, comps,
                                        scratch, data_dir, ndx)
     made.capabilities = capability_reading.value

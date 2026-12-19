@@ -42,6 +42,8 @@ from myrmidon.engines.gromacs.itp import (
     parse_itp_atoms,
 )
 from myrmidon.engines.gromacs.ligand import heavy_by_molecule, parametrised_beside, posed
+from myrmidon.engines.gromacs.manifest import copy_target, publish_copies
+from myrmidon.engines.gromacs.prep import structure_input
 from myrmidon.engines.gromacs.system import coupling_groups, forcefield, restraint_defines
 from myrmidon.engines.inputs import resolve_in_ws, stage_output
 from myrmidon.engines.structure import gro
@@ -49,6 +51,7 @@ from myrmidon.engines.structure.prepare import (
     COMPONENT_FILE_KINDS,
     ComponentFiles,
     SystemProfile,
+    carry_residue_map,
 )
 
 _SECTION = re.compile(r"^\s*\[\s*(\w+)\s*\]")
@@ -93,6 +96,7 @@ class Assembly:
     host_atoms: int
     n_atoms: int
     net_charge: float | None
+    sources: list[tuple[Path, int]]
     unresolved: list[str] = field(default_factory=list)
     includes: list[Path] = field(default_factory=list)
     #: each pose's coordinates as written in its molecule's atom order
@@ -270,7 +274,7 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
     type_rows: list[str] = []
     blocks: list[tuple[str, str, str | None, str]] = []
     placed: list[Placed] = []
-    coords: list[tuple[str, list[str]]] = []
+    coords: list[tuple[str, Path]] = []
     posed_files: list[Path] = []
     defined: dict[str, str] = {}  # each component's moleculetype, by its definition
     near, near_labels = _host_heavy(host_gro, host_text)
@@ -458,7 +462,9 @@ def assemble(host_gro: Path | None, host_top: Path, components: list[Component],
                 for path in (molecule, restraints) if path]
     if types_itp:
         includes.append(stage / types_itp)
-    return Assembly(out, top, placed, host_atoms, made.n_atoms, net, unresolved, includes,
+    sources = [(host_gro, host_atoms)] if host_gro is not None else []
+    sources.extend((path, part.atoms) for (_, path), part in zip(coords, placed, strict=True))
+    return Assembly(out, top, placed, host_atoms, made.n_atoms, net, sources, unresolved, includes,
                     posed_files, noticed)
 
 
@@ -496,18 +502,20 @@ class ComplexRequest(BaseModel):
     consumes={"structure": "structure", "topology": "topology",
               "ligands": COMPONENT_FILE_KINDS, "ligand_structure": "structure",
               "ligand_itp": "itp", "ligand_restraints": "position_restraints"},
-    produces=(Produces("structure", layout_of=new_atoms), Produces("topology"),
+    produces=(Produces("structure", layout_of=new_atoms, mapped_by="atom_mapping"),
+              Produces("topology"),
               Produces("itp"))))
 def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
     """``p.structure`` and ``p.topology`` (a polymer's, pdb2gmx's) assembled in the stage with
     each of ``p.ligands`` in order, or the one ligand ``p.ligand_structure`` and
     ``p.ligand_itp`` name: the counts and the net charge read back from what was written."""
-    protein_gro = resolve_in_ws(ctx, p.structure)
+    protein_gro = structure_input(ctx, p.structure)
     protein_top = resolve_in_ws(ctx, p.topology)
     given = [(c.structure, c.itp, c.restraints, c.restraints_define) for c in p.ligands] or [
         (p.ligand_structure, p.ligand_itp, p.ligand_restraints, p.restraints_define)]
     components = [Component(
-        structure=resolve_in_ws(ctx, structure), itp=resolve_in_ws(ctx, itp),
+        structure=structure_input(ctx, structure, f"ligands[{i}].structure" if p.ligands
+                                  else "ligand_structure"), itp=resolve_in_ws(ctx, itp),
         restraints=resolve_in_ws(ctx, restraints) if restraints else None,
         define=define, label=f"ligands[{i}]" if p.ligands else "ligand_itp")
         for i, (structure, itp, restraints, define) in enumerate(given)]
@@ -537,6 +545,8 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
     )
     one = made.placed[0] if len(made.placed) == 1 else None
     root = ctx.workspace.root
+    carry_residue_map([protein_gro, protein_top], [made.gro, made.top])
+    mapping = publish_copies(ctx, made.top, [copy_target(ctx, made.gro, made.sources)])
     return Observation(
         ok=True,
         summary=f"Complex assembled: {made.host_atoms} polymer atoms + "
@@ -551,7 +561,7 @@ def assemble_complex(ctx: ToolContext, p: ComplexRequest) -> Observation:
                    ArtifactRef.from_path(made.top, "topology", root=root),
                    *(ArtifactRef.from_path(path, "itp", root=root) for path in made.includes),
                    *(ArtifactRef.from_path(path, "structure", root=root)
-                     for path in made.posed)],
+                     for path in made.posed), mapping],
         n_atoms=n_atoms,
         box_nm=box_nm,
         net_charge=made.net_charge,

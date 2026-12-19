@@ -226,6 +226,18 @@ class ProvenanceLedger:
                 return ev
         return None
 
+    def producer(self, ref: ArtifactRef, *, before: str = "") -> str:
+        """Unique successful writer of the exact artifact before the consuming event."""
+        found = ""
+        for ev in self.events():
+            if ev.event_id == before:
+                break
+            if ev.ok and ref in ev.outputs:
+                if found:
+                    return ""
+                found = ev.event_id
+        return found
+
     def last_output(self, path: str) -> ArtifactRef | None:
         """The most recent record of ``path`` (workspace-relative) as a call's output: what
         the file hashed to when the harness produced it. None when no call produced it."""

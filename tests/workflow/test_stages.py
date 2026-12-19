@@ -940,7 +940,6 @@ def test_atom_origin_reboxing_identical_solvent(ws_ctx):
 
 
 @pytest.mark.parametrize("combined", [False, True], ids=["standalone", "combined"])
-@pytest.mark.xfail(strict=True, reason="Step 4: preserve assembly rows through boxing")
 def test_atom_origin_assembly_translation(ws_ctx, origin_selections, combined):
     from tests.conftest import GROMACS_FIXTURES
 
@@ -1045,8 +1044,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
     pytest.param(_selection_check, {}, id="selection"),
     pytest.param(_build_check, {}, id="build"),
     pytest.param(_run_check, {}, id="runs"),
-    *[pytest.param(_solvation_check, {"combined": combined}, id=f"solvation-{combined}",
-                   marks=pytest.mark.xfail(strict=True, reason="Step 4: compact solvent origins"))
+    *[pytest.param(_solvation_check, {"combined": combined}, id=f"solvation-{combined}")
       for combined in (False, True)],
     *[pytest.param(_replacement_check, {"combined": combined}, id=f"replacement-{combined}",
                    marks=pytest.mark.xfail(strict=True, reason="Step 5: witnessed replacements"))
