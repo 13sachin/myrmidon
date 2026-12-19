@@ -223,6 +223,25 @@ def test_reinterpreting_an_index_keeps_the_solvent_replacement_record(two_aceton
         made.solvent_replacement)
 
 
+@pytest.mark.parametrize("change_structure", [False, True])
+def test_refreshing_residue_labels_keeps_only_the_same_coordinate_map(two_acetones, engine,
+                                                                     change_structure):
+    from myrmidon.core.manifest import FileRead, manifest_location, write_atomically
+
+    ctx, files = two_acetones
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    made = system_manifest(ctx, files)
+    made.atom_mappings = [FileRead(role="atom_mapping", path="mapping.json", sha256="mapping")]
+    write_atomically(manifest_location(ctx.workspace, files["topology"]), made.sealed())
+    (ctx.workspace.root / RESIDUE_MAP_FILE).write_text('{"1": "A:ACT1"}')
+    if change_structure:
+        structure = files["structure"]
+        structure.write_text("changed title\n" + structure.read_text().split("\n", 1)[1])
+    _preprocessed(engine, PREPROCESSED, RESTRAINED)
+    assert system_manifest(ctx, files).atom_mappings == ([] if change_structure
+                                                        else made.atom_mappings)
+
+
 @pytest.fixture
 def insertion_coded_manifest(ws_ctx, tmp_path):
     from myrmidon.core.manifest import Manifest

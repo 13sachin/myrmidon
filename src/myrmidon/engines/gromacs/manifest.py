@@ -700,6 +700,14 @@ def system_manifest(ctx, files: Mapping[str, Path], data_dir: Path | None,
             made = _read(ctx, made, text, notes, top, structure, closure, scratch,
                          data_dir, ndx, residue_map[1].value
                          if residue_map and not residue_map[1].unread else {})
+            if held and held.atom_mappings and not made.atom_mappings:
+                from myrmidon.analysis.selection import same_layout
+
+                # A refreshed index or residue label does not reorder the coordinate rows.
+                labels = {"index", "residue_map"}
+                if ([f for f in held.files if f.role not in labels] ==
+                        [f for f in expected if f.role not in labels] and same_layout(held, made)):
+                    made.atom_mappings = held.atom_mappings
     if residue_map is not None:
         made.findings += residue_map[1].findings(str(residue_map[0]))
         if residue_map[1].unread:
