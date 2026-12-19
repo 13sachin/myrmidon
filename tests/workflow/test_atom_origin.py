@@ -114,3 +114,77 @@ def test_unmapped_writer(ws_ctx, origin_selections):
     answer = _origin(ws_ctx, "A:GLH35.OE2", product=selected, output=_structure(selected))
     assert answer["status"] == "unknown"
     assert answer["evidence"][-1]["event"] == writer.event_id
+
+
+def _swapped():
+    lines = stages._gro("OE2").splitlines()
+    a, b = lines[3:5]
+    lines[3:5] = [a[:20] + b[20:], b[:20] + a[20:]]
+    return "\n".join(lines) + "\n"
+
+
+@pytest.mark.parametrize("change", ["positions", "residue", "names"])
+def test_converter_order(ws_ctx, origin_selections, monkeypatch, change):
+    gro = stages._gro("OE2")
+    selected = origin_selections[0]
+    if change == "names":
+        source = ws_ctx.workspace.root / "different.pdb"
+        source.write_text((stages.ATOM_ORIGIN / "deposit.pdb").read_text().replace(
+            "OE2", "OX2").replace("GLU", "GLH"))
+        selected = _call(ws_ctx, "structure_select", structure=source.name, chains=["A"],
+                         keep=["HOH"], build_missing_atoms=False)
+    changed = {"positions": _swapped(), "residue": gro.replace("GLH", "ALA"),
+               "names": gro}[change]
+    monkeypatch.setattr(stages, "_gro", lambda oxygen: changed)
+    built = stages._origin_build(ws_ctx, selected, "OE2")
+    answer = _origin(ws_ctx, stages.OXYGENS[0], product=built, output=built.structure)
+    assert answer["status"] == "unknown", answer["origins"]
+
+
+@pytest.mark.parametrize("combined", [False, True])
+@pytest.mark.parametrize("change", ["positions", "names", "residue"])
+def test_box_order(ws_ctx, origin_selections, combined, change):
+    built = stages._origin_build(ws_ctx, origin_selections[0], "OE2")
+    gro = stages._gro("OE2")
+    changed = {"positions": _swapped(), "names": gro.replace("OE2", "OE1"),
+               "residue": gro.replace("35GLH", "37GLH")}[change]
+    ws_ctx.process.answer("gromacs", "editconf", writes={"-o": changed})
+    box = dict(structure=built.structure, box_type="cubic", distance_nm=1.2)
+    if combined:
+        made = _call(ws_ctx, "system_build", **box, topology=built.topology,
+                     water="tip3p", solvate=False, neutralize=False)
+        output = made.structure
+    else:
+        made = _call(ws_ctx, "gmx_editconf", **box)
+        output = _structure(made)
+    answer = _origin(ws_ctx, stages.OXYGENS[0], product=made, output=output)
+    assert answer["status"] == "unknown", answer["origins"]
+    event = ws_ctx.workspace.ledger.get(made.provenance_id)
+    assert all(row["relation"] == "new" for row in event.layouts if row["output"] == output)
+
+
+@pytest.mark.parametrize("combined", [False, True])
+@pytest.mark.parametrize("insert", [True, False], ids=["insert", "wrong_residue"])
+def test_solvent_boundary(ws_ctx, origin_selections, combined, insert):
+    built = stages._origin_build(ws_ctx, origin_selections[0], "OE2")
+    lines = stages._gro("OE2").splitlines()
+    water = lines[6:9]
+    new = [row[:20] + f"{float(row[20:28]) + 1:8.3f}" + row[28:] for row in water]
+    old = [f"   37{row[5:15]}{i:5d}" + row[20:] for i, row in enumerate(water, 8)]
+    if not insert:
+        new, old = water, [row.replace("SOL", "LIG") for row in old]
+    wet = "\n".join([lines[0], "10", *lines[2:6], *new, *old, lines[-1], ""])
+    top = (stages.ATOM_ORIGIN / "glh.top").read_text().replace("SOL 1\n", "SOL 2\n")
+    ws_ctx.process.answer("gromacs", "solvate", writes={"-o": wet, "-p": top})
+    inputs = dict(structure=built.structure, topology=built.topology)
+    if combined:
+        ws_ctx.process.answer("gromacs", "grompp", writes={"-o": "compiled\n", "-pp": top})
+        made = _call(ws_ctx, "system_build", **inputs, water="tip3p", neutralize=False)
+        output = made.structure
+    else:
+        made = _call(ws_ctx, "gmx_solvate", **inputs)
+        output = _structure(made)
+    answers = [_origin(ws_ctx, f"SOL#{i} OW", product=made, output=output) for i in (1, 2)]
+    assert answers[1]["status"] == "unknown"
+    if insert:
+        assert answers[0]["status"] == "unknown"

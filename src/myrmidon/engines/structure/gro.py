@@ -20,6 +20,7 @@ missing velocities are zero.
 from __future__ import annotations
 
 import functools
+import io
 import math
 import warnings
 from collections.abc import Mapping, Sequence
@@ -117,7 +118,8 @@ def read(path: Path) -> Gro | GroUnread:
 def _read(path: str, inode: int, mtime_ns: int, ctime_ns: int, size: int) -> Gro | GroUnread:
     """Cached on the file's identity: a build reads one file several times."""
     try:
-        lines = Path(path).read_text(errors="replace").splitlines()
+        text = Path(path).read_text(errors="replace")
+        lines = text.splitlines()
         count = lines[1].strip() if len(lines) > 1 else ""
         if not count.isdigit():
             return GroUnread(path, f"atom count {count!r} is not a non-negative integer")
@@ -129,7 +131,8 @@ def _read(path: str, inode: int, mtime_ns: int, ctime_ns: int, size: int) -> Gro
 
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")  # its guesses of masses and types, unused here
-            universe = mda.Universe(path, format="GRO", topology_format="GRO")
+            # Parse identities and coordinates from the same read as the header.
+            universe = mda.Universe(io.StringIO(text), format="GRO", topology_format="GRO")
         box_fields = tuple(float(v) for v in lines[n_atoms + 2].split())
         decimals = _decimals(lines[2]) if n_atoms else 3
     except Exception as exc:  # No data lost: MDAnalysis's reason is returned as GroUnread

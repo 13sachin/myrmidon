@@ -595,7 +595,9 @@ def _record(ctx: ToolContext | None, step: Step, params: dict, obs: Observation,
         mandate=bound,
         measured=measured,
         result=obs.result,
-        layouts=layout_records(step.contract, ctx, params, event_inputs, obs.artifacts)
+        layouts=[row for row in layout_records(step.contract, ctx, params, event_inputs,
+                                               obs.artifacts)
+                 if row["relation"] != "preserves" or obs.preserved_order]
         if step.contract is not None and obs.ok else [],
         synthetic=workspace.ledger.synthetic(event_inputs, obs.artifacts),
     )

@@ -59,6 +59,7 @@ from myrmidon.engines.gromacs.itp import (
     molecule_layout,
 )
 from myrmidon.engines.reading import Reading, Unread
+from myrmidon.engines.structure.gro import Gro
 from myrmidon.knowledge.chemistry import element_from_mass
 
 #: this reader's version: a manifest another version wrote is produced again
@@ -771,35 +772,37 @@ def copy_target(ctx, output: Path, parts: list[tuple[Path, int]]) -> MappedAtoms
     return MappedAtoms(target=ArtifactRef.from_path(output, "structure", ws.root), ranges=ranges)
 
 
-def _solvent_ranges(target: MappedAtoms, manifest: Manifest, root: Path) -> None:
+def _solvent_ranges(target: MappedAtoms, product: Gro, manifest: Manifest) -> None:
     """Partition the appended rows by the verified molecule templates, including
     a population that starts with water already present in the input."""
-    from myrmidon.engines.gromacs.common import read_gro_info
-
+    if manifest.status != "resolved" or manifest.n_atoms != product.n_atoms:
+        return
     prefix, = target.ranges
     first = prefix.end + 1
-    total = read_gro_info(root / target.target.path)[0]
-    if manifest.status == "resolved" and manifest.n_atoms == total:
-        for component in manifest.components:
-            if component.end < first:
-                continue
-            size = component.atoms_per_copy
-            count, remainder = divmod(component.end - first + 1, size)
-            if remainder:
-                break
-            target.ranges.append(AtomRange(
-                source_start=None, target_start=first, count=count, source_stride=size,
-                target_stride=size, offsets=tuple(range(size)), parent=prefix.parent))
-            first = component.end + 1
-    if first <= total:
-        # The added ordinals are witnessed even without a readable template.
-        target.ranges.append(AtomRange(source_start=None, target_start=first,
-                                      count=total - first + 1, parent=prefix.parent))
+    additions = []
+    for component in manifest.components:
+        if component.end < first:
+            continue
+        size = component.atoms_per_copy
+        count, remainder = divmod(component.end - first + 1, size)
+        if remainder or component.kind != "solvent":
+            return
+        for offset, atom in enumerate(manifest.templates[component.molecule]):
+            rows = slice(first - 1 + offset, component.end, size)
+            if not ((product.names[rows] == atom.name).all()
+                    and (product.resnames[rows] == atom.resname).all()):
+                return
+        additions.append(AtomRange(
+            source_start=None, target_start=first, count=count, source_stride=size,
+            target_stride=size, offsets=tuple(range(size)), parent=prefix.parent))
+        first = component.end + 1
+    target.ranges.extend(additions)
 
 
 def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
                    mapping: AtomMapping | None = None, manifest: Manifest | None = None,
-                   *, solvent: MappedAtoms | None = None, final: Path | None = None) -> ArtifactRef:
+                   *, solvent: tuple[MappedAtoms, Gro] | None = None,
+                   final: Path | None = None) -> ArtifactRef:
     """Bind the copies in production order. The last target owns the manifest,
     and each preceding target is an unchanged prefix of its atom order."""
     from myrmidon.engines.facts import data_dir_of
@@ -828,7 +831,7 @@ def publish_copies(ctx, top: Path, targets: list[MappedAtoms],
         if manifest.correspondence["structure"].status != "verified":
             manifest.status = "unresolved"
     if solvent is not None:
-        _solvent_ranges(solvent, manifest, ws.root)
+        _solvent_ranges(*solvent, manifest)
     if final is not None:
         last = mapping.targets[-1]
         mapping.targets.append(last.model_copy(update={

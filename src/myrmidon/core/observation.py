@@ -161,6 +161,8 @@ class Observation(BaseModel):
     # Harness-only hint, never model-visible: False = do not write a ledger
     # event for this call (unchanged job polls). Failures are always recorded.
     record: bool = Field(default=True, exclude=True)
+    # A step declaring preserved order must also witness it on this call.
+    preserved_order: bool = Field(default=False, exclude=True)
     # Harness-only: the ledger event kind this call writes. "call" is an action;
     # "observe" is a look at something already running, which a summary counts
     # apart from the work.

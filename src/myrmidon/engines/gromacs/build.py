@@ -31,7 +31,7 @@ from __future__ import annotations
 import json
 import re
 import shutil
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from itertools import islice
 from pathlib import Path
 
@@ -80,7 +80,7 @@ from myrmidon.engines.structure.prepare import (
     parse_pdb_atoms,
     read_structure_atoms,
 )
-from myrmidon.knowledge.chemistry import solvent_template
+from myrmidon.knowledge.chemistry import solvent_template, water_names
 from myrmidon.text import tail
 
 _IONS = re.compile(r"add\s+(\d+)\s+\S+\s+ions?\s+and\s+(\d+)\s+\S+\s+ions?")
@@ -363,14 +363,39 @@ def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
     if selected.unread or models != 1:
         return None
     # Later operations append components and solvent after the converted atoms.
-    count = read_gro_info(output)[0]
-    elements = list(islice((a.element for c in manifest.components for _ in range(c.copies)
-                            for a in manifest.templates[c.molecule]), count))
-    if len(elements) != count:
+    converted = coordinates.read(output)
+    if isinstance(converted, coordinates.GroUnread):
         return None
+    templates = list(islice((a for c in manifest.components for _ in range(c.copies)
+                             for a in manifest.templates[c.molecule]), converted.n_atoms))
+    if len(templates) != converted.n_atoms or any(
+            (a.name, a.resname) != (converted.names[i], converted.resnames[i])
+            for i, a in enumerate(templates)):
+        return None
+    elements = [a.element for a in templates]
     rows = _converter_rows(index, [a.element for a in atoms], elements)
     if not rows:
         return None
+
+    # Compare each unordered group as a whole. Geometry can contradict the
+    # index, but cannot select a winner in an unresolved exchange.
+    def key(residue, number, name, xyz):
+        if residue in water_names() and name in ("O", "OW"):
+            # Selected waters occupy their own chain and pdb2gmx renumbers them.
+            residue, number, name = "SOL", None, "OW"
+        return residue, number, name, tuple(round(float(x), converted.decimals) for x in xyz)
+
+    groups = defaultdict(list)
+    for ordinal, candidates in rows.items():
+        groups[tuple(candidates)].append(ordinal - 1)
+    for candidates, positions in groups.items():
+        selected_atoms = (atoms[row - 1] for row in candidates)
+        expected = [key(a.resname, a.resseq, a.name, (x / 10 for x in a.xyz))
+                    for a in selected_atoms]
+        actual = [key(converted.resnames[i], converted.resids[i], converted.names[i],
+                      converted.positions_nm[i]) for i in positions]
+        if Counter(expected) != Counter(actual):
+            return None
     single = [rows[i][0] if i in rows and len(rows[i]) == 1 else None
               for i in range(1, len(elements) + 1)]
     target = MappedAtoms.selected(artifact(ctx, output, "structure"), single)
@@ -382,14 +407,40 @@ def _conversion_map(ctx, structure: Path, index: str, manifest: Manifest,
                        source_atoms=len(atoms), targets=[target])
 
 
-def _solvated_atoms(ctx, source: Path, output: Path) -> MappedAtoms | None:
-    """Solvate keeps the input rows first. The manifest supplies the appended templates."""
-    before = coordinates.read(source)
-    if isinstance(before, coordinates.GroUnread) or not before.n_atoms:
-        return None
-    if read_gro_info(output)[0] < before.n_atoms:
-        return None
-    return copy_target(ctx, output, [(source, before.n_atoms)])
+def _retained_rows(before: coordinates.Gro | coordinates.GroUnread,
+                   after: coordinates.Gro | coordinates.GroUnread, *, boxing: bool) -> int:
+    """Count a verified input prefix. GRO has no separate element column.
+
+    The original rows must agree up to one translation at the written
+    precision. Only solvation may append rows after that block.
+    """
+    import numpy as np
+
+    if isinstance(before, coordinates.GroUnread) or isinstance(after, coordinates.GroUnread):
+        return 0
+    n = before.n_atoms
+    if not n or after.n_atoms < n or (boxing and after.n_atoms != n):
+        return 0
+    if not (np.array_equal(before.names, after.names[:n])
+            and np.array_equal(before.resnames, after.resnames[:n])
+            and np.array_equal(before.resids, after.resids[:n])):
+        return 0
+    moved = (after.positions_nm[:n].round(after.decimals)
+             - before.positions_nm.round(before.decimals))
+    # Each output coordinate represents a rounding interval of one last digit.
+    # A translation must lie in the intersection of all the intervals.
+    unit = 10.0 ** -after.decimals
+    return n if np.all(np.ptp(moved, axis=0) <= unit + 1e-12) else 0
+
+
+def _boxed_rows(source: Path, output: Path) -> int:
+    return _retained_rows(coordinates.read(source), coordinates.read(output), boxing=True)
+
+
+def _solvated_atoms(ctx, source: Path, output: Path) -> tuple[MappedAtoms, coordinates.Gro] | None:
+    product = coordinates.read(output)
+    count = _retained_rows(coordinates.read(source), product, boxing=False)
+    return (copy_target(ctx, output, [(source, count)]), product) if count else None
 
 
 def _ion_mapping(ctx, source: Path, output: Path, log: str) -> AtomMapping | None:
@@ -654,11 +705,8 @@ def build_system(ctx: ToolContext, p) -> Observation:
             except coordinates.GroNotWritten as exc:  # No data lost: the reason stops the build
                 return stop("editconf", str(exc), code=exc.code)
         translation = box_translation(gro, boxed)
-        if CALL_EVENT.get():
-            original = coordinates.read(gro)
-            if (isinstance(original, coordinates.Gro)
-                    and original.n_atoms == read_gro_info(boxed)[0]):
-                copies.append(copy_target(ctx, boxed, [(gro, original.n_atoms)]))
+        if CALL_EVENT.get() and (count := _boxed_rows(gro, boxed)):
+            copies.append(copy_target(ctx, boxed, [(gro, count)]))
         gro = boxed
         written.append((gro, "structure"))
         done.append("editconf")
@@ -715,7 +763,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if CALL_EVENT.get():
             wet_atoms = _solvated_atoms(ctx, gro, solvated)
             if wet_atoms is not None:
-                copies.append(wet_atoms)
+                copies.append(wet_atoms[0])
         gro, top = solvated, top_s
         written += [(gro, "structure"), (top, "topology")]
         done.append("solvate")
@@ -1048,6 +1096,7 @@ def editconf(ctx: ToolContext, params: EditconfRequest) -> Observation:
         f"box = {box} nm",
         command=command,
         artifacts=[artifact(ctx, out, "structure")],
+        preserved_order=bool(_boxed_rows(source, out)),
         findings=warnings,
         n_atoms=n_atoms,
         box_nm=box,
@@ -1131,7 +1180,7 @@ def solvate(ctx: ToolContext, params: SolvateRequest) -> Observation:
     target = _solvated_atoms(ctx, source, out)
     if target:
         carry_residue_map([source, given], [out, staged])
-        mappings.append(publish_copies(ctx, staged, [target], solvent=target))
+        mappings.append(publish_copies(ctx, staged, [target[0]], solvent=target))
     return Observation(
         ok=True,
         summary=f"Solvated: {n_solvent if n_solvent is not None else '?'} solvent "
