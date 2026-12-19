@@ -13,7 +13,7 @@ from tests.workflow import test_conductor as recorded
 from myrmidon.core import mandate
 from myrmidon.core.workspace import Workspace
 from myrmidon.execution.jobstore import open_jobstore
-from myrmidon.orchestration import pipeline
+from myrmidon.orchestration import continuation, pipeline
 from myrmidon.orchestration.conductor import conduct, read_role_results
 from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
 from myrmidon.orchestration.roles import OPERATOR_TOKEN_LIMIT
@@ -126,6 +126,10 @@ def test_operator_replaces_only_the_assigned_failure(approved, tmp_path):
     assert result.status == "completed", result.blocker
     assert [r.role for r in runner.requests] == ["operator", "lead", "critic"]
     assert len(submissions) == 3
+    ws = ctx.workspace
+    state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE,
+                               mandate.read_mandate(ws).digest)
+    assert state.operator_reservations[runner.requests[0].assigned_recovery]["turns"] == 1
     assert [j.meta["recovery_parent"] for j in open_jobstore(ctx.workspace).list()
             if "recovery_parent" in j.meta] == [runner.requests[0].assigned_recovery]
 
@@ -184,9 +188,13 @@ def test_settled_operator_is_not_reassigned(approved, tmp_path, monkeypatch):
     first = Script(ctx, [([], "No replacement.")], tmp_path)
     stop_after_result(monkeypatch, first, 1, lambda: first.resume(ctx))
     assert [r.role for r in first.requests] == ["operator"]
+    settled = read_role_results(ctx.workspace)[-1]
+    assert settled.binding == first.requests[0].binding
+    assert (settled.outcome, settled.final_text) == ("completed", "No replacement.")
     later = Script(ctx, [], tmp_path)
     assert later.resume(ctx).status == "needs_researcher"
     assert not later.requests and len(submissions) == 1
+    assert read_role_results(ctx.workspace).count(settled) == 1
 
 
 @pytest.mark.parametrize("cut", [2, 3, 4], ids=["verdict", "revision", "approval"])
@@ -255,3 +263,31 @@ def test_replayed_approval(study, tmp_path, checkpoint):
     assert read_role_results(ctx.workspace)[-1].outcome == "failed"
     assert all(v.visual_inspection == "unavailable" for v in result.critic_verdicts)
     assert len(submissions) == (0 if checkpoint == "pre_spend" else 2)
+
+
+@pytest.mark.parametrize("outcome,status", [
+    ("waiting_for_person", "needs_researcher"), ("limit", "needs_researcher"),
+    ("failed", "stopped"), ("completed", "needs_researcher"),
+])
+def test_operator_stop_after_replacement(approved, tmp_path, outcome, status):
+    ctx, files, submissions = approved
+    ctx.backend.outcomes = failing_first(1, CRASHED)
+
+    class Recovery(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            if request.role != "operator":
+                return reply
+            assert request.channel.call("stage_run", {
+                "stage": "minimise", "walltime_min": 6}).ok
+            usage = dict(reply.usage)
+            if outcome == "completed":
+                usage["prompt_tokens"] = request.limits.study_tokens
+            return replace(reply, outcome=outcome, reason="model_calls", usage=usage)
+
+    runner = Recovery(ctx, [([], "Retried."), *recorded.script(files)[4:]], tmp_path)
+    assert runner.resume(ctx).status == status
+    assert len(submissions) == 2
+    assert [r.role for r in runner.requests] == ["operator"]
+    assert read_role_results(ctx.workspace)[-1].outcome == (
+        "limit" if outcome == "completed" else outcome)

@@ -300,8 +300,8 @@ def _lock(path: Path, *, wait: bool = False):
     return handle
 
 
-def claim_operator_turn(ws, digest: str, submission: str) -> bool:
-    """Charge a turn before inference so interrupted and concurrent episodes share the limit."""
+def claim_operator_turn(ws, digest: str, submission: str, *, through: int | None = None) -> bool:
+    """Charge before inference or reconcile a settled total including precharged turns."""
     lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
     if lock is None:
         return False
@@ -311,9 +311,9 @@ def claim_operator_turn(ws, digest: str, submission: str) -> bool:
         if reserved is None:
             return True  # diagnostic calls have no authority without a reservation
         used = reserved.get("turns", 0)
-        if used >= OPERATOR_TURN_LIMIT:
+        if through is None and used >= OPERATOR_TURN_LIMIT:
             return False
-        reserved["turns"] = used + 1
+        reserved["turns"] = used + 1 if through is None else max(used, through)
         state.save()
         return True
     finally:

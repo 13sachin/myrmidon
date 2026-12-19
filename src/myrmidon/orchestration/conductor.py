@@ -30,7 +30,7 @@ from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.knowledge.docs import topics
 from myrmidon.orchestration import pipeline, roles
-from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT
+from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT, claim_operator_turn
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
     handoff,
@@ -441,6 +441,15 @@ class WorkflowResult(BaseModel):
     #: whether the researcher's reply to the review of the report was recorded: a workflow
     #: that stops before it reads that review (``blocker``) records none
     reply_recorded: bool = False
+
+
+def _terminal(result: WorkflowResult, reply: RoleResult) -> bool:
+    """Apply a terminal outcome before continuing from any committed tools."""
+    if reply.outcome == "completed":
+        return False
+    result.status = "stopped" if reply.outcome == "failed" else "needs_researcher"
+    result.blocker = reply.error or reply.reason
+    return True
 
 
 def _verdict(checkpoint: Checkpoint, result: RoleResult) -> CriticVerdict:
@@ -915,11 +924,10 @@ class Conductor:
                 billed_tokens=self.ctx.config.session.max_episode_billed,
                 watch_event=watch_event, stop_on_wait=check, mandate_digest=execution_approval)
             reply = self._assign(request)
-            if reply.outcome == "waiting_for_person":
-                blocked(reply.reason)
+            if reply.outcome != "limit" and _terminal(result, reply):
+                if reply.outcome == "waiting_for_person":
+                    blocked(reply.reason)
                 return None
-            if reply.stop == StopReason.MODEL_ERROR:
-                result.blocker = reply.error or reply.reason
             if reply.stop == StopReason.TOKEN_CEILING:
                 blocked(self._allowance()[1])
             elif reply.outcome == "limit":
@@ -1269,11 +1277,17 @@ class Conductor:
                 phase("operator", stage=work.stage, episode_id=request.assignment_id,
                       submission=submission, mandate_digest=approval)
                 response = self._assign(request)
+                claim_operator_turn(self.ctx.workspace, approval, submission,
+                                    through=recovery["operator_turns_used"] + response.turns)
                 phase("operator_finished", stage=work.stage, submission=submission,
                       episode_id=request.assignment_id, n_turns=response.turns,
                       prompt_tokens=response.usage["prompt_tokens"],
                       completion_tokens=response.usage["completion_tokens"],
                       stop_reason=response.stop)
+                if _terminal(result, response):
+                    if result.status == "needs_researcher":
+                        blocked(result.blocker)
+                    return False
                 if not any(j.meta.get("recovery_parent") == submission
                            and j.meta.get("mandate") == approval and not j.meta.get("rejected")
                            for j in open_jobstore(self.ctx.workspace).list()):
@@ -1450,11 +1464,8 @@ class Conductor:
                         prompt=QUESTION_HEAD + question if question else "", replied=replied,
                         digest=self._digest() if checkpoint == "post_analysis" else None)
                     response = self._assign(request, snapshot)
-                    if response.reason == "assignment_mismatch":
-                        result.blocker = response.reason
-                        return False
-                    if response.outcome == "waiting_for_person":
-                        result.status, result.blocker = "needs_researcher", response.reason
+                    # An endpoint error still gets the native unread-verdict retry.
+                    if response.reason != StopReason.MODEL_ERROR and _terminal(result, response):
                         return False
                     verdict = review_verdict(snapshot, response, len(request.attachments))
                 result.critic_verdicts.append(verdict)
