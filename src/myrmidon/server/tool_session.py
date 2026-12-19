@@ -38,25 +38,83 @@ class _SchemaLookup(BaseModel, extra="forbid"):
     query: str
 
 
+def _complex_schema(schema: dict | bool | None) -> bool:
+    return isinstance(schema, dict) and (
+        schema.get("type") in ("object", "array")
+        or bool(schema.keys() & {"anyOf", "oneOf", "$ref"}))
+
+
+def _used_definitions(schema: dict, definitions: dict) -> dict:
+    """Retain the definitions reachable from the presented schema."""
+    used = {}
+
+    def visit(value):
+        if isinstance(value, dict):
+            if ref := value.get("$ref"):
+                key = ref.rsplit("/", 1)[-1]
+                if key not in used:
+                    used[key] = definitions[key]
+                    visit(used[key])
+            for child in value.values():
+                visit(child)
+        elif isinstance(value, list):
+            for child in value:
+                visit(child)
+
+    visit(schema)
+    return used
+
+
 def _parameters(name: str, full: dict) -> dict:
-    """Relax only the contents of containers, including those in nullable unions."""
+    """Defer container structure only when the lookup hint costs less than it saves."""
     shown = deepcopy(full)
     definitions = shown.pop("$defs", {})
-    for field in shown["properties"].values():
+    fields = shown["properties"]
+    sentence = f'For the full structure, call catalog_lookup(kind="schema", query="{name}").'
+    deferred = []
+    for key, field in fields.items():
         for branch in field.get("anyOf", [field]):
-            if ref := branch.pop("$ref", None):
+            if ref := branch.get("$ref"):
                 target = definitions[ref.rsplit("/", 1)[-1]]
-                for key in ("type", "enum", "const"):
-                    if key in target:
-                        branch[key] = target[key]
+                if target.get("type") in ("array", "object"):
+                    del branch["$ref"]
+                    for attr in ("type", "enum", "const"):
+                        if attr in target:
+                            branch[attr] = target[attr]
             if branch.get("type") in ("array", "object"):
-                for key in ("items", "prefixItems", "properties", "required",
-                            "additionalProperties"):
-                    branch.pop(key, None)
-                branch["x-schema"] = f'catalog_lookup(kind="schema", query="{name}")'
-    if shown == full or len(json.dumps(shown)) < len(json.dumps(full)):
-        return shown
-    return deepcopy(full)
+                for attr in ("items", "additionalProperties"):
+                    if _complex_schema(branch.get(attr)):
+                        del branch[attr]
+                # Preserve the shape when a retained map constraint applies to other keys.
+                if "properties" in branch and "additionalProperties" not in branch:
+                    branch.pop("properties")
+                    branch.pop("required", None)
+        if field != full["properties"][key]:
+            field["description"] = " ".join(filter(None, [field.get("description"), sentence]))
+            deferred.append(key)
+
+    def with_definitions():
+        used = _used_definitions(shown, definitions)
+        return {**shown, "$defs": used} if used else shown.copy()
+
+    # Try restoring fields along with their referenced definitions. A restored definition
+    # can also make another field cheaper to retain, so repeat until no restoration saves space.
+    size = len(json.dumps(with_definitions()))
+    while deferred:
+        restored = []
+        for key in deferred:
+            field = fields[key]
+            fields[key] = full["properties"][key]
+            candidate_size = len(json.dumps(with_definitions()))
+            if candidate_size <= size:
+                size = candidate_size
+                restored.append(key)
+            else:
+                fields[key] = field
+        if not restored:
+            break
+        deferred = [key for key in deferred if key not in restored]
+    return deepcopy(with_definitions()) if size < len(json.dumps(full)) else deepcopy(full)
 
 
 def _catalogue(offered: dict[str, dict]) -> tuple[dict, ...]:

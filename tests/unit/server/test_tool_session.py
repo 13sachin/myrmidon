@@ -12,7 +12,7 @@ from jsonschema import Draft202012Validator
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.orchestration.conductor import assignment
-from myrmidon.server.tool_session import _catalogue, tool_session
+from myrmidon.server.tool_session import _catalogue, _parameters, tool_session
 from myrmidon.tools.profiles import ALL, profiles, tool_schemas
 
 ROLES = ["lead", "critic", "operator"]
@@ -246,17 +246,74 @@ def test_native_rejection_identifies_the_person_who_can_approve(ws_ctx, tmp_path
     assert not response["ok"] and response["who"] == "researcher"
 
 
-def _example(field):
+def _example(field, definitions):
     """Supply a witness for each required JSON type in the registered tools."""
+    if "$ref" in field:
+        return _example(definitions[field["$ref"].split("/")[-1]], definitions)
+    if "anyOf" in field:
+        return _example(field["anyOf"][0], definitions)
     if "enum" in field:
         return field["enum"][0]
     if "const" in field:
         return field["const"]
     if "items" in field:
-        return [_example(field["items"])] * field.get("minItems", 1)
-    if "$ref" in field:
-        return {}
-    return {"string": "A", "number": 1.0, "integer": 1, "boolean": True}[field["type"]]
+        return [_example(field["items"], definitions)] * field.get("minItems", 1)
+    if "prefixItems" in field:
+        return [_example(item, definitions) for item in field["prefixItems"]]
+    if field.get("type") == "object":
+        if isinstance(field.get("additionalProperties"), dict):
+            key = field.get("propertyNames", {}).get("enum", ["A"])[0]
+            return {key: _example(field["additionalProperties"], definitions)}
+        return {key: _example(field["properties"][key], definitions)
+                for key in field.get("required", [])}
+    return {"string": "A", "number": 1.0, "integer": 1, "boolean": True,
+            "null": None, None: None}[field.get("type")]
+
+
+def _assert_schema_keywords(schema):
+    if isinstance(schema, bool):
+        return
+    assert schema.keys() <= {
+        "$defs", "$ref", "additionalProperties", "anyOf", "const", "default", "description",
+        "enum", "exclusiveMaximum", "exclusiveMinimum", "items", "maxItems", "maxLength",
+        "maximum", "minItems", "minLength", "minimum", "oneOf", "pattern", "prefixItems",
+        "properties", "propertyNames", "required", "title", "type",
+    }
+    for key in ("$defs", "properties"):
+        for child in schema.get(key, {}).values():
+            _assert_schema_keywords(child)
+    for key in ("anyOf", "oneOf", "prefixItems"):
+        for child in schema.get(key, []):
+            _assert_schema_keywords(child)
+    for key in ("items", "additionalProperties", "propertyNames"):
+        if key in schema:
+            _assert_schema_keywords(schema[key])
+
+
+def test_catalogue_defers_only_fields_that_save_space():
+    full = {
+        "type": "object",
+        "$defs": {
+            "Small": {"type": "object"},
+            "Large": {"type": "object", "properties": {
+                key: {"type": "string"} for key in ("first", "second", "third", "fourth")}},
+        },
+        "properties": {
+            "large": {"type": "array", "items": {"$ref": "#/$defs/Large"}},
+            "small": {"type": "array", "items": {"$ref": "#/$defs/Small"}},
+            "nested": {"type": "array", "items": {"type": "array", "items": {"type": "string"}}},
+        },
+    }
+    shown = _parameters("example", full)
+    assert shown["$defs"] == {"Small": full["$defs"]["Small"]}
+    assert shown["properties"] == {
+        **full["properties"],
+        "large": {"type": "array", "description":
+                  'For the full structure, call catalog_lookup(kind="schema", query="example").'},
+    }
+    assert len(json.dumps(shown)) < len(json.dumps(full))
+    Draft202012Validator(shown).validate({"large": [{"first": "A"}], "small": [{}],
+                                        "nested": [["A"]]})
 
 
 @pytest.mark.parametrize("profile", [ALL, *profiles()])
@@ -273,19 +330,43 @@ def test_catalogue_preserves_call_signatures(ctx, profile):
         assert fn["description"] == real["description"]
         full, shown = real["parameters"], fn["parameters"]
         Draft202012Validator.check_schema(shown)
+        _assert_schema_keywords(shown)
         assert full.get("required") == shown.get("required")
         assert full["properties"].keys() == shown["properties"].keys()
+        sentence = ('For the full structure, call '
+                    f'catalog_lookup(kind="schema", query="{fn["name"]}").')
+        deferred = []
         for name, field in full["properties"].items():
             visible = shown["properties"][name]
-            assert visible.get("description") == field.get("description")
+            lookup_kind = (fn["name"], name) == ("catalog_lookup", "kind")
+            if visible != field and not lookup_kind:
+                deferred.append(name)
+                assert visible["description"] == " ".join(filter(None, [
+                    field.get("description"), sentence]))
+                if '"$ref"' not in json.dumps(field):
+                    assert len(json.dumps(visible)) < len(json.dumps(field))
+            else:
+                assert visible.get("description") == field.get("description")
             for actual, view in zip(field.get("anyOf", [field]),
                                     visible.get("anyOf", [visible]), strict=True):
+                if view == actual:
+                    continue
                 if "$ref" in actual:
                     actual = full["$defs"][actual["$ref"].split("/")[-1]]
                 assert view["type"] == actual["type"]
                 assert view.get("enum", []) == actual.get("enum", []) + (
-                    ["schema"] if (fn["name"], name) == ("catalog_lookup", "kind") else [])
-        call = {k: _example(full["properties"][k]) for k in full.get("required", [])}
+                    ["schema"] if lookup_kind else [])
+                for key in ("items", "additionalProperties"):
+                    child = actual.get(key)
+                    if isinstance(child, dict) and child.get("type") in (
+                            "string", "number", "integer", "boolean", "null"):
+                        assert view[key] == child
+        if deferred:
+            assert len(json.dumps(shown)) < len(json.dumps(full))
+            if profile == ALL:
+                print(f'{fn["name"]}: {", ".join(deferred)}')
+        definitions = full.get("$defs", {})
+        call = {k: _example(full["properties"][k], definitions) for k in full.get("required", [])}
         source, presented = Draft202012Validator(full), Draft202012Validator(shown)
         source.validate(call)
         presented.validate(call)
@@ -294,6 +375,13 @@ def test_catalogue_preserves_call_signatures(ctx, profile):
                 for value in (None, {}, [], ["A"]):
                     candidate = {**call, key: value}
                     if source.is_valid(candidate):
+                        presented.validate(candidate)
+                for branch in field.get("anyOf", [field]):
+                    if "$ref" in branch:
+                        branch = definitions[branch["$ref"].split("/")[-1]]
+                    if branch.get("type") in ("array", "object"):
+                        candidate = {**call, key: _example(branch, definitions)}
+                        source.validate(candidate)
                         presented.validate(candidate)
 
 
@@ -308,8 +396,9 @@ def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
         assert tools["decision_record"]["parameters"] == (
             REGISTRY.params_model("decision_record").model_json_schema())
         stages = tools["protocol_write"]["parameters"]["properties"]["stages"]
-        assert stages["anyOf"][0] == {
-            "type": "array", "x-schema": 'catalog_lookup(kind="schema", query="protocol_write")'}
+        assert stages["anyOf"][0] == {"type": "array"}
+        assert stages["description"].endswith(
+            'For the full structure, call catalog_lookup(kind="schema", query="protocol_write").')
         assert not call("catalog_lookup", {**lookup, "arguments": CHOICE}).ok
         description = call("catalog_lookup", lookup)
         assert description.ok and description.tool_schema == {
