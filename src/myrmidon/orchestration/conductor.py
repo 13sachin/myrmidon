@@ -810,6 +810,16 @@ def _operator_task(incident: dict) -> str:
             f"Use the incident evidence below. {action}\n" + json.dumps(incident))
 
 
+def _matches_transcript(ref: str, issued: str | None, assignment_id: str) -> bool:
+    """The host allocates a transcript or the assignment id keys the records."""
+    if issued is not None:
+        return ref == issued
+    if ref == assignment_id:
+        return True
+    path = Path(ref)
+    return path.stem == assignment_id and path.is_file() and path.resolve().stem == assignment_id
+
+
 class _Cancellation(Event):
     def clear(self) -> None:
         """Cancellation is permanent for the assignment that owns this signal."""
@@ -856,7 +866,7 @@ class Conductor:
         if recovery is not None and not incident:
             result = RoleResult("waiting_for_person", recovery.blocker, None,
                                 dict(prompt_tokens=0, completion_tokens=0),
-                                request.assignment_id, binding=binding)
+                                request.transcript_ref or request.assignment_id)
         else:
             if incident:
                 request = replace(request, task=_operator_task(incident))
@@ -867,15 +877,13 @@ class Conductor:
             if result.stop == StopReason.JOB_STOPPED and not self._job_stopped(request, result):
                 result = replace(result, outcome="failed", reason="unverified_job_stop",
                                  final_text=None)
-        # The host can allocate a transcript in advance. Otherwise its key is the
-        # assignment id, which identifies the full set of journaled coordinates.
-        if request.transcript_ref is None:
-            matches = Path(result.transcript_ref).stem == request.assignment_id
-        else:
-            matches = result.transcript_ref == request.transcript_ref
-        if not matches or result.binding != binding:
+        if (result.binding is not None and result.binding != binding
+                or not _matches_transcript(result.transcript_ref, request.transcript_ref,
+                                           request.assignment_id)):
             result = replace(result, outcome="failed", reason="assignment_mismatch",
-                             final_text=None, waiting_on=None, watch=None)
+                             final_text=None, waiting_on=None, watch=None,
+                             transcript_ref=request.transcript_ref or request.assignment_id)
+        result = replace(result, binding=binding)
         ids = request.channel.provenance_ids if request.channel is not None else []
         self.journal.emit("role_result", assignment_id=request.assignment_id,
                           role=request.role, result=asdict(result), provenance_ids=ids)
@@ -917,14 +925,27 @@ class Conductor:
 
     def _recover(self, events: list[dict]) -> RoleResult | None:
         """Close the last assignment before choosing work from the current study."""
-        pending = next((e for e in reversed(events) if e["kind"] == "role_assignment"), None)
+        # Validate each settlement before any checkpoint can reuse it. Only a
+        # direct return from run() may omit the binding.
+        pending = settled = None
+        for event in events:
+            if event["kind"] == "role_assignment":
+                pending, settled = event, None
+                binding = {key: event[key] for key in roles.BINDING_FIELDS}
+            elif event["kind"] == "role_result":
+                response = RoleResult(**event["result"])
+                if (not pending or settled or event["assignment_id"] != pending["assignment_id"]
+                        or event["role"] != pending["role"] or response.binding != binding
+                        or not _matches_transcript(response.transcript_ref,
+                                                   pending.get("transcript_ref"),
+                                                   pending["assignment_id"])):
+                    return replace(response, outcome="failed", reason="assignment_mismatch",
+                                   error=None, final_text=None, waiting_on=None, watch=None)
+                settled = event
         if not pending:
             return
         key = pending["assignment_id"]
-        settled = next((e for e in reversed(events) if e["kind"] == "role_result"
-                        and e["assignment_id"] == key), None)
         if settled:
-            response = RoleResult(**settled["result"])
             tail = events[events.index(settled) + 1:]
             if (pending["role"] == "lead" and response.outcome == "limit"
                     and response.stop in BUDGET_STOPS
@@ -956,7 +977,8 @@ class Conductor:
             reserved = min(limits["study_tokens"], pending["billed_tokens"]
                            or limits["session_tokens"])
         interrupted = RoleResult("failed", "INTERRUPTED", None,
-                                 dict(prompt_tokens=0, completion_tokens=0), key)
+                                 dict(prompt_tokens=0, completion_tokens=0),
+                                 pending.get("transcript_ref") or key, binding=binding)
         self.journal.emit("role_result", assignment_id=key, role=pending["role"],
                           result=asdict(interrupted), reserved_tokens=reserved, jobs=replaced,
                           provenance_ids=[e.event_id for e in changes])

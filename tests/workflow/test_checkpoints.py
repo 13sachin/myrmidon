@@ -46,7 +46,7 @@ class Script(recorded.ScriptedRunner):
         assert (entry["kind"], entry["assignment_id"]) == ("role_assignment", request.assignment_id)
         self.requests.append(request)
         reply = super().run(request, cancel)
-        return RoleResult(**vars(reply), binding=request.binding)
+        return RoleResult(**vars(reply))
 
     def resume(self, ctx):
         return conduct(replace(ctx, workspace=Workspace.open(self.study)), recorded.QUESTION,
@@ -540,14 +540,33 @@ def test_reply_cut_before_revision(approved, tmp_path, monkeypatch):
                 if d.by == "researcher" and d.said == reply]) == 1
 
 
-def test_matching_transcript_without_binding_fails(ws_ctx):
+@pytest.mark.parametrize("binding,outcome,reason", [
+    (None, "waiting_for_person", "approval"),
+    ({"assignment_id": "other"}, "failed", "assignment_mismatch"),
+])
+def test_conductor_stamps_the_issued_binding(ws_ctx, binding, outcome, reason):
     class Runner:
         def run(self, request, cancel):
-            return RoleResult("completed", "", "Done.", dict(prompt_tokens=5, completion_tokens=1),
-                              request.assignment_id)
+            self.issued = request.binding
+            return RoleResult("waiting_for_person", "approval", None,
+                              dict(prompt_tokens=5, completion_tokens=1), request.assignment_id,
+                              binding=binding)
 
-    conduct(ws_ctx, recorded.QUESTION, runner=Runner())
-    result = read_role_results(ws_ctx.workspace)[0]
-    assert (result.outcome, result.reason, result.final_text) == (
-        "failed", "assignment_mismatch", None)
-    assert result.binding is None
+    runner = Runner()
+    conduct(ws_ctx, recorded.QUESTION, runner=runner)
+    result, = read_role_results(ws_ctx.workspace)
+    assert (result.outcome, result.reason, result.binding) == (outcome, reason, runner.issued)
+
+
+def test_resume_rejects_a_foreign_review_binding(study, tmp_path, monkeypatch):
+    ctx, files, submissions = study
+    first = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    stop_after_result(monkeypatch, first, 2, lambda: conduct(ctx, recorded.QUESTION, runner=first))
+    history = events(ctx.workspace)
+    history[-1]["result"]["binding"]["review_digest"] = "other"
+    path = ctx.workspace.state_dir / "transcripts/lead.jsonl"
+    path.write_text("".join(json.dumps(e) + "\n" for e in history))
+
+    result = Script(ctx, [], tmp_path).resume(ctx)
+    assert (result.status, result.blocker) == ("stopped", "assignment_mismatch")
+    assert not result.critic_verdicts and not submissions

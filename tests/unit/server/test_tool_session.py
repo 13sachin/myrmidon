@@ -239,6 +239,6 @@ def test_native_rejection_identifies_the_person_who_can_approve(ws_ctx, tmp_path
     cancel = Event()
     with tool_session(ws_ctx, runner.prepare(task(ws_ctx, "critic")), cancel) as request:
         result = runner.run(request, cancel)
-    assert result.binding == request.binding
+    assert result.binding is None
     response, = [json.loads(m["content"]) for m in runner.loop.messages if m["role"] == "tool"]
     assert not response["ok"] and response["who"] == "researcher"

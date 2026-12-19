@@ -14,6 +14,8 @@ from myrmidon.core.observation import Observation
 from myrmidon.core.tool import ToolContext
 
 Role = Literal["lead", "critic", "operator"]
+BINDING_FIELDS = ("assignment_id", "role", "phase", "checkpoint", "round", "review_digest",
+                  "mandate_digest")
 
 
 @dataclass(frozen=True)
@@ -74,10 +76,10 @@ class RoleRequest:
 
     @property
     def binding(self) -> dict:
-        """The immutable assignment coordinates shared by the journal and the runner."""
-        return dict(assignment_id=self.assignment_id, role=self.role, phase=self.phase,
-                    checkpoint=self.checkpoint, round=self.round, review_digest=self.review_digest,
-                    mandate_digest=self.mandate_digest or "")
+        """The assignment coordinates the conductor records with each result."""
+        binding = {key: getattr(self, key) for key in BINDING_FIELDS}
+        binding["mandate_digest"] = self.mandate_digest or ""
+        return binding
 
 
 @dataclass(frozen=True)
