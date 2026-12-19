@@ -383,7 +383,8 @@ def test_setup_effects_survive_runner_loss(study, tmp_path):
     assert not submissions
 
 
-def test_operator_cut_before_launch(approved, tmp_path, monkeypatch):
+@pytest.mark.parametrize("cut", ["assignment", "reservation"])
+def test_operator_cut_before_launch(approved, tmp_path, monkeypatch, cut):
     from myrmidon.orchestration.roles import Journal
 
     ctx, _, submissions = approved
@@ -395,8 +396,17 @@ def test_operator_cut_before_launch(approved, tmp_path, monkeypatch):
         if kind == "role_assignment" and payload["role"] == "operator":
             raise KeyboardInterrupt
 
+    reserve = pipeline.reserve_operator
+
+    def reserved(*args, **kwargs):
+        assert reserve(*args, **kwargs)
+        raise KeyboardInterrupt
+
     with monkeypatch.context() as patch:
-        patch.setattr(Journal, "emit", interrupt)
+        if cut == "assignment":
+            patch.setattr(Journal, "emit", interrupt)
+        else:
+            patch.setattr(pipeline, "reserve_operator", reserved)
         with pytest.raises(KeyboardInterrupt):
             Script(ctx, [], tmp_path).resume(ctx)
     later = Script(ctx, [([], "No replacement.")], tmp_path)

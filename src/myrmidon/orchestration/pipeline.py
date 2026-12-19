@@ -810,7 +810,7 @@ def _dependency_cancelled(job, jobs, request):
     )
 
 
-def reserve_operator(ctx, outcome, mandate_digest):
+def reserve_operator(ctx, outcome, mandate_digest, *, assignment_id=None):
     """Reserve a diagnostic or resume a stopped watch attempt on its remaining turns."""
     ws = ctx.workspace
     lock = continuation._lock(ws.state_dir / continuation.LOCK_FILENAME, wait=True)
@@ -888,6 +888,7 @@ def reserve_operator(ctx, outcome, mandate_digest):
             reserved = state.operator_reservations[run.submission] = {
                 "collection": run.source_event, "watch": watch_stop,
                 "receipts": job.meta.get("input_hashes", {}),
+                "assignment_id": assignment_id,
             }
         state.save()
         return {

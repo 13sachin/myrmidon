@@ -31,7 +31,11 @@ from myrmidon.execution import jobs
 from myrmidon.execution.jobstore import open_jobstore
 from myrmidon.knowledge.docs import topics
 from myrmidon.orchestration import pipeline, roles
-from myrmidon.orchestration.continuation import OPERATOR_TURN_LIMIT, claim_operator_turn
+from myrmidon.orchestration.continuation import (
+    OPERATOR_TURN_LIMIT,
+    claim_operator_turn,
+    release_unused_operator,
+)
 from myrmidon.orchestration.lab import (
     HANDOFF_LINE,
     handoff,
@@ -841,7 +845,8 @@ class Conductor:
             ledger_size=len(list(ws.ledger.events())) if ws else 0,
             spent_before=self.ctx.config.session.max_tokens - request.limits.study_tokens,
             attachments=[a.sha256 for a in request.attachments])
-        incident = (pipeline.reserve_operator(self.ctx, recovery, request.mandate_digest)
+        incident = (pipeline.reserve_operator(self.ctx, recovery, request.mandate_digest,
+                                              assignment_id=request.assignment_id)
                     if recovery is not None else None)
         if recovery is not None and not incident:
             result = RoleResult("waiting_for_person", recovery.blocker, None,
@@ -933,7 +938,11 @@ class Conductor:
         # Calls in a native transcript are already charged. Where committed actions are
         # the only evidence of a session, retain its reservation until usage is known.
         reserved = 0
-        if (changes or replaced) and self._spent() == pending.get("spent_before", 0):
+        unmetered = self._spent() == pending.get("spent_before", 0)
+        if unmetered and not changes and not replaced and pending["role"] == "operator":
+            release_unused_operator(ws, pending["mandate_digest"],
+                                    pending["assigned_recovery"], key)
+        if unmetered and (changes or replaced):
             limits = pending["limits"]
             reserved = min(limits["study_tokens"], pending["billed_tokens"]
                            or limits["session_tokens"])

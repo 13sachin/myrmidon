@@ -300,6 +300,24 @@ def _lock(path: Path, *, wait: bool = False):
     return handle
 
 
+def release_unused_operator(ws, digest: str, submission: str, assignment_id: str) -> None:
+    """Undo only a reservation made by an interrupted assignment before its first turn."""
+    lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
+    if lock is None:
+        return
+    try:
+        state = State(ws.state_dir / RECOVERY_FILE, digest)
+        reserved = state.operator_reservations.get(submission, {})
+        if reserved.get("assignment_id") != assignment_id or reserved.get("turns"):
+            return
+        state.handled.remove(reserved["collection"])
+        del state.operator_reservations[submission]
+        state.fixes -= 1
+        state.save()
+    finally:
+        lock.close()
+
+
 def claim_operator_turn(ws, digest: str, submission: str, *, through: int | None = None) -> bool:
     """Charge before inference or reconcile a settled total including precharged turns."""
     lock = _lock(ws.state_dir / LOCK_FILENAME, wait=True)
