@@ -78,3 +78,21 @@ def test_workflow_requests_match_the_recorded_assignments(recorded_study, monkey
         assert result.status == ("completed" if resume else "needs_researcher")
     assert len({r.assignment_id for r in requests}) == len(requests) == len(expected)
     assert requests[4].handoff and requests[4].task.startswith(requests[4].handoff)
+
+
+@pytest.mark.parametrize("bound,cap", [
+    ("model_calls", 6), ("deadline", 1.0), ("output_tokens", 49),
+    ("uncached_tokens", 109), ("session_tokens", 149), ("study_tokens", 150),
+])
+def test_reconcile_limits(ws_ctx, bound, cap):
+    from myrmidon.orchestration.conductor import assignment, reconcile
+    from myrmidon.orchestration.roles import RoleResult
+
+    request = assignment(ws_ctx, "critic", "pre_spend", "", "",
+                         study_tokens=1000, session_tokens=500, model_calls=10)
+    request = replace(request, limits=replace(request.limits, **{bound: cap}))
+    usage = dict(prompt_tokens=100, completion_tokens=50, cached_tokens=40,
+                 n_turns=1, model_calls=7)
+    reply = RoleResult("completed", "", "Done.", usage, request.assignment_id)
+    result = reconcile(request, reply)
+    assert (result.outcome, result.reason) == ("limit", bound)

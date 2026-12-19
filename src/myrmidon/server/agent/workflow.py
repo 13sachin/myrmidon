@@ -14,6 +14,12 @@ from myrmidon.orchestration.conductor import (
     review_request,
     review_verdict,
 )
+from myrmidon.orchestration.conductor import (
+    _tokens_once as _tokens_once,
+)
+from myrmidon.orchestration.conductor import (
+    tokens_used as tokens_used,
+)
 from myrmidon.orchestration.report import review_snapshot
 from myrmidon.orchestration.roles import RoleRequest
 from myrmidon.server.agent.loop import Episode, NativeRunner
@@ -21,37 +27,6 @@ from myrmidon.server.agent.session import RoleModel, build_loop, image_capable
 from myrmidon.server.agent.transcript import Transcript, restored_history, tool_activity
 
 LEAD_EPISODE = "lead"
-
-
-def tokens_used(directory: Path) -> int:
-    """The model tokens every session recorded in ``directory`` spent, as its transcripts
-    state them: the lead's across every resume, each review, each diagnosis."""
-    return sum(_model_tokens(Transcript(path.parent, episode_id=path.stem))
-               for path in Path(directory).glob("*.jsonl"))
-
-
-def _model_tokens(transcript: Transcript) -> int:
-    total = 0
-    for event in transcript.events():
-        if event.get("kind") == "model_call":
-            reply = event.get("response") or event.get("held_response") or {}
-            usage = reply.get("usage") or {}
-            total += (usage.get("prompt_tokens") or 0) + (usage.get("completion_tokens") or 0)
-    return total
-
-
-def _tokens_once(transcript: Transcript) -> int:
-    """The tokens of every episode ``transcript`` records, each counted once
-    (``Episode.new_tokens``): the measure an episode's allowance is held to. A usage
-    record that states no such count is taken at its summed prompts and completions."""
-    total = latest = 0
-    for event in transcript.events():
-        if event.get("kind") == "usage":
-            latest = event.get("new_tokens",
-                               event["prompt_tokens"] + event["completion_tokens"])
-        elif event.get("kind") == "episode_end":
-            total, latest = total + latest, 0
-    return total + latest
 
 
 def _saved_history(transcript: Transcript) -> list[dict]:
@@ -144,13 +119,6 @@ class WorkflowRunner(Conductor):
         return runner, runner.prepare(request)
 
     _activity = staticmethod(tool_activity)
-
-    def _spent(self) -> int:
-        return tokens_used(self.transcript_dir)
-
-    def _operator_tokens(self, previous: set[str]) -> int:
-        return sum(_tokens_once(Transcript(self.transcript_dir, episode_id=key))
-                   for key in previous)
 
     def _operator_events(self) -> list[str]:
         """The provenance ids of what the workflow's operator sessions did."""

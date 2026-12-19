@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -723,17 +724,25 @@ def conduct(ctx: ToolContext, question: str, *, runner: Runner, resume: bool = F
 
 
 def reconcile(request: RoleRequest, reply: RoleResult) -> RoleResult:
-    """A session cannot finish successfully beyond its allocated allowance."""
-    if reply.outcome != "completed":
-        return reply
+    """Reconcile the reported totals even when the runner reports another stop."""
     usage = reply.usage
-    tokens = reply.tokens
+    if any(n < 0 for n in usage.values()):
+        return replace(reply, outcome="failed", reason="invalid_usage", final_text=None,
+                       usage={k: max(0, n) for k, n in usage.items()})
     limits = request.limits
-    # A turn allowance counts retried requests as one turn.
+    tokens = reply.tokens
+    output = usage["completion_tokens"]
+    uncached = output + max(0, usage["prompt_tokens"] - usage.get("cached_tokens", 0))
     if limits.study_tokens is not None and tokens >= limits.study_tokens:
         reason = "study_tokens"
-    elif reply.turns > limits.model_calls:
+    elif limits.deadline is not None and time.time() >= limits.deadline:
+        reason = "deadline"
+    elif reply.calls > limits.model_calls:
         reason = "model_calls"
+    elif limits.output_tokens is not None and output > limits.output_tokens:
+        reason = "output_tokens"
+    elif limits.uncached_tokens is not None and uncached > limits.uncached_tokens:
+        reason = "uncached_tokens"
     elif usage.get("new_tokens", tokens) > limits.session_tokens:
         reason = "session_tokens"
     elif request.billed_tokens is not None and tokens > request.billed_tokens:
@@ -741,6 +750,36 @@ def reconcile(request: RoleRequest, reply: RoleResult) -> RoleResult:
     else:
         return reply
     return replace(reply, outcome="limit", reason=reason)
+
+
+def _tokens_once(transcript: Journal) -> int:
+    """The tokens of every episode ``transcript`` records, each counted once
+    (``Episode.new_tokens``): the measure an episode's allowance is held to. A usage
+    record that states no such count is taken at its summed prompts and completions."""
+    total = latest = 0
+    for event in transcript.events():
+        if event.get("kind") == "usage":
+            latest = event.get("new_tokens",
+                               event["prompt_tokens"] + event["completion_tokens"])
+        elif event.get("kind") == "episode_end":
+            total, latest = total + max(0, latest), 0
+    return total + max(0, latest)
+
+
+def tokens_used(directory: Path) -> int:
+    """Count each transcript once, including legacy and interrupted model calls."""
+    measured, reported = Counter(), Counter()
+    for path in directory.glob("*.jsonl"):
+        for event in Journal(path).events():
+            if event["kind"] == "model_call":
+                reply = event.get("response") or event.get("held_response") or {}
+                usage = reply.get("usage") or {}
+                measured[path.name] += sum(max(0, usage.get(k) or 0)
+                                           for k in ("prompt_tokens", "completion_tokens"))
+            elif event["kind"] == "role_result":
+                result = RoleResult(**event["result"])
+                reported[Path(result.transcript_ref).name] += result.tokens
+    return (measured | reported).total()
 
 
 class Conductor:
@@ -775,7 +814,7 @@ class Conductor:
             ledger_size=len(list(ws.ledger.events())) if ws and snapshot else None,
             attachments=[a.sha256 for a in request.attachments])
         reply = runner.run(request, Event())
-        result = RoleResult(**vars(reply))
+        result = reconcile(request, RoleResult(**vars(reply)))
         # A separate transcript named by assignment id references the complete journal
         # entry. Runners sharing a transcript must return the coordinates explicitly.
         if result.binding is None and Path(result.transcript_ref).stem == request.assignment_id:
@@ -783,8 +822,6 @@ class Conductor:
         if result.binding != binding:
             result = replace(result, outcome="failed", reason="assignment_mismatch",
                              final_text=None, waiting_on=None, watch=None)
-        else:
-            result = reconcile(request, result)
         ids = request.channel.provenance_ids if request.channel is not None else []
         self.journal.emit("role_result", assignment_id=request.assignment_id,
                           role=request.role, result=asdict(result), provenance_ids=ids)
@@ -798,12 +835,15 @@ class Conductor:
                 for e in self.ctx.workspace.ledger.events() if e.event_id in ids]
 
     def _spent(self) -> int:
-        return sum(r.tokens for r in read_role_results(self.ctx.workspace))
+        return tokens_used(self.journal.path.parent)
 
     def _operator_tokens(self, previous: set[str]) -> int:
-        results = (RoleResult(**e["result"]) for e in self.journal.events()
-                   if e["kind"] == "role_result" and e["assignment_id"] in previous)
-        return sum(r.usage.get("new_tokens", r.tokens) for r in results)
+        reported = {e["assignment_id"]: RoleResult(**e["result"]) for e in self.journal.events()
+                    if e["kind"] == "role_result" and e["assignment_id"] in previous}
+        return sum(max(0, r.usage.get("new_tokens", r.tokens))
+                   for r in reported.values()) + sum(
+            _tokens_once(Journal(self.journal.path.parent / f"{key}.jsonl"))
+            for key in previous - reported.keys())
 
     def _allowance(self) -> tuple[int, str]:
         """(the tokens the study may still spend, what to say once none is left): the
@@ -1278,7 +1318,7 @@ class Conductor:
                       submission=submission, mandate_digest=approval)
                 response = self._assign(request)
                 claim_operator_turn(self.ctx.workspace, approval, submission,
-                                    through=recovery["operator_turns_used"] + response.turns)
+                                    through=recovery["operator_turns_used"] + response.calls)
                 phase("operator_finished", stage=work.stage, submission=submission,
                       episode_id=request.assignment_id, n_turns=response.turns,
                       prompt_tokens=response.usage["prompt_tokens"],

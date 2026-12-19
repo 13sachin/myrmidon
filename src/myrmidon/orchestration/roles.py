@@ -38,7 +38,7 @@ class Limits:
     uncached_tokens: int | None
     model_calls: int
     output_tokens: int | None
-    deadline: float | None
+    deadline: float | None  # Unix time in seconds
 
 
 @dataclass(frozen=True)
@@ -95,8 +95,12 @@ class RoleResult:
         return self.usage.get("n_turns", self.usage.get("model_calls", 0))
 
     @property
+    def calls(self) -> int:
+        return max(self.turns, self.usage.get("model_calls", 0))
+
+    @property
     def tokens(self) -> int:
-        return self.usage["prompt_tokens"] + self.usage["completion_tokens"]
+        return max(0, self.usage["prompt_tokens"]) + max(0, self.usage["completion_tokens"])
 
     @property
     def stop(self) -> "StopReason":

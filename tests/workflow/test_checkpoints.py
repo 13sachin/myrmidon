@@ -291,3 +291,59 @@ def test_operator_stop_after_replacement(approved, tmp_path, outcome, status):
     assert [r.role for r in runner.requests] == ["operator"]
     assert read_role_results(ctx.workspace)[-1].outcome == (
         "limit" if outcome == "completed" else outcome)
+
+
+def test_native_inherits_scripted_cost(approved):
+    from tests.unit.server.agent.test_loop import scripted
+
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    ctx, _, _ = approved
+    ctx.config.session.max_tokens = 1200
+    runner = WorkflowRunner("fake", ctx, transcript_dir=ctx.workspace.state_dir / "transcripts",
+                            lead_completion_fn=scripted(), critic_completion_fn=scripted())
+    result = runner.run(recorded.QUESTION, resume=True)
+    assert not result.lead_episodes and result.status == "needs_researcher"
+
+
+@pytest.mark.parametrize("legacy", [True, False])
+def test_scripted_inherits_native_cost(study, tmp_path, legacy):
+    from tests.unit.server.agent.test_loop import FakeMessage, scripted
+
+    from myrmidon.core.tool import REGISTRY
+    from myrmidon.server.agent.workflow import WorkflowRunner
+
+    ctx, files, _ = study
+    for name, args in recorded.script(files)[0][0][1:3]:
+        assert REGISTRY.call(name, ctx, args).ok
+    directory = ctx.workspace.state_dir / "transcripts"
+    native = WorkflowRunner("fake", ctx, transcript_dir=directory,
+                            lead_completion_fn=scripted(FakeMessage(content="Proposed.")),
+                            critic_completion_fn=scripted(FakeMessage(content=APPROVE[1])))
+    assert native.run(recorded.QUESTION).awaits_approval
+    path = directory / "lead.jsonl"
+    if legacy:
+        path.write_text("".join(line for line in path.read_text().splitlines(keepends=True)
+                                if json.loads(line)["kind"] not in {
+                                    "role_assignment", "role_result"}))
+    sign(ctx)
+    runner = Script(ctx, recorded.script(files)[4:], tmp_path)
+    assert runner.resume(ctx).status == "completed"
+    assert runner.requests[0].limits.study_tokens == ctx.config.session.max_tokens - 300
+
+
+def test_negative_usage_cannot_credit_study(study, tmp_path):
+    ctx, files, _ = study
+
+    class Negative(Script):
+        def run(self, request, cancel):
+            reply = super().run(request, cancel)
+            if request.role == "lead":
+                return replace(reply, usage={**reply.usage, "prompt_tokens": -1000})
+            return reply
+
+    runner = Negative(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    conduct(ctx, recorded.QUESTION, runner=runner)
+    result = read_role_results(ctx.workspace)[0]
+    assert result.outcome == "failed" and min(result.usage.values()) >= 0
+    assert all(r.limits.study_tokens <= ctx.config.session.max_tokens for r in runner.requests)
