@@ -3,6 +3,7 @@
 import hashlib
 import json
 from dataclasses import replace
+from pathlib import Path
 
 import pytest
 from tests.conftest import sign
@@ -15,6 +16,44 @@ from myrmidon.server.agent.loop import AgentLoop, NativeRunner, StopReason
 from myrmidon.server.agent.workflow import WorkflowRunner
 
 recorded_study = recorded.study
+
+
+def _measure_catalogue(ctx, request, cancel, tmp_path):
+    """Run with -s to see tool declarations per call and one lookup reply."""
+    from myrmidon.server.agent.loop import named
+    from myrmidon.server.tool_session import tool_session
+    from myrmidon.tools.profiles import LEAD_PHASE, by_name, tool_schemas
+
+    def size(value):
+        # Same JSON character count as the native tools event.
+        chars = len(json.dumps(value))
+        return f"{chars} chars (~{round(chars / 4)} tokens)"
+
+    role, phase = request.role, request.phase
+    names = [s["function"]["name"] for s in request.tools]
+    assert names == sorted(names)
+    profile = ctx.config.tool_profile if role == "lead" else role
+    full = [s for s in tool_schemas(REGISTRY, ctx.engines, profile, blinded=ctx.blinded)
+            if s["function"]["name"] in names]
+    # The native loop already withheld some parameters in writing phases.
+    brief = by_name(LEAD_PHASE + phase) if role == "lead" else set()
+    native = [named(s) if s["function"]["name"] in brief else s for s in full]
+    assert len(json.dumps(request.tools)) < len(json.dumps(native))
+
+    target = "protocol_write" if role == "lead" else "stage_inspect"
+    lookup = ("catalog_lookup", {"kind": "schema", "query": target})
+    runner = recorded.ScriptedRunner([([lookup], "Read.")], tmp_path, request.study)
+    with tool_session(ctx, replace(request, tools=(), channel=None), cancel) as scripted:
+        assert scripted.tools == request.tools
+        result = runner.run(scripted, cancel)
+    detail, = json.loads(Path(result.transcript_ref).read_text())["observations"]
+    assert detail["tool_schema"] == next(s["function"] for s in full
+                                         if s["function"]["name"] == target)
+    print(f"\n{role} {phase} round {request.round}: {', '.join(names)}")
+    if request.first_tools != request.tools:
+        print(f"Opening skill_lookup unchanged: {size(request.first_tools)}")
+    print(f"Before native {size(native)}, scripted {size(full)}. After both {size(request.tools)}."
+          f" Lookup {target}: {size(detail)}")
 
 
 def test_workflow_requests_match_the_recorded_assignments(recorded_study, monkeypatch, tmp_path):
@@ -50,6 +89,7 @@ def test_workflow_requests_match_the_recorded_assignments(recorded_study, monkey
         tools = sorted(s["function"]["name"] for s in request.tools)
         assert tools == row["tools"]
         assert sorted(s["function"]["name"] for s in request.first_tools) == row["first_tools"]
+        _measure_catalogue(ctx, request, cancel, tmp_path)
         result = run(self, request, cancel)
         assert (result.outcome, result.final_text) == (row["outcome"], row["final_text"])
         assert result.usage["model_calls"] == 0

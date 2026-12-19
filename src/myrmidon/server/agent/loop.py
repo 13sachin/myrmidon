@@ -159,9 +159,13 @@ def _unique_lookups(history: list[dict], sent: list[dict]) -> list[dict]:
                     or history[j].get("tool_call_id") != call["id"]):
                 continue
             # The original result identifies the lookup even when sent in brief.
-            result = json.loads(history[j]["content"])
-            schema = result.get("data", {}).get("tool_schema")
-            if result.get("ok") and schema:
+            try:
+                result = json.loads(history[j]["content"])
+            except ValueError:  # Older transcripts can contain results cut mid-JSON.
+                continue
+            if not isinstance(result, dict) or not result.get("ok"):
+                continue
+            if schema := result.get("data", {}).get("tool_schema"):
                 if schema["name"] in seen:
                     omit.add(j)
                     keep.pop()
@@ -1132,8 +1136,10 @@ class AgentLoop:
         # a result over the budget is kept whole in the study and sent abbreviated, with
         # the reference that reads it; without a study it is shortened with a note saying so
         payload = prepare_delivery(obs, self.ctx.workspace, RESULT_BUDGET)
+        full = model_view(obs)
         if schema:
-            payload.setdefault("data", {})["tool_schema"] = schema
+            for view in (payload, full):
+                view.setdefault("data", {})["tool_schema"] = schema
         result_text = delivered_text(payload)
         transcript.emit(
             "tool_result",
@@ -1145,7 +1151,7 @@ class AgentLoop:
             wall_s=round(call_s, 3),
             # since the episode started: time from the question to this result
             elapsed_s=round(time.monotonic() - started, 3),
-            result_chars=len(result_text) if schema else len(delivered_text(model_view(obs))),
+            result_chars=len(delivered_text(full)),  # before abbreviation
             abbreviated="delivery_notice" in payload,
             # why the registry did not run it; None: it ran
             failure=obs.failure,

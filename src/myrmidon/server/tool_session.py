@@ -40,15 +40,15 @@ class _SchemaLookup(BaseModel, extra="forbid"):
     query: str
 
 
-def _catalogue(offered: dict[str, dict]) -> tuple[dict, ...]:
+def _catalogue(offered: dict[str, dict], deferred: set[str]) -> tuple[dict, ...]:
     """Keep the original definitions separate from the runner's mutable copies."""
     entries = []
     for name, function in sorted(offered.items()):
         short = _SENTENCE_END.split(function["description"], maxsplit=1)[0]
-        if name in _FREQUENT or "catalog_lookup" not in offered:
-            parameters = deepcopy(function["parameters"])
-        else:
+        if name in deferred:
             parameters = {"type": "object", "additionalProperties": True}
+        else:
+            parameters = deepcopy(function["parameters"])
         if name == "catalog_lookup":
             kind = parameters["properties"]["kind"]
             kind["enum"].append("schema")
@@ -100,6 +100,12 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         tools = [s for s in tools if s["function"]["name"] in names]
     offered = {s["function"]["name"]: s["function"] for s in tools}
 
+    deferred = offered.keys() - _FREQUENT if "catalog_lookup" in offered else set()
+    if watch:
+        # A watch opens on a live job. Keep its inspection and control arguments visible.
+        deferred.difference_update({"stage_inspect", "observable_measure", "job_status",
+                                    "job_cancel"})
+
     dispatch = RLock()
     revoked = Event()
     provenance: list[str] = []
@@ -135,8 +141,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             active = True
             try:
                 result = invoke(name, args, run)
-                if (result.failure == "invalid_params" and name in offered
-                        and name not in _FREQUENT):
+                if result.failure == "invalid_params" and name in deferred:
                     result.tool_schema = deepcopy(offered[name])
                 if result.provenance_id:
                     provenance.append(result.provenance_id)
@@ -195,7 +200,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
                       page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role)
     try:
-        yield replace(request, tools=_catalogue(offered), channel=Channel(),
+        yield replace(request, tools=_catalogue(offered, deferred), channel=Channel(),
                       result_limits=request.result_limits or {"page_chars": session.page_chars})
     finally:
         revoked.set()
