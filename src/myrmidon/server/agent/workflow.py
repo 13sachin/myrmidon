@@ -52,6 +52,7 @@ from myrmidon.orchestration.lab import (
     situation,
     stage_end_text,
 )
+from myrmidon.orchestration.prompts import default_system_prompt, workflow_system_prompt
 from myrmidon.orchestration.report import (
     CLAIM_REFERENCES,
     criteria_lines,
@@ -65,16 +66,13 @@ from myrmidon.orchestration.report import (
     review_snapshot,
     standing_request,
 )
+from myrmidon.orchestration.roles import BUDGET_STOPS, OPERATOR_TOKEN_LIMIT, StopReason
 from myrmidon.orchestration.spec import pinned_spec, spec_view
 from myrmidon.server.agent.loop import (
-    BUDGET_STOPS,
-    OPERATOR_TOKEN_LIMIT,
     Episode,
     NativeResult,
     NativeRunner,
-    StopReason,
 )
-from myrmidon.server.agent.prompts import default_system_prompt, workflow_system_prompt
 from myrmidon.server.agent.session import RoleModel, build_loop
 from myrmidon.server.agent.transcript import Transcript, restored_history
 

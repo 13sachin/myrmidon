@@ -14,7 +14,6 @@ from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
-from enum import StrEnum
 from pathlib import Path
 from threading import Event
 from uuid import uuid4
@@ -42,10 +41,19 @@ from myrmidon.orchestration.continuation import (
     _lock,
     claim_operator_turn,
 )
-from myrmidon.orchestration.roles import Attachment, Limits, Role, RoleRequest, RoleResult
+from myrmidon.orchestration.prompts import default_system_prompt, read_attachment
+from myrmidon.orchestration.roles import (
+    BUDGET_STOPS,
+    OPERATOR_TOKEN_LIMIT,
+    Attachment,
+    Limits,
+    Role,
+    RoleRequest,
+    RoleResult,
+    StopReason,
+    watch_reply,
+)
 from myrmidon.orchestration.spec import pinned_spec
-from myrmidon.server.agent.prompts import default_system_prompt
-from myrmidon.server.agent.pydantic_adapter import read_attachment
 from myrmidon.server.agent.transcript import (
     TRANSCRIPT_FORMAT,
     Transcript,
@@ -193,31 +201,6 @@ BILLED_NOTE = (" That figure counts each token of the session once. A call is bi
                "whole prompt and its answer: counted so, call by call, the session allows "
                "{billed} more tokens.")
 
-OPERATOR_TOKEN_LIMIT = 250_000
-
-
-class StopReason(StrEnum):
-    COMPLETED = "COMPLETED"
-    MAX_TURNS = "MAX_TURNS"
-    TOKEN_BUDGET = "TOKEN_BUDGET"
-    WALL_CLOCK = "WALL_CLOCK"
-    MODEL_ERROR = "MODEL_ERROR"
-    # the reply hit the output-token limit: what was cut off is not an answer
-    TRUNCATED = "TRUNCATED"
-    # the researcher pressed Ctrl-C (chat): the session is kept, the question unanswered
-    INTERRUPTED = "INTERRUPTED"
-    # the model looked at a job that is still running (``AgentLoop.stop_on_wait``): the
-    # episode ends there, the job named in ``Episode.waiting_on``, for its caller to wait on
-    WAITING = "WAITING"
-    JOB_STOPPED = "JOB_STOPPED"
-    # the tokens every call of the episode was billed reached what its caller may still
-    # spend (``AgentLoop.spend_limit``): the caller's ceiling, not the episode's work
-    TOKEN_CEILING = "TOKEN_CEILING"
-
-
-BUDGET_STOPS = (StopReason.TOKEN_BUDGET, StopReason.MAX_TURNS, StopReason.WALL_CLOCK)
-
-
 class Episode(BaseModel):
     episode_id: str
     model: str
@@ -323,37 +306,6 @@ def fields_of(schema: dict) -> dict:
     return {"fields": {name: kind(field)
                        for name, field in params.get("properties", {}).items()},
             "required": list(params.get("required", ()))}
-
-
-def watch_reply(answer: str, observations: Sequence[str]) -> dict:
-    """The lead's reply to a watch event as the recorded reason to keep waiting.
-
-    A JSON object anywhere in the reply (bare, fenced or within prose) gives the reason; else
-    the reply's text is the reason. The decision cites the provisional observations read in
-    the episode; another ID the reply names is kept as a note. Unknown keys are ignored."""
-    stated: dict = {}
-    decoder = json.JSONDecoder()
-    for at, char in enumerate(answer):
-        if char != "{":
-            continue
-        try:
-            value, _ = decoder.raw_decode(answer, at)
-        except ValueError:
-            continue
-        if isinstance(value, dict):
-            stated = value
-            break
-    reason = stated.get("reason")
-    if not isinstance(reason, str) or not reason.strip():
-        reason = answer.strip() or "The lead's reply was empty."
-    decision = {"action": "wait", "reason": reason.strip()[:2000],
-                "observations": list(dict.fromkeys(observations))}
-    named = stated.get("observations")
-    notes = [str(ref) for ref in named if str(ref) not in observations] if isinstance(
-        named, list) else []
-    if notes:
-        decision["notes"] = notes
-    return decision
 
 
 def _dump_message(msg) -> dict:

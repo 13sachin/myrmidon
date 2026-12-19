@@ -31,14 +31,13 @@ from myrmidon.core.simulation import read_protocol, write_protocol
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import PROTOCOL_FILE
 from myrmidon.errors import MyrmidonError
-from myrmidon.orchestration import pipeline
+from myrmidon.orchestration import pipeline, prompts
+from myrmidon.orchestration.prompts import workflow_system_prompt
 from myrmidon.orchestration.report import (
     RECORD_SECTIONS,
     report_for_request,
     review_snapshot,
 )
-from myrmidon.server.agent import pydantic_adapter
-from myrmidon.server.agent.prompts import workflow_system_prompt
 from myrmidon.server.agent.transcript import Transcript, model_calls
 from myrmidon.server.agent.workflow import (
     CRITIC_OPENING_CHARS,
@@ -61,7 +60,7 @@ QUESTION = "Which atoms hold the ion in the resting state?"
 #: digest in brief (``DIGEST_SUMMARY_CHARS``) with the record, the situation and the guides
 SYNTHESIS_CHARS = 30_000
 #: the bytes a PNG file opens with
-PNG = pydantic_adapter.IMAGE_SIGNATURES["image/png"]
+PNG = prompts.IMAGE_SIGNATURES["image/png"]
 
 
 def says(decision, *issues):
@@ -130,7 +129,7 @@ def _drafted(ctx, monkeypatch, approved=True, reported=True, signature=b"", run=
     if reported:
         written = REGISTRY.call("study_report", ctx, {"claims": [PRIMARY]})
         assert written.ok, written.summary
-    monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", signature)
+    monkeypatch.setitem(prompts.IMAGE_SIGNATURES, "image/png", signature)
     return paths
 
 
@@ -590,7 +589,7 @@ def test_frozen_evaluation_is_reused_on_resume(ws_ctx, tmp_path, monkeypatch):
             planted_segments(ws_ctx, stage.name, [
                 {"trajectory": (f"{stage.name}/{stage.name}.trr", stage.name)}])
     _calibration_figures(ws, evaluation, ("shifts", "residuals", "retention"))
-    monkeypatch.setitem(pydantic_adapter.IMAGE_SIGNATURES, "image/png", b"")
+    monkeypatch.setitem(prompts.IMAGE_SIGNATURES, "image/png", b"")
     first = WorkflowRunner(
         "fake", ws_ctx, transcript_dir=eps, images=True,
         lead_completion_fn=scripted(did("The calibration design is ready.")),

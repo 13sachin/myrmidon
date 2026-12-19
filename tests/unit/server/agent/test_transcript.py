@@ -11,7 +11,7 @@ from pydantic_ai.models.function import FunctionModel
 from pydantic_ai.usage import RequestUsage
 
 from myrmidon.core.tool import Refused
-from myrmidon.server.agent import pydantic_adapter
+from myrmidon.orchestration import prompts
 from myrmidon.server.agent.loop import AgentLoop, StopReason
 from myrmidon.server.agent.pydantic_adapter import (
     PydanticCompletion,
@@ -245,7 +245,7 @@ def test_an_image_that_cannot_be_shown_is_refused_before_the_model_is_asked(
         ws_ctx, tmp_path, monkeypatch, held, at, path, media_type, attached, vision, limit,
         code):
     _held(ws_ctx, held, at)
-    monkeypatch.setattr(pydantic_adapter, "MAX_ATTACHMENT_BYTES", limit)
+    monkeypatch.setattr(prompts, "MAX_ATTACHMENT_BYTES", limit)
     monkeypatch.setenv("STUB_KEY", "stub")
     provider = Provider()
     loop = build_loop(ws_ctx, "m", completion_fn=provider.completion, opening=None,

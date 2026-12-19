@@ -273,7 +273,7 @@ def show(client: str, name: str = SERVER_NAME) -> str:
 # -- init-project: project-scoped server entry + the guidance block ---------------------------
 
 #: The client's own frame. The rules themselves are shared with the native loop, which
-#: states a different one — see `server/agent/prompts.LOOP_PREAMBLE`.
+#: states a different one — see `orchestration/prompts.LOOP_PREAMBLE`.
 CLIENT_PREAMBLE = (
     "This project uses the myrmidon MCP server, and a person is at the keyboard: put the "
     "researcher's decisions to them with their numbers; the mandate is theirs to "
