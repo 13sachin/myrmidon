@@ -1,0 +1,648 @@
+{
+  "assignments": [
+    {
+      "role": "lead",
+      "phase": "setup",
+      "round": 0,
+      "opening_sha256": "79085d8f04c39772682d07e6eb7797bf9656323b22c63d79b1bd6c791bded4de",
+      "tools": [
+        "catalog_lookup",
+        "decision_record",
+        "doctor",
+        "fetch_pdb",
+        "file_check",
+        "file_read",
+        "file_write",
+        "force_matching_dataset",
+        "force_matching_evaluate",
+        "force_matching_fit",
+        "knowledge_search",
+        "ligand_parametrize",
+        "lookup",
+        "mandate_show",
+        "mandate_write",
+        "observable_measure",
+        "protocol_preview",
+        "protocol_write",
+        "qm_region",
+        "script_run",
+        "skill_lookup",
+        "snapshot_select",
+        "stage_inspect",
+        "stage_prepare",
+        "structure_select",
+        "study_attention",
+        "study_create",
+        "study_ledger",
+        "study_list",
+        "study_open",
+        "study_status",
+        "system_build"
+      ],
+      "first_tools": [
+        "skill_lookup"
+      ],
+      "attachments": [],
+      "outcome": "completed",
+      "final_text": "Proposed."
+    },
+    {
+      "role": "critic",
+      "phase": "pre_spend",
+      "round": 0,
+      "opening_sha256": "191a80c34f9e2cea1eb1e8121005564dd86bcc3eb4baf7a116ebad258da09284",
+      "tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "first_tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "attachments": [],
+      "outcome": "completed",
+      "final_text": "{\"decision\": \"revise\", \"issues\": [\"Use 1000 relaxation steps.\"]}"
+    },
+    {
+      "role": "lead",
+      "phase": "setup",
+      "round": 1,
+      "opening_sha256": "1ca78bcfa9a080f2b114a16768d5f4e50ab177251c2e16a754962ebda017cf9c",
+      "tools": [
+        "catalog_lookup",
+        "decision_record",
+        "doctor",
+        "fetch_pdb",
+        "file_check",
+        "file_read",
+        "file_write",
+        "force_matching_dataset",
+        "force_matching_evaluate",
+        "force_matching_fit",
+        "knowledge_search",
+        "ligand_parametrize",
+        "lookup",
+        "mandate_show",
+        "mandate_write",
+        "observable_measure",
+        "protocol_preview",
+        "protocol_write",
+        "qm_region",
+        "script_run",
+        "skill_lookup",
+        "snapshot_select",
+        "stage_inspect",
+        "stage_prepare",
+        "structure_select",
+        "study_attention",
+        "study_create",
+        "study_ledger",
+        "study_list",
+        "study_open",
+        "study_status",
+        "system_build"
+      ],
+      "first_tools": [
+        "catalog_lookup",
+        "decision_record",
+        "doctor",
+        "fetch_pdb",
+        "file_check",
+        "file_read",
+        "file_write",
+        "force_matching_dataset",
+        "force_matching_evaluate",
+        "force_matching_fit",
+        "knowledge_search",
+        "ligand_parametrize",
+        "lookup",
+        "mandate_show",
+        "mandate_write",
+        "observable_measure",
+        "protocol_preview",
+        "protocol_write",
+        "qm_region",
+        "script_run",
+        "skill_lookup",
+        "snapshot_select",
+        "stage_inspect",
+        "stage_prepare",
+        "structure_select",
+        "study_attention",
+        "study_create",
+        "study_ledger",
+        "study_list",
+        "study_open",
+        "study_status",
+        "system_build"
+      ],
+      "attachments": [],
+      "outcome": "completed",
+      "final_text": "Revised."
+    },
+    {
+      "role": "critic",
+      "phase": "pre_spend",
+      "round": 1,
+      "opening_sha256": "89012e1adaf76f856864cca5abf32b9c5a1401962603f0fcbcd1544cdd4a3f38",
+      "tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "first_tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "attachments": [],
+      "outcome": "completed",
+      "final_text": "{\"decision\": \"approve\", \"issues\": []}"
+    },
+    {
+      "role": "lead",
+      "phase": "analysis",
+      "round": 0,
+      "opening_sha256": "67084e301da341c080a88a66b227066c823f597c36d16bef9bfd2c162d35c28f",
+      "tools": [
+        "catalog_lookup",
+        "decision_record",
+        "doctor",
+        "file_check",
+        "file_read",
+        "file_write",
+        "force_matching_dataset",
+        "force_matching_evaluate",
+        "force_matching_fit",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "mandate_write",
+        "observable_measure",
+        "protocol_preview",
+        "protocol_write",
+        "qm_region",
+        "script_run",
+        "skill_lookup",
+        "snapshot_select",
+        "stage_inspect",
+        "study_attention",
+        "study_ledger",
+        "study_list",
+        "study_open",
+        "study_report",
+        "study_status"
+      ],
+      "first_tools": [
+        "catalog_lookup",
+        "decision_record",
+        "doctor",
+        "file_check",
+        "file_read",
+        "file_write",
+        "force_matching_dataset",
+        "force_matching_evaluate",
+        "force_matching_fit",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "mandate_write",
+        "observable_measure",
+        "protocol_preview",
+        "protocol_write",
+        "qm_region",
+        "script_run",
+        "skill_lookup",
+        "snapshot_select",
+        "stage_inspect",
+        "study_attention",
+        "study_ledger",
+        "study_list",
+        "study_open",
+        "study_report",
+        "study_status"
+      ],
+      "attachments": [],
+      "outcome": "completed",
+      "final_text": "Report ready."
+    },
+    {
+      "role": "critic",
+      "phase": "post_analysis",
+      "round": 0,
+      "opening_sha256": "b362fb85142014e573588a1ff27d79b5df9865134348c4fccb6ec31b4ef2c538",
+      "tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "first_tools": [
+        "catalog_lookup",
+        "doctor",
+        "file_read",
+        "knowledge_search",
+        "lookup",
+        "mandate_show",
+        "skill_lookup",
+        "stage_inspect",
+        "study_ledger",
+        "study_open",
+        "study_status"
+      ],
+      "attachments": [
+        "fe10c6486f0014f0bc1c789b66801973fdad2253239045e28603f77a055b89a5"
+      ],
+      "outcome": "completed",
+      "final_text": "{\"decision\": \"approve\", \"issues\": []}"
+    }
+  ],
+  "stop": {
+    "exit_code": 4,
+    "result": {
+      "status": "needs_researcher",
+      "awaits_approval": true,
+      "guided": true,
+      "report_status": "",
+      "verdicts": [
+        {
+          "checkpoint": "pre_spend",
+          "decision": "revise",
+          "issues": [
+            "Use 1000 relaxation steps."
+          ],
+          "prompt_tokens": 300,
+          "completion_tokens": 150,
+          "unread": "",
+          "digest": "49c42bc8503e30d8d5700859eddb6e1dae49e9aec15aebaddba2162f675b7fb1",
+          "superseded": false,
+          "visual_inspection": "unavailable"
+        },
+        {
+          "checkpoint": "pre_spend",
+          "decision": "approve",
+          "issues": [],
+          "prompt_tokens": 100,
+          "completion_tokens": 50,
+          "unread": "",
+          "digest": "fee61c4d3ae6b2b31b7d56dcf04568e8c8cce2194362ccc4961a74201b0dc5fb",
+          "superseded": false,
+          "visual_inspection": "unavailable"
+        }
+      ],
+      "lead_episodes": [
+        {
+          "episode_id": "lead",
+          "stop_reason": "COMPLETED",
+          "model_retries": 0,
+          "prompt_tokens": 700,
+          "completion_tokens": 350,
+          "new_tokens": 450,
+          "cached_tokens": 280
+        },
+        {
+          "episode_id": "lead",
+          "stop_reason": "COMPLETED",
+          "model_retries": 0,
+          "prompt_tokens": 300,
+          "completion_tokens": 150,
+          "new_tokens": 250,
+          "cached_tokens": 120
+        }
+      ],
+      "workspace": "<study>",
+      "blocker": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it",
+      "live_job_ids": [],
+      "execution_digest": {},
+      "roles": {
+        "lead": {
+          "model": "fake",
+          "endpoint": null,
+          "calls": 10,
+          "episodes": 2,
+          "prompt_tokens": 1000,
+          "completion_tokens": 500,
+          "new_tokens": 700,
+          "cached_tokens": 400
+        },
+        "critic": {
+          "model": "critic",
+          "endpoint": null,
+          "calls": 4,
+          "episodes": 2,
+          "prompt_tokens": 400,
+          "completion_tokens": 200,
+          "new_tokens": 400,
+          "cached_tokens": 160
+        },
+        "operator": {
+          "model": "fake",
+          "endpoint": null,
+          "calls": 0,
+          "episodes": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "new_tokens": 0,
+          "cached_tokens": 0
+        }
+      },
+      "stages_completed": 0,
+      "walltime_continuations": 0,
+      "identical_reruns": 0,
+      "fixes_used": 0
+    }
+  },
+  "mandate_digest": "7fc693d37c7f1227836f184d002ed4494f8e231fcbfd801a0ce2c975bcad142d",
+  "blocked": {
+    "exit_code": 4,
+    "result": {
+      "status": "needs_researcher",
+      "awaits_approval": true,
+      "guided": true,
+      "report_status": "",
+      "verdicts": [],
+      "lead_episodes": [],
+      "workspace": "<study>",
+      "blocker": "mandate revision 1 (7fc693d37c7f) is not approved yet: the researcher approves it",
+      "live_job_ids": [],
+      "execution_digest": {},
+      "roles": {
+        "lead": {
+          "model": "fake",
+          "endpoint": null,
+          "calls": 0,
+          "episodes": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "new_tokens": 0,
+          "cached_tokens": 0
+        },
+        "critic": {
+          "model": "critic",
+          "endpoint": null,
+          "calls": 0,
+          "episodes": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "new_tokens": 0,
+          "cached_tokens": 0
+        },
+        "operator": {
+          "model": "fake",
+          "endpoint": null,
+          "calls": 0,
+          "episodes": 0,
+          "prompt_tokens": 0,
+          "completion_tokens": 0,
+          "new_tokens": 0,
+          "cached_tokens": 0
+        }
+      },
+      "stages_completed": 0,
+      "walltime_continuations": 0,
+      "identical_reruns": 0,
+      "fixes_used": 0
+    }
+  },
+  "completed": {
+    "exit_code": 0,
+    "status": "completed",
+    "awaits_approval": false,
+    "report_status": "current",
+    "stages_completed": 2,
+    "verdicts": [
+      {
+        "checkpoint": "post_analysis",
+        "decision": "approve",
+        "issues": [],
+        "visual_inspection": "inspected",
+        "unread": "",
+        "superseded": false
+      }
+    ]
+  },
+  "replayed": {
+    "exit_code": 0,
+    "status": "completed",
+    "awaits_approval": false,
+    "report_status": "current",
+    "stages_completed": 2,
+    "verdicts": []
+  },
+  "ledger_at_stop": [
+    [
+      "call",
+      "study_create",
+      true
+    ],
+    [
+      "call",
+      "skill_lookup",
+      true
+    ],
+    [
+      "call",
+      "protocol_write",
+      true
+    ],
+    [
+      "call",
+      "mandate_write",
+      true
+    ],
+    [
+      "gate_refused",
+      "file_read",
+      false
+    ],
+    [
+      "call",
+      "proposal_review",
+      true
+    ],
+    [
+      "call",
+      "protocol_write",
+      true
+    ],
+    [
+      "call",
+      "mandate_write",
+      true
+    ],
+    [
+      "call",
+      "proposal_review",
+      true
+    ]
+  ],
+  "ledger": [
+    [
+      "call",
+      "study_create",
+      true
+    ],
+    [
+      "call",
+      "skill_lookup",
+      true
+    ],
+    [
+      "call",
+      "protocol_write",
+      true
+    ],
+    [
+      "call",
+      "mandate_write",
+      true
+    ],
+    [
+      "gate_refused",
+      "file_read",
+      false
+    ],
+    [
+      "call",
+      "proposal_review",
+      true
+    ],
+    [
+      "call",
+      "protocol_write",
+      true
+    ],
+    [
+      "call",
+      "mandate_write",
+      true
+    ],
+    [
+      "call",
+      "proposal_review",
+      true
+    ],
+    [
+      "call",
+      "mandate_approve",
+      true
+    ],
+    [
+      "call",
+      "inputset_apply",
+      true
+    ],
+    [
+      "call",
+      "stage_prepare",
+      true
+    ],
+    [
+      "call",
+      "stage_run",
+      true
+    ],
+    [
+      "call",
+      "job_status",
+      true
+    ],
+    [
+      "call",
+      "stage_inspect",
+      true
+    ],
+    [
+      "call",
+      "inputset_apply",
+      true
+    ],
+    [
+      "call",
+      "stage_prepare",
+      true
+    ],
+    [
+      "call",
+      "stage_run",
+      true
+    ],
+    [
+      "observe",
+      "job_status",
+      true
+    ],
+    [
+      "call",
+      "job_status",
+      true
+    ],
+    [
+      "call",
+      "stage_inspect",
+      true
+    ],
+    [
+      "call",
+      "study_report",
+      true
+    ],
+    [
+      "call",
+      "skill_lookup",
+      true
+    ],
+    [
+      "call",
+      "script_run",
+      true
+    ],
+    [
+      "call",
+      "study_report",
+      true
+    ]
+  ],
+  "submissions_before_approval": 0
+}
