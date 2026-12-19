@@ -126,10 +126,9 @@ class StudyLedgerParams(LedgerQueryRequest):
 
 @tool(
     query_ledger,
-    description="What the ledger records, bounded, one kind at a time: findings (open or "
-    "resolved, stage, message), review (the pre-run review's points and what the researcher "
-    "accepted, and why), runs (job state, simulated or real data, core-hours), decisions, "
-    "digest (one section of the execution digest whole).",
+    description="Read the study ledger by kind. Choose findings, review, runs (job state, "
+    "data source and core-hours), decisions, digest (one section) or atom_origin "
+    "(a selected PDB atom by event, output and atom).",
     tags={"workspace"},
 )
 def study_ledger(ctx: ToolContext, params: StudyLedgerParams) -> Observation:

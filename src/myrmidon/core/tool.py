@@ -221,6 +221,8 @@ class Step:
     # where a call that books resources runs, what it costs and whether the approved
     # mandate carries it (execution/gate.py); told the step's name
     gate: Callable[..., tuple[list[Finding], list[str]]] | None = None
+    # A read-only view that authorizes its own dependencies before any file scan.
+    isolated_read: Callable[[dict], bool] | None = None
 
 
 @dataclass(frozen=True)
@@ -331,6 +333,7 @@ def recorded(
     gate: Callable[..., tuple[list[Finding], list[str]]] | None = None,
     requires: frozenset[str] | set[str] | Callable[[], frozenset[str]] = frozenset(),
     navigation: bool = False,
+    isolated_read: Callable[[dict], bool] | None = None,
     counts_as_work: bool = True,
 ):
     """Declare a recorded step: ``fn(ctx, request, **kwargs)``, its request a pydantic model.
@@ -346,7 +349,7 @@ def recorded(
                     reads=tuple(reads), needs_workspace=needs_workspace, expensive=expensive,
                     requires=requires if callable(requires) else frozenset(requires),
                     navigation=navigation, counts_as_work=counts_as_work, gate=gate,
-                    external=external)
+                    external=external, isolated_read=isolated_read)
         held = STEPS.get(name)
         if held is not None and (held.fn.__module__, held.fn.__qualname__) != (
                 fn.__module__, fn.__qualname__):
@@ -429,7 +432,8 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
     # what this call consumes, hashed before the step can touch it: the runner records the
     # data-flow edges so no step has to remember to
     dumped = params.model_dump(mode="json", exclude_none=True)
-    inputs = request_inputs(ctx, params, dumped) if workspace is not None else []
+    isolated = step.isolated_read and step.isolated_read(dumped)
+    inputs = request_inputs(ctx, params, dumped) if workspace is not None and not isolated else []
     inputs += _included(name, inputs, ctx)
 
     approved_ids: list[str] = []  # warn-severity ids a person's own call accepted
@@ -537,8 +541,9 @@ def _run(step: Step, ctx: ToolContext | None, params: BaseModel,
         obs.findings = [*obs.findings, *read_findings, *(
             Finding(id="CONTRACT_OUTPUT_MISSING", message=f"{name}: {note}")
             for note in missing)]
-    _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
-            kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
+    if not isolated:
+        _record(ctx, step, dumped, obs, approved_ids, inputs, duration_s=duration,
+                kind="gate_refused" if obs.failure == "gate_refused" else obs.kind)
     return obs
 
 
@@ -673,7 +678,9 @@ class ToolRegistry:
         spec, fn, step = self._tools[name]
         finish = None
         view_error = None
-        if self.result_finalizer is not None:
+        # Refreshing the study hashes preparation files, including sealed dependencies.
+        isolated = step.isolated_read and step.isolated_read(raw_params)
+        if self.result_finalizer is not None and not isolated:
             try:
                 finish = self.result_finalizer(ctx)
             except Exception as exc:  # a view failure must not prevent the action

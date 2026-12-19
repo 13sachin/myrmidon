@@ -687,6 +687,25 @@ def test_an_entry_fetched_as_mmcif_selects_to_the_atoms_its_pdb_file_holds(
     assert written[0] == written[1]
 
 
+def test_interleaved_residues_keep_their_atom_site_rows(ws_ctx, monkeypatch, fetched_file):
+    from myrmidon.orchestration.lab import LedgerQueryRequest, query_ledger
+
+    lines = fetched_file.read_text().splitlines()
+    # Put the next residue's N before the first residue's alternate CA sites.
+    second = next(i for i, line in enumerate(lines) if line.startswith("ATOM 2 "))
+    lines.insert(second, lines.pop(next(i for i, line in enumerate(lines)
+                                        if line.startswith("ATOM 14 "))))
+    path = ws_ctx.workspace.root / "interleaved.cif"
+    path.write_text("\n".join(lines) + "\n")
+    sel = _select(ws_ctx, monkeypatch, path, chains=["AB"], altloc="B", build_missing_atoms=False)
+    answer = query_ledger(ws_ctx, LedgerQueryRequest(
+        what="atom_origin", event=sel.provenance_id, output=sel.artifacts[0].path,
+        atom="A:MET1.CA"))
+    origin, = answer.origins
+    assert (origin["row"], origin["serial"], origin["label"], origin["site_label"],
+            origin["altloc"]) == (4, 3, "AB:MET1.CA", "A:MET1.CA", "B")
+
+
 # (the deposit, its chain, how its first residue is labelled, the chains relabelled): a
 # chain id wider than PDB's column is written one character wide, its deposited label kept
 CHAIN_WIDTHS = [("fetched_file", "AB", "AB:MET1", {"AB": "A"}),

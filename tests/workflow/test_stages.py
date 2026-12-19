@@ -526,7 +526,6 @@ def test_legacy_atom_lookup_keeps_records_unchanged(ws_ctx, legacy_origin_record
 
 
 @pytest.mark.parametrize("dependency", ["map", "source_alias", "outside"])
-@pytest.mark.xfail(strict=True, reason="Step 1: authorize origin dependencies before reading")
 def test_atom_origin_dependencies_obey_access(ws_ctx, origin_selections, tmp_path, monkeypatch,
                                              dependency):
     from myrmidon.core.observation import delivery_view
@@ -760,7 +759,6 @@ def _origin_read_state(ctx):
                                  ctx.backend, ctx.config.compute))
 
 
-@pytest.mark.xfail(strict=True, reason="Step 1: reject mismatched map endpoints")
 def test_atom_origin_rejects_mismatched_map_endpoint(ws_ctx, origin_selections):
     import hashlib
     import json
@@ -1048,8 +1046,7 @@ def test_atom_origin_gate_baseline(ws_ctx, origin_selections):
 
 
 @pytest.mark.parametrize("check,options", [
-    pytest.param(_selection_check, {}, id="selection", marks=pytest.mark.xfail(
-        strict=True, reason="Step 1: record selection atom origins")),
+    pytest.param(_selection_check, {}, id="selection"),
     pytest.param(_build_check, {}, id="build", marks=pytest.mark.xfail(
         strict=True, reason="Step 2: compose converter and selection origins")),
     pytest.param(_run_check, {}, id="runs", marks=pytest.mark.xfail(

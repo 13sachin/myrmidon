@@ -962,7 +962,7 @@ def show_study(ctx, request: StudyStatusRequest) -> Observation:
 
 
 class LedgerQueryRequest(BaseModel):
-    what: Literal["findings", "review", "runs", "decisions", "digest"] = Field(
+    what: Literal["findings", "review", "runs", "decisions", "digest", "atom_origin"] = Field(
         description="findings: those the stages' collections and inspections recorded, open "
         "or resolved; review: the pre-run review's points and what the researcher accepted "
         "of them; runs: each stage's run, job state, simulated or real data and core-hours; "
@@ -973,6 +973,59 @@ class LedgerQueryRequest(BaseModel):
     status: Literal["", "open", "resolved"] = Field(
         default="", description="only findings in this state")
     limit: int = Field(default=20, ge=1, le=100, description="the most rows returned")
+    event: str = Field(default="", description="producing selection event (atom_origin)")
+    output: str = Field(default="", description="selected PDB path on that event (atom_origin)")
+    atom: str = Field(default="", description="atom in that PDB, e.g. A:GLY10.CA (atom_origin)")
+
+
+def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
+    """Follow only the named producer's layout and its own hashed endpoints."""
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.artifacts import sha256_cached
+    from myrmidon.core.contracts import AtomMapping
+    from myrmidon.engines.structure.prepare import select_structure, selected_origins
+
+    if not (request.event and request.output and request.atom):
+        return failed("INVALID_PARAMS", "atom_origin needs event, output and atom")
+    ws = ctx.workspace
+    event = ws.ledger.get(request.event)
+    hop = dict(event=request.event, operation=event.tool if event else "study_ledger")
+    unknown = Observation(ok=True, record=False, summary="Atom origin unknown",
+                          status="unknown", origins=[], evidence=[hop])
+    if not event or not event.ok or event.tool != select_structure.step.name:
+        return unknown
+    layout = next((r for r in event.layouts if r.get("output") == request.output
+                   and r.get("relation") == "mapped"), None)
+    if not layout:
+        return unknown
+    source = next((a for a in event.inputs if a.role == "structure"), None)
+    output = next((a for a in event.outputs if a.role == "structure"
+                   and a.path == request.output and a.sha256 == layout.get("sha256")), None)
+    ref = next((a for a in event.outputs if a.role == "atom_mapping"
+                and a.path == layout.get("mapping") and a.sha256 == layout.get("mapping_sha256")),
+               None)
+    if not source or not output or not ref:
+        return unknown
+    policy = SessionPolicy.of(ctx)
+
+    try:
+        path, before, after = (policy.artifact(a.path) for a in (ref, source, output))
+        mapping = AtomMapping.read(path, ref.sha256)
+        if (mapping.study != ws.root.name or mapping.producer != event.event_id
+                or mapping.source != source or sha256_cached(before) != source.sha256
+                or sha256_cached(after) != output.sha256):
+            return unknown
+        target = next((t for t in mapping.targets if t.target == output), None)
+        if target is None:
+            return unknown
+        origins = selected_origins(before, after, mapping, target, request.atom)
+    except (OSError, ValueError):
+        return unknown
+    if not origins:
+        return unknown
+    status = "exact" if len(origins) == 1 else "ambiguous"
+    return Observation(ok=True, record=False, summary=f"Atom origin {status}", status=status,
+                       origins=origins, evidence=[dict(hop, sha256=ref.sha256)])
 
 
 def one_line(text, width: int = 300) -> str:
@@ -1063,12 +1116,15 @@ def _ledger_rows(ctx, request: LedgerQueryRequest) -> tuple[list[str], list[str]
     return rows, [spend] if digest else []
 
 
-@recorded("study_ledger", navigation=True)
+@recorded("study_ledger", navigation=True, isolated_read=lambda p: p.get("what") == "atom_origin")
 def query_ledger(ctx, request: LedgerQueryRequest) -> Observation:
     """A bounded, read-only look at what the study's ledger records of one kind, from the
     readers the report and the board use (``finding_rows``, ``proposal_review``,
     ``run_positions`` and the execution digest, ``decision_rows``); a read, kept off the
     ledger."""
+    if request.what == "atom_origin":
+        with _looking():
+            return _atom_origin(ctx, request)
     rows, notes = _ledger_rows(ctx, request)
     kept = rows[-request.limit:]
     if len(kept) < len(rows):
