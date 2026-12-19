@@ -669,6 +669,8 @@ def _with_studies(ctx: ToolContext, obs: Observation) -> Observation:
     """The observation with what this project's other studies asked and wrote, each output by
     the ``<study>/<path>`` this study reads it by."""
     ws = ctx.workspace
+    if ctx.tool_scope is not None:
+        return obs
     studies = project_studies(ws.root.parent, ws.origin, exclude=ws.root.name)
     obs.studies = studies
     lines = study_lines(studies)

@@ -1914,7 +1914,8 @@ def cancel_job(ctx: ToolContext, params: JobRequest) -> Observation:
     binding = WATCH_CANCEL_EVENT.get()
     event_id = binding[1] if binding and binding[0] == params.job_id else None
     obs = request_cancel(ctx, params.job_id, request_key="manual",
-                         actor=ctx.person or "operator", reason="Manual cancellation request",
+                         actor=ctx.person or ctx.actor or "operator",
+                         reason="Manual cancellation request",
                          retry=True, watch_event_id=event_id)
     if event_id is not None:
         root = ctx.workspace.root

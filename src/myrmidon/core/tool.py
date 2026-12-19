@@ -176,6 +176,9 @@ class ToolContext:
     # the study, its project and the config, as a scratch study's caller sets its own
     policy: object = None
     recovery: RecoveryAssignment | None = None
+    # A server may narrow dispatch for this context, including calls made by another tool.
+    tool_scope: Callable | None = None
+    actor: str | None = None
     # the provenance ids of what a workflow's operator sessions did, which its execution
     # digest lists (``orchestration/report.execution_digest``); None outside a workflow
     operator_events: Callable[[], list[str]] | None = None
@@ -679,6 +682,11 @@ class ToolRegistry:
     def call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
         """A model's call of a tool: its parameters read by the tool's params model, the
         step it names run and recorded once (``run_step``), and the study's view attached."""
+        if ctx.tool_scope is not None:
+            return ctx.tool_scope(name, raw_params, self._call)
+        return self._call(name, ctx, raw_params)
+
+    def _call(self, name: str, ctx: ToolContext, raw_params: dict) -> Observation:
         if name not in self._tools:
             raise UnknownToolError(f"unknown tool '{name}'")
         spec, fn, step = self._tools[name]

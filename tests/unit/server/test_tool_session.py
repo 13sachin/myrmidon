@@ -1,0 +1,244 @@
+"""Access through a conducted assignment and through an interactive tool client."""
+
+import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from threading import Event
+
+import pytest
+
+from myrmidon.core.tool import REGISTRY
+from myrmidon.core.workspace import Workspace
+from myrmidon.orchestration.conductor import assignment
+from myrmidon.server.tool_session import tool_session
+
+ROLES = ["lead", "critic", "operator"]
+CHOICE = {"category": "analysis", "subject": "window", "choice": "last half",
+          "basis": "Exclude equilibration."}
+
+
+def task(ctx, role, **kwargs):
+    phase = {"lead": "setup", "critic": "pre_spend", "operator": "running"}[role]
+    return assignment(ctx, role, phase, "", "", round=1, study_tokens=1000,
+                      session_tokens=500, model_calls=3, **kwargs)
+
+
+@pytest.fixture
+def sibling(ws_ctx):
+    ws = ws_ctx.workspace
+    other = Workspace.create(ws.root.parent / "other", "other", "Another study", origin=ws.origin)
+    (other.root / "note").write_text("private observation")
+    (ws.root / "link").symlink_to(other.root / "note")
+    return other
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("name,args", [
+    ("study_open", {"path": "other"}), ("study_status", {"path": "other"}),
+    ("study_list", {}), ("study_attention", {}),
+    ("study_create", {"name": "new", "description": "New study"}),
+    ("file_read", {"path": "other/note"}), ("file_read", {"path": "../other/note"}),
+    ("file_read", {"path": "link"}),
+    ("decision_record", {**CHOICE, "by": "researcher", "said": "Use the last half."}),
+    ("decision_record", {**CHOICE, "by": "default"}),
+    ("decision_record", {**CHOICE, "by": "operator"}),
+])
+def test_one_study_and_one_author(ws_ctx, sibling, role, name, args):
+    ws = ws_ctx.workspace
+    with tool_session(ws_ctx, task(ws_ctx, role), Event()) as request:
+        obs = request.channel.call(name, args)
+        assert not obs.ok and obs.failure == "gate_refused"
+        event = ws.ledger.get(obs.provenance_id)
+        assert (event.kind, event.tool, event.inputs) == ("gate_refused", name, [])
+        assert not list(sibling.ledger.events())
+
+
+@pytest.mark.parametrize("role", ROLES)
+@pytest.mark.parametrize("name", ["mandate_approve", "allowance_approve", "answer"])
+def test_only_the_researcher_can_decide(ws_ctx, role, name):
+    with tool_session(ws_ctx, task(ws_ctx, role), Event()) as request:
+        obs = request.channel.call(name, {})
+        assert obs.error.code == "PERSON_ONLY"
+        assert obs.findings[0].details["who"] == "researcher"
+        assert ws_ctx.workspace.ledger.get(obs.provenance_id).kind == "gate_refused"
+
+
+@pytest.mark.parametrize("role", ROLES)
+def test_role_reads_only_its_study(ws_ctx, sibling, role):
+    (ws_ctx.workspace.root / "note").write_text("local observation")
+    with tool_session(ws_ctx, task(ws_ctx, role), Event()) as request:
+        opened = request.channel.call("study_open", {})
+        assert opened.ok and not opened.studies
+        assert request.channel.call("file_read", {"path": "note"}).ok
+
+
+@pytest.mark.parametrize("role", ["lead", "operator"])
+def test_model_records_its_own_choice(ws_ctx, role):
+    with tool_session(ws_ctx, task(ws_ctx, role), Event()) as request:
+        obs = request.channel.call("decision_record", CHOICE)
+        assert obs.ok and obs.result.by == "model"
+
+
+@pytest.mark.parametrize("role,name,args", [
+    ("lead", "stage_run", {"stage": "test"}),
+    ("critic", "file_write", {"path": "workspace/note", "content": "new"}),
+    ("operator", "stage_prepare", {"stage": "other", "recovery": True}),
+    ("operator", "stage_run", {"stage": "test", "through": "other"}),
+    ("lead", "script_run", {"studies": ["other"]}),
+    ("lead", "decision_record", {**CHOICE, "said": "Use the last half."}),
+    ("lead", "ligand_parametrize", {"by": "researcher", "said": "Use this form."}),
+])
+def test_assignment_cannot_be_extended(ws_ctx, role, name, args):
+    with tool_session(ws_ctx, task(ws_ctx, role, stage="test", submission="attempt"),
+                      Event()) as request:
+        request.tools[0]["function"]["name"] = name
+        obs = request.channel.call(name, args)
+        assert obs.error.code == "ASSIGNMENT_SCOPE"
+        assert not ws_ctx.workspace.ledger.get(obs.provenance_id).ok
+
+
+@pytest.mark.parametrize("name", ["job_status", "job_cancel", "stage_inspect"])
+def test_watch_job_is_fixed_before_the_runner_receives_it(ws_ctx, name):
+    watch = {"event_id": "wake", "job_id": "assigned"}
+    work = replace(task(ws_ctx, "lead", watch_event=watch), phase="running")
+    with tool_session(ws_ctx, work, Event()) as request:
+        request.watch_event["job_id"] = "other"
+        obs = request.channel.call(name, {"job_id": "other"})
+        assert obs.error.code == "ASSIGNMENT_SCOPE"
+
+
+def test_interactive_client_can_open_and_read_another_study(ws_ctx, sibling):
+    from myrmidon.server.mcp_server import build_server
+
+    server = build_server(ctx=ws_ctx)
+
+    def call(name, args):
+        result = asyncio.run(server.call_tool(name, args))
+        return json.loads(result.content[0].text)
+
+    assert call("study_open", {})["data"]["studies"]
+    assert call("study_open", {"path": str(sibling.root)})["ok"]
+    assert ws_ctx.workspace.root == sibling.root
+    assert call("file_read", {"path": "note"})["ok"]
+
+
+def test_nested_dispatch_cannot_borrow_the_callers_authority(ws_ctx, monkeypatch):
+    attempted = []
+
+    def finalizer(ctx):
+        def finish(obs):
+            if not attempted:
+                attempted.append(ctx)
+                attempted.append(REGISTRY.call("decision_record", ctx, CHOICE))
+        return finish
+
+    monkeypatch.setattr(REGISTRY, "result_finalizer", finalizer)
+    with tool_session(ws_ctx, task(ws_ctx, "critic"), Event()) as request:
+        assert request.channel.call("study_open", {}).ok
+    ctx, refused = attempted
+    assert ctx.unattended and ctx.person is None
+    assert refused.failure == "gate_refused"
+    assert REGISTRY.call("study_open", ctx, {}).error.code == "ASSIGNMENT_REVOKED"
+
+
+def test_in_flight_call_finishes_before_the_session_closes(ws_ctx, monkeypatch):
+    entered, release, closed = Event(), Event(), Event()
+
+    def finalizer(ctx):
+        entered.set()
+        assert release.wait(5)
+        return lambda obs: None
+
+    def serve(pool):
+        with tool_session(ws_ctx, task(ws_ctx, "lead"), Event()) as request:
+            pending = pool.submit(request.channel.call, "decision_record", CHOICE)
+            assert entered.wait(5)
+        closed.set()
+        return pending.result(), request.channel
+
+    monkeypatch.setattr(REGISTRY, "result_finalizer", finalizer)
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        future = pool.submit(serve, pool)
+        assert entered.wait(5)
+        assert not closed.is_set()
+        release.set()
+        result, channel = future.result()
+    assert result.ok and channel.provenance_ids == [result.provenance_id]
+    assert channel.call("decision_record", CHOICE).error.code == "ASSIGNMENT_REVOKED"
+
+
+def test_other_studies_are_not_sources_of_evidence(ws_ctx, sibling):
+    reference = {"kind": "file", "ref": "other/note", "claim": "Observation"}
+    basis = {"says": "Recorded elsewhere", "references": [reference]}
+    with tool_session(ws_ctx, task(ws_ctx, "lead"), Event()) as request:
+        obs = request.channel.call("decision_record", {**CHOICE, "basis": json.dumps(basis)})
+        assert obs.failure == "gate_refused"
+        assert not ws_ctx.workspace.ledger.get(obs.provenance_id).inputs
+
+
+def test_seals_still_cover_a_local_alias(ws_ctx, sibling):
+    sibling.restrict_access(("note",), blinded=False)
+    (ws_ctx.workspace.root / "alias").hardlink_to(sibling.root / "note")
+    with tool_session(ws_ctx, task(ws_ctx, "critic"), Event()) as request:
+        obs = request.channel.call("file_read", {"path": "alias"})
+        assert obs.error.code == "FILE_SEALED"
+
+
+def test_no_job_can_be_cancelled_without_a_watch(ws_ctx):
+    work = replace(task(ws_ctx, "lead"), phase="running")
+    with tool_session(ws_ctx, work, Event()) as request:
+        obs = request.channel.call("job_cancel", {"job_id": "unassigned"})
+        assert obs.error.code == "ASSIGNMENT_SCOPE"
+
+
+def test_conducted_lead_cannot_supply_another_actor(ws_ctx):
+    with tool_session(ws_ctx, task(ws_ctx, "lead"), Event()) as request:
+        obs = request.channel.call("decision_record", {**CHOICE, "actor": "critic"})
+        assert obs.failure == "gate_refused"
+
+
+def test_binding_survives_clearing_the_cancellation_signal(ws_ctx):
+    from myrmidon.orchestration.conductor import conduct
+
+    class Runner:
+        def run(self, request, cancel):
+            cancel.set()
+            cancel.clear()
+            self.result = request.channel.call("decision_record", CHOICE)
+            raise KeyboardInterrupt
+
+    runner = Runner()
+    with pytest.raises(KeyboardInterrupt):
+        conduct(ws_ctx, "Review the window.", runner=runner)
+    assert runner.result.error.code == "ASSIGNMENT_REVOKED"
+
+
+def test_confined_script_receives_only_the_assigned_study(ws_ctx, sibling):
+    ws_ctx.config.sandbox.mode = "enforce"
+    ws_ctx.process.answer("script", stdout="done")
+    with tool_session(ws_ctx, task(ws_ctx, "lead"), Event()) as request:
+        obs = request.channel.call("script_run", {"code": "pass", "walltime_min": 2})
+        assert obs.ok, obs
+    policy, = ws_ctx.workspace.state_dir.glob("sandbox-*.json")
+    read = json.loads(policy.read_text())["read"]
+    assert str(ws_ctx.workspace.root) in read
+    assert str(sibling.root) not in read and ws_ctx.workspace.origin not in read
+
+
+def test_native_rejection_identifies_the_person_who_can_approve(ws_ctx, tmp_path):
+    from tests.unit.server.agent.test_loop import FakeMessage, FakeToolCall, scripted
+
+    from myrmidon.server.agent.loop import NativeRunner
+    from myrmidon.server.agent.session import build_loop
+
+    reply = scripted(FakeMessage(tool_calls=[FakeToolCall("mandate_approve", {})]),
+                     FakeMessage(content="Waiting."))
+    runner = NativeRunner(build_loop(ws_ctx, "fake", tool_profile="critic",
+                                     completion_fn=reply, transcript_dir=tmp_path))
+    cancel = Event()
+    with tool_session(ws_ctx, runner.prepare(task(ws_ctx, "critic")), cancel) as request:
+        result = runner.run(request, cancel)
+    assert result.binding == request.binding
+    response, = [json.loads(m["content"]) for m in runner.loop.messages if m["role"] == "tool"]
+    assert not response["ok"] and response["who"] == "researcher"

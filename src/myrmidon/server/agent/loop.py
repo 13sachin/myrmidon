@@ -59,6 +59,7 @@ from myrmidon.server.agent.transcript import (
     trace_history,
 )
 from myrmidon.server.delivery import prepare_delivery
+from myrmidon.server.tool_session import PERSON_ACTIONS, PERSON_ONLY
 from myrmidon.tools.profiles import (
     LEAD_PHASE,
     OPERATOR_STAGE_FIELDS,
@@ -904,7 +905,10 @@ class AgentLoop:
                                    "collected; each request offers its phase's tools"
                                    if owners else f"unknown tool '{name}': call one of the "
                                    "tools you were given")
-                        result_text = json.dumps({"ok": False, "summary": summary})
+                        rejection = {"ok": False, "summary": summary}
+                        if self._channel and name in PERSON_ACTIONS:
+                            rejection.update(summary=PERSON_ONLY, who="researcher")
+                        result_text = json.dumps(rejection)
                         messages.append(
                             {"role": "tool", "tool_call_id": tc.id, "content": result_text}
                         )

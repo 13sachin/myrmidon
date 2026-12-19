@@ -810,6 +810,11 @@ def _operator_task(incident: dict) -> str:
             f"Use the incident evidence below. {action}\n" + json.dumps(incident))
 
 
+class _Cancellation(Event):
+    def clear(self) -> None:
+        """Cancellation is permanent for the assignment that owns this signal."""
+
+
 class Conductor:
     """Sequence assignments and validate their effects against the study."""
 
@@ -855,7 +860,7 @@ class Conductor:
         else:
             if incident:
                 request = replace(request, task=_operator_task(incident))
-            cancel = Event()
+            cancel = _Cancellation()
             with roles.tool_session(self.ctx, request, cancel) as request:
                 reply = runner.run(request, cancel)
             result = reconcile(request, RoleResult(**vars(reply)))
@@ -866,8 +871,6 @@ class Conductor:
         # assignment id, which identifies the full set of journaled coordinates.
         if request.transcript_ref is None:
             matches = Path(result.transcript_ref).stem == request.assignment_id
-            if matches and result.binding is None:
-                result = replace(result, binding=binding)
         else:
             matches = result.transcript_ref == request.transcript_ref
         if not matches or result.binding != binding:

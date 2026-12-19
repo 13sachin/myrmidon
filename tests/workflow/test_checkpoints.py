@@ -45,7 +45,8 @@ class Script(recorded.ScriptedRunner):
         entry = events(Workspace.open(request.study))[-1]
         assert (entry["kind"], entry["assignment_id"]) == ("role_assignment", request.assignment_id)
         self.requests.append(request)
-        return super().run(request, cancel)
+        reply = super().run(request, cancel)
+        return RoleResult(**vars(reply), binding=request.binding)
 
     def resume(self, ctx):
         return conduct(replace(ctx, workspace=Workspace.open(self.study)), recorded.QUESTION,
@@ -488,7 +489,7 @@ def test_unverified_job_stops(approved, tmp_path, monkeypatch, old_job):
         def run(self, request, cancel):
             reply = super().run(request, cancel)
             if len(self.requests) <= 5:
-                return RoleResult(**{**vars(reply), "reason": "JOB_STOPPED"}, waiting_on=job)
+                return replace(reply, reason="JOB_STOPPED", waiting_on=job)
             return reply
 
     runner = Stopped(ctx, [([], "Stopped.")] * 6, tmp_path)
@@ -537,3 +538,16 @@ def test_reply_cut_before_revision(approved, tmp_path, monkeypatch):
     assert issue in later.requests[0].task and all(reply in r.task for r in later.requests)
     assert len([d for _, d in study_decisions(ctx.workspace.ledger.events())
                 if d.by == "researcher" and d.said == reply]) == 1
+
+
+def test_matching_transcript_without_binding_fails(ws_ctx):
+    class Runner:
+        def run(self, request, cancel):
+            return RoleResult("completed", "", "Done.", dict(prompt_tokens=5, completion_tokens=1),
+                              request.assignment_id)
+
+    conduct(ws_ctx, recorded.QUESTION, runner=Runner())
+    result = read_role_results(ws_ctx.workspace)[0]
+    assert (result.outcome, result.reason, result.final_text) == (
+        "failed", "assignment_mismatch", None)
+    assert result.binding is None
