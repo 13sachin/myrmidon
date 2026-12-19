@@ -1,6 +1,6 @@
 """Serve one unattended tool channel for the duration of a role assignment."""
 
-import re
+import json
 from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import replace
@@ -31,8 +31,6 @@ from myrmidon.tools.profiles import (
 PERSON_ACTIONS = frozenset({"approve", "mandate_approve", "allowance", "allowance_approve",
                             "answer", "inbox_answer"})
 PERSON_ONLY = "Only the researcher can perform this action."
-_FREQUENT = {"catalog_lookup", "skill_lookup", "file_read"}
-_SENTENCE_END = re.compile(r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+")
 
 
 class _SchemaLookup(BaseModel, extra="forbid"):
@@ -40,23 +38,36 @@ class _SchemaLookup(BaseModel, extra="forbid"):
     query: str
 
 
-def _catalogue(offered: dict[str, dict], deferred: set[str]) -> tuple[dict, ...]:
+def _parameters(name: str, full: dict) -> dict:
+    """Relax only the contents of containers, including those in nullable unions."""
+    shown = deepcopy(full)
+    definitions = shown.pop("$defs", {})
+    for field in shown["properties"].values():
+        for branch in field.get("anyOf", [field]):
+            if ref := branch.pop("$ref", None):
+                target = definitions[ref.rsplit("/", 1)[-1]]
+                for key in ("type", "enum", "const"):
+                    if key in target:
+                        branch[key] = target[key]
+            if branch.get("type") in ("array", "object"):
+                for key in ("items", "prefixItems", "properties", "required",
+                            "additionalProperties"):
+                    branch.pop(key, None)
+                branch["x-schema"] = f'catalog_lookup(kind="schema", query="{name}")'
+    if shown == full or len(json.dumps(shown)) < len(json.dumps(full)):
+        return shown
+    return deepcopy(full)
+
+
+def _catalogue(offered: dict[str, dict]) -> tuple[dict, ...]:
     """Keep the original definitions separate from the runner's mutable copies."""
     entries = []
     for name, function in sorted(offered.items()):
-        short = _SENTENCE_END.split(function["description"], maxsplit=1)[0]
-        if name in deferred:
-            parameters = {"type": "object", "additionalProperties": True}
-        else:
-            parameters = deepcopy(function["parameters"])
+        full = function["parameters"]
+        parameters = _parameters(name, full) if "catalog_lookup" in offered else deepcopy(full)
         if name == "catalog_lookup":
-            kind = parameters["properties"]["kind"]
-            kind["enum"].append("schema")
-            kind["description"] += (
-                ". For a tool's full description and parameters, use kind=schema "
-                "and query=the exact tool name.")
-        entries.append({"type": "function", "function": {
-            "name": name, "description": short, "parameters": parameters}})
+            parameters["properties"]["kind"]["enum"].append("schema")
+        entries.append({"type": "function", "function": {**function, "parameters": parameters}})
     return tuple(entries)
 
 
@@ -100,12 +111,6 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
         tools = [s for s in tools if s["function"]["name"] in names]
     offered = {s["function"]["name"]: s["function"] for s in tools}
 
-    deferred = offered.keys() - _FREQUENT if "catalog_lookup" in offered else set()
-    if watch:
-        # A watch opens on a live job. Keep its inspection and control arguments visible.
-        deferred.difference_update({"stage_inspect", "observable_measure", "job_status",
-                                    "job_cancel"})
-
     dispatch = RLock()
     revoked = Event()
     provenance: list[str] = []
@@ -141,7 +146,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
             active = True
             try:
                 result = invoke(name, args, run)
-                if result.failure == "invalid_params" and name in deferred:
+                if result.failure == "invalid_params" and name in offered:
                     result.tool_schema = deepcopy(offered[name])
                 if result.provenance_id:
                     provenance.append(result.provenance_id)
@@ -200,7 +205,7 @@ def tool_session(ctx: ToolContext, request: RoleRequest, cancel: Event):
     session = replace(ctx, config=config, unattended=True, person=None, recovery=None,
                       page_chars=PAGE_CHARS, tool_scope=scope, actor=request.role)
     try:
-        yield replace(request, tools=_catalogue(offered, deferred), channel=Channel(),
+        yield replace(request, tools=_catalogue(offered), channel=Channel(),
                       result_limits=request.result_limits or {"page_chars": session.page_chars})
     finally:
         revoked.set()

@@ -7,11 +7,13 @@ from dataclasses import replace
 from threading import Event
 
 import pytest
+from jsonschema import Draft202012Validator
 
 from myrmidon.core.tool import REGISTRY
 from myrmidon.core.workspace import Workspace
 from myrmidon.orchestration.conductor import assignment
-from myrmidon.server.tool_session import tool_session
+from myrmidon.server.tool_session import _catalogue, tool_session
+from myrmidon.tools.profiles import ALL, profiles, tool_schemas
 
 ROLES = ["lead", "critic", "operator"]
 CHOICE = {"category": "analysis", "subject": "window", "choice": "last half",
@@ -244,6 +246,57 @@ def test_native_rejection_identifies_the_person_who_can_approve(ws_ctx, tmp_path
     assert not response["ok"] and response["who"] == "researcher"
 
 
+def _example(field):
+    """Supply a witness for each required JSON type in the registered tools."""
+    if "enum" in field:
+        return field["enum"][0]
+    if "const" in field:
+        return field["const"]
+    if "items" in field:
+        return [_example(field["items"])] * field.get("minItems", 1)
+    if "$ref" in field:
+        return {}
+    return {"string": "A", "number": 1.0, "integer": 1, "boolean": True}[field["type"]]
+
+
+@pytest.mark.parametrize("profile", [ALL, *profiles()])
+def test_catalogue_preserves_call_signatures(ctx, profile):
+    # Include tools gated on optional engines even when the fixture lacks a renderer.
+    engines = {name: ctx.engines["gromacs"] for spec in REGISTRY.specs() for name in spec.requires}
+    tools = tool_schemas(REGISTRY, engines, profile)
+    offered = {s["function"]["name"]: s["function"] for s in tools}
+    catalogue = _catalogue(offered)
+    assert [s["function"]["name"] for s in catalogue] == sorted(offered)
+    for entry in catalogue:
+        fn = entry["function"]
+        real = offered[fn["name"]]
+        assert fn["description"] == real["description"]
+        full, shown = real["parameters"], fn["parameters"]
+        Draft202012Validator.check_schema(shown)
+        assert full.get("required") == shown.get("required")
+        assert full["properties"].keys() == shown["properties"].keys()
+        for name, field in full["properties"].items():
+            visible = shown["properties"][name]
+            assert visible.get("description") == field.get("description")
+            for actual, view in zip(field.get("anyOf", [field]),
+                                    visible.get("anyOf", [visible]), strict=True):
+                if "$ref" in actual:
+                    actual = full["$defs"][actual["$ref"].split("/")[-1]]
+                assert view["type"] == actual["type"]
+                assert view.get("enum", []) == actual.get("enum", []) + (
+                    ["schema"] if (fn["name"], name) == ("catalog_lookup", "kind") else [])
+        call = {k: _example(full["properties"][k]) for k in full.get("required", [])}
+        source, presented = Draft202012Validator(full), Draft202012Validator(shown)
+        source.validate(call)
+        presented.validate(call)
+        for key, field in full["properties"].items():
+            if "anyOf" in field or field.get("type") in ("array", "object"):
+                for value in (None, {}, [], ["A"]):
+                    candidate = {**call, key: value}
+                    if source.is_valid(candidate):
+                        presented.validate(candidate)
+
+
 def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
     before = list(ws_ctx.workspace.ledger.events())
     work = task(ws_ctx, "lead")
@@ -252,7 +305,11 @@ def test_schema_lookup_describes_only_offered_tools_and_cannot_act(ws_ctx):
         call = request.channel.call
         tools = {s["function"]["name"]: s["function"] for s in request.tools}
         assert "schema" in tools["catalog_lookup"]["parameters"]["properties"]["kind"]["enum"]
-        assert "properties" not in tools["decision_record"]["parameters"]
+        assert tools["decision_record"]["parameters"] == (
+            REGISTRY.params_model("decision_record").model_json_schema())
+        stages = tools["protocol_write"]["parameters"]["properties"]["stages"]
+        assert stages["anyOf"][0] == {
+            "type": "array", "x-schema": 'catalog_lookup(kind="schema", query="protocol_write")'}
         assert not call("catalog_lookup", {**lookup, "arguments": CHOICE}).ok
         description = call("catalog_lookup", lookup)
         assert description.ok and description.tool_schema == {

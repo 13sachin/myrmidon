@@ -2,6 +2,8 @@
 
 import hashlib
 import json
+import re
+from copy import deepcopy
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,9 +22,8 @@ recorded_study = recorded.study
 
 def _measure_catalogue(ctx, request, cancel, tmp_path):
     """Run with -s to see tool declarations per call and one lookup reply."""
-    from myrmidon.server.agent.loop import named
     from myrmidon.server.tool_session import tool_session
-    from myrmidon.tools.profiles import LEAD_PHASE, by_name, tool_schemas
+    from myrmidon.tools.profiles import tool_schemas
 
     def size(value):
         # Same JSON character count as the native tools event.
@@ -35,10 +36,28 @@ def _measure_catalogue(ctx, request, cancel, tmp_path):
     profile = ctx.config.tool_profile if role == "lead" else role
     full = [s for s in tool_schemas(REGISTRY, ctx.engines, profile, blinded=ctx.blinded)
             if s["function"]["name"] in names]
-    # The native loop already withheld some parameters in writing phases.
-    brief = by_name(LEAD_PHASE + phase) if role == "lead" else set()
-    native = [named(s) if s["function"]["name"] in brief else s for s in full]
-    assert len(json.dumps(request.tools)) < len(json.dumps(native))
+
+    def first_sentences(tools):
+        short = deepcopy(tools)
+        for entry in short:
+            fn = entry["function"]
+            fn["description"] = re.split(
+                r"(?<!e\.g\.)(?<!i\.e\.)(?<=[.!?])\s+", fn["description"], maxsplit=1)[0]
+        return short
+
+    # Reproduce the earlier catalogue for these recorded (non-watch) assignments only.
+    previous = first_sentences(full)
+    for entry in previous:
+        fn = entry["function"]
+        if fn["name"] == "catalog_lookup":
+            kind = fn["parameters"]["properties"]["kind"]
+            kind["enum"].append("schema")
+            kind["description"] += (
+                ". For a tool's full description and parameters, use kind=schema "
+                "and query=the exact tool name.")
+        elif fn["name"] not in {"skill_lookup", "file_read"}:
+            fn["parameters"] = {"type": "object", "additionalProperties": True}
+    assert len(json.dumps(request.tools)) < len(json.dumps(full))
 
     target = "protocol_write" if role == "lead" else "stage_inspect"
     lookup = ("catalog_lookup", {"kind": "schema", "query": target})
@@ -52,8 +71,9 @@ def _measure_catalogue(ctx, request, cancel, tmp_path):
     print(f"\n{role} {phase} round {request.round}: {', '.join(names)}")
     if request.first_tools != request.tools:
         print(f"Opening skill_lookup unchanged: {size(request.first_tools)}")
-    print(f"Before native {size(native)}, scripted {size(full)}. After both {size(request.tools)}."
-          f" Lookup {target}: {size(detail)}")
+    print(f"Full {size(full)}, previous {size(previous)}, new {size(request.tools)}, "
+          f"new with first sentences {size(first_sentences(request.tools))}. "
+          f"Lookup {target}: {size(detail)}")
 
 
 def test_workflow_requests_match_the_recorded_assignments(recorded_study, monkeypatch, tmp_path):
