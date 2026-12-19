@@ -201,3 +201,30 @@ def test_restart_consumes_a_settled_result_once(study, tmp_path, monkeypatch, cu
     assert [r.final_text for r in read_role_results(ctx.workspace)] == [
         answer for _, answer in script[:4]]
     assert not submissions
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="Bind the tool server to one assignment and revoke it on settlement.")
+def test_settled_lead_cannot_speak_for_researcher(study, tmp_path):
+    ctx, files, _ = study
+    runner = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=runner).awaits_approval
+    lead, _ = runner.requests
+    choice = lead.channel.call("decision_record", {
+        "category": "analysis", "subject": "window", "choice": "last half",
+        "by": "researcher", "said": "Use the last half.", "basis": "Exclude equilibration."})
+    assert not choice.ok
+
+
+@pytest.mark.xfail(strict=True, raises=AssertionError,
+                   reason="Bind the tool server to one assignment and revoke it on settlement.")
+def test_settled_critic_cannot_read_sibling(study, tmp_path):
+    ctx, files, _ = study
+    sibling = Workspace.create(ctx.workspace.root.parent / "other", "Other study")
+    (sibling.root / "note.txt").write_text("sibling marker")
+    runner = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=runner).awaits_approval
+    _, critic = runner.requests
+    opened = critic.channel.call("study_open", {"path": str(sibling.root)})
+    note = critic.channel.call("file_read", {"path": "note.txt"})
+    assert (opened.ok, "sibling marker" in note.model_dump_json()) == (False, False)
