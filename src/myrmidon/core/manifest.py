@@ -237,7 +237,7 @@ class Manifest(_Model):
             "digest": self.digest, "status": self.status, "atoms": self.n_atoms,
             "context": self.context.model_dump(),
             "box": self.box.model_dump(),
-            **({"solvent_replacement": self.solvent_replacement.model_dump()}
+            **({"solvent_replacement": self.solvent_replacement.model_dump(exclude={"mapping"})}
                if self.solvent_replacement else {}),
             "components": [comp(c) for c in self.components],
             "groups": self.groups,

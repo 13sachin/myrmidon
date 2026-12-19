@@ -570,7 +570,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         includes = ["forcefield.itp", *([f"{p.water}.itp"] if p.water else []), "ions.itp"]
         top.write_text("".join(f'#include "{forcefield}.ff/{inc}"\n\n' for inc in includes)
                        + f"[ system ]\n{p.output_prefix}\n\n[ molecules ]\n")
-    replacement = None
+    initial_map = None
     original_ions = {}
     if p.rebox_from:
         source = system_manifest(ctx, {"structure": structure, "topology": top})
@@ -583,11 +583,15 @@ def build_system(ctx: ToolContext, p) -> Observation:
         except ValueError as exc:
             # No data lost: Coded refusal includes the extraction exception.
             return stop("rebox", str(exc), code="REBOX_SOURCE_UNRESOLVED")
-        replacement = AtomMapping(
-            source=ArtifactRef.from_path(structure, "structure", root=ws.root),
-            source_atoms=source.n_atoms)
-        retained = [i for c in source.components if c.kind not in ("solvent", "ions")
+        if CALL_EVENT.get():
+            kept = [i for c in source.components if c.kind not in ("solvent", "ions")
                     for i in range(c.start, c.end + 1)]
+            initial_map = AtomMapping(
+                study=ws.root.name, producer=CALL_EVENT.get(),
+                **copy_source(ctx, structure, source.n_atoms).model_dump(),
+                omitted=[(c.start, c.end) for c in source.components
+                         if c.kind in ("solvent", "ions")],
+                targets=[MappedAtoms.selected(artifact(ctx, gro, "structure"), kept)])
         charge_read = _net_charge(top, search)
         charge = charge_read.value
         findings += charge_read.findings(str(top))
@@ -644,13 +648,13 @@ def build_system(ctx: ToolContext, p) -> Observation:
                              "-d", str(p.distance_nm), "-bt", p.box_type], cwd=run)
         if proc.returncode != 0 or not boxed.exists():
             return stop("editconf", gmx_error(proc), proc, code="GMX_EDITCONF_FAILED")
-        if replacement is not None:
+        if p.rebox_from:
             try:
                 coordinates.with_box(gro, boxed, boxed)
             except coordinates.GroNotWritten as exc:  # No data lost: the reason stops the build
                 return stop("editconf", str(exc), code=exc.code)
         translation = box_translation(gro, boxed)
-        if CALL_EVENT.get() and replacement is None:
+        if CALL_EVENT.get():
             original = coordinates.read(gro)
             if (isinstance(original, coordinates.Gro)
                     and original.n_atoms == read_gro_info(boxed)[0]):
@@ -708,7 +712,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
         if proc.returncode != 0 or not solvated.exists():
             return stop("solvate", gmx_error(proc), proc, code="GMX_SOLVATE_FAILED")
         facts["n_solvent"] = solvent_added(proc.stdout + proc.stderr)
-        if CALL_EVENT.get() and replacement is None:
+        if CALL_EVENT.get():
             wet_atoms = _solvated_atoms(ctx, gro, solvated)
             if wet_atoms is not None:
                 copies.append(wet_atoms)
@@ -728,9 +732,9 @@ def build_system(ctx: ToolContext, p) -> Observation:
     density = density_reading.value[2]
     findings += density_reading.findings(str(gro))
     wet = p.solvate or (density is not None and density > SOLVATED_DENSITY)
-    ion_passes = list(original_ions.items()) if replacement is not None else [(None, None)]
+    ion_passes = list(original_ions.items()) if p.rebox_from else [(None, None)]
     for ion_name, population in ion_passes:
-        if not wet or (replacement is None and not (
+        if not wet or (not p.rebox_from and not (
                 (p.neutralize and charged) or p.concentration_mol_l)):
             continue
         ions_itp = next((d / f"{forcefield}.ff" / "ions.itp" for d in (run, *search)
@@ -755,14 +759,14 @@ def build_system(ctx: ToolContext, p) -> Observation:
             for given in (p.positive_ion, p.negative_ion))))
         if population:
             facts["ions_from"] = "source manifest"
-        ion_run = run / f"ions_{len(done)}" if replacement is not None else run
+        ion_run = run / f"ions_{len(done)}" if p.rebox_from else run
         ion_run.mkdir(exist_ok=True)
         tpr, files, proc = genion_run_input(ctx, ion_run, gro, top)
         written += files
         if tpr is None:
             return stop("genion", f"grompp could not make genion's run input: "
                         f"{gmx_error(proc)}", proc, code="GROMPP_FAILED")
-        suffix = f"ionized_{len(done)}" if replacement is not None else "ionized"
+        suffix = f"ionized_{len(done)}" if p.rebox_from else "ionized"
         ionized, top_i = run / f"{suffix}.gro", run / f"{suffix}.top"
         shutil.copy(top, top_i)
         # genion replaces molecules of one continuous group, named as the molecule it edits
@@ -786,7 +790,7 @@ def build_system(ctx: ToolContext, p) -> Observation:
             return stop("genion", gmx_error(proc), proc, code="GMX_GENION_FAILED")
         n_pos, n_neg = ions_added(proc.stdout + proc.stderr)
         facts.update(n_ions_positive=n_pos, n_ions_negative=n_neg)
-        if CALL_EVENT.get() and replacement is None:
+        if CALL_EVENT.get():
             ions = _ion_mapping(ctx, gro, ionized, proc.stderr)
             if ions:
                 ion_maps.append((top_i, ions))
@@ -839,48 +843,41 @@ def build_system(ctx: ToolContext, p) -> Observation:
     if apart:
         return stop("manifest", apart[0].message, found=apart)
     mapping_input = []
-    conversion = None
     if CALL_EVENT.get() and reorder.is_file() and manifest is not None:
         index = reorder.read_text(errors="replace")
         reorder.unlink()
-        conversion = _conversion_map(ctx, structure, index, manifest, run / "processed.gro")
-    if copies or conversion:
+        initial_map = _conversion_map(ctx, structure, index, manifest, run / "processed.gro")
+    if copies or initial_map:
         # Publish only against the last witnessed layout. A later change of
         # composition has its own topology and cannot inherit these ordinals.
-        last = copies[-1] if copies else conversion.targets[-1]
+        last = copies[-1] if copies else initial_map.targets[-1]
         mapped_top = final_top
+        final_copy = None
         if last.target.path == ws.relpath(gro):
             if gro != final_gro:
-                copies.append(copy_target(ctx, final_gro, [(gro, n_atoms)]))
+                if p.rebox_from:
+                    final_copy = final_gro
+                else:
+                    copies.append(copy_target(ctx, final_gro, [(gro, n_atoms)]))
         else:
             mapped_top = copied_top
             if (mapped_top, "topology") not in written:
                 written.append((mapped_top, "topology"))
-        ref = publish_copies(ctx, mapped_top, copies, conversion,
-                             manifest if mapped_top == final_top else None, solvent=wet_atoms)
+        ref = publish_copies(ctx, mapped_top, copies, initial_map,
+                             manifest if mapped_top == final_top else None, solvent=wet_atoms,
+                             final=final_copy)
         written.append((ws.root / ref.path, ref.role))
+        if p.rebox_from:
+            mapping_input.append(ref)
+            if manifest is not None:
+                manifest.solvent_replacement = SolventReplacement(mapping=FileRead(
+                    role=ref.role, path=ref.path, sha256=ref.sha256))
     for ion_top, ions in ion_maps:
         last_pass = ion_top == top
         ref = publish_copies(ctx, final_top if last_pass else ion_top, [], ions,
                              manifest if last_pass else None,
                              final=final_gro if last_pass and gro != final_gro else None)
         written.append((ws.root / ref.path, ref.role))
-    if replacement is not None:
-        for path, role in [*final, *written]:
-            if role == "structure":
-                count = read_gro_info(path)[0]
-                replacement.targets.append(MappedAtoms(
-                    target=ArtifactRef.from_path(path, role, root=ws.root),
-                    source_ordinals=[*retained, *([None] * (count - len(retained)))]))
-        mapping_path = run / "atom_mapping.json"
-        mapping_path.write_text(replacement.model_dump_json(indent=1))
-        mapping = ArtifactRef.from_path(mapping_path, "atom_mapping", root=ws.root)
-        replacement = AtomMapping.read(mapping_path, mapping.sha256)
-        if manifest is not None:
-            manifest.solvent_replacement = SolventReplacement(mapping=FileRead(
-                role="atom_mapping", path=mapping.path, sha256=mapping.sha256))
-        mapping_input = [mapping]
-        written.append((mapping_path, "atom_mapping"))
     if manifest is not None and mapping_input:
         manifest = manifest.sealed()
         write_atomically(manifest_location(ws, final_top), manifest)

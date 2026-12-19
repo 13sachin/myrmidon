@@ -1460,13 +1460,23 @@ def test_each_reboxed_structure_descends_from_the_source_by_its_own_atom_corresp
     from myrmidon.core.artifacts import sha256_file
     from myrmidon.core.contracts import AtomMapping
     from myrmidon.core.lineage import atom_descent
+    from myrmidon.core.observation import delivered_text, delivery_view
 
     ws, source, obs, event = reboxed
     record = next(i for i in event.inputs if i.role == "atom_mapping")
     mapping = AtomMapping.read(ws.resolve(record.path), record.sha256)
-    assert {t.target.sha256: len(t.source_ordinals) for t in mapping.targets} == {
-        a.sha256: int(ws.resolve(a.path).read_text().splitlines()[1])
-        for a in event.outputs if a.role == "structure"}
+    delivered = delivered_text(delivery_view(obs))
+    assert record.path not in delivered and record.sha256 not in delivered
+    assert mapping.source in event.inputs
+    assert mapping.omitted == [(11, mapping.source_atoms)]
+    assert {t.target.path for t in mapping.targets} == {
+        a.path for a in event.outputs if a.role == "structure"}
+    for target in mapping.targets:
+        assert target.target in event.outputs
+        count = int(ws.resolve(target.target.path).read_text().splitlines()[1])
+        assert all(target.sources(i) == [i] for i in range(1, 11))
+        assert all(target.sources(i) == [] for i in range(11, count + 1))
+        assert target.sources(count + 1) is None
     assert atom_descent(ws, sha256_file(ws.resolve(obs.structure)),
                         sha256_file(ws.resolve(source["structure"]))) == "mapped"
 

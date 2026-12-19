@@ -915,7 +915,6 @@ def _extraction_check(ws_ctx, _selected, missing):
                 item["sha256"] for item in answer["evidence"]}
 
 
-@pytest.mark.xfail(strict=True, reason="Step 5: reboxing removes old solvent identities")
 def test_atom_origin_reboxing_identical_solvent(ws_ctx):
     product, _, old = _water_replay(ws_ctx, combined=True)
     fresh = _call(ws_ctx, "system_build", rebox_from=old, topology=product.topology,
