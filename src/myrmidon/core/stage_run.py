@@ -277,19 +277,19 @@ class StageRun:
                 out[found.path] = found
         return list(out.values())
 
-    def verified(self, artifact: ArtifactRef) -> ArtifactRef:
+    def verified(self, artifact: ArtifactRef, *, policy=None) -> ArtifactRef:
         """``artifact`` while its file holds the bytes the ledger recorded; StageRunError
         when it is gone or changed since."""
-        path = self.root / artifact.path
+        path = policy.artifact(artifact.path) if policy is not None else self.root / artifact.path
         if not path.is_file() or sha256_file(path) != artifact.sha256:
             raise StageRunError(f"{artifact.path}, which the run of stage {self.stage} wrote, "
                                 "is gone or changed since")
         return artifact
 
-    def artifact(self, role: str) -> ArtifactRef:
+    def artifact(self, role: str, *, policy=None) -> ArtifactRef:
         """The file of ``role`` the run left, unchanged since; StageRunError when the run
         holds none or its bytes are not the ledger's."""
         found = self.file(role)
         if found is None:
             raise StageRunError(f"the run of stage {self.stage} left no {role}")
-        return self.verified(found)
+        return self.verified(found, policy=policy)

@@ -1042,16 +1042,15 @@ def _run_build(ws, policy, name: str, evidence: list[dict]):
     from myrmidon.core.stage_run import StageRun
     from myrmidon.execution.jobs import build_system, run_preparation, submit_stage
 
-    evidence.append(dict(event=name.rpartition("@")[2], operation=submit_stage.step.name))
-    run = StageRun.resolve(ws, run=name)
-    if not run.root_submission or run.run_id != name:
+    submission = name.rpartition("@")[2]
+    evidence.append(dict(event=submission, operation=submit_stage.step.name))
+    run = StageRun.select_segment(ws, run=name, segment=submission)
+    if run.run_id != name:
         return None
-    launched = run.segments[0].file("run_input")
-    if not launched:
+    held = run_preparation(ws, policy, run)
+    if not held:
         return None
-    prepared = run_preparation(ws, policy, run)
-    if not prepared:
-        return None
+    prepared, launched = held
     evidence[-1]["sha256"] = launched.sha256
     evidence.append(dict(event=prepared.event_id, operation=prepared.tool, sha256=launched.sha256))
     record = run_input_record(ws, launched)

@@ -721,35 +721,33 @@ def _staged_compile_record(event, inputs: list[ArtifactRef], prepared) -> Artifa
     return None
 
 
-def run_preparation(ws, policy, run: StageRun) -> ProvenanceEvent | None:
-    """The unique compile whose input and sidecar were staged for the root submission."""
+def run_preparation(ws, policy, run: StageRun) -> tuple[ProvenanceEvent, ArtifactRef] | None:
+    """The selected submission's unique preparation and verified launch input."""
     from itertools import takewhile
 
-    first = run.segments[0]
-    job_id = ws.ledger.get(first.collection).params.get("job_id")
+    segment, = run.segments
+    job_id = ws.ledger.get(segment.collection).params.get("job_id")
     if not job_id:
         return None
     policy.artifact(f"{STATE_DIRNAME}/{JOBSTORE_FILENAME}")
     attempt = _tracked_attempt(ws, job_id=job_id, stage=run.stage, verify=False)
-    if (not attempt or attempt.submission != first.submission
-            or attempt.collection_event != first.collection):
+    if (not attempt or attempt.submission != segment.submission
+            or attempt.collection_event != segment.collection):
         return None
     event = _verified_submission(ws, attempt)
     inputs = _receipt_inputs(ws, attempt, event, policy)
-    launched = first.file("run_input")
+    launched = run.artifact("run_input", policy=policy)
     if launched not in inputs:
         return None
-    earlier = takewhile(lambda ev: ev.event_id != first.submission, ws.ledger.events())
+    earlier = takewhile(lambda ev: ev.event_id != segment.submission, ws.ledger.events())
     matches = [(ev, sidecar) for ev in stage_preparations(ws, run.stage, events=earlier)
                if isinstance(ev.result, StagePreparation)
                and (sidecar := _staged_compile_record(event, [launched], [ev]))]
     if len(matches) != 1:
         return None
     prepared, sidecar = matches[0]
-    for ref in (launched, sidecar):
-        policy.artifact(ref.path)
-        run.verified(ref)
-    return prepared
+    run.verified(sidecar, policy=policy)
+    return prepared, launched
 
 
 register_attempt_lookup(_tracked_attempt)
