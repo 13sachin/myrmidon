@@ -1,0 +1,23 @@
+{
+  "source": {
+    "path": "before.gro",
+    "role": "structure",
+    "sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+    "size_bytes": 100
+  },
+  "source_atoms": 2,
+  "targets": [
+    {
+      "target": {
+        "path": "after.gro",
+        "role": "structure",
+        "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        "size_bytes": 100
+      },
+      "source_ordinals": [
+        1,
+        null
+      ]
+    }
+  ]
+}

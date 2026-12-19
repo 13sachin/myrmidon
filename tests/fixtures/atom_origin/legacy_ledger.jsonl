@@ -1,0 +1,2 @@
+{"event_id": "ev-old-run", "inputs": [], "knowledge_refs": ["stage:md"], "params": {"stage": "md"}, "schema": 1, "tool": "stage_run"}
+{"event_id": "ev-old-collection", "knowledge_refs": ["collects:ev-old-run"], "outputs": [{"path": "after.gro", "role": "structure", "sha256": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", "size_bytes": 100}], "schema": 1, "tool": "job_status"}

@@ -1,0 +1,56 @@
+{
+  "schema_version": 1,
+  "producer": {},
+  "status": "resolved",
+  "findings": [],
+  "context": {
+    "defines": [],
+    "include_paths": []
+  },
+  "files": [],
+  "closure_verified": false,
+  "solvent_replacement": {
+    "mapping": {
+      "role": "atom_mapping",
+      "path": "legacy_mapping.json",
+      "sha256": "ce3172a8647d779fcf92a762258e960453e48e00bf4c147c2e911cdd579102ba"
+    },
+    "equilibrated": false
+  },
+  "box": {
+    "shape": "unknown",
+    "lengths_nm": []
+  },
+  "n_atoms": 2,
+  "templates": {
+    "MOL": [
+      {
+        "name": "C",
+        "resname": "MOL",
+        "resnr": 1,
+        "charge": null,
+        "element": null,
+        "atom_type": null
+      }
+    ]
+  },
+  "components": [
+    {
+      "id": "MOL#1-2",
+      "molecule": "MOL",
+      "kind": "ligand",
+      "index": 1,
+      "copies": 2,
+      "start": 1,
+      "atoms_per_copy": 1,
+      "charge": null,
+      "elements": null,
+      "residues": []
+    }
+  ],
+  "groups": {},
+  "index_groups": {},
+  "correspondence": {},
+  "capabilities": {},
+  "digest": "6107abf7835ff88500ee2f386e590d222f1c7faae983bd95a54243b73c02f573"
+}
