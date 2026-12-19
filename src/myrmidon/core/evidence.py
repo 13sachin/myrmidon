@@ -181,9 +181,10 @@ class StagePreparation(Result):
     stage: str
     protocol_digest: str = Field(validation_alias=AliasChoices("protocol_digest",
                                                                "mandate_digest"))
+    processed_parameters: ArtifactRef | None = None
 
     def shown(self) -> dict:
-        return {"preparation": self.model_dump(exclude={"result_type"})}
+        return {"preparation": self.model_dump(exclude={"result_type", "processed_parameters"})}
 
 
 class PreparedForm(Result):

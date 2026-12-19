@@ -21,9 +21,6 @@ from myrmidon.orchestration.position import LedgerView, preparation_position
 
 MDOUT = GROMACS_FIXTURES / "mdout_2021.6_defaults.mdp"
 RECORD_FIELDS = {"result_type", "stage", "protocol_digest"}
-needs_reader = pytest.mark.xfail(
-    not hasattr(run, "parameter_comparison"), strict=True, raises=AttributeError,
-    reason="the engine cannot yet read back processed parameters")
 
 
 @pytest.fixture
@@ -38,8 +35,6 @@ def prepared(ws_ctx, nvt_system):
     return obs, event, mdout
 
 
-@pytest.mark.xfail("processed_parameters" not in StagePreparation.model_fields, strict=True,
-                   raises=AttributeError, reason="preparation records do not yet bind mdout")
 def test_preparation_records_the_engine_parameters(ws_ctx, prepared):
     obs, event, mdout = prepared
     ws = ws_ctx.workspace
@@ -57,7 +52,6 @@ def test_preparation_records_the_engine_parameters(ws_ctx, prepared):
     assert view.by_id[position.source_event].result.processed_parameters == ref
 
 
-@needs_reader
 def test_requested_and_processed_values(ws_ctx, prepared):
     obs, event, _ = prepared
     requested = parse_mdp_file(ws_ctx.workspace.resolve(obs.files["mdp"]))
@@ -105,7 +99,6 @@ def test_old_preparation_is_read_without_rewriting(legacy):
     assert ledger.path.read_bytes() == before
 
 
-@needs_reader
 def test_unverified_processed_parameters_are_unknown(ws_ctx, prepared, legacy):
     _, event, mdout = prepared
     ledger, old = legacy
@@ -145,8 +138,6 @@ def test_processed_file_has_stage_access(ws_ctx, prepared, tmp_path, code):
     with pytest.raises(Refused) as refused:
         resolve_in_ws(ws_ctx, named)
     assert refused.value.findings[0].id == code
-    if not hasattr(run, "parameter_comparison"):
-        pytest.xfail("the engine reader does not yet exist to enforce stage access")
     with pytest.raises(Refused) as refused:
         run.parameter_comparison(ws_ctx, event)
     assert refused.value.findings[0].id == code

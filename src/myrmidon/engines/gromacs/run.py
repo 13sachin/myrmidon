@@ -3,6 +3,7 @@ booked walltime can cover the dynamics or the minimisation it carries."""
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import re
@@ -10,12 +11,15 @@ import shutil
 from pathlib import Path
 
 from myrmidon.core.artifacts import ArtifactRef, fresh_path, sha256_cached
+from myrmidon.core.evidence import StagePreparation
 from myrmidon.core.observation import Observation, ToolError
-from myrmidon.core.provenance import CALL_INPUTS
+from myrmidon.core.provenance import CALL_INPUTS, ProvenanceEvent
 from myrmidon.core.tool import Refused, ToolContext
 from myrmidon.core.validation import Finding, Precondition
 from myrmidon.engines.gromacs.common import run_gmx
+from myrmidon.engines.inputs import resolve_in_ws
 from myrmidon.engines.reading import Reading
+from myrmidon.errors import MyrmidonError
 
 _WARNING_BLOCK_RE = re.compile(r"WARNING \d+ \[[^\]]*\]:\s*\n((?:\s{2,}.*\n?)+)")
 _NET_CHARGE_RE = re.compile(r"System has non-zero total charge:\s*(-?[\d.]+)")
@@ -152,7 +156,7 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
     Restraints the mdp switches on hold atoms where the run starts unless told otherwise."""
     from myrmidon.engines.gromacs.common import tail
 
-    mdout = cwd / "mdout.mdp"
+    mdout = fresh_path(cwd / "mdout.mdp")
     args = ["grompp", "-f", str(mdp), "-c", str(structure), "-p", str(topology),
             "-o", str(tpr), "-po", str(mdout), "-maxwarn", str(max_warn)]
     if preprocessed is not None:
@@ -197,6 +201,11 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
                             message=first[0].message if first
                             else f"grompp exited {proc.returncode}", hint=hint),
         )
+    artifacts = [ArtifactRef.from_path(tpr, "tpr", root=ctx.workspace.root)]
+    if mdout.is_file():
+        processed = resolve_in_ws(ctx, ctx.workspace.relpath(mdout))
+        artifacts.append(ArtifactRef.from_path(processed, "processed_parameters",
+                                               root=ctx.workspace.root))
     write_sidecar(tpr, run_input=compiled_facts(tpr, mdout, structure, mdp))
     return Observation(
         ok=True,
@@ -204,8 +213,45 @@ def grompp(ctx: ToolContext, mdp: Path, structure: Path, topology: Path, index: 
         + (f" ({len(notes)} grompp note(s) attached)" if notes else ""),
         command=command,
         findings=notes,
-        artifacts=[ArtifactRef.from_path(tpr, "tpr", root=ctx.workspace.root)],
+        artifacts=artifacts,
     )
+
+
+def parameter_comparison(ctx: ToolContext, event: ProvenanceEvent
+                         ) -> Reading[dict[str, dict[str, str | bool | None]] | None]:
+    """Compare the MDP grompp read and its processed MDP, bound to the preparation's hashes."""
+    from myrmidon.engines.gromacs.mdp import parse_mdp
+
+    reading: Reading[dict[str, dict[str, str | bool | None]] | None] = Reading(None)
+    processed = (event.result.processed_parameters
+                 if isinstance(event.result, StagePreparation) else None)
+    requested = next((ref for ref in event.inputs if ref.role == "mdp"), None)
+    values = {}
+    for section, ref in (("processed", processed), ("requested", requested)):
+        if ref is None:
+            reading.skip(section, "", f"{section} parameters were not recorded")
+            return reading
+        try:
+            path = resolve_in_ws(ctx, ref.path)
+            content = path.read_bytes()
+            if hashlib.sha256(content).hexdigest() != ref.sha256:
+                reading.skip(section, "", "file digest differs from recorded digest",
+                             file=ref.path)
+                return reading
+            values[section] = parse_mdp(content.decode())
+        except Refused:
+            raise
+        except (MyrmidonError, OSError, UnicodeError) as exc:
+            reading.skip(section, "", str(exc), file=ref.path)
+            return reading
+    requested_values, processed_values = values["requested"], values["processed"]
+    reading.value = {
+        key: {"requested": requested_values.get(key), "processed": processed_values.get(key),
+              "differs": (requested_values[key] != processed_values[key]
+                          if key in requested_values and key in processed_values else None)}
+        for key in sorted(requested_values.keys() | processed_values.keys())
+    }
+    return reading
 
 
 def compile_stage_run_input(ctx: ToolContext, mdp: Path, files: dict[str, Path], stage_dir: Path,
