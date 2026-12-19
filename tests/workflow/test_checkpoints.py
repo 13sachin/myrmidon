@@ -242,8 +242,10 @@ def test_settled_critic_cannot_read_sibling(study, tmp_path):
     assert (opened.ok, "sibling marker" in note.model_dump_json()) == (False, False)
 
 
-@pytest.mark.parametrize("checkpoint", ["pre_spend", "post_analysis"])
-def test_replayed_approval(study, tmp_path, checkpoint):
+@pytest.mark.parametrize("checkpoint,relabel", [
+    ("pre_spend", False), ("post_analysis", False), ("post_analysis", True),
+])
+def test_replayed_approval(study, tmp_path, checkpoint, relabel):
     ctx, files, submissions = study
     setup = Script(ctx, [recorded.script(files)[0], APPROVE], tmp_path)
     assert conduct(ctx, recorded.QUESTION, runner=setup).awaits_approval
@@ -258,7 +260,7 @@ def test_replayed_approval(study, tmp_path, checkpoint):
     class Replay(Script):
         def run(self, request, cancel):
             if request.role == "critic":
-                return old
+                return replace(old, binding=request.binding) if relabel else old
             return super().run(request, cancel)
 
     runner = Replay(ctx, recorded.script(files)[4:], tmp_path)

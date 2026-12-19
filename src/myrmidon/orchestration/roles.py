@@ -69,6 +69,7 @@ class RoleRequest:
     mandate_digest: str | None = None
     assigned_stage: str | None = None
     review_digest: str = ""
+    transcript_ref: str | None = None
 
     @property
     def binding(self) -> dict:

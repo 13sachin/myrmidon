@@ -835,7 +835,7 @@ class Conductor:
         runner, request = self.bind(request)
         binding = request.binding
         self.journal.emit(
-            "role_assignment", **binding,
+            "role_assignment", **binding, transcript_ref=request.transcript_ref,
             model_route=request.model_route, limits=asdict(request.limits),
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
@@ -860,11 +860,15 @@ class Conductor:
             if result.stop == StopReason.JOB_STOPPED and not self._job_stopped(request, result):
                 result = replace(result, outcome="failed", reason="unverified_job_stop",
                                  final_text=None)
-        # A separate transcript named by assignment id references the complete journal
-        # entry. Runners sharing a transcript must return the coordinates explicitly.
-        if result.binding is None and Path(result.transcript_ref).stem == request.assignment_id:
-            result = replace(result, binding=binding)
-        if result.binding != binding:
+        # The host can allocate a transcript in advance. Otherwise its key is the
+        # assignment id, which identifies the full set of journaled coordinates.
+        if request.transcript_ref is None:
+            matches = Path(result.transcript_ref).stem == request.assignment_id
+            if matches and result.binding is None:
+                result = replace(result, binding=binding)
+        else:
+            matches = result.transcript_ref == request.transcript_ref
+        if not matches or result.binding != binding:
             result = replace(result, outcome="failed", reason="assignment_mismatch",
                              final_text=None, waiting_on=None, watch=None)
         ids = request.channel.provenance_ids if request.channel is not None else []

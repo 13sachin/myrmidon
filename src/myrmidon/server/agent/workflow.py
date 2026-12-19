@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 from threading import Event
 
@@ -105,6 +106,7 @@ class WorkflowRunner(Conductor):
                 self.ctx, self.critic.model, endpoint=self.critic.endpoint, tool_profile="critic",
                 completion_fn=self.critic_completion_fn, transcript_dir=self.transcript_dir,
                 max_turns=request.limits.model_calls, images=self.images))
+            runner.start(Transcript(self.transcript_dir), request.instructions)
         else:
             runner = NativeRunner(build_loop(
                 self.ctx, self.operator.model, endpoint=self.operator.endpoint,
@@ -116,7 +118,8 @@ class WorkflowRunner(Conductor):
                 self.operator_episodes)
             runner.start(Transcript(self.transcript_dir, episode_id=request.assignment_id),
                          request.instructions)
-        return runner, runner.prepare(request)
+        bound = replace(request, transcript_ref=str(runner.loop.transcript.path))
+        return runner, runner.prepare(bound)
 
     _activity = staticmethod(tool_activity)
 
