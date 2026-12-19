@@ -989,7 +989,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         return failed("INVALID_PARAMS", "atom_origin needs event, output and atom")
     ws = ctx.workspace
     event = ws.ledger.get(request.event)
-    hop = dict(event=request.event, operation=event.tool if event else "study_ledger")
+    hop = dict(event=request.event, operation=event.tool if event else query_ledger.step.name)
     unknown = Observation(ok=True, record=False, summary="Atom origin unknown",
                           status="unknown", origins=[], evidence=[hop])
     if not event or not event.ok or event.tool != select_structure.step.name:
