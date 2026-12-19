@@ -1132,16 +1132,20 @@ def _atom_manifest(ctx, inputs, held) -> str:
     """Pin the structure's own manifest when its order matches the checked layout."""
     from myrmidon.analysis.selection import same_layout
     from myrmidon.core.manifest import mapped_manifest
+    from myrmidon.core.simulation import PINNED_DIR, pin_manifest
 
     files = {a.role: a for a in inputs}
     if not held or not {"structure", "topology"} <= files.keys():
         return ""
     try:
-        built = mapped_manifest(ctx.workspace, SessionPolicy.of(ctx), files["topology"],
-                                files["structure"])
-    except Refused:
+        policy = SessionPolicy.of(ctx)
+        built = mapped_manifest(ctx.workspace, policy, files["topology"], files["structure"])
+        if not built or not same_layout(held["manifest"], built):
+            return ""
+        policy.artifact(f"{PINNED_DIR}/{built.digest}.system.json")
+        return pin_manifest(ctx.workspace, built).digest
+    except (OSError, Refused):
         return ""  # Optional ancestry cannot prevent compilation.
-    return built.digest if built and same_layout(held["manifest"], built) else ""
 
 
 def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:

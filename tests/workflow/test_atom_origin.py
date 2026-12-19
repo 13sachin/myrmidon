@@ -85,10 +85,15 @@ def test_rebox_map_staleness(ws_ctx):
     assert not system_position(ws, list(ws.ledger.events())).stale
 
 
-def test_reselection(ws_ctx, origin_selections):
+@pytest.mark.parametrize("alias", [False, True])
+def test_reselection(ws_ctx, origin_selections, alias):
     first = origin_selections[1]
     source = _structure(first)
-    second = _call(ws_ctx, "structure_select", structure=source, chains=["A"],
+    supplied = source
+    if alias:
+        supplied = "alias.pdb"
+        (ws_ctx.workspace.root / supplied).symlink_to(source)
+    second = _call(ws_ctx, "structure_select", structure=supplied, chains=["A"],
                    build_missing_atoms=False, protein_output="again.pdb")
     args = dict(product=second, output=_structure(second))
     answer = _origin(ws_ctx, "A:GLH35.OE2", **args)
@@ -188,3 +193,24 @@ def test_solvent_boundary(ws_ctx, origin_selections, combined, insert):
     assert answers[1]["status"] == "unknown"
     if insert:
         assert answers[0]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["protocol", "alternate"])
+def test_run_index_refresh(ws_ctx, origin_selections, which):
+    from myrmidon.engines.facts import system_manifest
+
+    builds = [stages._origin_build(ws_ctx, selection, name)
+              for selection, name in zip(origin_selections, ("OE2", "OE1"), strict=True)]
+    stages._approve_origin_runs(ws_ctx, builds)
+    built = builds[which]
+    prepared, job, _ = stages._origin_run(ws_ctx, built)
+    run = f"md@{job.provenance_id}"
+    before = _origin(ws_ctx, stages.OXYGENS[0], run=run)
+    assert before["status"] == "exact"
+    ws = ws_ctx.workspace
+    index = ws.root / "group.ndx"
+    index.write_text("[ oxygen ]\n2 3\n")
+    refreshed = system_manifest(ws_ctx, dict(structure=ws.resolve(built.structure),
+                                topology=ws.resolve(built.topology), index=index))
+    assert refreshed.digest != ws.ledger.get(prepared.provenance_id).result.atom_manifest
+    assert _origin(ws_ctx, stages.OXYGENS[0], run=run) == before

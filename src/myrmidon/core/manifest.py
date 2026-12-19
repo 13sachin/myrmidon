@@ -378,9 +378,10 @@ def read_manifest(path: Path) -> Manifest | None:
     return found
 
 
-def mapped_manifest(ws, policy, topology, structure) -> Manifest | None:
+def mapped_manifest(ws, policy, topology, structure, *, pinned: Path | None = None
+                    ) -> Manifest | None:
     """Read the sealed atom map references for this pair of recorded files."""
-    path = manifest_location(ws, policy.artifact(topology.path))
+    path = pinned or manifest_location(ws, policy.artifact(topology.path))
     manifest = read_manifest(policy.artifact(str(path)))
     if not manifest or not manifest.atom_mappings:
         return None

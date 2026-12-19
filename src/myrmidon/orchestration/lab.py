@@ -1001,12 +1001,14 @@ def _build_ordinal(ws, policy, event, ref, mapping, atom, digest: str) -> int | 
     """Check the sealed layout for a name or an ordinal passed back by a later copy."""
     from myrmidon.core.artifacts import sha256_cached
     from myrmidon.core.manifest import FileRead, mapped_manifest
+    from myrmidon.core.simulation import PINNED_DIR
 
     top = mapping.topology or next((a for a in event.outputs if a.role == "topology"), None)
     structure = mapping.targets[-1].target
     if not top or top not in event.outputs or structure not in event.outputs:
         return None
-    manifest = mapped_manifest(ws, policy, top, structure)
+    pinned = ws.root / PINNED_DIR / f"{digest}.system.json" if digest else None
+    manifest = mapped_manifest(ws, policy, top, structure, pinned=pinned)
     if not manifest or manifest.status != "resolved" or (digest and manifest.digest != digest):
         return None
     if any(sha256_cached(policy.artifact(a.path)) != a.sha256 for a in (top, structure)):
@@ -1207,7 +1209,6 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                 event, atom = writers[0], rows
                 continue
             ordinal = _build_ordinal(ws, policy, event, ref, mapping, atom, digest)
-            digest = ""
             if ordinal is None:
                 return answer()
             hop["ordinal"] = ordinal
@@ -1237,6 +1238,10 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
             if len(rows) == 1:
                 hop["source_ordinal"] = rows[0]
             atom = rows
+            # One map can describe several intermediate products. Use its pin
+            # until the trail crosses into a different map.
+            if not internal or not any(t.target == source for t in mapping.targets):
+                digest = ""
             if not internal:
                 if not parent.source_event:
                     return answer()

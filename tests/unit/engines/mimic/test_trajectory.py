@@ -142,3 +142,18 @@ def test_native_state_mapping_uses_compiled_atom_identity(overlaps, extra, valid
     expected = ([11, 12, 13, *range(1, 11), *range(14, 1529, 3),
                  *(i for start in range(15, 1529, 3) for i in (start, start + 1))] * valid)
     assert ((found.value or {}).get("native_to_mm") or []) == expected
+
+
+def test_native_stage_filename(ws_ctx, native_frames):
+    from myrmidon.analysis.snapshots import SnapshotSelectRequest, select_snapshots
+
+    ws = ws_ctx.workspace
+    tpr = ws.stage("compiled") / native_frames.inputs["tpr"]
+    (ws.root / tpr.name).rename(tpr)
+    result = select_snapshots(ws_ctx, SnapshotSelectRequest(
+        qm_trajectory=native_frames.qm_trajectory, inputs=native_frames.inputs,
+        clock_file=native_frames.clock_file, frames=[0]))
+    assert result.ok, result.summary
+    assert ws.resolve(result.frames[0]["structure"]).is_file()
+    event = ws.ledger.get(result.provenance_id)
+    assert [a.path for a in event.inputs if a.role == "inputs.tpr"] == [ws.relpath(tpr)]

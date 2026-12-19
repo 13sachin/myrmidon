@@ -1612,7 +1612,9 @@ def select_structure(ctx: ToolContext, params: StructureSelectRequest) -> Observ
     source = resolve_in_ws(ctx, params.structure)
     source_ref = next((a for a in CALL_INPUTS.get() if a.role == "structure"), None)
     extra_inputs = []
-    if source_ref is None:
+    # The parameter walk keeps a symlink's spelling. Bind the map to the
+    # actual file so a second name cannot hide its recorded producer.
+    if source_ref is None or source_ref.path != ctx.workspace.relpath(source.resolve()):
         source_ref = ArtifactRef.from_path(source, "structure", root=ctx.workspace.root)
         extra_inputs.append(source_ref)
 

@@ -10,7 +10,7 @@ from __future__ import annotations
 from pathlib import Path
 
 from myrmidon.core.contracts import AtomMapping, AtomRange, MappedAtoms
-from myrmidon.core.provenance import CALL_EVENT, CALL_INPUTS
+from myrmidon.core.provenance import CALL_EVENT
 from myrmidon.engines.mimic.reader import parse_energies
 
 # CPMD cnst.mod.F90: native state uses these atomic length/time units.
@@ -284,11 +284,14 @@ def cut_snapshots(ctx, request):
         artifacts += [ArtifactRef.from_path(geometry, "geometry", root=ctx.workspace.root),
                       ArtifactRef.from_path(gro, "structure", root=ctx.workspace.root)]
     u.trajectory.close()
+    recorded_inputs = []
     if CALL_EVENT.get():
         ws = ctx.workspace
         pinned = request._source
-        source = (pinned.files["tpr"] if pinned else
-                  next(a for a in CALL_INPUTS.get() if a.role == "inputs.tpr"))
+        source = pinned.files["tpr"] if pinned else ArtifactRef(
+            path=ws.relpath(tpr), role="inputs.tpr", sha256=identity.value["sha256"],
+            size_bytes=tpr.stat().st_size)
+        recorded_inputs.append(source)
         ranges, exceptions = _permutation(mapping["native_to_mm"])
         unchanged = [AtomRange(source_start=1, target_start=1, count=count)]
         targets = [MappedAtoms(target=a, ranges=ranges, exceptions=exceptions)
@@ -298,5 +301,6 @@ def cut_snapshots(ctx, request):
                                      source=source, source_atoms=count, targets=targets,
                                      source_event=pinned.segment if pinned else "")
         artifacts.append(correspondence.write(stage, ws.root))
-    return Observation(ok=True, frames=frames, artifacts=artifacts, findings=findings,
+    return Observation(ok=True, frames=frames, artifacts=artifacts, inputs=recorded_inputs,
+                       findings=findings,
                        summary=f"{len(frames)} snapshot(s) from {len(steps)} stored native states")
