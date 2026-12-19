@@ -195,6 +195,10 @@ def test_settled_operator_is_not_reassigned(approved, tmp_path, monkeypatch):
     assert later.resume(ctx).status == "needs_researcher"
     assert not later.requests and len(submissions) == 1
     assert read_role_results(ctx.workspace).count(settled) == 1
+    ws = ctx.workspace
+    state = continuation.State(ws.state_dir / continuation.RECOVERY_FILE,
+                               mandate.read_mandate(ws).digest)
+    assert state.operator_reservations[first.requests[0].assigned_recovery].get("turns", 0) == 1
 
 
 @pytest.mark.parametrize("cut", [2, 3, 4], ids=["verdict", "revision", "approval"])
@@ -265,11 +269,12 @@ def test_replayed_approval(study, tmp_path, checkpoint):
     assert len(submissions) == (0 if checkpoint == "pre_spend" else 2)
 
 
-@pytest.mark.parametrize("outcome,status", [
-    ("waiting_for_person", "needs_researcher"), ("limit", "needs_researcher"),
-    ("failed", "stopped"), ("completed", "needs_researcher"),
+@pytest.mark.parametrize("outcome,status,cut", [
+    ("waiting_for_person", "needs_researcher", False), ("limit", "needs_researcher", False),
+    ("waiting_for_person", "needs_researcher", True),
+    ("failed", "stopped", False), ("completed", "needs_researcher", False),
 ])
-def test_operator_stop_after_replacement(approved, tmp_path, outcome, status):
+def test_operator_stop_after_replacement(approved, tmp_path, monkeypatch, outcome, status, cut):
     ctx, files, submissions = approved
     ctx.backend.outcomes = failing_first(1, CRASHED)
 
@@ -286,6 +291,8 @@ def test_operator_stop_after_replacement(approved, tmp_path, outcome, status):
             return replace(reply, outcome=outcome, reason="model_calls", usage=usage)
 
     runner = Recovery(ctx, [([], "Retried."), *recorded.script(files)[4:]], tmp_path)
+    if cut:
+        stop_after_result(monkeypatch, runner, 1, lambda: runner.resume(ctx))
     assert runner.resume(ctx).status == status
     assert len(submissions) == 2
     assert [r.role for r in runner.requests] == ["operator"]
@@ -347,3 +354,52 @@ def test_negative_usage_cannot_credit_study(study, tmp_path):
     result = read_role_results(ctx.workspace)[0]
     assert result.outcome == "failed" and min(result.usage.values()) >= 0
     assert all(r.limits.study_tokens <= ctx.config.session.max_tokens for r in runner.requests)
+
+
+def test_setup_effects_survive_runner_loss(study, tmp_path):
+    ctx, files, submissions = study
+    setup = recorded.script(files)[0]
+
+    class Lost(Script):
+        def run(self, request, cancel):
+            super().run(request, cancel)
+            raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        conduct(ctx, recorded.QUESTION, runner=Lost(ctx, [setup], tmp_path))
+
+    class Restart(Script):
+        def run(self, request, cancel):
+            self.scripts = iter([setup if request.role == "lead" else APPROVE])
+            return super().run(request, cancel)
+
+    later = Restart(ctx, [], tmp_path)
+    assert conduct(ctx, recorded.QUESTION, runner=later).awaits_approval
+    assert [e.tool for e in ctx.workspace.ledger.events() if e.ok and e.tool in {
+        "protocol_write", "mandate_write"}] == ["protocol_write", "mandate_write"]
+    assert [r.role for r in later.requests] == ["critic"]
+    assert later.requests[0].limits.study_tokens < ctx.config.session.max_tokens
+    assert [r.outcome for r in read_role_results(ctx.workspace)] == ["failed", "completed"]
+    assert not submissions
+
+
+def test_operator_cut_before_launch(approved, tmp_path, monkeypatch):
+    from myrmidon.orchestration.roles import Journal
+
+    ctx, _, submissions = approved
+    ctx.backend.outcomes = failing_first(1, CRASHED)
+    emit = Journal.emit
+
+    def interrupt(self, kind, **payload):
+        emit(self, kind, **payload)
+        if kind == "role_assignment" and payload["role"] == "operator":
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as patch:
+        patch.setattr(Journal, "emit", interrupt)
+        with pytest.raises(KeyboardInterrupt):
+            Script(ctx, [], tmp_path).resume(ctx)
+    later = Script(ctx, [([], "No replacement.")], tmp_path)
+    assert later.resume(ctx).status == "needs_researcher"
+    assert [r.role for r in later.requests] == ["operator"]
+    assert len(submissions) == 1

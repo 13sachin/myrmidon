@@ -39,6 +39,7 @@ from myrmidon.orchestration.lab import (
     situation,
     stage_end_text,
 )
+from myrmidon.orchestration.mandate import write_mandate
 from myrmidon.orchestration.prompts import (
     default_system_prompt,
     read_attachment,
@@ -778,8 +779,31 @@ def tokens_used(directory: Path) -> int:
                                            for k in ("prompt_tokens", "completion_tokens"))
             elif event["kind"] == "role_result":
                 result = RoleResult(**event["result"])
-                reported[Path(result.transcript_ref).name] += result.tokens
+                reported[Path(result.transcript_ref).name] += (
+                    result.tokens + event.get("reserved_tokens", 0))
     return (measured | reported).total()
+
+
+def _operator_task(incident: dict) -> str:
+    recovery = incident["recovery"]
+    watch_recovery = recovery["requires_authorized_preparation"]
+    stage_arg = json.dumps(incident["stage"])
+    run_call = f"stage_run(stage={stage_arg})"
+    if watch_recovery:
+        prepare_call = f"stage_prepare(stage={stage_arg}, recovery=true)"
+        if recovery["prepared"]:
+            action = ("The stage is prepared again for this replacement. "
+                      f"Submit it with {run_call}.")
+        else:
+            action = (f"Regenerate the approved inputs with {prepare_call}. "
+                      f"After it succeeds, submit with {run_call}.")
+        action += (" Use exactly these arguments. If recovery requires a change "
+                   "to the approved science, explain it for researcher approval.")
+    else:
+        action = (f"If the recorded inputs support retrying, call {run_call}. "
+                  "Explain any change that requires researcher approval.")
+    return (f"Diagnose the stopped stage {incident['stage']}.\n{incident['blocker']}\n"
+            f"Use the incident evidence below. {action}\n" + json.dumps(incident))
 
 
 class Conductor:
@@ -798,7 +822,8 @@ class Conductor:
         self.start_lead = start_lead
         ctx.operator_events = self._operator_events
 
-    def _assign(self, request: RoleRequest, snapshot: dict | None = None) -> RoleResult:
+    def _assign(self, request: RoleRequest, snapshot: dict | None = None, *,
+                recovery: pipeline.Advance | None = None) -> RoleResult:
         ws = self.ctx.workspace
         if not request.mandate_digest and not snapshot and ws:
             mandate = mandates.read_mandate(ws)
@@ -811,10 +836,20 @@ class Conductor:
             billed_tokens=request.billed_tokens, assigned_job=request.assigned_job,
             watch_event_id=request.watch_event["event_id"] if request.watch_event else None,
             assigned_recovery=request.assigned_recovery, stage=request.assigned_stage,
-            ledger_size=len(list(ws.ledger.events())) if ws and snapshot else None,
+            ledger_size=len(list(ws.ledger.events())) if ws else 0,
+            spent_before=self.ctx.config.session.max_tokens - request.limits.study_tokens,
             attachments=[a.sha256 for a in request.attachments])
-        reply = runner.run(request, Event())
-        result = reconcile(request, RoleResult(**vars(reply)))
+        incident = (pipeline.reserve_operator(self.ctx, recovery, request.mandate_digest)
+                    if recovery is not None else None)
+        if recovery is not None and not incident:
+            result = RoleResult("waiting_for_person", recovery.blocker, None,
+                                dict(prompt_tokens=0, completion_tokens=0),
+                                request.assignment_id, binding=binding)
+        else:
+            if incident:
+                request = replace(request, task=_operator_task(incident))
+            reply = runner.run(request, Event())
+            result = reconcile(request, RoleResult(**vars(reply)))
         # A separate transcript named by assignment id references the complete journal
         # entry. Runners sharing a transcript must return the coordinates explicitly.
         if result.binding is None and Path(result.transcript_ref).stem == request.assignment_id:
@@ -827,6 +862,52 @@ class Conductor:
                           role=request.role, result=asdict(result), provenance_ids=ids)
         return result
 
+    def _finish_operator(self, key, stage, submission, digest, turns_left, response):
+        claim_operator_turn(self.ctx.workspace, digest, submission,
+                            through=OPERATOR_TURN_LIMIT - turns_left + response.calls)
+        self.journal.emit("phase", phase="operator_finished", stage=stage, submission=submission,
+                          episode_id=key, n_turns=response.turns,
+                          prompt_tokens=response.usage["prompt_tokens"],
+                          completion_tokens=response.usage["completion_tokens"],
+                          stop_reason=response.stop)
+
+    def _recover(self, events: list[dict]) -> RoleResult | None:
+        """Close the last assignment before choosing work from the current study."""
+        pending = next((e for e in reversed(events) if e["kind"] == "role_assignment"), None)
+        if not pending:
+            return
+        key = pending["assignment_id"]
+        settled = next((e for e in reversed(events) if e["kind"] == "role_result"
+                        and e["assignment_id"] == key), None)
+        if settled:
+            if pending["role"] == "operator" and not any(
+                    e.get("phase") == "operator_finished" and e["episode_id"] == key
+                    for e in events):
+                response = RoleResult(**settled["result"])
+                self._finish_operator(key, pending["stage"], pending["assigned_recovery"],
+                                      pending["mandate_digest"], pending["limits"]["model_calls"],
+                                      response)
+                return response
+            return
+        ws = self.ctx.workspace
+        changes = list(ws.ledger.events())[pending["ledger_size"]:] if ws else []
+        store = pipeline.existing_jobstore(ws) if ws else None
+        replaced = [j.job_id for j in store.list() if pending["assigned_recovery"]
+                    and j.meta.get("recovery_parent") == pending["assigned_recovery"]
+                    and j.meta.get("mandate") == pending["mandate_digest"]] if store else []
+        # Calls in a native transcript are already charged. Where committed actions are
+        # the only evidence of a session, retain its reservation until usage is known.
+        reserved = 0
+        if (changes or replaced) and self._spent() == pending.get("spent_before", 0):
+            limits = pending["limits"]
+            reserved = min(limits["study_tokens"], pending["billed_tokens"]
+                           or limits["session_tokens"])
+        interrupted = RoleResult("failed", "INTERRUPTED", None,
+                                 dict(prompt_tokens=0, completion_tokens=0), key)
+        self.journal.emit("role_result", assignment_id=key, role=pending["role"],
+                          result=asdict(interrupted), reserved_tokens=reserved, jobs=replaced,
+                          provenance_ids=[e.event_id for e in changes])
+
     def _activity(self, events: list[dict]) -> list[dict]:
         ids = {ref for e in events if e["kind"] == "role_result" and e["role"] == "lead"
                for ref in e["provenance_ids"]}
@@ -838,12 +919,14 @@ class Conductor:
         return tokens_used(self.journal.path.parent)
 
     def _operator_tokens(self, previous: set[str]) -> int:
-        reported = {e["assignment_id"]: RoleResult(**e["result"]) for e in self.journal.events()
-                    if e["kind"] == "role_result" and e["assignment_id"] in previous}
-        return sum(max(0, r.usage.get("new_tokens", r.tokens))
-                   for r in reported.values()) + sum(
-            _tokens_once(Journal(self.journal.path.parent / f"{key}.jsonl"))
-            for key in previous - reported.keys())
+        reported = {}
+        for e in self.journal.events():
+            if e["kind"] == "role_result" and e["assignment_id"] in previous:
+                result = RoleResult(**e["result"])
+                reported[e["assignment_id"]] = (result.usage.get("new_tokens", result.tokens)
+                                                + e.get("reserved_tokens", 0))
+        return sum(max(reported.get(key, 0), _tokens_once(Journal(
+            self.journal.path.parent / f"{key}.jsonl"))) for key in previous)
 
     def _allowance(self) -> tuple[int, str]:
         """(the tokens the study may still spend, what to say once none is left): the
@@ -880,14 +963,23 @@ class Conductor:
             raise MyrmidonError(f"{transcript.path}: no lead session to resume")
         events = transcript.events()
         result.lead_events_before = len(events)
+        recovered = self._recover(events)
+        if recovered and _terminal(result, recovered):
+            return self._closed(result)
+        events = transcript.events()
         setup = next((e for e in reversed(events) if e["kind"] == "role_assignment"
                       and e["phase"] == "setup" and e["round"] == 0), None)
         if recorded and self.spec is not None:
             resume = self._spec_built()
-        elif setup and not resume:
-            resume = any(e["kind"] == "role_result"
-                         and e["assignment_id"] == setup["assignment_id"]
-                         and e["result"]["outcome"] == "completed" for e in events)
+        elif setup:
+            record = next(e for e in events if e["kind"] == "role_result"
+                          and e["assignment_id"] == setup["assignment_id"])
+            if "reserved_tokens" in record:
+                committed = {e.tool for e in self.ctx.workspace.ledger.events()
+                             if e.ok and e.event_id in record["provenance_ids"]}
+                resume = {write_study_protocol.step.name, write_mandate.step.name} <= committed
+            else:
+                resume = resume or record["result"]["outcome"] == "completed"
         elif recorded and not resume:
             # Older studies recorded the lead's completed episodes without assignment ids.
             resume = any(e["kind"] == "episode_end" and e["stop_reason"] == StopReason.COMPLETED
@@ -1265,13 +1357,8 @@ class Conductor:
                     blocked(reached)
                     return False
                 approval = proposal["approval"]
-                incident = pipeline.reserve_operator(self.ctx, work, approval)
-                if not incident:
-                    blocked(work.blocker)
-                    return False
-                submission = incident["submission"]
-                recovery = incident["recovery"]
-                turns_left = OPERATOR_TURN_LIMIT - recovery["operator_turns_used"]
+                submission = work.submission
+                turns_left = OPERATOR_TURN_LIMIT - (work.operator_turns or 0)
                 history = transcript.events()
                 previous = {entry["episode_id"] for entry in history
                             if entry.get("phase") == "operator"
@@ -1291,39 +1378,16 @@ class Conductor:
                     limit = "turn" if turns_left <= 0 else "token"
                     blocked(f"The operator's {limit} allowance for {work.stage} is exhausted.")
                     return False
-                watch_recovery = recovery["requires_authorized_preparation"]
-                stage_arg = json.dumps(work.stage)
-                run_call = f"stage_run(stage={stage_arg})"
-                if watch_recovery:
-                    prepare_call = f"stage_prepare(stage={stage_arg}, recovery=true)"
-                    if recovery["prepared"]:
-                        action = ("The stage is prepared again for this replacement. "
-                                  f"Submit it with {run_call}.")
-                    else:
-                        action = (f"Regenerate the approved inputs with {prepare_call}. "
-                                  f"After it succeeds, submit with {run_call}.")
-                    action += (" Use exactly these arguments. If recovery requires a change "
-                               "to the approved science, explain it for researcher approval.")
-                else:
-                    action = (f"If the recorded inputs support retrying, call {run_call}. "
-                              "Explain any change that requires researcher approval.")
-                task = (f"Diagnose the stopped stage {work.stage}.\n{work.blocker}\n"
-                        f"Use the incident evidence below. {action}\n" + json.dumps(incident))
                 request = assignment(
-                    self.ctx, "operator", "running", default_system_prompt(), task,
+                    self.ctx, "operator", "running", default_system_prompt(), "",
                     session_tokens=token_budget, study_tokens=left, model_calls=turns_left,
                     stage=work.stage, submission=submission, mandate_digest=approval)
                 request = replace(request, assignment_id=f"operator-{request.assignment_id}")
                 phase("operator", stage=work.stage, episode_id=request.assignment_id,
                       submission=submission, mandate_digest=approval)
-                response = self._assign(request)
-                claim_operator_turn(self.ctx.workspace, approval, submission,
-                                    through=recovery["operator_turns_used"] + response.calls)
-                phase("operator_finished", stage=work.stage, submission=submission,
-                      episode_id=request.assignment_id, n_turns=response.turns,
-                      prompt_tokens=response.usage["prompt_tokens"],
-                      completion_tokens=response.usage["completion_tokens"],
-                      stop_reason=response.stop)
+                response = self._assign(request, recovery=work)
+                self._finish_operator(request.assignment_id, work.stage, submission, approval,
+                                      turns_left, response)
                 if _terminal(result, response):
                     if result.status == "needs_researcher":
                         blocked(result.blocker)
