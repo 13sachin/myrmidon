@@ -1110,7 +1110,8 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
         obs.inputs += [i for i in index_sources if i.path not in {a.path for a in obs.inputs}]
     if obs.ok:
         obs.artifacts += place_companions(ctx.workspace, stage, stage_dir)
-        obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest())
+        obs.result = StagePreparation(stage=stage.name, protocol_digest=spec.simulation_digest(),
+                                      atom_manifest=_atom_manifest(ctx, obs.inputs, held))
         for rendered in renders:
             obs.artifacts += rendered.artifacts
             obs.inputs += rendered.inputs
@@ -1125,6 +1126,22 @@ def _prepare_stage(ctx: ToolContext, params: StagePrepareRequest, rules: Sequenc
             "periodic")}
     obs.quiet = {"values"}  # each value and its origin is in the sidecar beside its file
     return obs
+
+
+def _atom_manifest(ctx, inputs, held) -> str:
+    """Pin the structure's own manifest when its order matches the checked layout."""
+    from myrmidon.analysis.selection import same_layout
+    from myrmidon.core.manifest import mapped_manifest
+
+    files = {a.role: a for a in inputs}
+    if not held or not {"structure", "topology"} <= files.keys():
+        return ""
+    try:
+        built = mapped_manifest(ctx.workspace, SessionPolicy.of(ctx), files["topology"],
+                                files["structure"])
+    except Refused:
+        return ""  # Optional ancestry cannot prevent compilation.
+    return built.digest if built and same_layout(held["manifest"], built) else ""
 
 
 def _handoff_findings(ctx: ToolContext, spec, stage, structure: str | None) -> list[Finding]:

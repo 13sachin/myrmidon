@@ -181,9 +181,11 @@ class StagePreparation(Result):
     stage: str
     protocol_digest: str = Field(validation_alias=AliasChoices("protocol_digest",
                                                                "mandate_digest"))
+    # The mapped structure supplied to the compiler can differ from the protocol's.
+    atom_manifest: str = Field(default="", exclude_if=lambda v: not v)
 
     def shown(self) -> dict:
-        return {"preparation": self.model_dump(exclude={"result_type"})}
+        return {"preparation": self.model_dump(exclude={"result_type", "atom_manifest"})}
 
 
 class PreparedForm(Result):

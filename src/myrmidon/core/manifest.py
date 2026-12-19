@@ -378,6 +378,19 @@ def read_manifest(path: Path) -> Manifest | None:
     return found
 
 
+def mapped_manifest(ws, policy, topology, structure) -> Manifest | None:
+    """Read the sealed atom map references for this pair of recorded files."""
+    path = manifest_location(ws, policy.artifact(topology.path))
+    manifest = read_manifest(policy.artifact(str(path)))
+    if not manifest or not manifest.atom_mappings:
+        return None
+    for art in (topology, structure):
+        held = FileRead(role=art.role, path=Path(art.path).name, sha256=art.sha256)
+        if held not in manifest.files:
+            return None
+    return manifest
+
+
 def manifest_location(ws, top: Path) -> Path:
     """Where a topology's manifest lives: beside it (``<topology>.system.json``) when it is
     a file of the study, else in the study's ``system/``, named apart by its directory, so

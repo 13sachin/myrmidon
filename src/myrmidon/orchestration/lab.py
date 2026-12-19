@@ -1011,22 +1011,17 @@ def _build_ordinal(ws, policy, event, ref, output, atom: str) -> int | None:
     """Resolve the name in the build's sealed manifest without refreshing it."""
     from myrmidon.analysis.selection import SelectionFinding, resolve
     from myrmidon.core.artifacts import sha256_cached
-    from myrmidon.core.manifest import FileRead, NamedAtom, manifest_location, read_manifest
+    from myrmidon.core.manifest import FileRead, NamedAtom, mapped_manifest
 
     top = next((a for a in event.outputs if a.role == "topology"), None)
     structure = next((a for a in event.outputs if a.role == "structure"), None)
     if not top or not structure or structure.sha256 != output.sha256:
         return None
-    path = policy.artifact(top.path)
-    manifest = read_manifest(policy.artifact(str(manifest_location(ws, path))))
-    if manifest is None or sha256_cached(path) != top.sha256:
+    manifest = mapped_manifest(ws, policy, top, structure)
+    if manifest is None or sha256_cached(policy.artifact(top.path)) != top.sha256:
         return None
     if FileRead(role=ref.role, path=ref.path, sha256=ref.sha256) not in manifest.atom_mappings:
         return None
-    for art in (top, structure):
-        held = FileRead(role=art.role, path=Path(art.path).name, sha256=art.sha256)
-        if held not in manifest.files:
-            return None
     found = resolve(manifest, NamedAtom.model_validate(atom).selection())
     if isinstance(found, SelectionFinding):
         return None
