@@ -275,3 +275,19 @@ def test_a_tool_call_reaches_the_registry_as_sent(ws_ctx, extra, named, takes):
             False, "INVALID_PARAMS", True)
         assert [key in error["hint"] for key in takes] == [True] * len(takes)
         assert "Input should be a valid string" not in error["message"]
+
+
+def test_mcp_clients_receive_full_tools_and_manage_their_own_loading(ctx):
+    import asyncio
+
+    from myrmidon.server.mcp_server import build_server, exposed_tools
+
+    tools = asyncio.run(build_server(ctx=ctx).list_tools())
+    specs = {spec.name: spec for spec in exposed_tools(ctx)}
+    assert {t.name for t in tools} == specs.keys()
+    assert "load_tools" not in specs
+    for tool in tools:
+        spec = specs[tool.name]
+        assert tool.description == spec.description
+        params = spec.params_model.model_json_schema()
+        assert tool.input_schema["properties"].keys() == params["properties"].keys()

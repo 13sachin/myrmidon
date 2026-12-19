@@ -92,6 +92,35 @@ def test_a_call_to_a_tool_the_profile_does_not_show_is_answered_as_unknown(ctx, 
     assert [c.get("error") for c in calls] == ["unknown-tool"]
 
 
+@pytest.mark.parametrize("phase", ["setup", "running", "analysis", "report"])
+def test_every_permitted_tool_reaches_the_registry_after_loading(ctx, tmp_path, phase):
+    """Empty arguments exercise real dispatch and validation without a study or a job."""
+    from myrmidon.engines.discovery import EngineInfo
+    from myrmidon.server.agent.transcript import model_calls
+    from myrmidon.tools.profiles import shown
+
+    ctx.engines["viz"] = EngineInfo(name="viz", available=True)
+    names = sorted(shown("lead_" + phase))
+    load = FakeMessage(tool_calls=[FakeToolCall("load_tools", {"names": names})])
+    batch = FakeMessage(tool_calls=[FakeToolCall(name, {}, name) for name in names])
+    loop = AgentLoop("fake", ctx, transcript_dir=tmp_path,
+                     completion_fn=scripted(load, batch, FakeMessage(content="Done.")))
+    loop.phase = phase
+    episode = loop.run("Read the study.")
+    events = loop.transcript.events()
+    offered = {s["function"]["name"]: s["function"]
+               for s in model_calls(events)[1]["tools"]}
+    assert offered.keys() == set(names) | {"load_tools"}
+    for name in names:
+        spec = loop.registry.get(name)
+        assert offered[name] == {"name": name, "description": spec.description,
+                                 "parameters": spec.params_model.model_json_schema()}
+    results = [e for e in events if e["kind"] == "tool_result"]
+    assert [e["tool"] for e in results] == names
+    assert all(e["failure"] != "raised" for e in results)
+    assert episode.n_tool_calls == len(names)
+
+
 @pytest.mark.parametrize("names", [["file_write", "stage_run"], [], "file_write", [None]])
 def test_loading_and_unloaded_calls_do_not_reach_the_study(ws_ctx, tmp_path, monkeypatch, names):
     """A refused batch loads nothing. Even a valid write in the same reply as a load

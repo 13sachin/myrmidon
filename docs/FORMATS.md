@@ -362,9 +362,14 @@ A question, as typed.
 
 #### `tools`
 
-Fields: `n_tools`, `schema_chars`.
+Each question starts with `n_tools` full definitions and their JSON size in
+`schema_chars`. These counts include the native `load_tools` function. Its description
+lists the other permitted tools by name and first sentence. The opening skill choice
+and the closing turn still have their own sets, as recorded in `model_call.tools`.
 
-How many tools the session shows the model and their size as JSON, once per session.
+A load changes the set for subsequent turns of this question. The next `tools` event
+names the added definitions in `whole` and gives the new count and size. A new question,
+including one after resume, starts with the current permissions and the initial set.
 
 #### `turn`
 
@@ -384,12 +389,14 @@ The question's token totals so far, after each reply.
 
 #### `tool_call`
 
-Fields: `tool`, `args`, `turn`, `error`.
+The model's call names the `tool`, its `args`, the `turn` and the `tool_call_id`.
+A refusal before dispatch includes `result_text` and an `error` of `bad-args` (invalid JSON,
+no `args`), `unknown-tool`, `phase-scope`, `role-scope` or `not-loaded`. The last includes
+the exact loading call. The model must then repeat the original call.
 
-A tool call the model made. `error` is `bad-args` (the arguments were not JSON; no `args`),
-`unknown-tool` (no such tool) or `phase-scope` (a tool another phase of a workflow's lead
-offers, named with those phases); either way the call did not reach the registry, and the
-model was told why.
+The native loop answers `load_tools` directly. Its `tool_call` includes `ok` and
+`result_text`. No study action runs and there is no registry result or ledger entry.
+MCP clients receive the full definitions and manage their own loading.
 
 #### `tool_result`
 
