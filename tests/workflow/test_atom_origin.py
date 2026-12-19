@@ -33,6 +33,35 @@ def test_map_replacement(ws_ctx, origin_selections, monkeypatch):
     assert _origin(ws_ctx, "A:GLH35.OE2", product=selected, output=output)["status"] == "unknown"
 
 
+def test_atom_origin_in_scoped_lead_session(ws_ctx, origin_selections):
+    from threading import Event
+
+    from myrmidon.core.observation import delivery_view
+    from myrmidon.core.workspace import Workspace
+    from myrmidon.orchestration.conductor import assignment
+    from myrmidon.server.tool_session import tool_session
+
+    ws = ws_ctx.workspace
+    other = Workspace.create(ws.root.parent / "other", "other", "Another study", origin=ws.origin)
+    selected = origin_selections[0]
+    output = _structure(selected)
+    foreign = other.root / "selected.pdb"
+    foreign.write_bytes(ws.resolve(output).read_bytes())
+    args = dict(what="atom_origin", atom="A:GLH35.OE2", event=selected.provenance_id,
+                output=output)
+    work = assignment(ws_ctx, "lead", "setup", "", "", round=1, study_tokens=1000,
+                      session_tokens=500, model_calls=3)
+    with tool_session(ws_ctx, work, Event()) as request:
+        obs = request.channel.call("study_ledger", args)
+        assert obs.ok, obs
+        data = delivery_view(obs)["data"]
+        assert data["status"] == "exact" and data["origins"][0]["serial"] == 277
+        for outside in ({"output": str(foreign)}, {"study": str(other.root)}):
+            refused = request.channel.call("study_ledger", {**args, **outside})
+            assert refused.error.code == "ASSIGNMENT_SCOPE"
+    assert not list(other.ledger.events())
+
+
 @pytest.mark.parametrize("dependency", ["alias", "ledger", "project"])
 def test_protected_evidence(ws_ctx, origin_selections, tmp_path, dependency, monkeypatch):
     from pathlib import Path
