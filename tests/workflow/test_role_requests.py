@@ -71,9 +71,17 @@ def _measure_catalogue(ctx, request, cancel, tmp_path):
     print(f"\n{role} {phase} round {request.round}: {', '.join(names)}")
     if request.first_tools != request.tools:
         print(f"Opening skill_lookup unchanged: {size(request.first_tools)}")
-    print(f"Full {size(full)}, previous {size(previous)}, new {size(request.tools)}, "
+    print(f"Original (full) {size(full)}, new {size(request.tools)}, previous {size(previous)}, "
           f"new with first sentences {size(first_sentences(request.tools))}. "
           f"Lookup {target}: {size(detail)}")
+    original = {s["function"]["name"]: s["function"]["parameters"] for s in full}
+    for entry in request.tools:
+        fn = entry["function"]
+        fields = original[fn["name"]]["properties"]
+        deferred = [key for key, field in fn["parameters"]["properties"].items()
+                    if field.get("description") != fields[key].get("description")]
+        if deferred:
+            print(f'  {fn["name"]}: {", ".join(deferred)}')
 
 
 def test_workflow_requests_match_the_recorded_assignments(recorded_study, monkeypatch, tmp_path):
