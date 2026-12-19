@@ -755,7 +755,7 @@ def selected_origins(source: Path, output: Path, mapping: AtomMapping, target: M
     matches = atom if isinstance(atom, list) else [
         i for i, a in enumerate(atoms, 1) if f"{_residue_label(a)}.{a.name}" == atom]
     if (selected.unread or not matches or any(not 1 <= i <= len(atoms) for i in matches)
-            or any(b.target_start + b.count - 1 > len(atoms) for b in target.ranges or ())):
+            or any(b.end > len(atoms) for b in target.ranges or ())):
         return []
     raw, deposit = read_structure_atoms(source).value
     if deposit.source_atoms != mapping.source_atoms:

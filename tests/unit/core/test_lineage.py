@@ -193,6 +193,20 @@ def test_a_file_with_the_same_atoms_no_call_vouches_for_establishes_nothing(ws_c
 # (whether the call read the mapping it declares, how the output's atoms stand): a declared
 # mapping is a mapping to translate, never the same atoms; one whose mapping was not read is
 # nothing
+@pytest.mark.parametrize("ordinal,rows", [(1, [2]), (2, [3]), (3, [1]), (4, [6]),
+                                          (5, [7]), (6, None), (7, []), (8, [])])
+def test_template_copies_distinguish_exceptions_gaps_and_additions(ordinal, rows):
+    from myrmidon.core.contracts import AtomMapping, AtomRange, MappedAtoms
+
+    target = MappedAtoms(target=_ref(2), ranges=[
+        AtomRange(source_start=2, target_start=1, count=2, source_stride=4,
+                  target_stride=3, offsets=(0, 1)),
+        AtomRange(source_start=None, target_start=7, count=1, target_stride=2, offsets=(0, 1)),
+    ], exceptions=[(3, 1)])
+    mapping = AtomMapping(source=_ref(1), source_atoms=7, targets=[target])
+    assert mapping.targets[0].sources(ordinal) == rows
+
+
 @pytest.fixture
 def mapped_atoms(ws_ctx):
     from myrmidon.core.artifacts import ArtifactRef

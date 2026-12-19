@@ -21,7 +21,7 @@ from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
@@ -29,16 +29,34 @@ from myrmidon.core.artifacts import ArtifactRef, sha256_file
 from myrmidon.core.validation import Finding
 
 
-class AtomRange(BaseModel):
-    """Consecutive source rows written in order, starting at one-based ordinals."""
+class AtomSource(BaseModel):
+    """The input or intermediate structure supplying a set of atom ordinals."""
 
     model_config = ConfigDict(extra="forbid")
-    source_start: StrictInt = Field(gt=0)
+    source: ArtifactRef
+    source_atoms: int = Field(gt=0)
+    source_event: str = Field(default="", exclude_if=lambda v: not v)
+
+
+class AtomRange(BaseModel):
+    """Copies of a template, optionally from another input of the same operation."""
+
+    model_config = ConfigDict(extra="forbid")
+    source_start: StrictInt | None = Field(gt=0)
     target_start: StrictInt = Field(gt=0)
     count: StrictInt = Field(gt=0)
-    source_stride: Literal[1] = 1
-    target_stride: Literal[1] = 1
-    offsets: tuple[Literal[0]] = (0,)
+    source_stride: StrictInt = Field(default=1, gt=0)
+    target_stride: StrictInt = Field(default=1, gt=0)
+    offsets: tuple[StrictInt, ...] = Field(default=(0,), min_length=1)
+    parent: AtomSource | None = Field(default=None, exclude_if=lambda v: v is None)
+
+    @property
+    def end(self) -> int:
+        return self.target_start + (self.count - 1) * self.target_stride + self.offsets[-1]
+
+    def contains(self, ordinal: int) -> bool:
+        copy, offset = divmod(ordinal - self.target_start, self.target_stride)
+        return 0 <= copy < self.count and offset in self.offsets
 
 
 class MappedAtoms(BaseModel):
@@ -51,6 +69,11 @@ class MappedAtoms(BaseModel):
     ranges: list[AtomRange] | None = Field(default=None, exclude_if=lambda v: v is None)
     added: list[StrictInt] = Field(default_factory=list, exclude_if=lambda v: not v)
     candidates: dict[int, list[StrictInt]] = Field(default_factory=dict, exclude_if=lambda v: not v)
+    exceptions: list[tuple[StrictInt, StrictInt | None]] = Field(
+        default_factory=list, exclude_if=lambda v: not v)
+
+    def block(self, ordinal: int) -> AtomRange | None:
+        return next((b for b in self.ranges or () if b.contains(ordinal)), None)
 
     def sources(self, ordinal: int) -> list[int] | None:
         """Supported rows, an empty list for creation, or None at a gap."""
@@ -58,9 +81,14 @@ class MappedAtoms(BaseModel):
             return []
         if ordinal in self.candidates:
             return self.candidates[ordinal]
-        for block in self.ranges or ():
-            if block.target_start <= ordinal < block.target_start + block.count:
-                return [block.source_start + ordinal - block.target_start]
+        for target, row in self.exceptions:
+            if target == ordinal:
+                return [] if row is None else [row]
+        if block := self.block(ordinal):
+            if block.source_start is None:
+                return []
+            copy, offset = divmod(ordinal - block.target_start, block.target_stride)
+            return [block.source_start + copy * block.source_stride + offset]
         if 1 <= ordinal <= len(self.source_ordinals):
             row = self.source_ordinals[ordinal - 1]
             return [] if row is None else [row]
@@ -81,24 +109,22 @@ class MappedAtoms(BaseModel):
         return cls(target=target, ranges=ranges)
 
 
-class AtomMapping(BaseModel):
-    """Content-bound atom correspondence from one source to each derived structure."""
+class AtomMapping(AtomSource):
+    """Content-bound atom correspondence for the structures written by one event."""
 
-    model_config = ConfigDict(extra="forbid")
-    source: ArtifactRef
-    source_atoms: int = Field(gt=0)
     targets: list[MappedAtoms] = Field(default_factory=list)
     study: str = Field(default="", exclude_if=lambda v: not v)
     producer: str = Field(default="", exclude_if=lambda v: not v)
-    source_event: str = Field(default="", exclude_if=lambda v: not v)
     omitted: list[tuple[int, int]] = Field(default_factory=list, exclude_if=lambda v: not v)
 
     @model_validator(mode="after")
     def valid_ordinals(self):
         held = {}
         for target in self.targets:
-            special = set(target.added) | target.candidates.keys()
-            if (len(special) != len(target.added) + len(target.candidates)
+            special = [*target.added, *target.candidates, *(t for t, _ in target.exceptions)]
+            if (len(set(special)) != len(special)
+                    or any(s is not None and not 1 <= s <= self.source_atoms
+                           for _, s in target.exceptions)
                     or any(i < 1 for i in special) or (special and target.ranges is None)):
                 raise ValueError("invalid added or ambiguous target ordinals")
             for rows in target.candidates.values():
@@ -108,12 +134,19 @@ class AtomMapping(BaseModel):
                 exceptions = sorted(special)
                 end = 0
                 for block in target.ranges:
+                    last = block.offsets[-1]
+                    if (tuple(sorted(set(block.offsets))) != block.offsets
+                            or block.offsets[0] < 0 or last >= block.target_stride):
+                        raise ValueError("invalid template offsets")
                     pos = bisect_left(exceptions, block.target_start)
-                    if (block.target_start <= end or (pos < len(exceptions)
-                            and exceptions[pos] < block.target_start + block.count)
-                            or block.source_start + block.count - 1 > self.source_atoms):
-                        raise ValueError("overlapping or out-of-bounds atom range")
-                    end = block.target_start + block.count - 1
+                    if block.target_start <= end or any(block.contains(i) for i in
+                            exceptions[pos:bisect_left(exceptions, block.end + 1)]):
+                        raise ValueError("overlapping atom range")
+                    if block.source_start is not None:
+                        final = block.source_start + (block.count - 1) * block.source_stride + last
+                        if final > (block.parent or self).source_atoms:
+                            raise ValueError("out-of-bounds atom range")
+                    end = block.end
                 if target.source_ordinals:
                     raise ValueError("a target uses either ranges or explicit ordinals")
                 continue
