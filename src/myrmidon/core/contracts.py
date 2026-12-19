@@ -17,6 +17,7 @@ its inputs. A tool with no contract is not judged.
 
 from __future__ import annotations
 
+import hashlib
 from bisect import bisect_left
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -25,7 +26,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
-from myrmidon.core.artifacts import ArtifactRef, sha256_file
+from myrmidon.core.artifacts import ArtifactRef
 from myrmidon.core.validation import Finding
 
 
@@ -191,9 +192,10 @@ class AtomMapping(AtomSource):
     @classmethod
     def read(cls, path: Path, digest: str) -> AtomMapping:
         """A mapping read only while its bytes match the recorded artifact."""
-        if sha256_file(path) != digest:
+        data = path.read_bytes()
+        if hashlib.sha256(data).hexdigest() != digest:
             raise ValueError("atom mapping changed after it was recorded")
-        return cls.model_validate_json(path.read_text())
+        return cls.model_validate_json(data)
 
 Props = dict[str, bool | None]
 RunLength = tuple[float | None, float | None]

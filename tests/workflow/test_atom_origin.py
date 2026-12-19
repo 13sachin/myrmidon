@@ -1,0 +1,85 @@
+"""Atom identity across operations that read another operation's products."""
+
+import pytest
+from tests.workflow import test_stages as stages
+from tests.workflow.test_stages import _call, _mapping, _origin, _structure
+from tests.workflow.test_stages import origin_selections as origin_selections
+
+
+def test_map_replacement(ws_ctx, origin_selections, monkeypatch):
+    import json
+    from contextlib import contextmanager
+    from pathlib import Path
+
+    selected = origin_selections[0]
+    output = _structure(selected)
+    path = _mapping(ws_ctx, selected, output)
+    changed = json.loads(path.read_bytes())
+    changed["targets"][0]["ranges"] = []
+    changed["targets"][0]["exceptions"] = [[3, 2]]
+    original = Path.open
+
+    @contextmanager
+    def replace_after_read(file, *args, **kwargs):
+        with original(file, *args, **kwargs) as stream:
+            yield stream
+        with original(file, "w") as stream:
+            json.dump(changed, stream)
+
+    monkeypatch.setattr(Path, "open", lambda file, *a, **kw: (
+        replace_after_read if file == path else original)(file, *a, **kw))
+    answer = _origin(ws_ctx, "A:GLH35.OE2", product=selected, output=output)
+    assert answer["origins"][0]["serial"] == 277
+    assert _origin(ws_ctx, "A:GLH35.OE2", product=selected, output=output)["status"] == "unknown"
+
+
+@pytest.mark.parametrize("dependency", ["alias", "ledger", "project"])
+def test_protected_evidence(ws_ctx, origin_selections, tmp_path, dependency, monkeypatch):
+    from pathlib import Path
+
+    from myrmidon.core.access import SessionPolicy
+    from myrmidon.core.tool import REGISTRY
+
+    ws = ws_ctx.workspace
+    selected = origin_selections[0]
+    source = ws.root / "deposit.pdb"
+    if dependency == "project":
+        protected = tmp_path / "external.pdb"
+        protected.write_bytes(source.read_bytes())
+        ws_ctx.policy = SessionPolicy(study=ws.root, project=tmp_path)
+        selected = _call(ws_ctx, "structure_select", structure=str(protected), chains=["A"],
+                         build_missing_atoms=False)
+        ws_ctx.policy = SessionPolicy(study=ws.root)
+    else:
+        protected = ws.ledger.path
+        if dependency == "alias":
+            protected = source.rename(ws.root / "withheld.pdb")
+            source.symlink_to(protected)
+        ws.restrict_access((ws.relpath(protected),), blinded=False)
+    original = Path.open
+
+    def guard(path, *args, **kwargs):
+        assert path.resolve() != protected.resolve()
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    result = REGISTRY.call("study_ledger", ws_ctx, dict(
+        what="atom_origin", atom="A:GLU35.OE2" if dependency == "project" else "A:GLH35.OE2",
+        event=selected.provenance_id, output=_structure(selected)))
+    assert not result.ok and result.error.code in {"FILE_SEALED", "ACCESS_OUTSIDE_SESSION"}
+    assert protected.name not in result.model_dump_json()
+
+
+def test_rebox_map_staleness(ws_ctx):
+    from myrmidon.orchestration.position import system_position
+
+    product, _, old = stages._water_replay(ws_ctx, combined=True)
+    fresh = _call(ws_ctx, "system_build", rebox_from=old, topology=product.topology,
+                  box_type="cubic", distance_nm=1.2, water="spc", neutralize=False)
+    ws = ws_ctx.workspace
+    path = _mapping(ws_ctx, fresh, fresh.structure)
+    ws.restrict_access((ws.relpath(path),), blinded=False)
+    path.unlink()
+    opened = _call(ws_ctx, "study_open", path=str(ws.root))
+    assert path.name not in opened.model_dump_json()
+    assert not system_position(ws, list(ws.ledger.events())).stale

@@ -1056,9 +1056,10 @@ def _run_build(ws, policy, name: str, evidence: list[dict], *, snapshot=None, ma
         collected = ws.ledger.get(part.collection)
         for art in part.outputs:
             if art in snapshot.inputs:
+                path = policy.artifact(art.path)
                 evidence.append(dict(event=part.collection, operation=collected.tool,
                                      sha256=art.sha256, output=art.path))
-                if sha256_cached(policy.artifact(art.path)) != art.sha256:
+                if sha256_cached(path) != art.sha256:
                     return None
         evidence.append(dict(event=submission, operation=submit_stage.step.name))
         for art in snapshot.inputs:
@@ -1107,6 +1108,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         return failed("INVALID_PARAMS", "give an atom with a run or with an event and output")
     ws = ctx.workspace
     policy = SessionPolicy.of(ctx)
+    policy.artifact(str(ws.ledger.path))
     evidence = []
 
     def answer(status="unknown", origins=()):
@@ -1126,6 +1128,7 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
         seen = set()
         while event and event.ok and (event.event_id, name) not in seen:
             seen.add((event.event_id, name))
+            after = policy.artifact(name)
             hop = dict(event=event.event_id, operation=event.tool, output=name)
             evidence.append(hop)
             layout = next((r for r in event.layouts if r.get("output") == name), None)
@@ -1133,7 +1136,6 @@ def _atom_origin(ctx, request: LedgerQueryRequest) -> Observation:
                            and a.role in ("structure", "geometry")), None)
             if not layout or not output or output.sha256 != layout.get("sha256"):
                 return answer()
-            after = policy.artifact(output.path)
             if sha256_cached(after) != output.sha256:
                 return answer()
             hop["sha256"] = output.sha256

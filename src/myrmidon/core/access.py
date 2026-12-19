@@ -94,8 +94,15 @@ class SessionPolicy:
 
     def artifact(self, path: str) -> Path:
         """Authorize a recorded path exactly as pinned, without searching by basename."""
-        target = authorize(self, self.study / path, "read", named=path)
-        require_unsealed(self, target)
+        try:
+            target = authorize(self, self.study / path, "read", named=path)
+            require_unsealed(self, target)
+        except Refused as exc:
+            # A dependency came from a record. Even its name can be protected.
+            raise Refused([f.model_copy(update={
+                "message": "Cannot read a protected artifact",
+                "suggestion": "name an accessible study input",
+            }) for f in exc.findings]) from None
         return target
 
     def siblings(self) -> tuple[Path, ...]:

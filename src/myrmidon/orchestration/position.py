@@ -417,7 +417,8 @@ def system_position(ws, events: list[ProvenanceEvent]) -> SystemPosition:
         topology, structure = topologies[0], structures[0]
         manifest = read_manifest(manifest_location(ws, ws.resolve(topology.path)))
         stale = []
-        refs = [(ws.resolve(a.path), a.sha256) for a in [*event.inputs, topology, structure]]
+        refs = [(ws.resolve(a.path), a.sha256) for a in [*event.inputs, topology, structure]
+                if a.role != 'atom_mapping']
         if manifest is not None:
             base = ws.resolve(topology.path).parent
             refs += [(base / a.path, a.sha256) for a in manifest.files]
